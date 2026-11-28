@@ -253,12 +253,31 @@
       }, 120);
     });
 
-    // visualViewport shrinks when the keyboard opens, even when no field is focused.
+    // The native shell marks <html> with nk-keyboard while the keyboard is up.
+    // It shrinks the WebView itself, so innerHeight and visualViewport shrink
+    // together and the size check below cannot see the keyboard: this class is
+    // the reliable signal on the phone.
+    const root = document.documentElement;
+    const nativeKeyboard = () => root.classList.contains('nk-keyboard');
+    if (typeof MutationObserver === 'function') {
+      let wasOpen = nativeKeyboard();
+      if (wasOpen) conceal();
+      new MutationObserver(() => {
+        const open = nativeKeyboard();
+        if (open === wasOpen) return;
+        wasOpen = open;
+        if (open) conceal();
+        else if (!typed) reveal();
+      }).observe(root, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    // In a plain browser visualViewport shrinks when the keyboard opens, even
+    // when no field is focused.
     const vv = window.visualViewport;
     if (vv) {
       const onResize = () => {
         const shrunk = window.innerHeight - vv.height > 140;
-        if (shrunk) conceal();
+        if (shrunk || nativeKeyboard()) conceal();
         else if (!typed) reveal();
       };
       vv.addEventListener('resize', onResize, { passive: true });

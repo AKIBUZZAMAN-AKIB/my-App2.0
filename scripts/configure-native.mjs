@@ -197,7 +197,7 @@ ${permissions}${legacyStorage}${nearbyPermissions}${floatingPermissions}${camera
             android:label="@string/title_activity_main"
             android:launchMode="singleTask"
             android:theme="@style/AppTheme.NoActionBarLaunch"
-            android:windowSoftInputMode="adjustNothing">
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -556,8 +556,16 @@ public class MainActivity extends BridgeActivity {
     private int lastInsetRight = 0;
     private int lastInsetBottom = 0;
     private int lastInsetLeft = 0;
-    // IME (on-screen keyboard) inset in px. 0 while the keyboard is closed.
+    // IME (on-screen keyboard) bottom inset in px, measured from the window's
+    // bottom edge, as WindowInsets report it. 0 while the keyboard is closed.
     private int lastImeBottom = 0;
+    // The same value read from the visible display frame, only for devices whose
+    // WindowInsets never report the IME.
+    private int fallbackImeBottom = 0;
+    // True once WindowInsets reported a visible IME. From then on they are the
+    // only source and the visible-frame fallback stays out of it (it used to
+    // overrule them and put the WebView back under the keyboard).
+    private boolean imeInsetsSeen = false;
     private int lastKeyboardHeight = 0;
 
     @Override
@@ -574,10 +582,11 @@ public class MainActivity extends BridgeActivity {
         installImmersiveJsBridge();
         installImeFallback();
 
-        // Deterministic safe-area bridge: we ONLY read insets here and publish them as
-        // --safe-area-inset-* CSS variables. Nothing pads or resizes for the IME
-        // (SystemBars insetsHandling=disable), so the keyboard can never shrink the
-        // viewport twice — that double-shrink used to leave a keyboard-sized gap.
+        // Deterministic safe-area bridge: read the insets and publish them as
+        // --safe-area-inset-* CSS variables. The keyboard has exactly ONE owner:
+        // applyImeInset() below (SystemBars insetsHandling=disable, and the IME
+        // inset is removed before it reaches the views under the decor), so the
+        // keyboard can never shrink the viewport twice.
         View decor = getWindow().getDecorView();
         ViewCompat.setOnApplyWindowInsetsListener(decor, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
@@ -585,19 +594,27 @@ public class MainActivity extends BridgeActivity {
             lastInsetRight = bars.right;
             lastInsetBottom = bars.bottom;
             lastInsetLeft = bars.left;
-            // KEYBOARD: edge-to-edge means adjustResize no longer shrinks the
-            // window, so nothing moved the page out from under the IME and the
-            // field being typed into stayed hidden behind the keyboard. The IME
-            // inset is the only reliable source: pad the WebView with it (a real
-            // resize, which fixed composers and 100vh layouts follow) and publish
-            // the height so the shell can react as well.
+            // KEYBOARD: edge-to-edge means the system never resizes the window
+            // for the IME, so the WebView itself is shrunk to end at the top of
+            // the keyboard (applyImeInset): fixed composers and 100dvh layouts
+            // follow it like in a phone browser. The manifest asks for
+            // adjustResize so this inset is dispatched on every Android version.
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
-            lastImeBottom = imeVisible ? Math.max(0, ime.bottom) : 0;
-            lastKeyboardHeight = imeVisible ? Math.max(0, ime.bottom - bars.bottom) : 0;
+            boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0;
+            if (imeVisible) imeInsetsSeen = true;
+            lastImeBottom = imeVisible ? ime.bottom : 0;
             applyImeInset();
             injectSafeAreaCss();
-            return insets;
+            if (!imeVisible) return insets;
+            try {
+                // The WebView is already shrunk: nothing below the decor may lift
+                // the page for the keyboard a second time.
+                return new WindowInsetsCompat.Builder(insets)
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                        .build();
+            } catch (Throwable ignored) {
+                return insets;
+            }
         });
         ViewCompat.requestApplyInsets(decor);
 
@@ -752,21 +769,20 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    /**
-     * Pads the WebView's container by the IME inset. The WebView is match_parent
-     * inside that container, so its layout viewport really shrinks - exactly what
-     * adjustResize used to do before edge-to-edge was enforced. This is what keeps
-     * a focused field (and the text around it) visible while typing.
-     */
     private int appliedImeHeight = -1;
+
+    /** The keyboard's bottom inset in px from the one source this device uses. */
+    private int currentImeBottom() {
+        return imeInsetsSeen ? lastImeBottom : fallbackImeBottom;
+    }
 
     /**
      * Edge-to-edge (targetSdk 35+) stops the system from resizing the window for
-     * the keyboard and makes adjustResize a no-op, so the WebView itself has to
-     * shrink — the same reflow a real browser does. Padding the parent was not
-     * enough (CoordinatorLayout does not shrink its match_parent child for us),
-     * so the height is set explicitly and the page's 100dvh layout, its scroll
-     * containers and the focused field all move up with the keyboard.
+     * the keyboard, so the WebView itself has to shrink: the same reflow a phone
+     * browser does. The new height ends exactly at the top of the keyboard,
+     * measured in window coordinates, so if a system ever does resize the window
+     * itself, nothing is covered and the WebView simply stays match_parent
+     * (no double lift).
      */
     private void applyImeInset() {
         WebView webView = getBridge() == null ? null : getBridge().getWebView();
@@ -777,12 +793,18 @@ public class MainActivity extends BridgeActivity {
         android.view.ViewGroup.LayoutParams params = webView.getLayoutParams();
         if (params == null) return;
 
-        int keyboard = Math.max(0, lastImeBottom);
+        int imeBottom = Math.max(0, currentImeBottom());
+        lastKeyboardHeight = imeBottom > 0 ? Math.max(0, imeBottom - lastInsetBottom) : 0;
         int height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-        if (keyboard > 0) {
-            int available = parent.getHeight();
-            if (available <= keyboard) return;   // not laid out yet; the next pass fixes it
-            height = available - keyboard;
+        if (imeBottom > 0) {
+            int full = parent.getHeight();
+            int windowHeight = getWindow().getDecorView().getHeight();
+            if (full <= 0 || windowHeight <= 0) return;   // not laid out yet; the next pass fixes it
+            int[] at = new int[2];
+            parent.getLocationInWindow(at);
+            int available = (windowHeight - imeBottom) - at[1];
+            if (available <= 0) return;
+            if (available < full) height = available;
         }
         if (appliedImeHeight == height) return;
         appliedImeHeight = height;
@@ -793,23 +815,22 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * Safety net for devices that never dispatch IME window insets to the view
-     * tree: the visible display frame still knows how much the keyboard covers.
-     * It only acts when the two sources disagree, so it can never double-lift.
+     * tree: the visible display frame still knows how much the keyboard covers
+     * (adjustResize makes it include the IME). As soon as the insets report the
+     * keyboard even once, they win and this listener does nothing, so the two
+     * sources can never fight over the WebView's height.
      */
     private void installImeFallback() {
         View root = getWindow().getDecorView();
         root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            if (imeInsetsSeen) return;
             android.graphics.Rect frame = new android.graphics.Rect();
             root.getWindowVisibleDisplayFrame(frame);
             int obscured = root.getHeight() - frame.bottom;
             int threshold = Math.round(120 * getResources().getDisplayMetrics().density);
             int keyboard = obscured >= threshold ? obscured : 0;
-            boolean insetsSaidKeyboard = lastImeBottom > 0;
-            if (keyboard == lastImeBottom) return;
-            // Disagreement only matters when one of the two says "keyboard".
-            if (keyboard > 0 && insetsSaidKeyboard) return;
-            lastImeBottom = keyboard;
-            lastKeyboardHeight = keyboard;
+            if (keyboard == fallbackImeBottom) return;
+            fallbackImeBottom = keyboard;
             applyImeInset();
             injectSafeAreaCss();
         });
@@ -820,9 +841,12 @@ public class MainActivity extends BridgeActivity {
         float density = getResources().getDisplayMetrics().density;
         int top = Math.round(lastInsetTop / density);
         int right = Math.round(lastInsetRight / density);
-        int bottom = Math.round(lastInsetBottom / density);
+        boolean keyboardOpen = currentImeBottom() > 0;
+        // While the keyboard is open the WebView ends at its top edge, far above
+        // the navigation bar, so there is no bottom inset left to clear.
+        int bottom = keyboardOpen ? 0 : Math.round(lastInsetBottom / density);
         int left = Math.round(lastInsetLeft / density);
-        int keyboard = Math.round(lastKeyboardHeight / density);
+        int keyboard = keyboardOpen ? Math.max(1, Math.round(lastKeyboardHeight / density)) : 0;
         String script = String.format(Locale.US,
                 "(function(){try{var s=document.documentElement.style;"
                         + "s.setProperty('--safe-area-inset-top','%dpx');"
