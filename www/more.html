@@ -62,43 +62,48 @@ h1, h2, p { margin: 0; }
 svg { display: block; }
 .ico { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-.wrap { max-width: 40rem; margin: 0 auto; padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 1.25rem) var(--pad) 6rem; }
-.eyebrow { font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-.title { font-size: 2rem; font-weight: 660; letter-spacing: -0.03em; margin-top: 0.1875rem; }
+.wrap { max-width: 40rem; margin: 0 auto; padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 1rem) var(--pad) 6rem; }
+.eyebrow { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
+.title { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; margin-top: 0.25rem; }
 .sub { color: var(--muted-foreground); font-size: 0.875rem; margin-top: 0.25rem; }
 
-.section { display: flex; align-items: baseline; justify-content: space-between; margin: 1.75rem 0 0.625rem; }
-.section h2 { font-size: 0.75rem; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
-.section span { font-size: 0.75rem; color: var(--faint); }
+/* One 8px spacing scale: 8 / 16 / 24. Header sits 8px above its panel. */
+.section { display: flex; align-items: baseline; justify-content: space-between; margin: 1.5rem 0 0.5rem; padding: 0 0.25rem; }
+.section h2 { font-size: 0.8125rem; font-weight: 600; letter-spacing: 0; color: var(--muted-foreground); }
+.section span { font-size: 0.75rem; color: var(--faint); font-variant-numeric: tabular-nums; }
 
-.apps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.875rem 0.5rem; }
+/* Flat grouped panel: one hairline surface per section, no shadows. */
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 0.5rem; }
+.apps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 0; align-items: start; }
 @media (min-width: 30rem) { .apps { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @media (min-width: 36rem) { .apps { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 
 .app {
-  display: flex; flex-direction: column; align-items: center; gap: 0.4375rem; min-width: 0;
-  padding: 0.625rem 0.25rem 0.5rem; border-radius: 1.125rem;
-  background: var(--surface); border: 1px solid var(--border);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem; min-width: 0;
+  padding: 0 0.25rem; border-radius: 0.75rem;
   text-decoration: none; color: inherit; text-align: center;
-  transition: transform 140ms var(--ease), border-color 140ms, background 140ms;
+  transition: opacity 120ms var(--ease);
 }
-.app:active { transform: scale(0.95); border-color: var(--border-strong); background: var(--surface-2); }
-.app[disabled] { opacity: 0.5; }
+.app:active { opacity: 0.6; }
+.app[disabled] { opacity: 0.45; }
 .app-icon {
-  width: 2.75rem; height: 2.75rem; display: grid; place-items: center; flex: none;
-  border-radius: 0.875rem; color: #fff; font-weight: 700; font-size: 1.0625rem;
-  background: linear-gradient(160deg, color-mix(in oklch, var(--tint, var(--accent)) 82%, white), var(--tint, var(--accent)));
-  box-shadow: 0 6px 14px -8px var(--tint, var(--accent)), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  width: 3rem; height: 3rem; display: grid; place-items: center; flex: none;
+  border-radius: 0.875rem; font-weight: 650; font-size: 1.125rem;
+  color: var(--tint, var(--accent));
+  background: color-mix(in srgb, var(--tint, var(--accent)) 12%, var(--surface));
 }
-.app-icon .ico { width: 1.3125rem; height: 1.3125rem; stroke-width: 1.95; }
-.app-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; min-height: 2.5em; font-size: 0.6875rem; font-weight: 600; line-height: 1.25; letter-spacing: -0.005em; overflow: hidden; overflow-wrap: break-word; }
+.app-icon .ico { width: 1.375rem; height: 1.375rem; stroke-width: 1.8; }
+.app-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; font-size: 0.75rem; font-weight: 500; line-height: 1.25; color: var(--foreground); overflow: hidden; overflow-wrap: break-word; }
+@media (prefers-color-scheme: dark) {
+  .app-icon { background: color-mix(in srgb, var(--tint, var(--accent)) 20%, var(--surface)); color: color-mix(in srgb, var(--tint, var(--accent)) 75%, white); }
+}
 @media (max-width: 22.5rem) {
-  .apps { gap: 0.75rem 0.375rem; }
-  .app { padding: 0.5625rem 0.125rem 0.4375rem; border-radius: 1rem; }
-  .app-name { font-size: 0.625rem; }
+  .panel { padding: 1rem 0.25rem; }
+  .app { padding: 0 0.125rem; }
+  .app-icon { width: 2.75rem; height: 2.75rem; border-radius: 0.8125rem; }
+  .app-name { font-size: 0.6875rem; }
 }
-.empty { padding: 0.875rem 1rem; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-size: 0.8125rem; color: var(--muted-foreground); text-align: center; }
+.empty { margin: 0; padding: 0 0.5rem; font-size: 0.8125rem; line-height: 1.5; color: var(--muted-foreground); text-align: center; }
 
 .host { position: fixed; inset: 0; z-index: 40; display: none; flex-direction: column; background: var(--bg); }
 .host[data-open] { display: flex; }
@@ -121,13 +126,13 @@ svg { display: block; }
   </header>
 
   <div class="section"><h2>Built-in Apps</h2><span id="countBuiltin"></span></div>
-  <div class="apps" id="appsBuiltin"></div>
+  <div class="panel"><div class="apps" id="appsBuiltin"></div></div>
 
   <div class="section"><h2>My Apps</h2><span id="countMine"></span></div>
-  <div class="apps" id="appsMine"></div>
+  <div class="panel"><div class="apps" id="appsMine"></div></div>
 
   <div class="section"><h2>Installed Apps</h2><span id="countInstalled"></span></div>
-  <div id="appsInstalled"><p class="empty">Loading installed apps…</p></div>
+  <div class="panel" id="appsInstalled"><p class="empty">Loading installed apps…</p></div>
 </div>
 
 <div class="host" id="host" role="dialog" aria-modal="true" aria-labelledby="hostTitle">
