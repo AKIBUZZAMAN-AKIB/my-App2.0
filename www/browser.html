@@ -757,7 +757,7 @@ const CORS_FALLBACK = { url: 'https://ac.ecosia.org/autocomplete?type=list&q=%s'
 
 const engineById = (id) => ENGINES.find((engine) => engine.id === id) || ENGINES[0];
 const fill = (template, query) => template.replace('%s', encodeURIComponent(query));
-const badge = (engine) => `<span class="badge" style="background:${engine.color}" aria-hidden="true">${esc(engine.letter)}</span>`;
+const badge = (engine) => (window.b2Logo ? window.b2Logo(engine) : `<span class="badge" style="background:${engine.color}" aria-hidden="true">${esc(engine.letter)}</span>`);
 
 function readEngine() {
   try { return engineById(localStorage.getItem(ENGINE_KEY) || 'google'); } catch { return ENGINES[0]; }
@@ -876,7 +876,7 @@ async function openResolved(target, options = {}) {
   try {
     const session = await native.appBrowser.openUrl(target.url, {
       title, pageAgent, searchEngine: readEngine().id, searchSuggestions: readSuggestPref(),
-      browserPrefs: { ...readPrefs(), aiEnabled: readPrefs().aiEnabled && pageAgent, sugEngine: readSuggestPref() },
+      browserPrefs: { ...readPrefs(), ...(window.b2NativePrefs ? window.b2NativePrefs() : {}), aiEnabled: readPrefs().aiEnabled && pageAgent, sugEngine: readSuggestPref() },
     });
     if (target.kind === 'search') rememberSearch(target.query);
     remember(target.url, title);
@@ -1821,6 +1821,7 @@ refreshCapability();
   const E = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const hostOf = (u) => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
   const cur = () => hist[idx];
+  window.__b2wv = { cur, body: () => body, isOpen: () => wv.classList.contains('open'), close: () => close(), reload: () => render() };
 
   function progress(state) {
     clearInterval(progTimer);
@@ -1911,5 +1912,7 @@ refreshCapability();
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && wv.classList.contains('open') && !document.querySelector('.sheet.open:not(#wv)')) close(); });
 })();
 </script>
+<link rel="stylesheet" href="browser-features.css">
+<script src="browser-features.js"></script>
 </body>
 </html>
