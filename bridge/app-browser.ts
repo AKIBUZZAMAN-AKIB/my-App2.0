@@ -1116,6 +1116,17 @@ export async function enforceSandboxDatabaseQuota(sqlite: any, name: string): Pr
   }
 }
 
+/** Flattens start-page browser settings to a small JSON string of booleans / short strings. */
+function sanitizeBrowserPrefs(input: Record<string, unknown>): string {
+  const out: Record<string, boolean | string> = {};
+  for (const [key, value] of Object.entries(input).slice(0, 40)) {
+    if (!/^[a-zA-Z][a-zA-Z0-9]{0,31}$/.test(key)) continue;
+    if (typeof value === 'boolean') out[key] = value;
+    else if (typeof value === 'string' && value.length <= 32) out[key] = value;
+  }
+  return JSON.stringify(out);
+}
+
 export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases: Set<string> = new Set()): Record<string, MethodDefinition> {
   const table: Record<string, MethodDefinition> = {};
   let notificationQueue: Promise<unknown> = Promise.resolve();
@@ -2682,7 +2693,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
      * without them the in-page agent was always injected with the hard-coded
      * defaults, so the UI had no way to switch it off or change its language.
      */
-    openUrl: async (input: string, options: { title?: string; pageAgent?: boolean; pageAgentLanguage?: string; searchEngine?: string; searchSuggestions?: boolean } = {}) => {
+    openUrl: async (input: string, options: { title?: string; pageAgent?: boolean; pageAgentLanguage?: string; searchEngine?: string; searchSuggestions?: boolean; browserPrefs?: Record<string, unknown> } = {}) => {
       if (!config.urlMode?.enabled) throw new Error('App Browser remote URL mode is disabled');
       let url: URL;
       try { url = new URL(String(input)); } catch { throw new Error('Remote URL is invalid'); }
@@ -2708,7 +2719,11 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             // native side ignores an unknown engine id.
             ...(typeof options.searchEngine === 'string' && /^[a-z0-9-]{1,24}$/.test(options.searchEngine) ? { searchEngine: options.searchEngine } : {}),
             ...(typeof options.searchSuggestions === 'boolean' ? { searchSuggestions: options.searchSuggestions } : {}),
-          } as Parameters<typeof NativeKitIsolatedBrowser.openUrl>[0] & { pageAgent?: boolean; pageAgentLanguage?: string; searchEngine?: string; searchSuggestions?: boolean });
+            // Opera-style browser settings from the start page (ad/tracker
+            // blocking, data saver, night mode, search-view toggles). Only
+            // booleans and short strings pass; the native side whitelists keys.
+            ...(options.browserPrefs && typeof options.browserPrefs === 'object' ? { browserPrefs: sanitizeBrowserPrefs(options.browserPrefs) } : {}),
+          } as Parameters<typeof NativeKitIsolatedBrowser.openUrl>[0] & { pageAgent?: boolean; pageAgentLanguage?: string; searchEngine?: string; searchSuggestions?: boolean; browserPrefs?: string });
         } catch (error) { remoteUrlSessions.delete(sessionId); throw error; }
       } else {
         const opened = window.open(url.toString(), '_blank', 'noopener,noreferrer');

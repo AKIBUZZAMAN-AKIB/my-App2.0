@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#060b16" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15121f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f1fc" media="(prefers-color-scheme: light)">
 <title>Browser</title>
 <style>
 /* ==========================================================================
@@ -18,15 +18,16 @@
    ========================================================================== */
 :root {
   color-scheme: light dark;
-  --bg: oklch(0.982 0.002 250);
-  --surface: oklch(1 0 0);
-  --surface-2: oklch(0.965 0.003 250);
+  /* Opera-style lavender / purple palette */
+  --bg: #f4f1fc;
+  --surface: #ffffff;
+  --surface-2: #ece6fb;
   --foreground: oklch(0.22 0.012 255);
   --muted-foreground: oklch(0.48 0.012 255);
   --faint: oklch(0.62 0.01 255);
   --border: oklch(0.9 0.004 255);
   --border-strong: oklch(0.84 0.006 255);
-  --accent: oklch(0.55 0.16 258);
+  --accent: #7a5af8;
   --success: oklch(0.62 0.14 158);
   --warning: oklch(0.72 0.14 78);
   --danger: oklch(0.58 0.19 22);
@@ -36,15 +37,15 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: oklch(0.16 0.014 258);
-    --surface: oklch(0.213 0.016 258);
-    --surface-2: oklch(0.252 0.017 258);
+    --bg: #15121f;
+    --surface: #1f1b2e;
+    --surface-2: #2a2540;
     --foreground: oklch(0.97 0.004 250);
     --muted-foreground: oklch(0.79 0.01 255);
     --faint: oklch(0.66 0.012 255);
     --border: oklch(0.31 0.016 258);
     --border-strong: oklch(0.4 0.018 258);
-    --accent: oklch(0.72 0.13 258);
+    --accent: #a58cff;
     --success: oklch(0.74 0.14 160);
     --warning: oklch(0.82 0.13 82);
     --danger: oklch(0.7 0.17 22);
@@ -177,6 +178,45 @@ svg { display: block; }
 .engine-card .badge { width: 1.5rem; height: 1.5rem; }
 .tip { font-size: 0.6875rem; color: var(--faint); margin-top: 0.5rem; line-height: 1.55; }
 .tip code { font-family: ui-monospace, monospace; font-size: 0.6875rem; background: var(--surface-2); padding: 0 0.25rem; border-radius: 4px; }
+
+/* ---------- Opera-style search view + settings ---------- */
+.pills { display: flex; align-items: center; gap: 0.5rem; margin-top: 1.25rem; }
+.pill { display: inline-flex; align-items: center; gap: 0.375rem; height: 2.25rem; padding: 0 0.875rem; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 0.8125rem; font-weight: 620; }
+.pill[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pill[hidden] { display: none; }
+.omni .address { border: 2px solid var(--accent); }
+.icon-btn { flex: none; color: var(--muted-foreground); padding: 0.375rem; border-radius: 999px; }
+.icon-btn[hidden] { display: none; }
+.icon-btn:active { background: var(--surface-2); }
+.zero { margin-top: 0.5rem; }
+.zero[hidden] { display: none; }
+.card { border-radius: 1.25rem; background: var(--surface); overflow: hidden; margin-top: 0.5rem; }
+.zrow { position: relative; overflow: hidden; border-top: 1px solid var(--border); }
+.zrow:first-child { border-top: 0; }
+.zrow .zdel { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 1.25rem; background: var(--danger); color: #fff; font-weight: 650; font-size: 0.8125rem; }
+.zrow .opt { position: relative; background: var(--surface); border-top: 0; touch-action: pan-y; transition: transform 160ms var(--ease); }
+.zhead { display: flex; align-items: center; justify-content: space-between; margin: 1rem 0.25rem 0.25rem; font-size: 0.875rem; font-weight: 650; }
+.zhead button { color: var(--accent); font-size: 0.8125rem; font-weight: 600; padding: 0.25rem 0.5rem; }
+.dials { display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.625rem 0 0.25rem; scrollbar-width: none; }
+.dials::-webkit-scrollbar { display: none; }
+.dial { flex: none; width: 4.25rem; display: flex; flex-direction: column; align-items: center; gap: 0.25rem; font-size: 0.6875rem; }
+.dial .circle { width: 3.25rem; height: 3.25rem; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-size: 1.125rem; font-weight: 700; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); }
+.dial span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.375rem; }
+.chip { padding: 0.4375rem 0.875rem; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 0.8125rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zsettings { display: flex; justify-content: center; margin-top: 1.25rem; }
+.orow { display: flex; align-items: center; gap: 0.875rem; width: 100%; padding: 0.75rem 0.875rem; border-top: 1px solid var(--border); text-align: left; min-height: 4rem; }
+.orow:first-child { border-top: 0; }
+.orow .oicon { flex: none; width: 2.5rem; height: 2.5rem; border-radius: 50%; display: grid; place-items: center; font-size: 1.05rem; }
+.orow .row-body { flex: 1; }
+.orow .row-label { font-size: 0.9375rem; font-weight: 520; white-space: normal; }
+.orow .row-host { font-size: 0.75rem; white-space: normal; }
+.orow[aria-disabled="true"] .row-label { color: var(--faint); }
+.orow .chev { flex: none; color: var(--faint); font-size: 1.4rem; line-height: 1; }
+.osub { font-size: 0.75rem; font-weight: 650; color: var(--accent); margin: 1.125rem 0.5rem 0.375rem; }
+.settings-search { display: flex; align-items: center; gap: 0.5rem; height: 3rem; padding: 0 1rem; border-radius: 999px; background: var(--surface); color: var(--faint); margin-top: 0.25rem; }
+.settings-search input { flex: 1; border: 0; background: none; font: inherit; color: var(--foreground); outline: none; }
+.orow[hidden], .card[hidden], .osub[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -187,6 +227,10 @@ svg { display: block; }
     <p class="sub">Search the web or type an address. Every page opens in this app's own browser, with the page agent docked in a side panel that you can toggle at any time.</p>
   </header>
 
+  <div class="pills">
+    <button type="button" class="pill" id="enginePill" aria-haspopup="listbox">Google ▾</button>
+    <button type="button" class="pill" id="askPill" aria-pressed="false">✦ Ask AI</button>
+  </div>
   <div class="omni" id="omni">
     <form class="address" id="addressForm" autocomplete="off" role="search">
       <button type="button" class="engine-chip" id="engineChip" aria-haspopup="listbox" aria-expanded="false" aria-label="Search engine"></button>
@@ -196,11 +240,19 @@ svg { display: block; }
       <button type="button" class="clear-btn" id="clearBtn" aria-label="Clear" hidden>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
       </button>
+      <button type="button" class="icon-btn" id="qrBtn" aria-label="Scan QR code" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M8 12h8"/></svg></button>
+      <button type="button" class="icon-btn" id="micBtn" aria-label="Voice search" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3.5"/></svg></button>
       <button class="go" type="submit" id="go">Go</button>
     </form>
     <div class="menu" id="engineMenu" role="listbox" aria-label="Search engine" hidden></div>
     <div class="suggest" id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
+    <div class="zero" id="zero" hidden></div>
   </div>
+
+  <div class="section"><h2>Settings</h2><span>Opera-style</span></div>
+  <label class="settings-search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+    <input id="settingsFilter" type="search" placeholder="Search settings" aria-label="Search settings"></label>
+  <div id="operaSettings"></div>
 
   <div class="section"><h2>Search engine</h2><span id="engineName"></span></div>
   <div class="engine-grid" id="engineGrid" role="radiogroup" aria-label="Default search engine"></div>
@@ -369,6 +421,10 @@ const ENGINES = [
   { id: 'youtube', name: 'YouTube', bang: ['yt', 'youtube'], color: '#FF0000', letter: '▶',
     search: 'https://m.youtube.com/results?search_query=%s',
     suggest: { url: 'https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&ie=utf-8&oe=utf-8&q=%s', format: 'os' } },
+  { id: 'amazon', name: 'Amazon', bang: ['a', 'amazon'], color: '#FF9900', letter: 'a',
+    search: 'https://www.amazon.com/s?k=%s', suggest: DDG_SUGGEST },
+  { id: 'ebay', name: 'eBay', bang: ['eb', 'ebay'], color: '#E53238', letter: 'e',
+    search: 'https://www.ebay.com/sch/i.html?_nkw=%s', suggest: DDG_SUGGEST },
 ];
 /* Suggestion endpoints that answer a plain browser fetch with CORS headers; used
    as the last fallback when this page runs outside the app (no native HTTP). */
@@ -384,6 +440,7 @@ function readEngine() {
 function writeEngine(id) {
   try { localStorage.setItem(ENGINE_KEY, engineById(id).id); } catch { /* ignore */ }
   renderEngine();
+  if (typeof renderSettings === 'function') renderSettings();
 }
 function readSuggestPref() {
   try { return localStorage.getItem(SUGGEST_KEY) !== 'false'; } catch { return true; }
@@ -391,6 +448,7 @@ function readSuggestPref() {
 function writeSuggestPref(on) {
   try { localStorage.setItem(SUGGEST_KEY, on ? 'true' : 'false'); } catch { /* ignore */ }
   document.getElementById('suggestSwitch').setAttribute('aria-checked', on ? 'true' : 'false');
+  if (typeof renderSettings === 'function' && document.getElementById('operaSettings').childElementCount) renderSettings();
 }
 
 function readSearches() {
@@ -412,8 +470,9 @@ function renderEngine() {
   const current = readEngine();
   document.getElementById('engineChip').innerHTML = `${badge(current)}<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>`;
   document.getElementById('engineChip').setAttribute('aria-label', `Search engine: ${current.name}`);
-  document.getElementById('url').placeholder = `Search ${current.name} or type a web address`;
+  document.getElementById('url').placeholder = askMode ? 'Ask AI anything' : 'Search or ask anything';
   document.getElementById('engineName').textContent = current.name;
+  document.getElementById('enginePill').textContent = `${current.name} ▾`;
   document.getElementById('engineGrid').innerHTML = ENGINES.map((engine) => `
     <button type="button" class="engine-card" role="radio" aria-checked="${engine.id === current.id}" data-engine="${engine.id}">
       ${badge(engine)}<span>${esc(engine.name)}</span>
@@ -490,6 +549,7 @@ async function openResolved(target, options = {}) {
   try {
     const session = await native.appBrowser.openUrl(target.url, {
       title, pageAgent, searchEngine: readEngine().id, searchSuggestions: readSuggestPref(),
+      browserPrefs: { ...readPrefs(), aiEnabled: readPrefs().aiEnabled && pageAgent, sugEngine: readSuggestPref() },
     });
     if (target.kind === 'search') rememberSearch(target.query);
     remember(target.url, title);
@@ -593,13 +653,15 @@ function buildItems(typed, remote) {
   }
   const resolved = resolveInput(value);
   if (resolved?.kind === 'url') items.push({ type: 'url', text: resolved.url, label: value });
-  else if (resolved?.kind === 'search' && resolved.engine.id !== engine.id) items.push({ type: 'search', text: resolved.query, engine: resolved.engine });
+  // (A "!yt query" shortcut used to add a second, identical "query — YouTube"
+  // row here; the primary row below already names the shortcut's engine.)
   items.push({ type: 'search', text: resolved?.kind === 'search' ? resolved.query : value, engine: resolved?.kind === 'search' ? resolved.engine : engine, primary: true });
   const lower = value.toLowerCase();
   const taken = new Set(items.map((item) => item.text.toLowerCase()));
-  readSearches().filter((q) => q.toLowerCase().startsWith(lower) && !taken.has(q.toLowerCase())).slice(0, 3)
+  if (readPrefs().aiEnabled && resolved?.kind === 'search') items.splice(1, 0, { type: 'ai', text: resolved.query });
+  if (readPrefs().perRecent) readSearches().filter((q) => q.toLowerCase().startsWith(lower) && !taken.has(q.toLowerCase())).slice(0, 3)
     .forEach((q) => { taken.add(q.toLowerCase()); items.push({ type: 'history', text: q }); });
-  readRecents().filter((r) => (r.host || '').toLowerCase().startsWith(lower.replace(/^https?:\/\/(www\.)?/, '')) && !/[?&](q|p|text|search|search_query)=/.test(r.url)).slice(0, 2)
+  if (readPrefs().perHistoryTabs) readRecents().filter((r) => (r.host || '').toLowerCase().startsWith(lower.replace(/^https?:\/\/(www\.)?/, '')) && !/[?&](q|p|text|search|search_query)=/.test(r.url)).slice(0, 2)
     .forEach((r) => items.push({ type: 'url', text: r.url, label: r.host, recent: true }));
   (remote || []).filter((q) => !taken.has(q.toLowerCase())).forEach((q) => items.push({ type: 'suggest', text: q }));
   return items.slice(0, 12);
@@ -617,6 +679,10 @@ function renderSuggestions(typed, remote) {
     if (item.type === 'url') {
       return `<div class="opt" role="option" id="${id}" data-index="${index}" aria-selected="false">
         ${icon('globe')}<span class="opt-text">${esc(item.label || item.text)}</span><span class="opt-hint">${item.recent ? 'Recent' : 'Open page'}</span></div>`;
+    }
+    if (item.type === 'ai') {
+      return `<div class="opt" role="option" id="${id}" data-index="${index}" aria-selected="false">
+        <span class="badge" style="background:var(--accent)" aria-hidden="true">✦</span><span class="opt-text">${esc(item.text)}</span><span class="opt-hint">Ask AI</span></div>`;
     }
     const lead = item.type === 'history' ? ICON_HISTORY : ICON_SEARCH;
     const hint = item.engine && (item.primary || item.engine.id !== engine.id) ? `<span class="opt-hint">${esc(item.engine.name)}</span>` : '';
@@ -645,10 +711,14 @@ function hideSuggestions() {
   document.getElementById('url').removeAttribute('aria-activedescendant');
 }
 
-function onTyping() {
+function onTyping(event) {
   const field = document.getElementById('url');
-  const typed = field.value;
-  document.getElementById('clearBtn').hidden = !typed;
+  maybeAutocomplete(field, event);
+  let typed = field.value;
+  if (field.selectionStart < field.selectionEnd && field.selectionEnd === typed.length) typed = typed.slice(0, field.selectionStart);
+  document.getElementById('clearBtn').hidden = !field.value;
+  renderZero(typed);
+  if (!typed.trim()) { hideSuggestions(); return; }
   const mine = ++suggestSeq;
   clearTimeout(suggestTimer);
   renderSuggestions(typed, []);
@@ -658,7 +728,7 @@ function onTyping() {
   suggestTimer = setTimeout(async () => {
     const list = await fetchSuggestions(resolved.query, resolved.engine);
     if (mine !== suggestSeq) return;
-    renderSuggestions(field.value, list);
+    renderSuggestions(typed, list);
   }, 150);
 }
 
@@ -676,7 +746,9 @@ function pick(item) {
   if (!item) return;
   const field = document.getElementById('url');
   hideSuggestions();
+  hideZero();
   field.blur();
+  if (item.type === 'ai') { askAi(item.text); return; }
   if (item.type === 'url') { void openResolved({ kind: 'url', url: item.text }); return; }
   const engine = item.engine || readEngine();
   void openResolved({ kind: 'search', query: item.text, engine, url: fill(engine.search, item.text) });
@@ -711,6 +783,389 @@ async function refreshCapability() {
   ].join('');
 }
 
+
+/* =====================================================================
+   Opera-style search view + settings (start page)
+   - Zero state when the box is focused and empty: text you copied (hidden
+     behind an eye), speed-dial circles, Ask-AI prompts, recent AI activity,
+     recent searches (↖ fills, swipe left = Delete, Clear all), trending
+     searches (Google Trends RSS for BD, Wikipedia most-read fallback) and a
+     Settings button.
+   - "Ask AI" pill / AI mode hand the question to the app's AI agent.
+   - Settings (AI, VPN n/a, Data Saver, Ad/Tracker Blocker, Night mode,
+     Browser) + Search settings; every toggle controls its section here and
+     travels to the native browser as browserPrefs.
+   ===================================================================== */
+const PREFS_KEY = 'myapp.browser.prefs.v1';
+const AI_KEY = 'myapp.browser.ai-recent.v1';
+const TREND_KEY = 'myapp.browser.trending.v1';
+const PREF_DEFAULTS = {
+  aiEnabled: true, adBlock: true, trackerBlock: true, dataSaver: false, nightMode: false,
+  aiMode: false, aiInSearch: true, sugSites: true, sugTrending: true, sugAiPrompts: true,
+  perFrequent: true, perRecent: true, perAiActivity: true, perClipboard: true, perHistoryTabs: true, perBookmarks: true,
+  autocomplete: true, restoreTabs: true, tabLayout: 'grid',
+};
+let askMode = false;
+
+function readPrefs() {
+  try { return { ...PREF_DEFAULTS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') }; } catch { return { ...PREF_DEFAULTS }; }
+}
+function writePref(key, value) {
+  const next = { ...readPrefs(), [key]: value };
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  applyPrefs();
+}
+function applyPrefs() {
+  const prefs = readPrefs();
+  const aiOn = prefs.aiEnabled && readAgentPref();
+  const pill = document.getElementById('askPill');
+  pill.hidden = !(aiOn && prefs.aiInSearch);
+  if (!aiOn) askMode = false;
+  else if (prefs.aiMode && !pill.dataset.touched) askMode = true;
+  pill.setAttribute('aria-pressed', askMode ? 'true' : 'false');
+  document.getElementById('url').placeholder = askMode ? 'Ask AI anything' : 'Search or ask anything';
+  renderSettings();
+}
+
+function readAiRecent() {
+  try { const list = JSON.parse(localStorage.getItem(AI_KEY) || '[]'); return Array.isArray(list) ? list.filter((q) => typeof q === 'string').slice(0, 10) : []; } catch { return []; }
+}
+/** Hands a question to the app's AI agent (AI Workspace), prefilled in its composer. */
+function askAi(question) {
+  const q = String(question || '').trim().slice(0, 2000);
+  if (!q) return;
+  if (!(readPrefs().aiEnabled)) { toast('AI is turned off in Settings.', 'error'); return; }
+  try { localStorage.setItem(AI_KEY, JSON.stringify([q, ...readAiRecent().filter((x) => x !== q)].slice(0, 10))); } catch { /* ignore */ }
+  location.href = `agent.html?ask=${encodeURIComponent(q)}`;
+}
+
+/* ---------- inline autocomplete ---------- */
+function maybeAutocomplete(field, event) {
+  if (!readPrefs().autocomplete || !event || event.inputType !== 'insertText') return;
+  const typed = field.value;
+  if (typed.length < 2 || /[\s/]/.test(typed) || field.selectionStart !== typed.length) return;
+  const lower = typed.toLowerCase();
+  const host = readRecents().map((r) => (r.host || '').replace(/^www\./, '')).find((h) => h.toLowerCase().startsWith(lower) && h.length > typed.length);
+  if (!host) return;
+  field.value = typed + host.slice(typed.length);
+  field.setSelectionRange(typed.length, field.value.length);
+}
+
+/* ---------- zero state ---------- */
+const SUGGESTED_SITES = [
+  ['Google', 'https://www.google.com/'], ['YouTube', 'https://m.youtube.com/'], ['Facebook', 'https://m.facebook.com/'],
+  ['Wikipedia', 'https://www.wikipedia.org/'], ['Prothom Alo', 'https://www.prothomalo.com/'], ['Daraz', 'https://www.daraz.com.bd/'],
+  ['Amazon', 'https://www.amazon.com/'], ['Reddit', 'https://www.reddit.com/'],
+];
+const AI_PROMPTS = ['Plan a day trip to Rajshahi', 'Explain a topic in simple words', 'Write a polite email', 'Summarize today’s news'];
+const DIAL_COLORS = ['#7a5af8', '#e5484d', '#2ba36b', '#f59e0b', '#0ea5e9', '#ec4899', '#6366f1', '#14b8a6'];
+let clipText = null;
+let clipShown = false;
+let trending = null;
+
+function hideZero() { const zero = document.getElementById('zero'); zero.hidden = true; zero.innerHTML = ''; }
+
+async function readClipboardText() {
+  try {
+    const native = kit();
+    if (native?.clipboard?.read) { const r = await native.clipboard.read(); if (typeof r?.value === 'string') return r.value; }
+    if (navigator.clipboard?.readText) return await navigator.clipboard.readText();
+  } catch { /* permission denied or unsupported */ }
+  return null;
+}
+
+function speedDials() {
+  const prefs = readPrefs();
+  if (!prefs.perBookmarks) return [];
+  const seen = new Set();
+  const out = [];
+  const add = (label, url) => {
+    let host = '';
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { return; }
+    if (seen.has(host)) return;
+    seen.add(host);
+    out.push({ label, url, host });
+  };
+  if (prefs.perFrequent) {
+    const counts = new Map();
+    readRecents().forEach((r) => { if (r.host && !/[?&](q|p|k|text|search|search_query|_nkw)=/.test(r.url)) counts.set(r.host, (counts.get(r.host) || 0) + 1); });
+    [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).forEach(([host]) => add(host.replace(/^www\./, ''), `https://${host}/`));
+  }
+  if (prefs.sugSites) SUGGESTED_SITES.forEach(([label, url]) => add(label, url));
+  return out.slice(0, 12);
+}
+
+async function loadTrending() {
+  if (trending) return trending;
+  try {
+    const cached = JSON.parse(localStorage.getItem(TREND_KEY) || 'null');
+    if (cached && Date.now() - cached.at < 30 * 60 * 1000 && Array.isArray(cached.items) && cached.items.length) { trending = cached.items; return trending; }
+  } catch { /* ignore */ }
+  const geo = 'BD';
+  const tries = [
+    async () => parseTrendsRss(await getText(`https://trends.google.com/trending/rss?geo=${geo}`)),
+    async () => parseTrendsRss(await getText(`https://trends.google.com/trends/trendingsearches/daily/rss?geo=${geo}`)),
+    async () => {
+      const d = new Date(Date.now() - 86400000);
+      const path = `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`;
+      const data = JSON.parse(await getText(`https://en.wikipedia.org/api/rest_v1/feed/featured/${path}`));
+      return (data?.mostread?.articles || []).map((a) => a?.titles?.normalized).filter((t) => t && t !== 'Main Page' && !t.startsWith('Special:')).slice(0, 12);
+    },
+  ];
+  for (const attempt of tries) {
+    try { const items = await attempt(); if (items.length) { trending = items; break; } } catch { /* next source */ }
+  }
+  trending = trending || [];
+  if (trending.length) { try { localStorage.setItem(TREND_KEY, JSON.stringify({ at: Date.now(), items: trending })); } catch { /* ignore */ } }
+  return trending;
+}
+function parseTrendsRss(xml) {
+  const doc = new DOMParser().parseFromString(String(xml || ''), 'text/xml');
+  return [...doc.querySelectorAll('item > title')].map((n) => n.textContent.trim()).filter(Boolean).slice(0, 12);
+}
+
+function renderZero(typed) {
+  const zero = document.getElementById('zero');
+  const field = document.getElementById('url');
+  if (typed.trim() || document.activeElement !== field) { hideZero(); return; }
+  const prefs = readPrefs();
+  const aiOn = prefs.aiEnabled && readAgentPref();
+  const parts = [];
+  if (prefs.perClipboard && clipText) {
+    parts.push(`<div class="card"><div class="opt" data-z="clip">${icon('globe')}<span class="row-body" style="flex:1;min-width:0">
+      <span class="row-label">Text you copied</span><span class="row-host" id="clipText">${clipShown ? esc(clipText) : '••••••••'}</span></span>
+      <button type="button" class="opt-fill" data-z="eye" aria-label="${clipShown ? 'Hide' : 'Show'} copied text"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></button></div></div>`);
+  }
+  const dials = speedDials();
+  if (dials.length) {
+    parts.push(`<div class="dials">${dials.map((d, i) => `<button type="button" class="dial" data-dial="${esc(d.url)}"><span class="circle" style="color:${DIAL_COLORS[i % DIAL_COLORS.length]}">${esc(d.label.slice(0, 1).toUpperCase())}</span><span>${esc(d.label)}</span></button>`).join('')}</div>`);
+  }
+  if (aiOn && prefs.sugAiPrompts) {
+    parts.push(`<div class="zhead"><span>Ask AI</span></div><div class="chips">${AI_PROMPTS.map((p) => `<button type="button" class="chip" data-ai="${esc(p)}">✦ ${esc(p)}</button>`).join('')}</div>`);
+  }
+  if (aiOn && prefs.perAiActivity) {
+    const recentAi = readAiRecent().slice(0, 3);
+    if (recentAi.length) parts.push(`<div class="zhead"><span>Recent AI activity</span></div><div class="card">${recentAi.map((q) => `<div class="opt" data-ai="${esc(q)}"><span class="badge" style="background:var(--accent)">✦</span><span class="opt-text">${esc(q)}</span></div>`).join('')}</div>`);
+  }
+  if (prefs.perRecent) {
+    const recent = readSearches().slice(0, 8);
+    if (recent.length) {
+      parts.push(`<div class="zhead"><span>Recent searches</span><button type="button" data-z="clear">Clear all</button></div><div class="card">${recent.map((q) => `
+        <div class="zrow"><div class="zdel" data-del="${esc(q)}">Delete</div><div class="opt" data-recent="${esc(q)}">${ICON_HISTORY}<span class="opt-text">${esc(q)}</span>
+        <button type="button" class="opt-fill" data-fillq="${esc(q)}" aria-label="Edit ${esc(q)}">${ICON_FILL}</button></div></div>`).join('')}</div>`);
+    }
+  }
+  if (prefs.sugTrending) {
+    parts.push(`<div class="zhead"><span>Trending searches</span></div><div class="chips" id="trendChips">${trending ? (trending.length ? trending.map((t) => `<button type="button" class="chip" data-trend="${esc(t)}">↗ ${esc(t)}</button>`).join('') : '<span class="tip">Trending searches are not available right now.</span>') : '<span class="tip">Loading…</span>'}</div>`);
+    if (!trending) loadTrending().then(() => { if (!zero.hidden && !field.value.trim()) renderZero(''); });
+  }
+  parts.push('<div class="zsettings"><button type="button" class="pill" data-z="settings">⚙ Settings</button></div>');
+  zero.innerHTML = parts.join('');
+  zero.hidden = false;
+}
+
+function wireZero() {
+  const zero = document.getElementById('zero');
+  const field = document.getElementById('url');
+  zero.addEventListener('pointerdown', (event) => { if (!event.target.closest('.zrow')) event.preventDefault(); });
+  zero.addEventListener('click', (event) => {
+    const t = event.target;
+    const z = t.closest('[data-z]')?.dataset.z;
+    if (z === 'eye') { clipShown = !clipShown; renderZero(''); return; }
+    if (z === 'clip') { hideZero(); field.blur(); void openResolved(resolveInput(clipText)); return; }
+    if (z === 'clear') { if (confirm('Clear all recent searches?')) { try { localStorage.setItem(SEARCHES_KEY, '[]'); } catch { /* ignore */ } renderZero(''); field.focus(); } return; }
+    if (z === 'settings') { hideZero(); field.blur(); document.getElementById('searchSettingsHead')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    const del = t.closest('[data-del]');
+    if (del) { forgetSearch(del.dataset.del); renderZero(''); field.focus(); return; }
+    const fillQ = t.closest('[data-fillq]');
+    if (fillQ) { field.value = fillQ.dataset.fillq; field.focus(); onTyping(); return; }
+    const dial = t.closest('[data-dial]');
+    if (dial) { hideZero(); field.blur(); void openResolved({ kind: 'url', url: dial.dataset.dial }); return; }
+    const ai = t.closest('[data-ai]');
+    if (ai) { hideZero(); askAi(ai.dataset.ai); return; }
+    const recent = t.closest('[data-recent]');
+    if (recent && !recent.dataset.swiped) { hideZero(); field.blur(); void openResolved(resolveInput(recent.dataset.recent)); return; }
+    const trend = t.closest('[data-trend]');
+    if (trend) { hideZero(); field.blur(); void openResolved(resolveInput(trend.dataset.trend)); }
+  });
+  // Swipe a recent search left to reveal Delete; far enough deletes it.
+  let drag = null;
+  zero.addEventListener('pointerdown', (event) => {
+    const row = event.target.closest('.zrow .opt');
+    if (!row || event.target.closest('button')) return;
+    drag = { row, x: event.clientX, y: event.clientY, dx: 0, active: false };
+  });
+  zero.addEventListener('pointermove', (event) => {
+    if (!drag) return;
+    drag.dx = Math.min(0, event.clientX - drag.x);
+    if (!drag.active && -drag.dx > 8 && -drag.dx > Math.abs(event.clientY - drag.y)) drag.active = true;
+    if (drag.active) { drag.row.style.transition = 'none'; drag.row.style.transform = `translateX(${drag.dx}px)`; }
+  });
+  const end = () => {
+    if (!drag) return;
+    const { row, dx, active } = drag;
+    drag = null;
+    row.style.transition = '';
+    if (!active) { row.style.transform = ''; return; }
+    row.dataset.swiped = '1';
+    setTimeout(() => { delete row.dataset.swiped; }, 50);
+    const width = row.offsetWidth || 300;
+    if (-dx > width / 3) { forgetSearch(row.dataset.recent); row.style.transform = `translateX(-${width}px)`; setTimeout(() => renderZero(''), 160); }
+    else if (-dx > 50) row.style.transform = 'translateX(-6.5rem)';
+    else row.style.transform = '';
+  };
+  zero.addEventListener('pointerup', end);
+  zero.addEventListener('pointercancel', end);
+}
+
+/* ---------- voice search + QR ---------- */
+function wireVoiceAndQr() {
+  const field = document.getElementById('url');
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const native = kit();
+  const nativeSpeech = native?.speech?.listen || native?.device?.listenSpeech;
+  const mic = document.getElementById('micBtn');
+  mic.hidden = !(Speech || nativeSpeech);
+  mic.addEventListener('click', async () => {
+    try {
+      if (nativeSpeech) {
+        const result = await nativeSpeech.call(native.speech || native.device, { prompt: 'Search or ask anything' });
+        const text = result?.text || result?.transcript || (Array.isArray(result?.matches) ? result.matches[0] : '');
+        if (text) { field.value = text; field.focus(); onTyping(); }
+        return;
+      }
+      const rec = new Speech();
+      rec.lang = navigator.language || 'en-US';
+      rec.interimResults = false;
+      rec.onresult = (e) => { const text = e.results?.[0]?.[0]?.transcript || ''; if (text) { field.value = text; field.focus(); onTyping(); } };
+      rec.onerror = () => toast('Voice search did not hear anything.', 'error');
+      rec.start();
+      toast('Listening…');
+    } catch { toast('Voice search is not available.', 'error'); }
+  });
+  const scan = native?.device?.scanQrCode || native?.scanner?.scan;
+  const qr = document.getElementById('qrBtn');
+  qr.hidden = !scan;
+  qr.addEventListener('click', async () => {
+    try {
+      const result = await scan.call(native.device || native.scanner);
+      const text = result?.text || result?.value || result?.content || '';
+      if (text) { field.value = text; field.focus(); onTyping(); }
+    } catch { toast('QR scanner is not available.', 'error'); }
+  });
+}
+
+/* ---------- settings ---------- */
+function oRow({ id, glyph, color, label, sub, toggle, disabled, action, keywords = '' }) {
+  const iconHtml = glyph ? `<span class="oicon" style="background:${color}22;color:${color}">${glyph}</span>` : '';
+  const tail = toggle !== undefined
+    ? `<button class="switch" type="button" role="switch" data-pref="${id}" aria-checked="${toggle ? 'true' : 'false'}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}></button>`
+    : action ? '<span class="chev" aria-hidden="true">›</span>' : '';
+  return `<div class="orow" data-words="${esc((label + ' ' + (sub || '') + ' ' + keywords).toLowerCase())}"${disabled ? ' aria-disabled="true"' : ''}${action ? ` data-action="${action}" role="button" tabindex="0"` : ''}>${iconHtml}
+    <span class="row-body"><span class="row-label">${esc(label)}</span>${sub ? `<span class="row-host">${esc(sub)}</span>` : ''}</span>${tail}</div>`;
+}
+
+function renderSettings() {
+  const host = document.getElementById('operaSettings');
+  if (!host) return;
+  const p = readPrefs();
+  const agentOn = readAgentPref();
+  const ai = p.aiEnabled && agentOn;
+  const engine = readEngine();
+  const card = (rows, head, headId) => `${head ? `<p class="osub"${headId ? ` id="${headId}"` : ''}>${esc(head)}</p>` : ''}<div class="card">${rows.join('')}</div>`;
+  host.innerHTML = [
+    card([
+      oRow({ id: 'aiEnabled', glyph: '✦', color: '#7a5af8', label: 'AI', sub: agentOn ? 'Page agent in the browser and “Ask AI” in search' : 'Turn on “Open pages with the agent” below first', toggle: ai, disabled: !agentOn, keywords: 'agent assistant' }),
+      oRow({ glyph: '⚿', color: '#8a8a99', label: 'VPN', sub: 'Not available in this app — it needs a VPN service and servers', disabled: true }),
+      oRow({ id: 'dataSaver', glyph: '◔', color: '#2ba36b', label: 'Data Saver', sub: 'In the browser: no images, video files or autoplay; cache first', toggle: p.dataSaver }),
+      oRow({ id: 'adBlock', glyph: '⦸', color: '#e5484d', label: 'Ad Blocker', sub: 'Blocks ad servers (blocked count is in the browser’s Settings)', toggle: p.adBlock, keywords: 'ads' }),
+      oRow({ id: 'trackerBlock', glyph: '⛨', color: '#3b82f6', label: 'Tracker Blocker', sub: 'Blocks analytics and cross-site trackers', toggle: p.trackerBlock, keywords: 'privacy' }),
+      oRow({ id: 'nightMode', glyph: '☾', color: '#6e56cf', label: 'Night mode', sub: 'Force a dark look on web pages', toggle: p.nightMode, keywords: 'dark' }),
+    ]),
+    card([
+      oRow({ id: 'restoreTabs', glyph: '↻', color: '#f59e0b', label: 'Startup', sub: p.restoreTabs ? 'Restore your tabs' : 'Start with a new tab', toggle: p.restoreTabs }),
+      oRow({ glyph: 'A', color: '#0ea5e9', label: 'Language', sub: `Device language: ${navigator.language || 'en-US'} · change it in the browser’s Settings`, keywords: 'translate' }),
+      oRow({ glyph: '⌂', color: '#10b981', label: 'Set as default browser', sub: 'Open a page, then ⋮ → Settings → Set as default browser', keywords: 'default links' }),
+    ], 'Browser'),
+    card([
+      oRow({ glyph: 'G', color: engine.color, label: 'Default search engine', sub: engine.name, action: 'engine' }),
+    ], 'Search', 'searchSettingsHead'),
+    card([
+      oRow({ id: 'aiMode', label: 'AI mode', sub: 'Enter asks AI instead of searching', toggle: ai && p.aiMode, disabled: !ai }),
+      oRow({ id: 'aiInSearch', label: 'Show in search view', sub: 'The “Ask AI” button next to the search engine', toggle: ai && p.aiInSearch, disabled: !ai }),
+    ], 'AI'),
+    card([
+      oRow({ id: 'sugSites', label: 'Suggested sites', toggle: p.sugSites }),
+      oRow({ id: 'sugTrending', label: 'Trending searches', sub: 'Google Trends (Bangladesh)', toggle: p.sugTrending }),
+      oRow({ id: 'sugEngine', label: 'Search engine suggestions', sub: `Ideas from ${engine.name} while you type`, toggle: readSuggestPref() }),
+      oRow({ id: 'sugAiPrompts', label: 'Suggested AI prompts', toggle: ai && p.sugAiPrompts, disabled: !ai }),
+    ], 'General suggestions'),
+    card([
+      oRow({ id: 'perFrequent', label: 'Frequently visited sites', toggle: p.perFrequent }),
+      oRow({ id: 'perRecent', label: 'Recent searches', toggle: p.perRecent }),
+      oRow({ id: 'perAiActivity', label: 'Recent AI activity', toggle: ai && p.perAiActivity, disabled: !ai }),
+      oRow({ id: 'perClipboard', label: 'Copied text or link', toggle: p.perClipboard, keywords: 'clipboard' }),
+      oRow({ id: 'perHistoryTabs', label: 'History and open tabs', toggle: p.perHistoryTabs }),
+      oRow({ id: 'perBookmarks', label: 'Bookmarks and speed dials', toggle: p.perBookmarks }),
+    ], 'Personal suggestions'),
+    card([
+      oRow({ id: 'autocomplete', label: 'Autocomplete', sub: 'Completes a site address inline while you type', toggle: p.autocomplete }),
+    ], 'Autocomplete'),
+  ].join('');
+  filterSettings();
+}
+
+function filterSettings() {
+  const q = (document.getElementById('settingsFilter')?.value || '').trim().toLowerCase();
+  const host = document.getElementById('operaSettings');
+  host.querySelectorAll('.card').forEach((card) => {
+    let any = false;
+    card.querySelectorAll('.orow').forEach((row) => { const hit = !q || row.dataset.words.includes(q); row.hidden = !hit; any = any || hit; });
+    card.hidden = !any;
+    const head = card.previousElementSibling;
+    if (head?.classList.contains('osub')) head.hidden = !any;
+  });
+}
+
+function wireSettings() {
+  const host = document.getElementById('operaSettings');
+  host.addEventListener('click', (event) => {
+    const sw = event.target.closest('[data-pref]');
+    if (sw) {
+      if (sw.disabled) return;
+      const key = sw.dataset.pref;
+      const next = sw.getAttribute('aria-checked') !== 'true';
+      if (key === 'sugEngine') { writeSuggestPref(next); renderSettings(); return; }
+      if (key === 'aiMode') document.getElementById('askPill').dataset.touched = '';
+      writePref(key, next);
+      if (['dataSaver', 'adBlock', 'trackerBlock', 'nightMode'].includes(key)) toast('Applies to the next page you open.');
+      return;
+    }
+    const row = event.target.closest('[data-action]');
+    if (row?.dataset.action === 'engine') { window.scrollTo({ top: 0, behavior: 'smooth' }); toggleEngineMenu(true); }
+  });
+  document.getElementById('settingsFilter').addEventListener('input', filterSettings);
+  document.getElementById('askPill').addEventListener('click', () => {
+    const pill = document.getElementById('askPill');
+    pill.dataset.touched = '1';
+    askMode = !askMode;
+    pill.setAttribute('aria-pressed', askMode ? 'true' : 'false');
+    const field = document.getElementById('url');
+    field.placeholder = askMode ? 'Ask AI anything' : 'Search or ask anything';
+    const typed = field.value.trim();
+    if (askMode && typed && !looksLikeAddress(typed)) { askAi(typed); return; }
+    field.focus();
+  });
+  document.getElementById('url').addEventListener('focus', async () => {
+    if (!readPrefs().perClipboard) return;
+    const text = await readClipboardText();
+    const value = typeof text === 'string' ? text.trim() : '';
+    const changed = (value && value.length <= 2000 ? value : null) !== clipText;
+    clipText = value && value.length <= 2000 ? value : null;
+    if (changed) { clipShown = false; renderZero(document.getElementById('url').value); }
+  });
+}
+
 /* ---------- wiring ---------- */
 document.getElementById('addressForm').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -718,7 +1173,9 @@ document.getElementById('addressForm').addEventListener('submit', (event) => {
   if (activeIndex >= 0 && currentItems[activeIndex]) { pick(currentItems[activeIndex]); return; }
   const target = resolveInput(field.value);
   if (!target) { field.focus(); return; }
+  if (askMode && target.kind === 'search') { hideSuggestions(); hideZero(); askAi(target.query); return; }
   hideSuggestions();
+  hideZero();
   field.blur();
   void openResolved(target);
 });
@@ -760,12 +1217,19 @@ document.getElementById('addressForm').addEventListener('submit', (event) => {
   field.addEventListener('blur', () => setTimeout(() => {
     if (document.activeElement !== field) hideSuggestions();
   }, 120));
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.target.closest('#omni') && !event.target.closest('.pills')) hideZero();
+  });
   document.getElementById('clearBtn').addEventListener('click', () => {
     field.value = '';
     field.focus();
     onTyping();
   });
   document.getElementById('engineChip').addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleEngineMenu();
+  });
+  document.getElementById('enginePill').addEventListener('click', (event) => {
     event.stopPropagation();
     toggleEngineMenu();
   });
@@ -793,6 +1257,7 @@ document.getElementById('agentSwitch').addEventListener('click', (event) => {
   const button = event.currentTarget;
   const next = button.getAttribute('aria-checked') !== 'true';
   writeAgentPref(next);
+  applyPrefs();
   toast(next ? 'New pages open with the agent panel.' : 'New pages open without the agent.');
 });
 
@@ -810,6 +1275,10 @@ document.getElementById('recents').addEventListener('click', (event) => {
 writeAgentPref(readAgentPref());
 writeSuggestPref(readSuggestPref());
 renderEngine();
+wireZero();
+wireSettings();
+wireVoiceAndQr();
+applyPrefs();
 renderRecents();
 refreshCapability();
 </script>

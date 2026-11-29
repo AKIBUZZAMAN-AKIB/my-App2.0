@@ -231,6 +231,15 @@ public final class PageAgentHost {
         } catch (Throwable ignored) { /* page not ready */ }
     }
 
+    /** "Ask AI": hands a question from the search view to the page agent panel. */
+    public static void ask(WebView webView, String question) {
+        if (webView == null || question == null) return;
+        try {
+            webView.evaluateJavascript(
+                "(function(){var p=window.__nativekitAgentPanel;return p&&p.ask?p.ask(" + org.json.JSONObject.quote(question) + "):null;})()", null);
+        } catch (Throwable ignored) { /* page not ready */ }
+    }
+
     private void onPageMessage(@NonNull WebView view, @NonNull WebMessageCompat message, @NonNull Uri sourceOrigin, boolean isMainFrame, @NonNull JavaScriptReplyProxy proxy) {
         if (!installed || !isMainFrame) return;
         String data = message.getData();

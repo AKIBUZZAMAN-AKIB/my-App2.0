@@ -54,6 +54,84 @@ final class BrowserStore {
     }
 
     // ---------- settings ----------
+    // ---- Opera-style settings (main settings + search settings) ----
+    /** Keys a start page may set through the browserPrefs extra; everything is a boolean except tabLayout/startup. */
+    static final String[] BOOL_PREFS = {
+        "aiEnabled", "adBlock", "trackerBlock", "dataSaver", "nightMode",
+        "aiMode", "aiInSearch", "sugSites", "sugTrending", "sugEngine", "sugAiPrompts",
+        "perFrequent", "perRecent", "perAiActivity", "perClipboard", "perHistoryTabs", "perBookmarks",
+        "autocomplete", "restoreTabs"
+    };
+    boolean flag(String key) {
+        boolean fallback = !("dataSaver".equals(key) || "nightMode".equals(key));
+        if ("sugEngine".equals(key)) return searchSuggestions();
+        if ("restoreTabs".equals(key)) return restoreTabs();
+        return prefs.getBoolean("opera." + key, fallback);
+    }
+    void setFlag(String key, boolean on) {
+        if ("sugEngine".equals(key)) { setSearchSuggestions(on); return; }
+        if ("restoreTabs".equals(key)) setRestoreTabs(on);
+        prefs.edit().putBoolean("opera." + key, on).apply();
+    }
+    long blockedAds() { return prefs.getLong("blockedAds", 0); }
+    long blockedTrackers() { return prefs.getLong("blockedTrackers", 0); }
+    void addBlocked(int ads, int trackers) {
+        if (ads == 0 && trackers == 0) return;
+        prefs.edit().putLong("blockedAds", blockedAds() + ads).putLong("blockedTrackers", blockedTrackers() + trackers).apply();
+    }
+    /** Applies the start page's JSON settings (unknown keys ignored). */
+    void applyStartPagePrefs(String json) {
+        if (json == null || json.isEmpty()) return;
+        try {
+            org.json.JSONObject object = new org.json.JSONObject(json);
+            for (String key : BOOL_PREFS) if (object.has(key) && object.get(key) instanceof Boolean) setFlag(key, object.getBoolean(key));
+            String layout = object.optString("tabLayout", "");
+            if ("carousel".equals(layout) || "list".equals(layout) || "grid".equals(layout)) setTabLayout(layout);
+        } catch (Exception ignored) { /* malformed prefs: keep the stored ones */ }
+    }
+    /** Recent searches typed in the native search view (newest first). */
+    java.util.List<String> recentSearches() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            org.json.JSONArray array = new org.json.JSONArray(prefs.getString("recentSearches", "[]"));
+            for (int i = 0; i < array.length(); i++) out.add(array.getString(i));
+        } catch (Exception ignored) { }
+        return out;
+    }
+    void addRecentSearch(String query) {
+        if (query == null || query.trim().isEmpty()) return;
+        String q = query.trim();
+        java.util.List<String> list = recentSearches();
+        for (int i = list.size() - 1; i >= 0; i--) if (list.get(i).equalsIgnoreCase(q)) list.remove(i);
+        list.add(0, q);
+        while (list.size() > 30) list.remove(list.size() - 1);
+        saveRecentSearches(list);
+    }
+    java.util.List<String> recentAi() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            org.json.JSONArray array = new org.json.JSONArray(prefs.getString("recentAi", "[]"));
+            for (int i = 0; i < array.length(); i++) out.add(array.getString(i));
+        } catch (Exception ignored) { }
+        return out;
+    }
+    void addRecentAi(String question) {
+        if (question == null || question.trim().isEmpty()) return;
+        java.util.List<String> list = recentAi();
+        list.remove(question.trim());
+        list.add(0, question.trim());
+        while (list.size() > 10) list.remove(list.size() - 1);
+        prefs.edit().putString("recentAi", new org.json.JSONArray(list).toString()).apply();
+    }
+    void removeRecentSearch(String query) {
+        java.util.List<String> list = recentSearches();
+        list.remove(query);
+        saveRecentSearches(list);
+    }
+    void saveRecentSearches(java.util.List<String> list) {
+        prefs.edit().putString("recentSearches", new org.json.JSONArray(list).toString()).apply();
+    }
+
     String searchEngine() { return prefs.getString("searchEngine", "google"); }
     void setSearchEngine(String id) { prefs.edit().putString("searchEngine", id).apply(); }
     /** Live keyword suggestions in the address bar (never in incognito tabs). */

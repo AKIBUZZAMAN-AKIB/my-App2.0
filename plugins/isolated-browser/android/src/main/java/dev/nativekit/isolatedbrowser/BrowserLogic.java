@@ -45,6 +45,10 @@ final class BrowserLogic {
             "https://en.wikipedia.org/w/api.php?action=opensearch&limit=8&search=%s"},
         {"youtube", "YouTube", "https://m.youtube.com/results?search_query=%s",
             "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&ie=utf-8&oe=utf-8&q=%s"},
+        {"amazon", "Amazon", "https://www.amazon.com/s?k=%s",
+            "https://duckduckgo.com/ac/?type=list&q=%s"},
+        {"ebay", "eBay", "https://www.ebay.com/sch/i.html?_nkw=%s",
+            "https://duckduckgo.com/ac/?type=list&q=%s"},
     };
 
     static boolean isEngine(String id) {
@@ -107,7 +111,36 @@ final class BrowserLogic {
             if (lower.startsWith("https://")) return value;
             return "https://" + value;
         }
-        return searchUrl(value, engineId);
+        return searchUrl(stripBang(value), bangEngine(value, engineId));
+    }
+
+    /** Shortcuts like the start page: "!yt rajshahi", "!b", "!d", "!w", "!a" (Amazon), "!e" (eBay). */
+    static final String[][] BANGS = {
+        {"g", "google"}, {"google", "google"}, {"b", "bing"}, {"bing", "bing"}, {"d", "duckduckgo"}, {"ddg", "duckduckgo"},
+        {"br", "brave"}, {"brave", "brave"}, {"y", "yahoo"}, {"yahoo", "yahoo"}, {"e", "ecosia"}, {"ecosia", "ecosia"},
+        {"sp", "startpage"}, {"startpage", "startpage"}, {"q", "qwant"}, {"qwant", "qwant"}, {"m", "mojeek"}, {"mojeek", "mojeek"},
+        {"ya", "yandex"}, {"yandex", "yandex"}, {"w", "wikipedia"}, {"wiki", "wikipedia"}, {"yt", "youtube"}, {"youtube", "youtube"},
+        {"a", "amazon"}, {"amazon", "amazon"}, {"eb", "ebay"}, {"ebay", "ebay"},
+    };
+
+    private static String bangOf(String raw) {
+        if (raw == null) return null;
+        String value = raw.trim();
+        if (!value.startsWith("!") || value.indexOf(' ') < 2) return null;
+        String key = value.substring(1, value.indexOf(' ')).toLowerCase(Locale.ROOT);
+        for (String[] bang : BANGS) if (bang[0].equals(key)) return bang[1];
+        return null;
+    }
+
+    static String bangEngine(String raw, String engineId) {
+        String bang = bangOf(raw);
+        return bang != null ? bang : engineId;
+    }
+
+    static String stripBang(String raw) {
+        if (bangOf(raw) == null) return raw == null ? "" : raw.trim();
+        String value = raw.trim();
+        return value.substring(value.indexOf(' ') + 1).trim();
     }
 
     static String translateUrl(String pageUrl, String lang) {
@@ -144,13 +177,17 @@ final class BrowserLogic {
             String key = host.contains("yandex.") ? "text"
                 : host.contains("yahoo.") ? "p"
                 : host.contains("wikipedia.") ? "search"
-                : host.contains("youtube.") ? "search_query" : "q";
+                : host.contains("youtube.") ? "search_query"
+                : host.contains("amazon.") ? "k"
+                : host.contains("ebay.") ? "_nkw" : "q";
             boolean engine = host.contains("google.") || host.contains("duckduckgo.") || host.contains("bing.")
                 || host.contains("search.brave.") || host.contains("startpage.") || host.contains("yandex.")
                 || host.contains("search.yahoo.") || host.contains("ecosia.") || host.contains("qwant.")
                 || host.contains("mojeek.")
                 || (host.contains("wikipedia.") && path.startsWith("/w/index.php"))
-                || (host.contains("youtube.") && path.startsWith("/results"));
+                || (host.contains("youtube.") && path.startsWith("/results"))
+                || (host.contains("amazon.") && path.startsWith("/s"))
+                || (host.contains("ebay.") && path.startsWith("/sch/"));
             if (!engine || uri.getRawQuery() == null) return null;
             for (String part : uri.getRawQuery().split("&")) {
                 int eq = part.indexOf('=');

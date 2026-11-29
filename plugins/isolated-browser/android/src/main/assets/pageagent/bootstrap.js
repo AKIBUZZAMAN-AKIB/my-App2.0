@@ -1536,6 +1536,17 @@
       return isOpen;
     },
     isOpen: function () { return isOpen; },
+    // "Ask AI" from the browser's search view: open the panel and run the
+    // question as a task (or just prefill it while another task runs).
+    ask: function (text) {
+      var q = String(text == null ? '' : text).slice(0, 2000).trim();
+      showPanel();
+      if (!q) return false;
+      if (running()) { input.value = q; autoGrow(); return false; }
+      input.value = '';
+      startTask(q);
+      return true;
+    },
     setTheme: function (dark, accent) {
       theme.dark = !!dark;
       if (/^#[0-9a-fA-F]{6}$/.test(String(accent || ''))) theme.accent = accent;

@@ -48,6 +48,27 @@
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
       android:theme="@style/NativeKitIsolatedBrowserTheme" />
+    <!-- "Set as default browser": receives http/https links from other apps. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.BrowserLinkActivity"
+      android:process=":nativekit_isolated"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="http" />
+        <data android:scheme="https" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.APP_BROWSER" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+    </activity>
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity"
       android:process=":nativekit_isolated"

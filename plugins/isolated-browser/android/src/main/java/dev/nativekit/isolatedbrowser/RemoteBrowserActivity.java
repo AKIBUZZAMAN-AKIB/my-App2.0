@@ -61,6 +61,7 @@ public final class RemoteBrowserActivity extends Activity {
     static final String EXTRA_SEARCH_ENGINE = "searchEngine";
     /** Optional: "on" / "off" for address-bar keyword suggestions, chosen on the start page. */
     static final String EXTRA_SEARCH_SUGGESTIONS = "searchSuggestions";
+    static final String EXTRA_BROWSER_PREFS = "browserPrefs";
     static final String ACTION_CLOSE = "dev.nativekit.isolatedbrowser.CLOSE_REMOTE";
 
     private static final Pattern HOST_RULE = Pattern.compile("^(?:\\*\\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*(?::(?:[1-9][0-9]{0,4}))?$");
@@ -147,6 +148,7 @@ public final class RemoteBrowserActivity extends Activity {
             if (BrowserLogic.isEngine(engineExtra)) store.setSearchEngine(engineExtra);
             String suggestExtra = intent.getStringExtra(EXTRA_SEARCH_SUGGESTIONS);
             if ("on".equals(suggestExtra) || "off".equals(suggestExtra)) store.setSearchSuggestions("on".equals(suggestExtra));
+            store.applyStartPagePrefs(intent.getStringExtra(EXTRA_BROWSER_PREFS));
             resultReceiver = intent.getParcelableExtra(EXTRA_RESULT);
             Uri start = validatedHttps(required(intent, EXTRA_URL));
             String[] configured = intent.getStringArrayExtra(EXTRA_ALLOWED_HOSTS);
@@ -406,6 +408,12 @@ public final class RemoteBrowserActivity extends Activity {
      * and only while the "Search suggestions" setting is on).
      */
     private void promptForAddress(final boolean newTab, final boolean incognito) {
+        showSearchView(newTab, incognito);
+    }
+
+    /** The previous plain address dialog (kept as a fallback). */
+    @SuppressWarnings("unused")
+    private void promptForAddressClassic(final boolean newTab, final boolean incognito) {
         final android.app.AlertDialog.Builder builder = dialogBuilder();
         final android.content.Context themed = builder.getContext();
         final android.widget.AutoCompleteTextView input = new android.widget.AutoCompleteTextView(themed);
@@ -533,6 +541,1038 @@ public final class RemoteBrowserActivity extends Activity {
         }
     }
 
+    // ======================= Opera-style search view, settings, blocking =======================
+
+    private static final int REQ_VOICE = 7311;
+    private static final int REQ_QR = 7312;
+    private String pendingAsk;
+    private android.widget.EditText searchInput;
+    private final java.util.concurrent.atomic.AtomicInteger pendingAds = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger pendingTrackers = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean blockAds = true, blockTrackers = true, saveData;
+
+    /** Night mode, Data Saver and the blockers, applied to every tab's WebView. */
+    private void applyPageSettings(WebView view) {
+        if (view == null) return;
+        blockAds = store.flag("adBlock");
+        blockTrackers = store.flag("trackerBlock");
+        saveData = store.flag("dataSaver");
+        WebSettings settings = view.getSettings();
+        // Data Saver: no images until the user turns it off, no autoplay, cache first.
+        settings.setLoadsImagesAutomatically(!saveData);
+        settings.setBlockNetworkImage(saveData);
+        settings.setCacheMode(saveData ? WebSettings.LOAD_CACHE_ELSE_NETWORK : WebSettings.LOAD_DEFAULT);
+        boolean night = store.flag("nightMode");
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.ALGORITHMIC_DARKENING)) {
+                // Android 13+ WebView: darkening applies when the app theme is dark,
+                // so Night mode forces pages dark even on a light browser theme.
+                androidx.webkit.WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, night || (theme.dark && store.darkPages()));
+            } else if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.FORCE_DARK)) {
+                @SuppressWarnings("deprecation")
+                int mode = night ? androidx.webkit.WebSettingsCompat.FORCE_DARK_ON : androidx.webkit.WebSettingsCompat.FORCE_DARK_AUTO;
+                androidx.webkit.WebSettingsCompat.setForceDark(settings, mode);
+            }
+        } catch (Throwable ignored) { /* old WebView: no darkening */ }
+        if (night && Build.VERSION.SDK_INT >= 29) {
+            try { view.setForceDarkAllowed(true); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void applyPageSettingsToAll() {
+        for (BrowserTab tab : tabs) if (tab.view != null) applyPageSettings(tab.view);
+        if (webView != null) webView.reload();
+    }
+
+    private WebResourceResponse blockedResponse(Uri url) {
+        String host = url.getHost();
+        int kind = ContentBlocker.get(getApplicationContext()).classify(host, blockAds, blockTrackers);
+        if (kind == ContentBlocker.NONE && saveData) {
+            String path = url.getPath() == null ? "" : url.getPath().toLowerCase(Locale.ROOT);
+            // Data Saver also skips heavy media files outright.
+            if (path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m3u8") || path.endsWith(".gif")) {
+                return new WebResourceResponse("text/plain", "utf-8", new java.io.ByteArrayInputStream(new byte[0]));
+            }
+        }
+        if (kind == ContentBlocker.NONE) return null;
+        if (kind == ContentBlocker.AD) pendingAds.incrementAndGet(); else pendingTrackers.incrementAndGet();
+        WebResourceResponse empty = new WebResourceResponse("text/plain", "utf-8", new java.io.ByteArrayInputStream(new byte[0]));
+        try { empty.setStatusCodeAndReasonPhrase(204, "Blocked"); } catch (Throwable ignored) {}
+        return empty;
+    }
+
+    private void flushBlockedCounts() {
+        store.addBlocked(pendingAds.getAndSet(0), pendingTrackers.getAndSet(0));
+    }
+
+    // ---------- shared Opera-style widgets ----------
+
+    private android.app.Dialog fullScreen() {
+        int style = theme.dark ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar;
+        android.app.Dialog dialog = new android.app.Dialog(this, style);
+        try {
+            android.view.Window window = dialog.getWindow();
+            if (window != null) {
+                window.setStatusBarColor(opGround());
+                window.setNavigationBarColor(opGround());
+                window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            }
+        } catch (Throwable ignored) {}
+        return dialog;
+    }
+
+    private void showFullScreen(android.app.Dialog dialog, View content) {
+        dialog.setContentView(content);
+        try {
+            android.view.Window window = dialog.getWindow();
+            if (window != null) window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        } catch (Throwable ignored) {}
+        dialog.show();
+    }
+
+    /** Page with a back arrow and title; returns the scrolling body. */
+    private LinearLayout opPage(final android.app.Dialog dialog, String titleText, LinearLayout[] outRoot) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(opGround());
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(4), dp(8), dp(12), dp(4));
+        Button back = chromeButton("\u2190", "Back", v -> dialog.dismiss());
+        back.setTextSize(22);
+        bar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(21);
+        title.setTextColor(theme.text);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(bar);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(14), dp(4), dp(14), dp(28));
+        scroll.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        if (outRoot != null) outRoot[0] = root;
+        return body;
+    }
+
+    private LinearLayout opCardSection(LinearLayout body, String heading) {
+        if (heading != null) {
+            TextView h = new TextView(this);
+            h.setText(heading);
+            h.setTextSize(13);
+            h.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            h.setTextColor(theme.dark ? 0xFFB9A8FF : OP_PURPLE);
+            h.setPadding(dp(8), dp(18), dp(8), dp(6));
+            body.addView(h);
+        }
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(opCard(), dp(20), 0));
+        card.setClipToOutline(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, heading == null ? dp(10) : 0, 0, 0);
+        body.addView(card, lp);
+        return card;
+    }
+
+    private android.widget.Switch opSwitch(boolean on) {
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setChecked(on);
+        int[][] states = { { android.R.attr.state_checked }, {} };
+        sw.setThumbTintList(new android.content.res.ColorStateList(states, new int[] { Color.WHITE, theme.dark ? 0xFFCFC8E6 : Color.WHITE }));
+        sw.setTrackTintList(new android.content.res.ColorStateList(states, new int[] { OP_PURPLE, BrowserTheme.alpha(theme.muted, 110) }));
+        return sw;
+    }
+
+    /**
+     * Opera settings row: round tinted icon, title, subtitle, then a switch
+     * (toggle != null) or a chevron. Tapping the row text opens `open`; the
+     * switch flips `toggle`. Either may be null.
+     */
+    private View opRow(LinearLayout card, int iconRes, int iconColor, String title, String subtitle,
+                       Boolean toggle, final java.util.function.Consumer<Boolean> onToggle, final Runnable open, boolean enabled) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(10), dp(12), dp(10));
+        row.setMinimumHeight(dp(64));
+        row.setBackground(pressable(0));
+        if (iconRes != 0) {
+            FrameLayout circle = new FrameLayout(this);
+            circle.setBackground(rounded(BrowserTheme.alpha(iconColor, theme.dark ? 70 : 40), dp(20), 0));
+            android.widget.ImageView glyph = new android.widget.ImageView(this);
+            glyph.setImageDrawable(icon(iconRes, iconColor));
+            circle.addView(glyph, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(40), dp(40));
+            cp.setMargins(0, 0, dp(14), 0);
+            row.addView(circle, cp);
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(16);
+        t.setTextColor(enabled ? theme.text : theme.muted);
+        texts.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(subtitle);
+            s.setTextSize(13);
+            s.setTextColor(theme.muted);
+            s.setPadding(0, dp(2), 0, 0);
+            texts.addView(s);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (open != null && toggle != null) {
+            View divider = new View(this);
+            divider.setBackgroundColor(theme.border);
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(1), dp(28));
+            dl.setMargins(dp(8), 0, dp(8), 0);
+            row.addView(divider, dl);
+        }
+        if (toggle != null) {
+            final android.widget.Switch sw = opSwitch(toggle);
+            sw.setEnabled(enabled);
+            sw.setOnCheckedChangeListener((b, on) -> { if (onToggle != null) onToggle.accept(on); });
+            row.addView(sw);
+            if (open == null) row.setOnClickListener(v -> { if (enabled) sw.toggle(); });
+        } else if (open != null) {
+            TextView chevron = new TextView(this);
+            chevron.setText("\u203a");
+            chevron.setTextSize(24);
+            chevron.setTextColor(theme.muted);
+            row.addView(chevron);
+        }
+        if (open != null && enabled) row.setOnClickListener(v -> open.run());
+        row.setContentDescription(title + (subtitle == null ? "" : ", " + subtitle));
+        card.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private View opFlagRow(LinearLayout card, int iconRes, int color, String title, String subtitle, final String key, final Runnable after) {
+        return opRow(card, iconRes, color, title, subtitle, store.flag(key), on -> { store.setFlag(key, on); if (after != null) after.run(); }, null, true);
+    }
+
+    // ---------- Settings (Opera main page) ----------
+
+    private static String compact(long n) {
+        if (n >= 1_000_000) return String.format(Locale.ROOT, "%.1fM", n / 1_000_000f);
+        if (n >= 10_000) return (n / 1000) + "K";
+        return String.valueOf(n);
+    }
+
+    private void showOperaSettings() {
+        flushBlockedCounts();
+        final android.app.Dialog dialog = fullScreen();
+        LinearLayout[] root = new LinearLayout[1];
+        LinearLayout body = opPage(dialog, "Settings", root);
+
+        TextView search = new TextView(this);
+        search.setText("\u2315  Search settings");
+        search.setTextSize(15);
+        search.setTextColor(theme.muted);
+        search.setGravity(Gravity.CENTER_VERTICAL);
+        search.setPadding(dp(18), 0, dp(18), 0);
+        search.setBackground(rounded(opCard(), dp(24), 0));
+        search.setOnClickListener(v -> showSettingsSearch());
+        body.addView(search, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+
+        LinearLayout top = opCardSection(body, null);
+        opRow(top, R.drawable.nk_ic_ai, OP_PURPLE, "AI", agentEnabled ? "Page agent in the side panel and \u201cAsk AI\u201d in search" : "Turned off for this browser session by the app",
+            agentEnabled && store.flag("aiEnabled"), on -> store.setFlag("aiEnabled", on), null, agentEnabled);
+        opRow(top, R.drawable.nk_ic_vpn, 0xFF8A8A99, "VPN", "Not available in this app (needs a VPN service and server)", null, null, null, false);
+        opRow(top, R.drawable.nk_ic_data_saver, 0xFF2BA36B, "Data Saver", "Skips images, video files and autoplay; uses the cache first",
+            store.flag("dataSaver"), on -> { store.setFlag("dataSaver", on); applyPageSettingsToAll(); }, null, true);
+        final long ads = store.blockedAds();
+        opRow(top, R.drawable.nk_ic_block, 0xFFE5484D, "Ad Blocker", compact(ads) + " ads blocked",
+            store.flag("adBlock"), on -> { store.setFlag("adBlock", on); applyPageSettingsToAll(); }, null, true);
+        opRow(top, R.drawable.nk_ic_shield, 0xFF3B82F6, "Tracker Blocker", compact(store.blockedTrackers()) + " trackers blocked",
+            store.flag("trackerBlock"), on -> { store.setFlag("trackerBlock", on); applyPageSettingsToAll(); }, null, true);
+        opRow(top, R.drawable.nk_ic_night, 0xFF6E56CF, "Night mode", "Force a dark look on web pages",
+            store.flag("nightMode"), on -> { store.setFlag("nightMode", on); applyPageSettingsToAll(); }, null, true);
+
+        LinearLayout searchCard = opCardSection(body, null);
+        opRow(searchCard, R.drawable.nk_ic_search, OP_PURPLE, "Search", BrowserLogic.engine(store.searchEngine())[1] + " \u00b7 suggestions, AI, autocomplete", null, null, this::showSearchSettings, true);
+
+        LinearLayout browser = opCardSection(body, "Browser");
+        opRow(browser, R.drawable.nk_ic_translate, 0xFF0EA5E9, "Language", "Page agent: " + nonEmpty(getIntent().getStringExtra(PageAgentHost.EXTRA_LANGUAGE), "en-US") + " \u00b7 translate pages from the \u22ee menu", null, null, this::openAppLanguageSettings, true);
+        opRow(browser, R.drawable.nk_ic_launch, 0xFFF59E0B, "Startup", store.restoreTabs() ? "Restore your tabs" : "Start with a new tab",
+            store.restoreTabs(), on -> store.setRestoreTabs(on), null, true);
+        opRow(browser, R.drawable.nk_ic_home, 0xFF10B981, "Set as default browser", "Open links from other apps here", null, null, this::requestDefaultBrowser, true);
+        opRow(browser, R.drawable.nk_ic_palette, 0xFFEC4899, "Appearance", "Theme, accent colour, tab layout, toolbar", null, null, this::showAppearance, true);
+        opRow(browser, R.drawable.nk_ic_settings, 0xFF64748B, "More settings", "History, home page, text size, auto-close tabs", null, null, this::showSettings, true);
+        showFullScreen(dialog, root[0]);
+    }
+
+    private static String nonEmpty(String value, String fallback) { return value == null || value.isEmpty() ? fallback : value; }
+
+    /** "Search settings" box: filters every settings row by its words. */
+    private void showSettingsSearch() {
+        final String[][] entries = {
+            { "AI", "main" }, { "Data Saver", "main" }, { "Ad Blocker", "main" }, { "Tracker Blocker", "main" },
+            { "Night mode", "main" }, { "Default search engine", "search" }, { "Search suggestions", "search" },
+            { "Trending searches", "search" }, { "Recent searches", "search" }, { "Autocomplete", "search" },
+            { "Copied text or link", "search" }, { "Bookmarks and speed dials", "search" }, { "Language", "main" },
+            { "Startup", "main" }, { "Set as default browser", "main" }, { "Appearance", "appearance" },
+            { "History", "more" }, { "Home page", "more" }, { "Text size", "more" }, { "Auto-close tabs", "more" },
+        };
+        String[] labels = new String[entries.length];
+        for (int i = 0; i < entries.length; i++) labels[i] = entries[i][0];
+        final android.app.AlertDialog.Builder builder = dialogBuilder();
+        final android.widget.AutoCompleteTextView input = new android.widget.AutoCompleteTextView(builder.getContext());
+        input.setHint("Search settings");
+        input.setThreshold(1);
+        input.setAdapter(new android.widget.ArrayAdapter<>(builder.getContext(), android.R.layout.simple_dropdown_item_1line, labels));
+        FrameLayout wrap = new FrameLayout(builder.getContext());
+        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.addView(input);
+        final android.app.AlertDialog dialog = builder.setTitle("Search settings").setView(wrap).setNegativeButton("Close", null).create();
+        input.setOnItemClickListener((parent, view, position, id) -> {
+            String picked = String.valueOf(parent.getItemAtPosition(position));
+            dialog.dismiss();
+            for (String[] e : entries) if (e[0].equals(picked)) {
+                if ("search".equals(e[1])) showSearchSettings();
+                else if ("appearance".equals(e[1])) showAppearance();
+                else if ("more".equals(e[1])) showSettings();
+                else toast(picked + " is on the Settings page");
+            }
+        });
+        dialog.show();
+    }
+
+    private void openAppLanguageSettings() {
+        try {
+            Intent intent = Build.VERSION.SDK_INT >= 33
+                ? new Intent(android.provider.Settings.ACTION_APP_LOCALE_SETTINGS, Uri.parse("package:" + getPackageName()))
+                : new Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS);
+            startActivity(intent);
+        } catch (Throwable error) {
+            toast("Language settings are not available on this device");
+        }
+    }
+
+    /** Default browser: RoleManager on Android 10+, else the system's default-apps screen. */
+    private void requestDefaultBrowser() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.app.role.RoleManager roles = getSystemService(android.app.role.RoleManager.class);
+                if (roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER)) {
+                    if (roles.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)) { toast("This app is already your default browser"); return; }
+                    startActivityForResult(roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER), 7313);
+                    return;
+                }
+            }
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (Throwable error) {
+            try { startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)); }
+            catch (Throwable ignored) { toast("Open Android Settings \u2192 Apps \u2192 Default apps \u2192 Browser"); }
+        }
+    }
+
+    // ---------- Search settings ----------
+
+    private void showSearchSettings() {
+        final android.app.Dialog dialog = fullScreen();
+        LinearLayout[] root = new LinearLayout[1];
+        LinearLayout body = opPage(dialog, "Search", root);
+        LinearLayout engine = opCardSection(body, null);
+        final View[] engineRow = new View[1];
+        engineRow[0] = opRow(engine, R.drawable.nk_ic_search, OP_PURPLE, "Default search engine", BrowserLogic.engine(store.searchEngine())[1], null, null,
+            () -> pickEngine(() -> { dialog.dismiss(); showSearchSettings(); }), true);
+
+        boolean ai = agentEnabled && store.flag("aiEnabled");
+        LinearLayout aiCard = opCardSection(body, "AI");
+        opRow(aiCard, R.drawable.nk_ic_ai, OP_PURPLE, "AI mode", ai ? "Press Enter in search to ask AI instead of searching" : "Turn on AI in Settings first",
+            ai && store.flag("aiMode"), on -> store.setFlag("aiMode", on), null, ai);
+        opRow(aiCard, 0, 0, "Show in search view", "The \u201cAsk AI\u201d button next to the search engine",
+            ai && store.flag("aiInSearch"), on -> store.setFlag("aiInSearch", on), null, ai);
+
+        LinearLayout general = opCardSection(body, "General suggestions");
+        opFlagRow(general, 0, 0, "Suggested sites", "Popular sites in the speed-dial row", "sugSites", null);
+        opFlagRow(general, 0, 0, "Trending searches", "Today\u2019s popular searches (Google Trends)", "sugTrending", null);
+        opFlagRow(general, 0, 0, "Search engine suggestions", "Sends what you type to " + BrowserLogic.engine(store.searchEngine())[1] + " (never in private tabs)", "sugEngine", null);
+        opRow(general, 0, 0, "Suggested AI prompts", "Ideas like \u201cSummarize this page\u201d", ai && store.flag("sugAiPrompts"), on -> store.setFlag("sugAiPrompts", on), null, ai);
+
+        LinearLayout personal = opCardSection(body, "Personal suggestions");
+        opFlagRow(personal, 0, 0, "Frequently visited sites", null, "perFrequent", null);
+        opFlagRow(personal, 0, 0, "Recent searches", null, "perRecent", null);
+        opRow(personal, 0, 0, "Recent AI activity", null, ai && store.flag("perAiActivity"), on -> store.setFlag("perAiActivity", on), null, ai);
+        opFlagRow(personal, 0, 0, "Copied text or link", "Shows what you copied (hidden until you tap the eye)", "perClipboard", null);
+        opFlagRow(personal, 0, 0, "History and open tabs", null, "perHistoryTabs", null);
+        opFlagRow(personal, 0, 0, "Bookmarks and speed dials", null, "perBookmarks", null);
+
+        LinearLayout auto = opCardSection(body, "Autocomplete");
+        opFlagRow(auto, 0, 0, "Inline autocomplete", "Completes a site address while you type", "autocomplete", null);
+        showFullScreen(dialog, root[0]);
+    }
+
+    private void pickEngine(final Runnable after) {
+        final String[][] engines = BrowserLogic.SEARCH_ENGINES;
+        String[] labels = new String[engines.length];
+        int checked = 0;
+        for (int i = 0; i < engines.length; i++) {
+            labels[i] = engines[i][1];
+            if (engines[i][0].equals(store.searchEngine())) checked = i;
+        }
+        dialogBuilder()
+            .setTitle("Search engine")
+            .setSingleChoiceItems(labels, checked, (d, which) -> { d.dismiss(); store.setSearchEngine(engines[which][0]); if (after != null) after.run(); })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    // ---------- Search view ----------
+
+    private static final String[][] SUGGESTED_SITES = {
+        { "Google", "https://www.google.com/" }, { "YouTube", "https://m.youtube.com/" },
+        { "Facebook", "https://m.facebook.com/" }, { "Wikipedia", "https://www.wikipedia.org/" },
+        { "Prothom Alo", "https://www.prothomalo.com/" }, { "Daraz", "https://www.daraz.com.bd/" },
+        { "Amazon", "https://www.amazon.com/" }, { "Reddit", "https://www.reddit.com/" },
+    };
+    private static final String[] AI_PROMPTS = {
+        "Summarize this page", "Explain this page in simple words", "Translate this page to Bangla", "List the key points",
+    };
+
+    private boolean aiAvailable() { return agentEnabled && store.flag("aiEnabled"); }
+
+    /** Opera search view (replaces the old address dialog). */
+    private void showSearchView(final boolean newTab, final boolean incognito) {
+        final android.app.Dialog dialog = fullScreen();
+        final boolean[] askMode = { aiAvailable() && store.flag("aiMode") };
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(opGround());
+        root.setPadding(dp(14), dp(10), dp(14), 0);
+
+        // Row 1: engine pill, Ask AI pill, chevron (close).
+        LinearLayout pills = new LinearLayout(this);
+        pills.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView enginePill = pill(BrowserLogic.engine(store.searchEngine())[1] + "  \u25be", false);
+        pills.addView(enginePill);
+        final TextView aiPill = pill("\u2726 Ask AI", askMode[0]);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        ap.setMargins(dp(8), 0, 0, 0);
+        if (aiAvailable() && store.flag("aiInSearch")) pills.addView(aiPill, ap);
+        pills.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        Button chevron = chromeButton("\u2304", "Close search", v -> dialog.dismiss());
+        chevron.setTextSize(22);
+        pills.addView(chevron, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        root.addView(pills);
+
+        // Row 2: the search bar with QR and mic.
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16), 0, dp(6), 0);
+        bar.setBackground(rounded(opCard(), dp(26), OP_PURPLE));
+        ((android.graphics.drawable.GradientDrawable) bar.getBackground()).setStroke(dp(2), OP_PURPLE);
+        final android.widget.EditText input = new android.widget.EditText(this);
+        searchInput = input;
+        input.setBackground(null);
+        input.setSingleLine(true);
+        input.setTextSize(16);
+        input.setTextColor(theme.text);
+        input.setHintTextColor(theme.muted);
+        input.setHint(askMode[0] ? "Ask AI anything" : "Search or ask anything");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        if (!newTab && lastUrl != null) { input.setText(lastUrl); input.setSelectAllOnFocus(true); }
+        bar.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button qr = chromeButton("\u2b1a", "Scan QR code", v -> scanQr());
+        qr.setTextSize(19);
+        bar.addView(qr, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        Button mic = chromeButton("\ud83c\udf99", "Voice search", v -> voiceSearch());
+        mic.setTextSize(17);
+        bar.addView(mic, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        bp.setMargins(0, dp(10), 0, dp(8));
+        root.addView(bar, bp);
+
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, 0, dp(24));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        final Handler io = new Handler(Looper.getMainLooper());
+        final int[] generation = { 0 };
+        final boolean[] completing = { false };
+        final String userAgent = webView != null ? webView.getSettings().getUserAgentString() : WebSettings.getDefaultUserAgent(this);
+        final java.util.function.Consumer<String> submit = text -> {
+            String q = text == null ? "" : text.trim();
+            if (q.isEmpty()) return;
+            dialog.dismiss();
+            if (askMode[0] && !BrowserLogic.looksLikeAddress(q)) { askAi(q, newTab, incognito); return; }
+            if (!incognito && !BrowserLogic.looksLikeAddress(q)) store.addRecentSearch(q);
+            openTypedAddress(q, newTab, incognito);
+        };
+        final Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            final int mine = ++generation[0];
+            String q = input.getText() == null ? "" : input.getText().toString();
+            int selStart = input.getSelectionStart(), selEnd = input.getSelectionEnd();
+            if (selStart >= 0 && selEnd > selStart && selEnd == q.length()) q = q.substring(0, selStart); // ignore inline completion
+            final String query = q.trim();
+            list.removeAllViews();
+            if (query.isEmpty()) buildZeroState(list, dialog, input, submit, render, newTab, incognito);
+            else buildQueryState(list, dialog, query, submit, newTab, incognito, askMode[0]);
+            io.removeCallbacksAndMessages(null);
+            String lower = query.toLowerCase(Locale.ROOT);
+            if (!query.isEmpty() && !incognito && store.flag("sugEngine") && !lower.startsWith("http://") && !lower.startsWith("https://")) {
+                final String engineId = BrowserLogic.bangEngine(query, store.searchEngine());
+                final String term = BrowserLogic.stripBang(query);
+                io.postDelayed(() -> SUGGEST_IO.execute(() -> {
+                    final List<String> found = SearchSuggestions.fetch(term, engineId, userAgent);
+                    handler.post(() -> {
+                        if (mine != generation[0] || !dialog.isShowing()) return;
+                        LinearLayout card = null;
+                        for (String s : found) {
+                            if (s.equalsIgnoreCase(term)) continue;
+                            if (card == null) card = opCardSection(list, null);
+                            suggestionRow(card, "\u2315", s, null, () -> submit.accept(s), () -> { input.setText(s + " "); input.setSelection(input.length()); });
+                        }
+                    });
+                }), 160);
+            }
+        };
+        input.addTextChangedListener(new TextWatcher() {
+            int before;
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { before = s.length(); }
+            @Override public void onTextChanged(CharSequence s, int start, int b, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (completing[0]) return;
+                if (store.flag("autocomplete") && s.length() > before && !incognito) {
+                    String typed = s.toString();
+                    String completion = inlineCompletion(typed);
+                    if (completion != null) {
+                        completing[0] = true;
+                        s.append(completion.substring(typed.length()));
+                        input.setSelection(typed.length(), s.length());
+                        completing[0] = false;
+                    }
+                }
+                render[0].run();
+            }
+        });
+        input.setOnEditorActionListener((view, actionId, event) -> {
+            boolean enter = event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER && event.getAction() == android.view.KeyEvent.ACTION_DOWN;
+            if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_GO && !enter) return false;
+            submit.accept(input.getText() == null ? "" : input.getText().toString());
+            return true;
+        });
+        enginePill.setOnClickListener(v -> showEngineDropdown(enginePill, () -> {
+            enginePill.setText(BrowserLogic.engine(store.searchEngine())[1] + "  \u25be");
+            render[0].run();
+        }));
+        aiPill.setOnClickListener(v -> {
+            askMode[0] = !askMode[0];
+            stylePill(aiPill, askMode[0]);
+            input.setHint(askMode[0] ? "Ask AI anything" : "Search or ask anything");
+            String typed = input.getText() == null ? "" : input.getText().toString().trim();
+            if (askMode[0] && !typed.isEmpty() && !BrowserLogic.looksLikeAddress(typed)) submit.accept(typed);
+        });
+        dialog.setOnDismissListener(d -> { generation[0]++; io.removeCallbacksAndMessages(null); if (searchInput == input) searchInput = null; });
+        render[0].run();
+        showFullScreen(dialog, root);
+        input.requestFocus();
+        input.postDelayed(() -> {
+            android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(input, 0);
+        }, 150);
+    }
+
+    private TextView pill(String text, boolean selected) {
+        TextView pill = new TextView(this);
+        pill.setText(text);
+        pill.setTextSize(14);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(16), 0, dp(16), 0);
+        pill.setMinHeight(dp(38));
+        stylePill(pill, selected);
+        return pill;
+    }
+
+    private void stylePill(TextView pill, boolean selected) {
+        pill.setBackground(rounded(selected ? OP_PURPLE : opCard(), dp(19), selected ? 0 : theme.border));
+        pill.setTextColor(selected ? Color.WHITE : theme.text);
+        pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+    }
+
+    private void showEngineDropdown(View anchor, final Runnable after) {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(this, anchor);
+        final String[][] engines = BrowserLogic.SEARCH_ENGINES;
+        for (int i = 0; i < engines.length; i++) {
+            android.view.MenuItem item = menu.getMenu().add(0, i, i, engines[i][1]);
+            item.setCheckable(true);
+            item.setChecked(engines[i][0].equals(store.searchEngine()));
+        }
+        menu.getMenu().add(0, 999, 999, "Search settings");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 999) { showSearchSettings(); return true; }
+            store.setSearchEngine(engines[item.getItemId()][0]);
+            if (after != null) after.run();
+            return true;
+        });
+        menu.show();
+    }
+
+    /** First visited / bookmarked host that starts with what the user typed. */
+    private String inlineCompletion(String typed) {
+        String t = typed.toLowerCase(Locale.ROOT);
+        if (t.length() < 2 || t.contains(" ") || t.contains("/")) return null;
+        List<BrowserStore.Entry> pool = new ArrayList<>(store.bookmarks());
+        pool.addAll(store.history());
+        for (BrowserStore.Entry e : pool) {
+            String host = BrowserLogic.displayHost(e.url).toLowerCase(Locale.ROOT);
+            if (host.startsWith("www.")) host = host.substring(4);
+            if (host.startsWith(t) && host.length() > t.length()) return typed + host.substring(t.length());
+        }
+        return null;
+    }
+
+    /** Top hosts from history by visit count (Frequently visited sites). */
+    private List<String[]> frequentSites(int max) {
+        java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
+        java.util.HashMap<String, String> urls = new java.util.HashMap<>();
+        for (BrowserStore.Entry e : store.history()) {
+            String host = BrowserLogic.displayHost(e.url);
+            if (host.isEmpty()) continue;
+            counts.put(host, (counts.containsKey(host) ? counts.get(host) : 0) + 1);
+            if (!urls.containsKey(host)) urls.put(host, "https://" + host + "/");
+        }
+        List<java.util.Map.Entry<String, Integer>> sorted = new ArrayList<>(counts.entrySet());
+        Collections.sort(sorted, (a, b) -> b.getValue() - a.getValue());
+        List<String[]> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, Integer> e : sorted) {
+            if (out.size() >= max) break;
+            out.add(new String[] { e.getKey(), urls.get(e.getKey()) });
+        }
+        return out;
+    }
+
+    private void buildZeroState(final LinearLayout list, final android.app.Dialog dialog, final android.widget.EditText input,
+                                final java.util.function.Consumer<String> submit, final Runnable[] render, final boolean newTab, final boolean incognito) {
+        // Text you copied.
+        if (store.flag("perClipboard")) {
+            final String clip = readClipboard();
+            if (clip != null) {
+                LinearLayout card = opCardSection(list, null);
+                final boolean[] shown = { false };
+                final TextView[] subtitle = new TextView[1];
+                View row = suggestionRow(card, BrowserLogic.looksLikeAddress(clip) ? "\ud83d\udd17" : "\ud83d\udccb", "Text you copied", "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022",
+                    () -> submit.accept(clip), null);
+                subtitle[0] = (TextView) row.getTag();
+                Button eye = chromeButton("\ud83d\udc41", "Show copied text", v -> {
+                    shown[0] = !shown[0];
+                    if (subtitle[0] != null) subtitle[0].setText(shown[0] ? clip : "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022");
+                });
+                eye.setTextSize(16);
+                ((LinearLayout) row).addView(eye, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            }
+        }
+        // Speed dial circles: bookmarks, frequent sites, suggested sites.
+        List<String[]> dials = new ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        if (store.flag("perBookmarks") && !incognito) for (BrowserStore.Entry e : store.bookmarks()) {
+            String host = BrowserLogic.displayHost(e.url);
+            if (seen.add(host)) dials.add(new String[] { e.title.isEmpty() ? host : e.title, e.url });
+            if (dials.size() >= 4) break;
+        }
+        if (store.flag("perFrequent") && !incognito) for (String[] site : frequentSites(8)) {
+            if (seen.add(site[0])) dials.add(site);
+        }
+        if (store.flag("sugSites")) for (String[] site : SUGGESTED_SITES) {
+            if (seen.add(BrowserLogic.displayHost(site[1]))) dials.add(site);
+        }
+        if (!dials.isEmpty()) {
+            android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(0, dp(8), 0, dp(4));
+            for (int i = 0; i < Math.min(12, dials.size()); i++) {
+                final String[] site = dials.get(i);
+                row.addView(dialCircle(site[0], site[1], () -> { dialog.dismiss(); openTypedAddress(site[1], newTab, incognito); }),
+                    new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            hs.addView(row);
+            list.addView(hs);
+        }
+        // Suggested AI prompts + recent AI activity.
+        if (aiAvailable() && store.flag("sugAiPrompts") && lastUrl != null) {
+            list.addView(sectionHeading("Ask AI about this page", null, null));
+            LinearLayout chips = chipFlow(list);
+            for (final String prompt : AI_PROMPTS) addChip(chips, "\u2726 " + prompt, () -> { dialog.dismiss(); askAi(prompt, false, incognito); });
+        }
+        if (aiAvailable() && store.flag("perAiActivity") && !incognito) {
+            List<String> recentAi = store.recentAi();
+            if (!recentAi.isEmpty()) {
+                list.addView(sectionHeading("Recent AI activity", null, null));
+                LinearLayout card = opCardSection(list, null);
+                for (int i = 0; i < Math.min(3, recentAi.size()); i++) {
+                    final String q = recentAi.get(i);
+                    suggestionRow(card, "\u2726", q, null, () -> { dialog.dismiss(); askAi(q, newTab, incognito); }, null);
+                }
+            }
+        }
+        // Recent searches: \u2196 fills the box, swipe left to delete, Clear all.
+        if (store.flag("perRecent") && !incognito) {
+            List<String> recent = store.recentSearches();
+            if (!recent.isEmpty()) {
+                list.addView(sectionHeading("Recent searches", "Clear all", () -> {
+                    dialogBuilder().setTitle("Clear recent searches?").setPositiveButton("Clear all", (d, w) -> {
+                        store.saveRecentSearches(new ArrayList<>()); render[0].run();
+                    }).setNegativeButton("Cancel", null).show();
+                }));
+                LinearLayout card = opCardSection(list, null);
+                for (int i = 0; i < Math.min(8, recent.size()); i++) {
+                    final String q = recent.get(i);
+                    swipeToDelete(card, recentRow(q, () -> submit.accept(q), () -> { input.setText(q); input.setSelection(input.length()); }),
+                        () -> { store.removeRecentSearch(q); render[0].run(); });
+                }
+            }
+        }
+        // Trending searches.
+        if (store.flag("sugTrending")) {
+            list.addView(sectionHeading("Trending searches", null, null));
+            final LinearLayout chips = chipFlow(list);
+            final String geo = trendGeo();
+            List<String> cached = TrendingSearches.cached(geo);
+            if (cached != null) { for (String t : cached) addChip(chips, "\u2197 " + t, () -> submit.accept(t)); }
+            else {
+                TextView loading = new TextView(this);
+                loading.setText("Loading\u2026");
+                loading.setTextColor(theme.muted);
+                chips.addView(loading);
+                SUGGEST_IO.execute(() -> {
+                    final List<String> trends = TrendingSearches.fetch(geo);
+                    handler.post(() -> {
+                        if (!dialog.isShowing()) return;
+                        chips.removeAllViews();
+                        if (trends.isEmpty()) { TextView none = new TextView(this); none.setText("Trending searches are not available right now"); none.setTextColor(theme.muted); chips.addView(none); }
+                        for (String t : trends) addChip(chips, "\u2197 " + t, () -> submit.accept(t));
+                    });
+                });
+            }
+        }
+        // Settings button.
+        TextView settings = pill("\u2699  Settings", false);
+        settings.setOnClickListener(v -> showSearchSettings());
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        sp.gravity = Gravity.CENTER_HORIZONTAL;
+        sp.setMargins(0, dp(22), 0, 0);
+        list.addView(settings, sp);
+    }
+
+    private void buildQueryState(LinearLayout list, final android.app.Dialog dialog, final String query,
+                                 final java.util.function.Consumer<String> submit, final boolean newTab, final boolean incognito, boolean askMode) {
+        LinearLayout first = opCardSection(list, null);
+        boolean address = BrowserLogic.looksLikeAddress(query);
+        String engineId = BrowserLogic.bangEngine(query, store.searchEngine());
+        String term = BrowserLogic.stripBang(query);
+        if (address) suggestionRow(first, "\ud83c\udf10", query, "Open page", () -> { dialog.dismiss(); openTypedAddress(query, newTab, incognito); }, null);
+        else suggestionRow(first, "\u2315", term, "Search " + BrowserLogic.engine(engineId)[1], () -> {
+            dialog.dismiss(); if (!incognito) store.addRecentSearch(query); openTypedAddress(query, newTab, incognito);
+        }, null);
+        if (aiAvailable() && !address) suggestionRow(first, "\u2726", term, "Ask AI", () -> { dialog.dismiss(); askAi(term, newTab, incognito); }, null);
+        String lower = query.toLowerCase(Locale.ROOT);
+        LinearLayout local = null;
+        int added = 0;
+        if (store.flag("perHistoryTabs")) {
+            for (final BrowserTab tab : tabs) {
+                if (tab == current || tab.incognito != incognito || added >= 3) continue;
+                String hay = (tab.label() + " " + (tab.url == null ? "" : tab.url)).toLowerCase(Locale.ROOT);
+                if (!hay.contains(lower)) continue;
+                if (local == null) local = opCardSection(list, null);
+                suggestionRow(local, "\u25a3", tab.label(), "Switch to tab", () -> { dialog.dismiss(); showTab(tab, false); }, null);
+                added++;
+            }
+        }
+        java.util.HashSet<String> urls = new java.util.HashSet<>();
+        if (store.flag("perBookmarks") && !incognito) for (final BrowserStore.Entry e : store.bookmarks()) {
+            if (added >= 6) break;
+            if (!(e.title + " " + e.url).toLowerCase(Locale.ROOT).contains(lower) || !urls.add(e.url)) continue;
+            if (local == null) local = opCardSection(list, null);
+            suggestionRow(local, "\u2606", e.title.isEmpty() ? e.url : e.title, BrowserLogic.displayHost(e.url), () -> { dialog.dismiss(); openTypedAddress(e.url, newTab, incognito); }, null);
+            added++;
+        }
+        if (store.flag("perHistoryTabs") && !incognito) for (final BrowserStore.Entry e : store.history()) {
+            if (added >= 8) break;
+            if (!(e.title + " " + e.url).toLowerCase(Locale.ROOT).contains(lower) || !urls.add(e.url)) continue;
+            if (local == null) local = opCardSection(list, null);
+            suggestionRow(local, "\u21ba", e.title.isEmpty() ? e.url : e.title, BrowserLogic.displayHost(e.url), () -> { dialog.dismiss(); openTypedAddress(e.url, newTab, incognito); }, null);
+            added++;
+        }
+        if (store.flag("perRecent") && !incognito) for (final String q : store.recentSearches()) {
+            if (added >= 10) break;
+            if (q.equalsIgnoreCase(query) || !q.toLowerCase(Locale.ROOT).contains(lower)) continue;
+            if (local == null) local = opCardSection(list, null);
+            suggestionRow(local, "\u23f2", q, null, () -> submit.accept(q), null);
+            added++;
+        }
+    }
+
+    /** Row: glyph, title (+ subtitle), optional \u2196 fill button. The subtitle view is the row's tag. */
+    private View suggestionRow(LinearLayout card, String glyph, String title, String subtitle, final Runnable open, final Runnable fill) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(8), dp(6), dp(8));
+        row.setMinimumHeight(dp(52));
+        row.setBackground(pressable(0));
+        TextView g = new TextView(this);
+        g.setText(glyph);
+        g.setTextSize(16);
+        g.setTextColor(theme.muted);
+        g.setGravity(Gravity.CENTER);
+        row.addView(g, new LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(10), 0, dp(6), 0);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(15);
+        t.setTextColor(theme.text);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(t);
+        TextView s = new TextView(this);
+        s.setTextSize(12.5f);
+        s.setTextColor(theme.muted);
+        s.setSingleLine(true);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (subtitle != null) { s.setText(subtitle); texts.addView(s); }
+        row.setTag(s);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (fill != null) {
+            Button arrow = chromeButton("\u2196", "Edit " + title, v -> fill.run());
+            arrow.setTextSize(17);
+            row.addView(arrow, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        }
+        row.setContentDescription(title + (subtitle == null ? "" : ", " + subtitle));
+        row.setOnClickListener(v -> open.run());
+        card.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private View recentRow(String q, Runnable open, Runnable fill) {
+        LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        View row = suggestionRow(holder, "\u23f2", q, null, open, fill);
+        row.setBackgroundColor(opCard());
+        holder.removeView(row);
+        return row;
+    }
+
+    /** Swipe a row left to reveal a red Delete; release past a third of the width deletes it. */
+    private void swipeToDelete(LinearLayout card, final View row, final Runnable delete) {
+        FrameLayout frame = new FrameLayout(this);
+        TextView behind = new TextView(this);
+        behind.setText("Delete");
+        behind.setTextColor(Color.WHITE);
+        behind.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        behind.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        behind.setPadding(0, 0, dp(22), 0);
+        behind.setBackgroundColor(REC_RED);
+        behind.setOnClickListener(v -> delete.run());
+        frame.addView(behind, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        frame.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final float[] down = { 0, 0 };
+        final boolean[] dragging = { false };
+        final int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        row.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    down[0] = event.getRawX(); down[1] = event.getRawY(); dragging[0] = false; return false;
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - down[0];
+                    if (!dragging[0] && dx < -slop && Math.abs(dx) > Math.abs(event.getRawY() - down[1])) {
+                        dragging[0] = true;
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                        v.setPressed(false);
+                    }
+                    if (dragging[0]) { v.setTranslationX(Math.min(0, dx)); return true; }
+                    return false;
+                }
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    if (!dragging[0]) return false;
+                    float tx = v.getTranslationX();
+                    if (tx < -v.getWidth() / 3f) v.animate().translationX(-v.getWidth()).setDuration(150).withEndAction(delete).start();
+                    else if (tx < -dp(60)) v.animate().translationX(-dp(110)).setDuration(120).start(); // leave Delete visible
+                    else v.animate().translationX(0).setDuration(120).start();
+                    dragging[0] = false;
+                    return true;
+            }
+            return false;
+        });
+        card.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private View sectionHeading(String title, String action, final Runnable onAction) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(6), dp(16), dp(2), dp(6));
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(14);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        t.setTextColor(theme.text);
+        row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (action != null) {
+            TextView a = new TextView(this);
+            a.setText(action);
+            a.setTextSize(14);
+            a.setTextColor(theme.dark ? 0xFFB9A8FF : OP_PURPLE);
+            a.setPadding(dp(10), dp(6), dp(10), dp(6));
+            a.setOnClickListener(v -> onAction.run());
+            row.addView(a);
+        }
+        return row;
+    }
+
+    private View dialCircle(String label, String url, final Runnable open) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        String host = BrowserLogic.displayHost(url);
+        Object[] accent = BrowserTheme.ACCENTS[Math.abs(host.hashCode()) % BrowserTheme.ACCENTS.length];
+        TextView circle = new TextView(this);
+        circle.setText(label.isEmpty() ? "?" : label.substring(0, 1).toUpperCase(Locale.ROOT));
+        circle.setTextSize(20);
+        circle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        circle.setTextColor((Integer) accent[1]);
+        circle.setGravity(Gravity.CENTER);
+        circle.setBackground(rounded(opCard(), dp(26), 0));
+        circle.setElevation(dp(1));
+        cell.addView(circle, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        TextView caption = new TextView(this);
+        caption.setText(label);
+        caption.setTextSize(11.5f);
+        caption.setTextColor(theme.text);
+        caption.setSingleLine(true);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        caption.setGravity(Gravity.CENTER);
+        caption.setPadding(dp(2), dp(4), dp(2), 0);
+        cell.addView(caption, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        cell.setContentDescription(label);
+        cell.setOnClickListener(v -> open.run());
+        return cell;
+    }
+
+    /** Wrapping chip container (rows of chips sized to fit the width). */
+    private LinearLayout chipFlow(LinearLayout list) {
+        LinearLayout flow = new LinearLayout(this);
+        flow.setOrientation(LinearLayout.VERTICAL);
+        list.addView(flow);
+        return flow;
+    }
+
+    private void addChip(LinearLayout flow, String text, final Runnable open) {
+        TextView chip = new TextView(this);
+        chip.setText(text);
+        chip.setTextSize(13.5f);
+        chip.setTextColor(theme.text);
+        chip.setSingleLine(true);
+        chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chip.setMaxWidth(getResources().getDisplayMetrics().widthPixels - dp(48));
+        chip.setPadding(dp(14), dp(8), dp(14), dp(8));
+        chip.setBackground(rounded(opCard(), dp(18), theme.border));
+        chip.setOnClickListener(v -> open.run());
+        int available = getResources().getDisplayMetrics().widthPixels - dp(40);
+        chip.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int width = Math.min(chip.getMeasuredWidth(), available) + dp(8);
+        LinearLayout row = null;
+        if (flow.getChildCount() > 0 && flow.getChildAt(flow.getChildCount() - 1) instanceof LinearLayout) {
+            row = (LinearLayout) flow.getChildAt(flow.getChildCount() - 1);
+            int used = row.getTag() instanceof Integer ? (Integer) row.getTag() : 0;
+            if (used + width > available) row = null;
+        }
+        if (row == null) {
+            row = new LinearLayout(this);
+            row.setTag(0);
+            flow.addView(row);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), dp(8), dp(4));
+        row.addView(chip, lp);
+        row.setTag((Integer) row.getTag() + width);
+    }
+
+    private String trendGeo() {
+        String country = Locale.getDefault().getCountry();
+        return country != null && country.matches("[A-Z]{2}") && !"US".equals(country) ? country : "BD";
+    }
+
+    private String readClipboard() {
+        try {
+            android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard == null || !clipboard.hasPrimaryClip() || clipboard.getPrimaryClip() == null || clipboard.getPrimaryClip().getItemCount() == 0) return null;
+            CharSequence text = clipboard.getPrimaryClip().getItemAt(0).coerceToText(this);
+            if (text == null) return null;
+            String value = text.toString().trim();
+            return value.isEmpty() || value.length() > 2000 ? null : value;
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    /** "Ask AI": hand the question to the page agent in the side panel. */
+    private void askAi(String question, boolean newTab, boolean incognito) {
+        if (!aiAvailable()) { toast("AI is turned off in Settings"); return; }
+        if (!incognito) store.addRecentAi(question);
+        if (!newTab && webView != null && pageAgent != null && currentUrl() != null) {
+            PageAgentHost.ask(webView, question);
+            return;
+        }
+        // No page yet: open the search results for it, then ask on that page.
+        pendingAsk = question;
+        openTypedAddress(question, newTab, incognito);
+    }
+
+    private void voiceSearch() {
+        try {
+            Intent intent = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search or ask anything");
+            startActivityForResult(intent, REQ_VOICE);
+        } catch (Throwable error) {
+            toast("Voice search is not available on this device");
+        }
+    }
+
+    /** QR scan through the app's bundled ZXing scanner activity (it asks for the camera itself). */
+    private void scanQr() {
+        try {
+            Intent intent = new Intent("com.google.zxing.client.android.SCAN")
+                .setClassName(getPackageName(), "com.journeyapps.barcodescanner.CaptureActivity")
+                .putExtra("SCAN_FORMATS", "QR_CODE")
+                .putExtra("PROMPT_MESSAGE", "")
+                .putExtra("BEEP_ENABLED", true);
+            startActivityForResult(intent, REQ_QR);
+        } catch (Throwable error) {
+            toast("QR scanner is not available");
+        }
+    }
+
+    private void onSearchInputResult(int requestCode, int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null) return;
+        String text = null;
+        if (requestCode == REQ_VOICE) {
+            ArrayList<String> results = data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+            if (results != null && !results.isEmpty()) text = results.get(0);
+        } else {
+            text = data.getStringExtra("SCAN_RESULT");
+        }
+        if (text == null || text.trim().isEmpty()) return;
+        if (searchInput != null && searchInput.isAttachedToWindow()) {
+            searchInput.setText(text.trim());
+            searchInput.setSelection(searchInput.length());
+        } else {
+            openTypedAddress(text.trim(), true, current != null && current.incognito);
+        }
+    }
+
     // ======================= browser features (overflow menu) =======================
 
     private static final int MENU_FIND = 1;
@@ -554,7 +1594,7 @@ public final class RemoteBrowserActivity extends Activity {
             case MENU_ZOOM: showZoomDialog(); return true;
             case MENU_TABS: showTabSwitcher(); return true;
             case MENU_GROUPS: showGroupsDialog(); return true;
-            case MENU_SETTINGS: showSettings(); return true;
+            case MENU_SETTINGS: showOperaSettings(); return true;
             default: return false;
         }
     }
@@ -1016,6 +2056,7 @@ public final class RemoteBrowserActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VOICE || requestCode == REQ_QR) { onSearchInputResult(requestCode, resultCode, data); return; }
         if (requestCode != REQ_PROJECTION) return;
         if (resultCode != RESULT_OK || data == null) { toast("Screen recording cancelled"); return; }
         android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
@@ -1206,126 +2247,321 @@ public final class RemoteBrowserActivity extends Activity {
         return group == null ? null : group.name;
     }
 
-    // ======================= tab switcher (page previews) =======================
-    //
-    // Tabs used to be a plain text list inside an AlertDialog. The switcher is
-    // now a full-screen surface that shows every tab as a preview of the page
-    // as it last looked (a scaled snapshot taken when the tab was left), the
-    // way Chrome / Firefox / Samsung Internet do it. The user picks the layout:
-    //   Grid — two preview cards per row (default, visual recognition)
-    //   List — compact rows with a small preview (more tabs on screen)
-    // The choice is persisted (BrowserStore.tabLayout) and can be flipped from
-    // the switcher header or from Appearance settings.
-
+    // ======================= tab switcher (Opera style) =======================
     private android.app.Dialog switcher;
 
+    // ---- Opera-style switcher state ----
+    static final int OP_PURPLE = 0xFF7A5AF8;
+    private boolean switcherPrivate;
+    private String switcherQuery = "";
+    private boolean selectMode;
+    private final Set<String> selectedTabs = new HashSet<>();
+    private Runnable switcherRefresh;
+
+    private int opGround() { return theme.dark ? theme.ground : 0xFFF4F1FC; }
+    private int opCard() { return theme.dark ? theme.surface : Color.WHITE; }
+
+    /**
+     * Opera-style tab switcher: "Tabs | Private" segment and a search button on
+     * top; three layouts (carousel with a thumbnail strip, list rows, 2-column
+     * grid); a floating pill bar at the bottom with the layout toggle, history,
+     * a big purple "+", the tab count and the ⋮ menu (Take a tour, Settings,
+     * New tab, New private tab, Select, Close all tabs).
+     */
     private void showTabSwitcher() {
         captureThumb(current);
         if (switcher != null && switcher.isShowing()) switcher.dismiss();
+        switcherPrivate = current != null && current.incognito;
+        switcherQuery = "";
+        selectMode = false;
+        selectedTabs.clear();
         int style = theme.dark ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar;
         final android.app.Dialog dialog = new android.app.Dialog(this, style);
         switcher = dialog;
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(opGround());
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(theme.ground);
+        frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // Header: Tabs | Private segment, search.
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(10), dp(8), dp(6));
+        header.setPadding(dp(14), dp(12), dp(8), dp(6));
+        LinearLayout segment = new LinearLayout(this);
+        segment.setBackground(rounded(theme.dark ? theme.surface2 : 0xFFE9E3FA, dp(20), 0));
+        segment.setPadding(dp(3), dp(3), dp(3), dp(3));
+        final TextView tabsChip = segmentChip("Tabs");
+        final TextView privateChip = segmentChip("Private");
+        segment.addView(tabsChip, new LinearLayout.LayoutParams(dp(92), dp(34)));
+        segment.addView(privateChip, new LinearLayout.LayoutParams(dp(92), dp(34)));
+        header.addView(segment, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         final TextView title = new TextView(this);
-        title.setTextColor(theme.text);
-        title.setTextSize(20);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(theme.muted);
+        title.setTextSize(13);
+        title.setPadding(dp(12), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final android.widget.EditText search = new android.widget.EditText(this);
+        Button searchBtn = chromeButton("\u2315", "Search tabs", null);
+        searchBtn.setTextSize(20);
+        header.addView(searchBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        search.setHint("Search open tabs");
+        search.setSingleLine(true);
+        search.setTextSize(15);
+        search.setTextColor(theme.text);
+        search.setHintTextColor(theme.muted);
+        search.setBackground(rounded(opCard(), dp(22), theme.border));
+        search.setPadding(dp(16), 0, dp(16), 0);
+        search.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        sp.setMargins(dp(14), 0, dp(14), dp(6));
+        root.addView(search, sp);
 
         final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(12), dp(4), dp(12), dp(12));
-
-        // Grid / List segmented control.
-        LinearLayout segment = new LinearLayout(this);
-        segment.setBackground(rounded(theme.surface, dp(18), 0));
-        segment.setPadding(dp(3), dp(3), dp(3), dp(3));
-        final TextView gridChip = segmentChip("\u25a6  Grid");
-        final TextView listChip = segmentChip("\u2630  List");
-        segment.addView(gridChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-        segment.addView(listChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-        final Runnable paintSegment = () -> {
-            boolean grid = !"list".equals(store.tabLayout());
-            styleChip(gridChip, grid);
-            styleChip(listChip, !grid);
-        };
-        gridChip.setOnClickListener(v -> { store.setTabLayout("grid"); paintSegment.run(); fillTabRows(list, dialog, title); });
-        listChip.setOnClickListener(v -> { store.setTabLayout("list"); paintSegment.run(); fillTabRows(list, dialog, title); });
-        paintSegment.run();
-        header.addView(segment, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        Button more = chromeButton("\u22ee", "Tab options", v -> {
-            final android.app.Dialog[] owner = new android.app.Dialog[1];
-            LinearLayout body = new LinearLayout(this);
-            body.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout section = sheetSection(body);
-            ((LinearLayout.LayoutParams) section.getLayoutParams()).setMargins(0, 0, 0, 0);
-            sheetRow(section, owner, R.drawable.nk_ic_add_box, "New tab", null, null, 0, () -> { dialog.dismiss(); openNewTab(false); });
-            sheetRow(section, owner, R.drawable.nk_ic_incognito, "New incognito tab", null, null, 0, () -> { dialog.dismiss(); openNewTab(true); });
-            sheetRow(section, owner, R.drawable.nk_ic_group_work, "Tab groups", null, null, 0, () -> { dialog.dismiss(); showGroupsDialog(); });
-            if (groupFilter != null) sheetRow(section, owner, R.drawable.nk_ic_select_all, "Show all tabs", null, null, 0, () -> { groupFilter = null; fillTabRows(list, dialog, title); });
-            LinearLayout danger = sheetSection(body);
-            sheetRow(danger, owner, R.drawable.nk_ic_delete, "Close all tabs", null, null, REC_RED, () -> { dialog.dismiss(); confirmCloseAll(); });
-            owner[0] = sheet(body);
-            owner[0].show();
-        });
-        more.setTextSize(20);
-        LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(dp(40), dp(40));
-        moreParams.setMargins(dp(4), 0, 0, 0);
-        header.addView(more, moreParams);
-        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        list.setPadding(dp(10), dp(4), dp(10), dp(100));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(list, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        // Bottom action bar: Done · New tab.
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.setPadding(dp(16), dp(8), dp(16), dp(12));
-        actions.setBackgroundColor(theme.chrome);
-        actions.setElevation(dp(4));
-        TextView done = new TextView(this);
-        done.setText("Done");
-        done.setTextColor(theme.text);
-        done.setTextSize(15);
-        done.setGravity(Gravity.CENTER);
-        done.setPadding(dp(18), 0, dp(18), 0);
-        done.setBackground(pressable(dp(22)));
-        done.setOnClickListener(v -> dialog.dismiss());
-        actions.addView(done, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
-        actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        TextView newTab = new TextView(this);
-        newTab.setText("+  New tab");
-        newTab.setTextColor(theme.onAccent);
-        newTab.setTextSize(15);
-        newTab.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        newTab.setGravity(Gravity.CENTER);
-        newTab.setPadding(dp(22), 0, dp(22), 0);
-        newTab.setBackground(rounded(theme.accent, dp(22), 0));
-        newTab.setOnClickListener(v -> { dialog.dismiss(); openNewTab(false); });
-        actions.addView(newTab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
-        root.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Bottom pill bar (floats over the list).
+        final LinearLayout pill = new LinearLayout(this);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(10), dp(6), dp(10), dp(6));
+        pill.setBackground(rounded(opCard(), dp(32), theme.border));
+        pill.setElevation(dp(8));
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64), Gravity.BOTTOM);
+        pillParams.setMargins(dp(16), 0, dp(16), dp(16));
+        frame.addView(pill, pillParams);
 
-        dialog.setContentView(root);
+        final Runnable refresh = () -> {
+            styleChip(tabsChip, !switcherPrivate);
+            styleChip(privateChip, switcherPrivate);
+            if (switcherPrivate) privateChip.setTextColor(theme.dark ? Color.WHITE : OP_PURPLE);
+            fillTabRows(list, dialog, title);
+            buildSwitcherPill(pill, dialog, list, title);
+        };
+        switcherRefresh = refresh;
+        tabsChip.setOnClickListener(v -> { switcherPrivate = false; selectMode = false; selectedTabs.clear(); refresh.run(); });
+        privateChip.setOnClickListener(v -> { switcherPrivate = true; selectMode = false; selectedTabs.clear(); refresh.run(); });
+        searchBtn.setOnClickListener(v -> {
+            boolean show = search.getVisibility() != View.VISIBLE;
+            search.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (show) {
+                search.requestFocus();
+                android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(search, 0);
+            } else { search.setText(""); }
+        });
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) { switcherQuery = s.toString().trim(); fillTabRows(list, dialog, title); }
+        });
+
+        dialog.setContentView(frame);
         try {
             android.view.Window window = dialog.getWindow();
             if (window != null) {
                 window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-                window.setStatusBarColor(theme.ground);
-                window.setNavigationBarColor(theme.chrome);
+                window.setStatusBarColor(opGround());
+                window.setNavigationBarColor(opGround());
                 window.setWindowAnimations(android.R.style.Animation_Dialog);
             }
         } catch (Throwable ignored) {}
-        ImeInsetsHelper.apply(root);
-        fillTabRows(list, dialog, title);
+        dialog.setOnDismissListener(d -> { switcherRefresh = null; selectMode = false; selectedTabs.clear(); });
+        ImeInsetsHelper.apply(frame);
+        refresh.run();
         dialog.show();
+    }
+
+    private String nextLayout(String layout) {
+        return "carousel".equals(layout) ? "list" : "list".equals(layout) ? "grid" : "carousel";
+    }
+
+    private String layoutGlyph(String layout) {
+        return "carousel".equals(layout) ? "\u25ad" : "list".equals(layout) ? "\u2630" : "\u25a6";
+    }
+
+    private void buildSwitcherPill(LinearLayout pill, android.app.Dialog dialog, LinearLayout list, TextView title) {
+        pill.removeAllViews();
+        if (selectMode) {
+            Button cancel = chromeButton("Cancel", "Leave selection", v -> { selectMode = false; selectedTabs.clear(); if (switcherRefresh != null) switcherRefresh.run(); });
+            cancel.setTextSize(14);
+            pill.addView(cancel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+            TextView count = new TextView(this);
+            count.setText(selectedTabs.size() + " selected");
+            count.setTextColor(theme.text);
+            count.setGravity(Gravity.CENTER);
+            pill.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            TextView close = new TextView(this);
+            close.setText("Close");
+            close.setTextColor(Color.WHITE);
+            close.setGravity(Gravity.CENTER);
+            close.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            close.setPadding(dp(18), 0, dp(18), 0);
+            close.setBackground(rounded(selectedTabs.isEmpty() ? theme.muted : REC_RED, dp(22), 0));
+            close.setOnClickListener(v -> {
+                if (selectedTabs.isEmpty()) return;
+                for (BrowserTab tab : new ArrayList<>(tabs)) {
+                    if (!selectedTabs.contains(tab.id)) continue;
+                    deleteThumb(tab);
+                    closeTab(tab);
+                }
+                selectedTabs.clear();
+                selectMode = false;
+                if (tabs.isEmpty() || isFinishing()) { dialog.dismiss(); return; }
+                if (switcherRefresh != null) switcherRefresh.run();
+            });
+            pill.addView(close, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+            return;
+        }
+        String layout = store.tabLayout();
+        Button toggle = chromeButton(layoutGlyph(layout), "Tab layout: " + layout + ". Tap for " + nextLayout(layout), v -> {
+            store.setTabLayout(nextLayout(store.tabLayout()));
+            if (switcherRefresh != null) switcherRefresh.run();
+        });
+        toggle.setTextSize(19);
+        pill.addView(toggle, new LinearLayout.LayoutParams(0, dp(48), 1));
+        Button history = chromeButton("\u21ba", "History", v -> { dialog.dismiss(); showEntries("History", false); });
+        history.setTextSize(20);
+        pill.addView(history, new LinearLayout.LayoutParams(0, dp(48), 1));
+        TextView plus = new TextView(this);
+        plus.setText("+");
+        plus.setTextSize(28);
+        plus.setTextColor(Color.WHITE);
+        plus.setGravity(Gravity.CENTER);
+        plus.setBackground(rounded(switcherPrivate ? theme.incognito : OP_PURPLE, dp(26), 0));
+        plus.setElevation(dp(4));
+        plus.setContentDescription(switcherPrivate ? "New private tab" : "New tab");
+        plus.setOnClickListener(v -> { dialog.dismiss(); openNewTab(switcherPrivate); });
+        LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+        plusParams.setMargins(dp(8), 0, dp(8), 0);
+        pill.addView(plus, plusParams);
+        int shown = 0;
+        for (BrowserTab tab : tabs) if (tab.incognito == switcherPrivate) shown++;
+        TextView count = new TextView(this);
+        count.setText(String.valueOf(shown));
+        count.setTextColor(theme.text);
+        count.setTextSize(13);
+        count.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        count.setGravity(Gravity.CENTER);
+        count.setBackground(rounded(0, dp(7), theme.text));
+        count.setContentDescription(shown + " tabs. Tap for tab groups");
+        count.setOnClickListener(v -> { dialog.dismiss(); showGroupsDialog(); });
+        FrameLayout countHolder = new FrameLayout(this);
+        countHolder.addView(count, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+        pill.addView(countHolder, new LinearLayout.LayoutParams(0, dp(48), 1));
+        Button more = chromeButton("\u22ee", "Tab menu", v -> showSwitcherMenu(dialog, list, title));
+        more.setTextSize(20);
+        pill.addView(more, new LinearLayout.LayoutParams(0, dp(48), 1));
+    }
+
+    private void showSwitcherMenu(android.app.Dialog dialog, LinearLayout list, TextView title) {
+        final android.app.Dialog[] owner = new android.app.Dialog[1];
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout section = sheetSection(body);
+        ((LinearLayout.LayoutParams) section.getLayoutParams()).setMargins(0, 0, 0, 0);
+        sheetRow(section, owner, R.drawable.nk_ic_info, "Take a tour", null, null, 0, this::showTabsTour);
+        sheetRow(section, owner, R.drawable.nk_ic_settings, "Settings", null, null, 0, () -> { dialog.dismiss(); showOperaSettings(); });
+        sheetRow(section, owner, R.drawable.nk_ic_add_box, "New tab", null, null, 0, () -> { dialog.dismiss(); openNewTab(false); });
+        sheetRow(section, owner, R.drawable.nk_ic_incognito, "New private tab", null, null, 0, () -> { dialog.dismiss(); openNewTab(true); });
+        sheetRow(section, owner, R.drawable.nk_ic_select_all, "Select", null, null, 0, () -> {
+            selectMode = true; selectedTabs.clear(); if (switcherRefresh != null) switcherRefresh.run();
+        });
+        sheetRow(section, owner, R.drawable.nk_ic_group_work, "Tab groups", null, null, 0, () -> { dialog.dismiss(); showGroupsDialog(); });
+        if (groupFilter != null) sheetRow(section, owner, R.drawable.nk_ic_select_all, "Show all tabs", null, null, 0, () -> { groupFilter = null; fillTabRows(list, dialog, title); });
+        LinearLayout danger = sheetSection(body);
+        sheetRow(danger, owner, R.drawable.nk_ic_delete, "Close all tabs", null, null, REC_RED, () -> { dialog.dismiss(); confirmCloseAll(); });
+        owner[0] = sheet(body);
+        owner[0].show();
+    }
+
+    private void showTabsTour() {
+        dialogBuilder()
+            .setTitle("Tabs tour")
+            .setMessage("\u2022 Tabs / Private: switch between normal and private tabs.\n"
+                + "\u2022 Layout button (bottom left): carousel, list or grid.\n"
+                + "\u2022 \u21ba opens your history; the purple + opens a new tab.\n"
+                + "\u2022 The number shows how many tabs are open; tap it for tab groups.\n"
+                + "\u2022 \u22ee \u2192 Select lets you close several tabs at once.\n"
+                + "\u2022 Long-press a tab to move it into a group.")
+            .setPositiveButton("Got it", null)
+            .show();
+    }
+
+    /** Tabs of the current segment (Tabs / Private) that match the search box. */
+    private List<BrowserTab> switcherFilter(List<BrowserTab> items) {
+        List<BrowserTab> out = new ArrayList<>();
+        String q = switcherQuery == null ? "" : switcherQuery.toLowerCase(java.util.Locale.ROOT);
+        for (BrowserTab tab : items) {
+            if (tab.incognito != switcherPrivate) continue;
+            if (!q.isEmpty()) {
+                String hay = (tab.label() + " " + (tab.url == null ? "" : tab.url)).toLowerCase(java.util.Locale.ROOT);
+                if (!hay.contains(q)) continue;
+            }
+            out.add(tab);
+        }
+        return out;
+    }
+
+    /** Carousel: big page cards that scroll sideways, a thumbnail strip below. */
+    private void addCarousel(LinearLayout list, final List<BrowserTab> items, final android.app.Dialog dialog, final TextView title) {
+        final android.widget.HorizontalScrollView pager = new android.widget.HorizontalScrollView(this);
+        pager.setHorizontalScrollBarEnabled(false);
+        LinearLayout cards = new LinearLayout(this);
+        cards.setPadding(dp(18), dp(8), dp(18), dp(8));
+        int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.74f);
+        int height = Math.round(getResources().getDisplayMetrics().heightPixels * 0.55f);
+        final List<View> cardViews = new ArrayList<>();
+        int activeIndex = 0;
+        for (int i = 0; i < items.size(); i++) {
+            BrowserTab tab = items.get(i);
+            if (tab == current) activeIndex = i;
+            View card = tabCard(tab, list, dialog, title);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(width, height);
+            lp.setMargins(dp(8), 0, dp(8), 0);
+            cards.addView(card, lp);
+            View preview = ((LinearLayout) card).getChildAt(1);
+            if (preview != null) preview.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            cardViews.add(card);
+        }
+        pager.addView(cards);
+        list.addView(pager, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height + dp(16)));
+        final int start = activeIndex;
+        pager.post(() -> { if (start < cardViews.size()) pager.scrollTo(Math.max(0, cardViews.get(start).getLeft() - dp(26)), 0); });
+
+        android.widget.HorizontalScrollView stripScroll = new android.widget.HorizontalScrollView(this);
+        stripScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout strip = new LinearLayout(this);
+        strip.setGravity(Gravity.CENTER);
+        strip.setPadding(dp(14), dp(10), dp(14), dp(4));
+        for (int i = 0; i < items.size(); i++) {
+            final int index = i;
+            BrowserTab tab = items.get(i);
+            View thumb = previewView(tab, 1.4f);
+            thumb.setBackground(rounded(opCard(), dp(10), tab == current ? OP_PURPLE : theme.border));
+            thumb.setPadding(dp(2), dp(2), dp(2), dp(2));
+            thumb.setContentDescription(tab.label());
+            thumb.setOnClickListener(v -> pager.smoothScrollTo(Math.max(0, cardViews.get(index).getLeft() - dp(26)), 0));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(46), dp(64));
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            strip.addView(thumb, lp);
+        }
+        stripScroll.addView(strip);
+        list.addView(stripScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** Select mode: a tap toggles the tab instead of opening it. */
+    private boolean handleSelectTap(BrowserTab tab, View view) {
+        if (!selectMode) return false;
+        if (!selectedTabs.remove(tab.id)) selectedTabs.add(tab.id);
+        if (switcherRefresh != null) switcherRefresh.run();
+        return true;
     }
 
     private TextView segmentChip(String label) {
@@ -1338,7 +2574,7 @@ public final class RemoteBrowserActivity extends Activity {
     }
 
     private void styleChip(TextView chip, boolean selected) {
-        chip.setBackground(selected ? rounded(theme.chrome, dp(15), theme.border) : null);
+        chip.setBackground(selected ? rounded(opCard(), dp(16), 0) : null);
         chip.setTextColor(selected ? theme.text : theme.muted);
         chip.setTypeface(selected ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
     }
@@ -1366,8 +2602,24 @@ public final class RemoteBrowserActivity extends Activity {
 
     private void fillTabRows(LinearLayout list, android.app.Dialog dialog, TextView title) {
         list.removeAllViews();
-        boolean grid = !"list".equals(store.tabLayout());
-        List<BrowserTab> shown = visibleTabs();
+        String layout = store.tabLayout();
+        boolean grid = !"list".equals(layout);
+        List<BrowserTab> shown = switcherFilter(visibleTabs());
+        if (shown.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(switcherPrivate ? "No private tabs.\nPrivate tabs keep no history or cookies after you close them." : (switcherQuery.isEmpty() ? "No open tabs" : "No tabs match \u201c" + switcherQuery + "\u201d"));
+            empty.setTextColor(theme.muted);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(80), dp(24), dp(24));
+            list.addView(empty);
+            title.setText("");
+            return;
+        }
+        if ("carousel".equals(layout)) {
+            addCarousel(list, shown, dialog, title);
+            title.setText(tabsTitle());
+            return;
+        }
         if (groupFilter != null) {
             addTabViews(list, shown, grid, dialog, title);
         } else {
@@ -1411,9 +2663,10 @@ public final class RemoteBrowserActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(3), dp(3), dp(3), dp(3));
-        card.setBackground(rounded(tab.incognito ? BrowserTheme.blend(theme.surface, theme.incognito, 0.25f) : theme.surface, dp(16),
-            active ? theme.accent : theme.border));
-        if (active) ((android.graphics.drawable.GradientDrawable) card.getBackground()).setStroke(dp(2), theme.accent);
+        boolean picked = selectMode && selectedTabs.contains(tab.id);
+        int ring = picked ? REC_RED : (active ? OP_PURPLE : theme.border);
+        card.setBackground(rounded(tab.incognito ? BrowserTheme.blend(opCard(), theme.incognito, 0.25f) : (active ? (theme.dark ? BrowserTheme.blend(opCard(), OP_PURPLE, 0.35f) : 0xFFE4DCFD) : opCard()), dp(16), ring));
+        if (active || picked) ((android.graphics.drawable.GradientDrawable) card.getBackground()).setStroke(dp(2), ring);
         card.setElevation(active ? dp(3) : dp(1));
 
         LinearLayout top = new LinearLayout(this);
@@ -1428,8 +2681,9 @@ public final class RemoteBrowserActivity extends Activity {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setPadding(dp(6), 0, dp(2), 0);
         top.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button close = chromeButton("\u2715", "Close tab", v -> closeFromSwitcher(tab, list, dialog, title));
-        close.setTextSize(12);
+        Button close = chromeButton(selectMode ? (picked ? "\u2611" : "\u2610") : "\u2715", selectMode ? "Select tab" : "Close tab",
+            v -> { if (!handleSelectTap(tab, v)) closeFromSwitcher(tab, list, dialog, title); });
+        close.setTextSize(selectMode ? 16 : 12);
         close.setTextColor(theme.muted);
         top.addView(close, new LinearLayout.LayoutParams(dp(30), dp(30)));
         card.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1445,7 +2699,7 @@ public final class RemoteBrowserActivity extends Activity {
             card.addView(meta);
         }
         card.setContentDescription(tab.label() + (active ? ", current tab" : ""));
-        card.setOnClickListener(v -> { dialog.dismiss(); if (tab != current) showTab(tab, false); });
+        card.setOnClickListener(v -> { if (handleSelectTap(tab, v)) return; dialog.dismiss(); if (tab != current) showTab(tab, false); });
         card.setOnLongClickListener(v -> { onTabLongPress(tab, list, dialog, title); return true; });
         return card;
     }
@@ -1457,7 +2711,8 @@ public final class RemoteBrowserActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(8), dp(8), dp(4), dp(8));
-        row.setBackground(rounded(active ? BrowserTheme.alpha(theme.accent, 36) : theme.surface, dp(14), active ? theme.accent : 0));
+        boolean picked = selectMode && selectedTabs.contains(tab.id);
+        row.setBackground(rounded(active ? (theme.dark ? BrowserTheme.blend(opCard(), OP_PURPLE, 0.35f) : 0xFFE4DCFD) : opCard(), dp(14), picked ? REC_RED : (active ? OP_PURPLE : 0)));
         View preview = previewView(tab, 1.4f);
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(dp(54), dp(72));
         previewParams.setMargins(0, 0, dp(12), 0);
@@ -1481,15 +2736,16 @@ public final class RemoteBrowserActivity extends Activity {
         host.setPadding(0, dp(2), 0, 0);
         texts.addView(host);
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button close = chromeButton("\u2715", "Close tab", v -> closeFromSwitcher(tab, list, dialog, title));
-        close.setTextSize(13);
+        Button close = chromeButton(selectMode ? (picked ? "\u2611" : "\u2610") : "\u2715", selectMode ? "Select tab" : "Close tab",
+            v -> { if (!handleSelectTap(tab, v)) closeFromSwitcher(tab, list, dialog, title); });
+        close.setTextSize(selectMode ? 17 : 13);
         close.setTextColor(theme.muted);
         row.addView(close, new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.setMargins(dp(4), dp(4), dp(4), dp(4));
         row.setLayoutParams(params);
         row.setContentDescription(tab.label() + (active ? ", current tab" : ""));
-        row.setOnClickListener(v -> { dialog.dismiss(); if (tab != current) showTab(tab, false); });
+        row.setOnClickListener(v -> { if (handleSelectTap(tab, v)) return; dialog.dismiss(); if (tab != current) showTab(tab, false); });
         row.setOnLongClickListener(v -> { onTabLongPress(tab, list, dialog, title); return true; });
         return row;
     }
@@ -1498,7 +2754,7 @@ public final class RemoteBrowserActivity extends Activity {
         deleteThumb(tab);
         closeTab(tab);
         if (tabs.isEmpty() || isFinishing()) { dialog.dismiss(); return; }
-        fillTabRows(list, dialog, title);
+        if (switcherRefresh != null) switcherRefresh.run(); else fillTabRows(list, dialog, title);
     }
 
     /**
@@ -1870,9 +3126,10 @@ public final class RemoteBrowserActivity extends Activity {
 
         body.addView(sectionLabel("Tab switcher"));
         LinearLayout layouts = optionRow();
-        boolean grid = !"list".equals(store.tabLayout());
-        layouts.addView(optionChip("\u25a6  Preview grid", grid, v -> { store.setTabLayout("grid"); appearanceChanged(holder[0]); }), weighted());
-        layouts.addView(optionChip("\u2630  Compact list", !grid, v -> { store.setTabLayout("list"); appearanceChanged(holder[0]); }), weighted());
+        String tabLayoutNow = store.tabLayout();
+        layouts.addView(optionChip("\u25ad  Carousel", "carousel".equals(tabLayoutNow), v -> { store.setTabLayout("carousel"); appearanceChanged(holder[0]); }), weighted());
+        layouts.addView(optionChip("\u2630  List", "list".equals(tabLayoutNow), v -> { store.setTabLayout("list"); appearanceChanged(holder[0]); }), weighted());
+        layouts.addView(optionChip("\u25a6  Grid", "grid".equals(tabLayoutNow), v -> { store.setTabLayout("grid"); appearanceChanged(holder[0]); }), weighted());
         body.addView(layouts);
 
         body.addView(sectionLabel("Toolbar position"));
@@ -2355,6 +3612,7 @@ public final class RemoteBrowserActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(true);
         if (Build.VERSION.SDK_INT >= 26) settings.setSafeBrowsingEnabled(true);
+        applyPageSettings(webView);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         WebView.setWebContentsDebuggingEnabled(false);
@@ -2402,6 +3660,12 @@ public final class RemoteBrowserActivity extends Activity {
             }
         });
         webView.setWebViewClient(new WebViewClient() {
+            // Ad Blocker / Tracker Blocker / Data Saver: sub-resources from listed
+            // hosts get an empty response. Runs on a WebView IO thread.
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request == null || request.isForMainFrame() || request.getUrl() == null) return null;
+                return blockedResponse(request.getUrl());
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame()) return !isAllowed(request.getUrl());
                 if (!isAllowed(request.getUrl())) {
@@ -2442,6 +3706,12 @@ public final class RemoteBrowserActivity extends Activity {
                 cancelLoadTimeout();
                 syncChrome();
                 reveal();
+                flushBlockedCounts();
+                if (pendingAsk != null && pageAgent != null) {
+                    final String question = pendingAsk;
+                    pendingAsk = null;
+                    handler.postDelayed(() -> PageAgentHost.ask(view, question), 700);
+                }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame() || tab != current) return; // subresource failures are normal

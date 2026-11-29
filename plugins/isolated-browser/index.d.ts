@@ -57,6 +57,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     searchEngine?: string;
     /** Keyword suggestions in the in-browser address bar (default true). */
     searchSuggestions?: boolean;
+    /** JSON object of Opera-style browser settings (adBlock, trackerBlock, dataSaver, nightMode, search-view toggles). */
+    browserPrefs?: string;
   }): Promise<{ sessionId: string }>;
   closeUrl(options: { sessionId: string }): Promise<void>;
   requestPermission(options: {
