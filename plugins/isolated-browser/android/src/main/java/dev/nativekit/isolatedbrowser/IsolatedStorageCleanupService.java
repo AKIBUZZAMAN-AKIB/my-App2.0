@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class IsolatedStorageCleanupService extends IntentService {
     static final String EXTRA_APP_ID = "appId";
     static final String EXTRA_RESULT = "result";
+    static final String EXTRA_MODE = "mode";
     static final int RESULT_OK = 0;
     static final int RESULT_ERROR = 1;
 
@@ -37,6 +38,11 @@ public final class IsolatedStorageCleanupService extends IntentService {
             if (Build.VERSION.SDK_INT < 28 || intent == null) throw new IllegalStateException("Isolated data cleanup requires Android API 28 or newer");
             try { WebView.setDataDirectorySuffix("nativekit-isolated-v1"); }
             catch (IllegalStateException ignored) { /* The isolated process has already initialized this same suffix. */ }
+            if ("all".equals(intent.getStringExtra(EXTRA_MODE))) {
+                clearEverything(intent.getBooleanExtra("history", true), intent.getBooleanExtra("siteData", true), intent.getBooleanExtra("cache", true));
+                if (receiver != null) receiver.send(RESULT_OK, Bundle.EMPTY);
+                return;
+            }
             String appId = intent.getStringExtra(EXTRA_APP_ID);
             if (appId == null || appId.isEmpty()) throw new IllegalArgumentException("Missing appId");
             deleteBrowserData(appId);
@@ -48,6 +54,35 @@ public final class IsolatedStorageCleanupService extends IntentService {
                 receiver.send(RESULT_ERROR, data);
             }
         }
+    }
+
+    /** "Clear browsing data" for the whole isolated browser process (the only process that loads arbitrary web pages). */
+    private void clearEverything(boolean history, boolean siteData, boolean cache) throws Exception {
+        if (history) {
+            BrowserStore store = new BrowserStore(getApplicationContext());
+            store.clearHistory();
+            if (!store.history().isEmpty()) throw new IllegalStateException("Browser history still present after clear");
+        }
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        CountDownLatch finished = new CountDownLatch(1);
+        main.post(() -> {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                if (siteData) {
+                    cm.removeAllCookies(ok -> { cm.flush(); finished.countDown(); });
+                    WebStorage.getInstance().deleteAllData();
+                } else finished.countDown();
+                WebView view = new WebView(getApplicationContext());
+                if (cache) view.clearCache(true);
+                if (history) view.clearHistory();
+                view.clearFormData();
+                android.webkit.WebViewDatabase.getInstance(getApplicationContext()).clearHttpAuthUsernamePassword();
+                view.destroy();
+            } catch (Exception error) { failure.set(error); finished.countDown(); }
+        });
+        if (!finished.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out while clearing cookies");
+        if (failure.get() != null) throw failure.get();
+        if (siteData && CookieManager.getInstance().hasCookies()) throw new IllegalStateException("Cookies still present after removeAllCookies");
     }
 
     private void deleteBrowserData(String appId) throws Exception {

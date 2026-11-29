@@ -610,7 +610,7 @@ body { background: var(--bg); font-family: "Inter", "Poppins", system-ui, -apple
 
 <div class="toaster" id="toaster" aria-live="polite" aria-atomic="true"></div>
 
-<script>
+<script type="text/b2-deferred">
 'use strict';
 /* ==========================================================================
    NativeKit calls used on this page:
@@ -651,15 +651,16 @@ const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
 /* ---------- recents ---------- */
 function readRecents() {
   try {
-    const raw = JSON.parse(localStorage.getItem(RECENTS_KEY) || '[]');
+    const raw = JSON.parse(B2S.getItem(RECENTS_KEY) || '[]');
     if (!Array.isArray(raw)) return [];
     return raw.filter((item) => item && typeof item.url === 'string').slice(0, RECENTS_LIMIT);
   } catch { return []; }
 }
 function writeRecents(list) {
-  try { localStorage.setItem(RECENTS_KEY, JSON.stringify(list.slice(0, RECENTS_LIMIT))); } catch { /* storage full: recents are a nicety */ }
+  try { B2S.setItem(RECENTS_KEY, JSON.stringify(list.slice(0, RECENTS_LIMIT))); } catch { /* storage full: recents are a nicety */ }
 }
 function remember(url, title) {
+  if (window.__b2 && window.__b2.isPrivate && window.__b2.isPrivate()) return; // private tabs leave no trace
   let host = '';
   try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { host = url; }
   const next = [{ url, title: String(title || host).slice(0, 120), host, at: Date.now() }, ...readRecents().filter((item) => item.url !== url)];
@@ -692,10 +693,10 @@ function renderRecents() {
 
 /* ---------- page agent preference ---------- */
 function readAgentPref() {
-  try { return localStorage.getItem(AGENT_KEY) !== 'false'; } catch { return true; }
+  try { return B2S.getItem(AGENT_KEY) !== 'false'; } catch { return true; }
 }
 function writeAgentPref(on) {
-  try { localStorage.setItem(AGENT_KEY, on ? 'true' : 'false'); } catch { /* ignore */ }
+  try { B2S.setItem(AGENT_KEY, on ? 'true' : 'false'); } catch { /* ignore */ }
   const button = document.getElementById('agentSwitch');
   button.setAttribute('aria-checked', on ? 'true' : 'false');
 }
@@ -760,25 +761,25 @@ const fill = (template, query) => template.replace('%s', encodeURIComponent(quer
 const badge = (engine) => (window.b2Logo ? window.b2Logo(engine) : `<span class="badge" style="background:${engine.color}" aria-hidden="true">${esc(engine.letter)}</span>`);
 
 function readEngine() {
-  try { return engineById(localStorage.getItem(ENGINE_KEY) || 'google'); } catch { return ENGINES[0]; }
+  try { return engineById(B2S.getItem(ENGINE_KEY) || 'google'); } catch { return ENGINES[0]; }
 }
 function writeEngine(id) {
-  try { localStorage.setItem(ENGINE_KEY, engineById(id).id); } catch { /* ignore */ }
+  try { B2S.setItem(ENGINE_KEY, engineById(id).id); } catch { /* ignore */ }
   renderEngine();
   if (typeof renderSettings === 'function') renderSettings();
 }
 function readSuggestPref() {
-  try { return localStorage.getItem(SUGGEST_KEY) !== 'false'; } catch { return true; }
+  try { return B2S.getItem(SUGGEST_KEY) !== 'false'; } catch { return true; }
 }
 function writeSuggestPref(on) {
-  try { localStorage.setItem(SUGGEST_KEY, on ? 'true' : 'false'); } catch { /* ignore */ }
+  try { B2S.setItem(SUGGEST_KEY, on ? 'true' : 'false'); } catch { /* ignore */ }
   document.getElementById('suggestSwitch').setAttribute('aria-checked', on ? 'true' : 'false');
   if (typeof renderSettings === 'function' && document.getElementById('operaSettings').childElementCount) renderSettings();
 }
 
 function readSearches() {
   try {
-    const raw = JSON.parse(localStorage.getItem(SEARCHES_KEY) || '[]');
+    const raw = JSON.parse(B2S.getItem(SEARCHES_KEY) || '[]');
     return Array.isArray(raw) ? raw.filter((q) => typeof q === 'string' && q).slice(0, SEARCHES_LIMIT) : [];
   } catch { return []; }
 }
@@ -786,10 +787,10 @@ function rememberSearch(query) {
   if (!readPrefs().perRecent || (window.__b2 && window.__b2.isPrivate())) return;
   const lower = query.toLowerCase();
   const next = [query, ...readSearches().filter((q) => q.toLowerCase() !== lower)].slice(0, SEARCHES_LIMIT);
-  try { localStorage.setItem(SEARCHES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  try { B2S.setItem(SEARCHES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
 }
 function forgetSearch(query) {
-  try { localStorage.setItem(SEARCHES_KEY, JSON.stringify(readSearches().filter((q) => q !== query))); } catch { /* ignore */ }
+  try { B2S.setItem(SEARCHES_KEY, JSON.stringify(readSearches().filter((q) => q !== query))); } catch { /* ignore */ }
 }
 
 function renderEngine() {
@@ -1136,11 +1137,11 @@ const PREF_DEFAULTS = {
 let askMode = false;
 
 function readPrefs() {
-  try { return { ...PREF_DEFAULTS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') }; } catch { return { ...PREF_DEFAULTS }; }
+  try { return { ...PREF_DEFAULTS, ...JSON.parse(B2S.getItem(PREFS_KEY) || '{}') }; } catch { return { ...PREF_DEFAULTS }; }
 }
 function writePref(key, value) {
   const next = { ...readPrefs(), [key]: value };
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  try { B2S.setItem(PREFS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   applyPrefs();
 }
 function applyPrefs() {
@@ -1156,14 +1157,14 @@ function applyPrefs() {
 }
 
 function readAiRecent() {
-  try { const list = JSON.parse(localStorage.getItem(AI_KEY) || '[]'); return Array.isArray(list) ? list.filter((q) => typeof q === 'string').slice(0, 10) : []; } catch { return []; }
+  try { const list = JSON.parse(B2S.getItem(AI_KEY) || '[]'); return Array.isArray(list) ? list.filter((q) => typeof q === 'string').slice(0, 10) : []; } catch { return []; }
 }
 /** Hands a question to the app's AI agent (AI Workspace), prefilled in its composer. */
 function askAi(question) {
   const q = String(question || '').trim().slice(0, 2000);
   if (!q) return;
   if (!(readPrefs().aiEnabled)) { toast('AI is turned off in Settings.', 'error'); return; }
-  try { localStorage.setItem(AI_KEY, JSON.stringify([q, ...readAiRecent().filter((x) => x !== q)].slice(0, 10))); } catch { /* ignore */ }
+  try { B2S.setItem(AI_KEY, JSON.stringify([q, ...readAiRecent().filter((x) => x !== q)].slice(0, 10))); } catch { /* ignore */ }
   location.href = `agent.html?ask=${encodeURIComponent(q)}`;
 }
 
@@ -1196,6 +1197,7 @@ function hideZero() { const zero = document.getElementById('zero'); zero.hidden 
 async function readClipboardText() {
   try {
     const native = kit();
+    if (window.B2S && B2S.native) { const r = await B2S.plugin.clipboardRead(); return typeof r?.text === 'string' && r.text ? r.text : null; }
     if (native?.clipboard?.read) { const r = await native.clipboard.read(); if (typeof r?.value === 'string') return r.value; }
     if (navigator.clipboard?.readText) return await navigator.clipboard.readText();
   } catch { /* permission denied or unsupported */ }
@@ -1226,7 +1228,7 @@ function speedDials() {
 async function loadTrending() {
   if (trending) return trending;
   try {
-    const cached = JSON.parse(localStorage.getItem(TREND_KEY) || 'null');
+    const cached = JSON.parse(B2S.getItem(TREND_KEY) || 'null');
     if (cached && Date.now() - cached.at < 30 * 60 * 1000 && Array.isArray(cached.items) && cached.items.length) { trending = cached.items; return trending; }
   } catch { /* ignore */ }
   const geo = 'BD';
@@ -1244,7 +1246,7 @@ async function loadTrending() {
     try { const items = await attempt(); if (items.length) { trending = items; break; } } catch { /* next source */ }
   }
   trending = trending || [];
-  if (trending.length) { try { localStorage.setItem(TREND_KEY, JSON.stringify({ at: Date.now(), items: trending })); } catch { /* ignore */ } }
+  if (trending.length) { try { B2S.setItem(TREND_KEY, JSON.stringify({ at: Date.now(), items: trending })); } catch { /* ignore */ } }
   return trending;
 }
 function parseTrendsRss(xml) {
@@ -1301,7 +1303,7 @@ function wireZero() {
     const z = t.closest('[data-z]')?.dataset.z;
     if (z === 'eye') { clipShown = !clipShown; renderZero(''); return; }
     if (z === 'clip') { hideZero(); field.blur(); void openResolved(resolveInput(clipText)); return; }
-    if (z === 'clear') { const prev = readSearches(); try { localStorage.setItem(SEARCHES_KEY, '[]'); } catch { /* ignore */ } renderZero(''); toast('Search history cleared', 'ok', { label: 'Undo', run: () => { try { localStorage.setItem(SEARCHES_KEY, JSON.stringify(prev)); } catch { /* ignore */ } renderZero(document.getElementById('url').value); } }); return; }
+    if (z === 'clear') { const prev = readSearches(); try { B2S.setItem(SEARCHES_KEY, '[]'); } catch { /* ignore */ } renderZero(''); toast('Search history cleared', 'ok', { label: 'Undo', run: () => { try { B2S.setItem(SEARCHES_KEY, JSON.stringify(prev)); } catch { /* ignore */ } renderZero(document.getElementById('url').value); } }); return; }
     if (z === 'settings') { hideZero(); field.blur(); document.getElementById('searchSettingsHead')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     const del = t.closest('[data-del]');
     if (del) { const q = del.dataset.del; forgetSearch(q); renderZero(''); toast('Removed from history', 'ok', { label: 'Undo', run: () => { rememberSearch(q); renderZero(''); } }); return; }
@@ -1688,14 +1690,14 @@ refreshCapability();
   const TKEY = 'b2.tabs.v1';
   const PAL = [['#8b7bff', '#5a45e6'], ['#ff8a6b', '#e5484d'], ['#34c3a3', '#1e8f78'], ['#4aa8ff', '#3b6ce6'], ['#f6b84a', '#e5832d']];
   let state;
-  try { state = JSON.parse(localStorage.getItem(TKEY) || 'null'); } catch { state = null; }
+  try { state = JSON.parse(B2S.getItem(TKEY) || 'null'); } catch { state = null; }
   if (!state) {
-    let recents = []; try { recents = JSON.parse(localStorage.getItem(RECENTS_KEY) || '[]'); } catch { /* none */ }
+    let recents = []; try { recents = JSON.parse(B2S.getItem(RECENTS_KEY) || '[]'); } catch { /* none */ }
     const seed = (recents.length ? recents.slice(0, 3).map((r) => ({ title: r.title || r.url, url: r.url })) : [
       { title: 'Wikipedia', url: 'https://en.wikipedia.org' }, { title: 'DuckDuckGo', url: 'https://duckduckgo.com' }, { title: 'Hacker News', url: 'https://news.ycombinator.com' }]);
     state = { view: 'list', active: 0, priv: false, tabs: [{ id: 1, title: 'New tab', url: 'Start page', priv: false }, ...seed.map((s, i) => ({ id: i + 2, title: s.title, url: s.url, priv: false }))] };
   }
-  const save = () => { try { localStorage.setItem(TKEY, JSON.stringify(state)); } catch { /* ignore */ } };
+  const save = () => { try { B2S.setItem(TKEY, JSON.stringify(state)); } catch { /* ignore */ } };
   const host = (u) => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
   let nid = Math.max(10, ...state.tabs.map((t) => t.id)) + 1;
   const visible = () => state.tabs.filter((t) => !!t.priv === !!state.priv);
@@ -1807,7 +1809,7 @@ refreshCapability();
   renderTabs();
 })();
 </script>
-<script>
+<script type="text/b2-deferred">
 /* In-page results + page view. Inside the installed app the isolated native
    browser opens instead (openResolved). In a normal browser / dev preview this
    view runs: search results come from Wikipedia's public search API (CORS-open;
@@ -1913,6 +1915,7 @@ refreshCapability();
 })();
 </script>
 <link rel="stylesheet" href="browser-features.css">
-<script src="browser-features.js"></script>
+<script src="browser-store.js"></script>
+<script type="text/b2-deferred" src="browser-features.js"></script>
 </body>
 </html>

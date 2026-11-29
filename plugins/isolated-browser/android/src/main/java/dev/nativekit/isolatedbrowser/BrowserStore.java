@@ -229,7 +229,7 @@ final class BrowserStore {
         for (Iterator<Entry> it = list.iterator(); it.hasNext();) if (it.next().url.equals(url)) it.remove();
         writeEntries("history", list);
     }
-    void clearHistory() { prefs.edit().remove("history").apply(); }
+    void clearHistory() { prefs.edit().remove("history").commit(); }
     /** Auto-delete: drops history older than the retention window. Returns how many were removed. */
     int pruneHistory(long now) {
         int days = historyDays();

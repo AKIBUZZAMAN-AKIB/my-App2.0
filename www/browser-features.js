@@ -1,6 +1,6 @@
 /* Browser features layer (loaded after the base page script).
    Settings pages, bookmarks/speed dial, downloads manager, tabs model, find/reader/share,
-   tour, engine picker with inline logos. Everything persists in localStorage (+ IndexedDB for files). */
+   tour, engine picker with inline logos. Storage is native SQLite inside the app (browser-store.js), localStorage only in a plain browser preview. */
 (() => {
 'use strict';
 const $ = (id) => document.getElementById(id);
@@ -26,8 +26,8 @@ const IC = {
 };
 const ic = (n) => svg(IC[n] || IC.info);
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
-const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* quota */ } };
+const load = (k, d) => { try { const v = JSON.parse(B2S.getItem(k)); return v ?? d; } catch { return d; } };
+const save = (k, v) => { try { B2S.setItem(k, JSON.stringify(v)); } catch { /* quota */ } };
 const hostOf = (u) => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return String(u || ''); } };
 const letter = (t) => (String(t || '?').replace(/^https?:\/\/(www\.)?/, '').trim()[0] || '?').toUpperCase();
 const say = (m, tone, act) => { if (typeof toast === 'function') toast(m, tone || 'ok', act); };
@@ -37,9 +37,9 @@ const REPO = 'https://github.com/AKIBUZZAMAN-AKIB/my-App2.0';
 /* ---------------- settings store ---------------- */
 const SK = 'b2.settings.v2';
 const SET_DEF = { theme: 'system', textSize: 'm', reduceMotion: false, dnt: true, popups: true, clearOnExit: false, notifyDownloads: true, notifySites: false,
-  bgPlay: false, drm: true, autoplay: 'block', pip: true, dlConcurrent: 3, dlStorage: 'app', dlAsk: false, tourDone: false };
+  haptics: true, bgPlay: false, drm: true, autoplay: 'block', pip: true, dlConcurrent: 3, dlStorage: 'app', dlAsk: false, tourDone: false };
 const sget = () => ({ ...SET_DEF, ...load(SK, {}) });
-const sset = (k, v) => { save(SK, { ...sget(), [k]: v }); applySettings(); };
+const sset = (k, v) => { save(SK, { ...sget(), [k]: v }); if (k === 'clearOnExit') B2S.setItem('b2.clearOnExit', String(!!v)); applySettings(); };
 function applySettings() {
   const s = sget(), r = document.documentElement;
   s.theme === 'system' ? r.removeAttribute('data-theme') : r.setAttribute('data-theme', s.theme);
@@ -49,6 +49,21 @@ function applySettings() {
 }
 window.b2NativePrefs = () => { const s = sget(); return { dnt: s.dnt, blockPopups: s.popups, bgPlay: s.bgPlay, drm: s.drm, autoplay: s.autoplay, pip: s.pip }; };
 applySettings();
+B2S.setItem('b2.clearOnExit', String(!!sget().clearOnExit));
+/** History = searches + visited pages. Native: SQL DELETE + VACUUM, verified by COUNT(*) in the plugin. */
+async function clearHistoryReal() {
+  B2S.setItem(SEARCHES_KEY, '[]'); B2S.setItem(RECENTS_KEY, '[]');
+  if (B2S.native) { await B2S.flush(); return B2S.plugin.clearHistory(); }
+  return { deleted: 0 };
+}
+async function clearBrowsingReal() {
+  if (!B2S.native) { await clearHistoryReal(); return 'History cleared (cookies and cache belong to the native browser)'; }
+  B2S.setItem(SEARCHES_KEY, '[]'); B2S.setItem(RECENTS_KEY, '[]'); await B2S.flush();
+  const r = await B2S.plugin.clearBrowsingData({ history: true, siteData: true, cache: true });
+  return r.browserProcessCleared ? `Cleared: ${r.historyRows ?? 0} history rows, cookies, site data, cache` : `History cleared; browser cookies/cache: ${r.browserProcessError || 'not confirmed'}`;
+}
+/* light haptic tick on key interactions (native only, honours the Settings toggle) */
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('button, [role="switch"], [role="radio"], .row, .tab')) B2S.haptic('tick'); }, true);
 
 /* ---------------- layers: dialog, action sheet, sheets ---------------- */
 const layerHost = document.createElement('div'); document.body.append(layerHost);
@@ -361,7 +376,7 @@ renderTabs();
 /* ---------------- downloads manager (real fetch + IndexedDB) ---------------- */
 const DK = 'b2.downloads.v1';
 let dls = load(DK, []);
-dls.forEach((d) => { if (d.status === 'running' || d.status === 'queued') { d.status = 'error'; d.err = 'Interrupted when the app closed'; } });
+dls.forEach((d) => { if ((d.status === 'running' || d.status === 'queued') && !(B2S.native && d.dmId)) { d.status = 'error'; d.err = 'Interrupted when the app closed'; } });
 const runs = new Map();
 const dlSave = () => { save(DK, dls.map(({ _x, ...r }) => r)); if ($('b2dl').classList.contains('open')) renderDl(); };
 const idb = () => new Promise((res, rej) => { if (!window.indexedDB) return rej(new Error('no idb')); const r = indexedDB.open('b2files', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
@@ -377,7 +392,44 @@ function pump() {
   let running = dls.filter((d) => d.status === 'running').length;
   for (const d of dls.slice().reverse()) { if (running >= max) break; if (d.status === 'queued') { running++; void runDl(d); } }
 }
+const NP = B2S.plugin;
+let poller = 0;
+async function pollDl() {
+  const live = dls.filter((d) => d.dmId && (d.status === 'running' || d.status === 'queued'));
+  if (!live.length) { clearInterval(poller); poller = 0; return; }
+  try {
+    const { items } = await NP.downloadStatus({ dmIds: live.map((d) => d.dmId) });
+    for (const it of items) {
+      const d = live.find((x) => x.dmId === it.dmId); if (!d) continue;
+      if (it.status === 'missing') { d.status = 'canceled'; d.err = 'Removed outside the app'; continue; }
+      const was = d.status; d.status = it.status; d.got = it.got || 0; if (it.size) d.size = it.size; if (it.mime) d.mime = it.mime; if (it.path) d.path = it.path; if (it.err) d.err = it.err;
+      if (was !== 'done' && d.status === 'done') { d.time = Date.now(); B2S.haptic('confirm'); if (sget().notifyDownloads) say(`Downloaded ${d.name}`); }
+      if (was !== 'error' && d.status === 'error') { B2S.haptic('reject'); }
+    }
+    dlSave();
+  } catch { /* try again on the next tick */ }
+}
+const startPoll = () => { if (!poller) poller = setInterval(pollDl, 700); };
+async function runNativeDl(d) {
+  d.status = 'running'; d.err = ''; d.got = 0; dlSave();
+  try { const r = await NP.startDownload({ url: d.url, name: d.name, mime: d.mime || '', location: sget().dlStorage === 'device' ? 'device' : 'app', notify: !!sget().notifyDownloads }); d.dmId = r.dmId; startPoll(); }
+  catch (err) { d.status = 'error'; d.err = String(err.message || err); }
+  dlSave(); pump();
+}
+if (B2S.native && dls.some((d) => d.dmId && (d.status === 'running' || d.status === 'queued'))) startPoll();
+/** Really deletes downloads: DownloadManager entry, the file on disk, and the SQL row. Resolves with the native report. */
+async function deleteDownloadsReal(list) {
+  list.forEach((x) => { runs.get(x.id)?.abort(); });
+  if (B2S.native) {
+    const rep = await NP.deleteDownloads({ items: list.map((x) => ({ id: x.id, dmId: x.dmId || 0, path: x.path || '' })) });
+    const left = new Set(rep.survivors || []);
+    dls = dls.filter((x) => !list.includes(x) || left.has(x.id)); dlSave(); await B2S.flush();
+    if (left.size) say(`${left.size} file(s) could not be deleted`, 'error'); return rep;
+  }
+  list.forEach((x) => void idbDel(x.id)); dls = dls.filter((x) => !list.includes(x)); dlSave(); return { deleted: list.length };
+}
 async function runDl(d) {
+  if (B2S.native) return runNativeDl(d);
   d.status = 'running'; d.err = ''; d.got = 0; dlSave(); const ac = new AbortController(); runs.set(d.id, ac);
   try {
     const res = await fetch(d.url, { signal: ac.signal, credentials: 'omit' });
@@ -404,13 +456,17 @@ async function saveBlobEntry(name, blob, url) {
   let nm = safeName(name);
   if (sget().dlAsk) { const r = await dialog({ title: 'Save file', ok: 'Save', fields: [{ name: 'name', label: 'File name', value: nm, required: true }] }); if (!r) return; nm = safeName(r.name); }
   const d = { id: uid(), name: nm, url: url || '', size: blob.size, got: blob.size, status: 'done', mime: blob.type || 'application/octet-stream', time: Date.now(), err: '' };
-  await idbPut(d.id, blob); dls.unshift(d); dlSave(); say(`Saved ${nm}`, 'ok', { label: 'Downloads', run: openDownloads });
+  if (B2S.native) { try { const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+    const r = await NP.saveFile({ name: nm, base64: b64, mime: d.mime, location: sget().dlStorage === 'device' ? 'device' : 'app' }); d.path = r.path; } catch (e) { say('Couldn\u2019t save the file', 'error'); return; } }
+  else await idbPut(d.id, blob); dls.unshift(d); dlSave(); say(`Saved ${nm}`, 'ok', { label: 'Downloads', run: openDownloads });
 }
 async function exportDl(d) {
+  if (B2S.native) { try { await NP.openDownload({ dmId: d.dmId || 0, path: d.path || '', mime: d.mime || '' }); } catch { say('The saved file is no longer available', 'error'); } return; }
   try { const b = await idbGet(d.id); if (!b) throw new Error('missing'); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = d.name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     say(sget().dlStorage === 'device' ? 'Sent to your device\u2019s Downloads' : 'File exported'); } catch { say('The saved file is no longer available', 'error'); }
 }
 async function viewDl(d) {
+  if (B2S.native) { try { await NP.openDownload({ dmId: d.dmId || 0, path: d.path || '', mime: d.mime || '' }); } catch { say('The saved file is no longer available', 'error'); } return; }
   let b; try { b = await idbGet(d.id); } catch { /* none */ } if (!b) { say('The saved file is no longer available', 'error'); return; }
   const u = URL.createObjectURL(b); const m = d.mime || b.type || '';
   const body = m.startsWith('image/') ? `<img class="viewer" src="${u}" alt="${E(d.name)}">` : m === 'application/pdf' ? `<iframe class="viewer" src="${u}" title="${E(d.name)}"></iframe>`
@@ -421,6 +477,7 @@ async function viewDl(d) {
   L.panel.querySelector('[data-s]').onclick = () => void exportDl(d);
 }
 function delDl(d) {
+  if (B2S.native) { B2S.haptic('heavy'); void deleteDownloadsReal([d]).then((r) => { if (r.deleted) say('Download and file deleted'); }); return; }
   const i = dls.indexOf(d); runs.get(d.id)?.abort(); dls.splice(i, 1); dlSave(); let undone = false;
   say('Download removed', 'ok', { label: 'Undo', run: () => { undone = true; dls.splice(Math.min(i, dls.length), 0, d); dlSave(); } });
   setTimeout(() => { if (!undone) void idbDel(d.id); }, 7000);
@@ -442,9 +499,9 @@ function renderDl() {
 dlSheet.addEventListener('click', async (e) => {
   const g = (a) => e.target.closest(`[data-${a}]`)?.dataset[a]; const d = (a) => dls.find((x) => x.id === g(a));
   if (e.target.closest('#dlAdd') || e.target.closest('[data-add]')) { const r = await dialog({ title: 'New download', ok: 'Download', fields: [{ name: 'url', label: 'File address', placeholder: 'example.com/file.pdf', validate: urlErr }] }); if (r) void startDownload(r.url); return; }
-  if (e.target.closest('#dlClear')) { const fin = dls.filter((x) => x.status !== 'running' && x.status !== 'queued'); if (!fin.length) { say('Nothing to clear'); return; } if (await confirmDlg('Clear finished downloads?', 'This removes them and their saved files.', 'Clear')) { fin.forEach((x) => void idbDel(x.id)); dls = dls.filter((x) => !fin.includes(x)); dlSave(); } return; }
+  if (e.target.closest('#dlClear')) { const fin = dls.filter((x) => x.status !== 'running' && x.status !== 'queued'); if (!fin.length) { say('Nothing to clear'); return; } if (await confirmDlg('Clear finished downloads?', 'This removes them and their saved files.', 'Clear')) { const r = await deleteDownloadsReal(fin); say(`${r.deleted} download(s) and ${r.filesRemoved ?? r.deleted} file(s) deleted`); } return; }
   if (g('open')) void viewDl(d('open')); else if (g('save')) void exportDl(d('save')); else if (g('del')) delDl(d('del'));
-  else if (g('cancel')) { const x = d('cancel'); runs.get(x.id)?.abort(); if (x.status === 'queued') { x.status = 'canceled'; x.err = 'Canceled'; dlSave(); } } else if (g('retry')) { const x = d('retry'); x.status = 'queued'; dlSave(); pump(); }
+  else if (g('cancel')) { const x = d('cancel'); runs.get(x.id)?.abort(); if (B2S.native && x.dmId) { void deleteDownloadsReal([x]); return; } if (x.status === 'queued') { x.status = 'canceled'; x.err = 'Canceled'; dlSave(); } } else if (g('retry')) { const x = d('retry'); x.status = 'queued'; dlSave(); pump(); }
 });
 function openDownloads() { renderDl(); openSheet('b2dl'); }
 
@@ -474,6 +531,7 @@ const PAGES = {
     row({ label: 'Text size', stack: 1, chips: { label: 'Text size', store: 's', key: 'textSize', value: sget().textSize, options: ST.textSize } }),
     row({ label: 'Tab layout', stack: 1, chips: { label: 'Tab layout', store: 'v', key: 'view', value: ts.view, options: [['list', 'List'], ['grid', 'Grid'], ['carousel', 'Carousel']] } }),
     row({ label: 'Reduce motion', sub: 'Turns off animations', sw: sw('reduceMotion') }),
+    row({ label: 'Haptic feedback', sub: B2S.native ? 'Vibrates lightly on taps' : 'Only in the Android app', sw: { ...sw('haptics'), disabled: !B2S.native } }),
     row({ label: 'Night mode for pages', sub: 'Forces a dark look on pages in the native browser', sw: pw('nightMode') })])]],
   start: ['Start page', () => [grp('Startup', [row({ label: 'Restore tabs on startup', sub: 'Otherwise start with a new tab', sw: pw('restoreTabs') })]),
     grp('Show on the start page', [row({ label: 'Speed dial', sub: 'Bookmarks you marked “On home”', sw: pw('perBookmarks') }), row({ label: 'Frequently visited sites', sw: pw('perFrequent') }), row({ label: 'Recent searches', sw: pw('perRecent') }),
@@ -481,8 +539,8 @@ const PAGES = {
     grp('Suggestions', [row({ label: 'Suggested sites', sw: pw('sugSites') }), row({ label: 'Trending searches', sw: pw('sugTrending') })])]],
   personal: ['Personal data', () => [grp('Your data', [row({ ico: 'star', label: 'Bookmarks', sub: `${bm.items.length} saved`, go: 'bookmarks' }), row({ ico: 'dl', label: 'Downloads', sub: `${dls.length} items`, go: 'downloads' }),
     row({ ico: 'file', label: 'Export my data', sub: 'Bookmarks and settings as a JSON file', act: 'export', chev: false })]),
-    grp('Clear', [row({ label: 'Clear recent searches', act: 'clearSearches', chev: false }), row({ label: 'Clear bookmarks and speed dials', act: 'clearBm', chev: false, danger: 1 }), row({ label: 'Clear downloads', act: 'clearDl', chev: false, danger: 1 }), row({ label: 'Reset all settings', act: 'reset', chev: false, danger: 1 })]),
-    grp('Automatic', [row({ label: 'Clear recent searches at startup', sw: sw('clearOnExit') })])]],
+    grp('Clear', [row({ label: 'Clear browsing data', sub: 'History, cookies, site data and cache', act: 'clearBrowsing', chev: false, danger: 1 }), row({ label: 'Clear recent searches', act: 'clearSearches', chev: false }), row({ label: 'Clear bookmarks and speed dials', act: 'clearBm', chev: false, danger: 1 }), row({ label: 'Clear downloads', act: 'clearDl', chev: false, danger: 1 }), row({ label: 'Reset all settings', act: 'reset', chev: false, danger: 1 })]),
+    grp('Automatic', [row({ label: 'Clear history and browsing data on exit', sub: 'History rows are deleted from the database when the app closes; cookies and cache at next start', sw: sw('clearOnExit') })])]],
   privacy: ['Privacy and security', () => [grp('Blocking', [row({ label: 'Ad blocker', sub: 'Blocks ad servers in the native browser', sw: pw('adBlock') }), row({ label: 'Tracker blocker', sub: 'Blocks analytics and cross-site trackers', sw: pw('trackerBlock') }),
     row({ label: 'Block pop-ups', sw: sw('popups') }), row({ label: 'Send “Do not track”', sub: 'Sites may ignore it', sw: sw('dnt') }), row({ label: 'Data saver', sub: 'No images or autoplay video; cache first', sw: pw('dataSaver') })]),
     grp('Private browsing', [row({ ico: 'priv', label: 'Open a private tab', sub: 'Searches aren’t saved to recents', act: 'privTab' })]),
@@ -577,10 +635,11 @@ setBody.addEventListener('click', async (e) => {
   else if (a === 'tour') { closeAllSheets(); startTour(); }
   else if (a === 'default') void dialog({ title: 'Set as default browser', ok: 'Got it', cancel: 'Close', message: 'Only Android can change this. Open Android Settings \u203a Apps \u203a Default apps \u203a Browser app and choose this app. The app can\u2019t do it for you.' });
   else if (a === 'export') { const data = { exportedAt: new Date().toISOString(), app: APP_VERSION, bookmarks: bm, settings: sget(), searchEngine: readEngine().id }; void saveBlobEntry('browser-data.json', new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })); }
-  else if (a === 'clearSearches') { if (await confirmDlg('Clear recent searches?', 'This can\u2019t be undone.', 'Clear')) { writeRecents([]); if (typeof renderRecents === 'function') renderRecents(); say('Recent searches cleared'); } }
+  else if (a === 'clearSearches') { if (await confirmDlg('Clear recent searches?', 'This can\u2019t be undone.', 'Clear')) { await clearHistoryReal(); if (typeof renderRecents === 'function') renderRecents(); say('History cleared'); } }
+  else if (a === 'clearBrowsing') { if (await confirmDlg('Clear browsing data?', 'Deletes history, cookies, site data and cache. Bookmarks and downloads are kept.', 'Clear')) { const r = await clearBrowsingReal(); if (typeof renderRecents === 'function') renderRecents(); say(r); } }
   else if (a === 'clearBm') { if (await confirmDlg('Clear all bookmarks?', 'Bookmarks, folders and speed dials will be removed.', 'Clear')) { const old = bm; bm = { items: [], folders: [] }; bmSave(); renderSettings(); say('Bookmarks cleared', 'ok', { label: 'Undo', run: () => { bm = old; bmSave(); renderSettings(); } }); } }
-  else if (a === 'clearDl') { if (await confirmDlg('Clear all downloads?', 'Saved files will be deleted.', 'Clear')) { dls.forEach((d) => { runs.get(d.id)?.abort(); void idbDel(d.id); }); dls = []; dlSave(); renderSettings(); say('Downloads cleared'); } }
-  else if (a === 'reset') { if (await confirmDlg('Reset all settings?', 'Bookmarks and downloads are kept.', 'Reset')) { localStorage.removeItem(SK); localStorage.removeItem(PREFS_KEY); applySettings(); applyPrefs(); renderSettings(); renderDial(); say('Settings reset'); } }
+  else if (a === 'clearDl') { if (await confirmDlg('Clear all downloads?', 'Saved files will be deleted.', 'Clear')) { const r = await deleteDownloadsReal(dls.slice()); renderSettings(); say(`${r.deleted} download(s) and ${r.filesRemoved ?? r.deleted} file(s) deleted`); } }
+  else if (a === 'reset') { if (await confirmDlg('Reset all settings?', 'Bookmarks and downloads are kept.', 'Reset')) { B2S.removeItem(SK); B2S.removeItem(PREFS_KEY); applySettings(); applyPrefs(); renderSettings(); renderDial(); say('Settings reset'); } }
   else if (a === 'report') {
     const r = await dialog({ title: 'Report a problem', ok: 'Open GitHub issue', fields: [{ name: 'what', label: 'What went wrong?', type: 'textarea', placeholder: 'Describe the problem and what you expected', required: true }] });
     if (r) { const body = `${r.what}\n\n---\nVersion ${APP_VERSION}\nScreen ${innerWidth}x${innerHeight}\n${navigator.userAgent}`; window.open(`${REPO}/issues/new?title=${encodeURIComponent('Browser: ' + r.what.slice(0, 60))}&body=${encodeURIComponent(body)}`, '_blank', 'noopener'); }
@@ -669,8 +728,8 @@ async function openReader() {
 }
 async function sharePage() {
   const p = pageInfo(); if (!p) return;
-  try { if (navigator.share) { await navigator.share({ title: p.title, url: p.url }); return; } } catch (e) { if (e.name === 'AbortError') return; }
-  try { await navigator.clipboard.writeText(p.url); say('Link copied'); } catch { void dialog({ title: 'Copy link', ok: 'Done', cancel: 'Close', fields: [{ name: 'u', label: 'Address', value: p.url }] }); }
+  try { if (B2S.native) { await B2S.plugin.share({ title: p.title, url: p.url }); return; } if (navigator.share) { await navigator.share({ title: p.title, url: p.url }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  try { if (B2S.native) await B2S.plugin.clipboardWrite({ text: p.url, label: 'link' }); else await navigator.clipboard.writeText(p.url); say('Link copied'); } catch { void dialog({ title: 'Copy link', ok: 'Done', cancel: 'Close', fields: [{ name: 'u', label: 'Address', value: p.url }] }); }
 }
 async function savePage() {
   const p = pageInfo(); if (!p) return; const wb = window.__b2wv.body();
@@ -684,7 +743,7 @@ function pageMenu() {
     { label: 'Add to home', icon: 'home', run: () => { if (p.search) { say('Only pages can be added to home. Open a result first.', 'error'); return; } const b = findBm(p.url); if (b) { b.dial = true; bmSave(); say('Added to home'); } else { addBm({ title: hostOf(p.url), url: p.url, dial: true }); say('Added to home'); } } },
     { label: 'Find in page', icon: 'find', run: openFind }, { label: 'Reader mode', icon: 'reader', run: openReader }, { label: 'Share', icon: 'share', run: sharePage },
     { label: p.search ? 'Save results as file' : 'Save page', icon: 'dl', run: savePage },
-    { label: 'Copy link', icon: 'link', run: async () => { try { await navigator.clipboard.writeText(p.url); say('Link copied'); } catch { say('Couldn\u2019t copy', 'error'); } } },
+    { label: 'Copy link', icon: 'link', run: async () => { try { if (B2S.native) await B2S.plugin.clipboardWrite({ text: p.url, label: 'link' }); else await navigator.clipboard.writeText(p.url); say('Link copied'); } catch { say('Couldn\u2019t copy', 'error'); } } },
     { label: 'Open in system browser', icon: 'ext', run: () => window.open(p.url, '_blank', 'noopener') }]);
 }
 $('wvMore').addEventListener('click', pageMenu);
@@ -715,7 +774,7 @@ document.addEventListener('keydown', (e) => { if (!tour.classList.contains('on')
 addEventListener('resize', () => { if (tour.classList.contains('on')) tourShow(); });
 
 /* ---------------- init ---------------- */
-if (sget().clearOnExit) { try { writeRecents([]); } catch { /* ignore */ } }
+if (sget().clearOnExit) { void clearBrowsingReal(); }
 ['engineName', 'engineGrid', 'engineMenu', 'enginePill', 'engineChip'].forEach((id) => { if (!$(id)) { const x = document.createElement('div'); x.id = id; x.hidden = true; document.body.append(x); } });
 pump(); renderDial(); counts(); renderEngine();
 addEventListener('online', () => { /* queued downloads resume only when started again */ });
