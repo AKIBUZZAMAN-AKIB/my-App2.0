@@ -56,6 +56,9 @@ final class BrowserStore {
     // ---------- settings ----------
     String searchEngine() { return prefs.getString("searchEngine", "google"); }
     void setSearchEngine(String id) { prefs.edit().putString("searchEngine", id).apply(); }
+    /** Live keyword suggestions in the address bar (never in incognito tabs). */
+    boolean searchSuggestions() { return prefs.getBoolean("searchSuggestions", true); }
+    void setSearchSuggestions(boolean on) { prefs.edit().putBoolean("searchSuggestions", on).apply(); }
     int autoCloseTabsDays() { return prefs.getInt("autoCloseTabsDays", 7); }
     void setAutoCloseTabsDays(int days) { prefs.edit().putInt("autoCloseTabsDays", days).apply(); }
     int historyDays() { return prefs.getInt("historyDays", 30); }

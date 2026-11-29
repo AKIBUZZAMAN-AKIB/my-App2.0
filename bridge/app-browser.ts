@@ -2682,7 +2682,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
      * without them the in-page agent was always injected with the hard-coded
      * defaults, so the UI had no way to switch it off or change its language.
      */
-    openUrl: async (input: string, options: { title?: string; pageAgent?: boolean; pageAgentLanguage?: string } = {}) => {
+    openUrl: async (input: string, options: { title?: string; pageAgent?: boolean; pageAgentLanguage?: string; searchEngine?: string; searchSuggestions?: boolean } = {}) => {
       if (!config.urlMode?.enabled) throw new Error('App Browser remote URL mode is disabled');
       let url: URL;
       try { url = new URL(String(input)); } catch { throw new Error('Remote URL is invalid'); }
@@ -2704,7 +2704,11 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             allowedHosts,
             ...(options.pageAgent === false ? { pageAgent: false } : {}),
             ...(options.pageAgentLanguage ? { pageAgentLanguage: String(options.pageAgentLanguage).slice(0, 16) } : {}),
-          } as Parameters<typeof NativeKitIsolatedBrowser.openUrl>[0] & { pageAgent?: boolean; pageAgentLanguage?: string });
+            // Address-bar search settings chosen on the Browser start page; the
+            // native side ignores an unknown engine id.
+            ...(typeof options.searchEngine === 'string' && /^[a-z0-9-]{1,24}$/.test(options.searchEngine) ? { searchEngine: options.searchEngine } : {}),
+            ...(typeof options.searchSuggestions === 'boolean' ? { searchSuggestions: options.searchSuggestions } : {}),
+          } as Parameters<typeof NativeKitIsolatedBrowser.openUrl>[0] & { pageAgent?: boolean; pageAgentLanguage?: string; searchEngine?: string; searchSuggestions?: boolean });
         } catch (error) { remoteUrlSessions.delete(sessionId); throw error; }
       } else {
         const opened = window.open(url.toString(), '_blank', 'noopener,noreferrer');

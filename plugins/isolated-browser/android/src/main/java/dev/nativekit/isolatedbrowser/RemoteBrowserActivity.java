@@ -57,6 +57,10 @@ public final class RemoteBrowserActivity extends Activity {
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_ALLOWED_HOSTS = "allowedHosts";
     static final String EXTRA_RESULT = "result";
+    /** Optional: default search engine id chosen on the Browser start page (browser.html). */
+    static final String EXTRA_SEARCH_ENGINE = "searchEngine";
+    /** Optional: "on" / "off" for address-bar keyword suggestions, chosen on the start page. */
+    static final String EXTRA_SEARCH_SUGGESTIONS = "searchSuggestions";
     static final String ACTION_CLOSE = "dev.nativekit.isolatedbrowser.CLOSE_REMOTE";
 
     private static final Pattern HOST_RULE = Pattern.compile("^(?:\\*\\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*(?::(?:[1-9][0-9]{0,4}))?$");
@@ -138,6 +142,11 @@ public final class RemoteBrowserActivity extends Activity {
         try {
             sessionId = required(intent, EXTRA_SESSION_ID);
             agentEnabled = intent.getBooleanExtra(PageAgentHost.EXTRA_ENABLED, true);
+            // Keep the in-browser omnibox on the same engine the start page uses.
+            String engineExtra = intent.getStringExtra(EXTRA_SEARCH_ENGINE);
+            if (BrowserLogic.isEngine(engineExtra)) store.setSearchEngine(engineExtra);
+            String suggestExtra = intent.getStringExtra(EXTRA_SEARCH_SUGGESTIONS);
+            if ("on".equals(suggestExtra) || "off".equals(suggestExtra)) store.setSearchSuggestions("on".equals(suggestExtra));
             resultReceiver = intent.getParcelableExtra(EXTRA_RESULT);
             Uri start = validatedHttps(required(intent, EXTRA_URL));
             String[] configured = intent.getStringArrayExtra(EXTRA_ALLOWED_HOSTS);
@@ -390,41 +399,138 @@ public final class RemoteBrowserActivity extends Activity {
         else finish();
     }
 
-    /** The address pill is a real address bar: type an https: page and go. */
+    /**
+     * The address pill is a real omnibox: an address opens directly (https://
+     * is added to a bare domain), anything else is searched with the chosen
+     * engine, and keyword suggestions drop down while typing (not in incognito,
+     * and only while the "Search suggestions" setting is on).
+     */
     private void promptForAddress(final boolean newTab, final boolean incognito) {
-        final android.widget.EditText input = new android.widget.EditText(this);
+        final android.app.AlertDialog.Builder builder = dialogBuilder();
+        final android.content.Context themed = builder.getContext();
+        final android.widget.AutoCompleteTextView input = new android.widget.AutoCompleteTextView(themed);
+        final SuggestionAdapter adapter = new SuggestionAdapter(themed);
         input.setSingleLine(true);
+        input.setThreshold(1);
+        input.setAdapter(adapter);
         input.setText(newTab || lastUrl == null ? "" : lastUrl);
         input.setSelection(input.getText().length());
-        input.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("Search or type a web address");
-        FrameLayout wrapper = new FrameLayout(this);
+        input.setSelectAllOnFocus(!newTab && lastUrl != null);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        input.setHint("Search " + BrowserLogic.engine(store.searchEngine())[1] + " or type a web address");
+        FrameLayout wrapper = new FrameLayout(themed);
         wrapper.setPadding(dp(20), dp(8), dp(20), 0);
         wrapper.addView(input, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        dialogBuilder()
+        final android.app.AlertDialog dialog = builder
             .setTitle(newTab ? (incognito ? "New incognito tab" : "New tab") : "Open address")
             .setView(wrapper)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open", (dialog, which) -> {
-                String typed = input.getText() == null ? "" : input.getText().toString().trim();
-                if (typed.isEmpty()) return;
-                // Omnibox: an address opens directly, anything else is a search.
-                String raw = BrowserLogic.resolveInput(typed, store.searchEngine());
-                if (raw == null) return;
-                Uri target;
-                try { target = validatedHttps(raw); }
-                catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); return; }
-                // A typed address is an explicit user decision, so the host is
-                // added to the boundary exactly like an approved cross-site hop.
-                String host = target.getHost().toLowerCase(Locale.ROOT);
-                allowedHosts.add(host + ":" + (target.getPort() < 0 ? 443 : target.getPort()));
-                String site = registrableSite(host);
-                if (site != null) { allowedHosts.add(site + ":443"); allowedHosts.add("*." + site + ":443"); }
-                report("addressTyped", host);
-                if (newTab || webView == null) openTab(target.toString(), incognito);
-                else webView.loadUrl(target.toString());
-            })
-            .show();
+            .setPositiveButton("Open", (d, which) ->
+                openTypedAddress(input.getText() == null ? "" : input.getText().toString(), newTab, incognito))
+            .create();
+        input.setOnEditorActionListener((view, actionId, event) -> {
+            boolean enter = event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                && event.getAction() == android.view.KeyEvent.ACTION_DOWN;
+            if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_GO && !enter) return false;
+            dialog.dismiss();
+            openTypedAddress(input.getText() == null ? "" : input.getText().toString(), newTab, incognito);
+            return true;
+        });
+        input.setOnItemClickListener((parent, view, position, id) -> {
+            Object picked = parent.getItemAtPosition(position);
+            dialog.dismiss();
+            if (picked != null) openTypedAddress(picked.toString(), newTab, incognito);
+        });
+        if (!incognito && store.searchSuggestions()) {
+            final Handler handler = new Handler(Looper.getMainLooper());
+            final int[] generation = { 0 };
+            final String userAgent = webView != null ? webView.getSettings().getUserAgentString() : WebSettings.getDefaultUserAgent(this);
+            input.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    final int mine = ++generation[0];
+                    handler.removeCallbacksAndMessages(null);
+                    final String typed = s == null ? "" : s.toString().trim();
+                    String lower = typed.toLowerCase(Locale.ROOT);
+                    if (typed.isEmpty() || lower.startsWith("https://") || lower.startsWith("http://")) {
+                        adapter.setItems(new ArrayList<>());
+                        return;
+                    }
+                    final String engineId = store.searchEngine();
+                    handler.postDelayed(() -> SUGGEST_IO.execute(() -> {
+                        final List<String> found = SearchSuggestions.fetch(typed, engineId, userAgent);
+                        handler.post(() -> {
+                            if (mine != generation[0] || !dialog.isShowing()) return;
+                            adapter.setItems(found);
+                            if (!found.isEmpty() && input.hasFocus() && input.getWindowToken() != null) input.showDropDown();
+                            else input.dismissDropDown();
+                        });
+                    }), 180);
+                }
+            });
+            dialog.setOnDismissListener(d -> { generation[0]++; handler.removeCallbacksAndMessages(null); });
+        }
+        dialog.show();
+    }
+
+    /** Omnibox resolution for typed text or a picked suggestion: open an address, else search. */
+    private void openTypedAddress(String text, boolean newTab, boolean incognito) {
+        String typed = text == null ? "" : text.trim();
+        if (typed.isEmpty()) return;
+        // Omnibox: an address opens directly, anything else is a search.
+        String raw = BrowserLogic.resolveInput(typed, store.searchEngine());
+        if (raw == null) return;
+        Uri target;
+        try { target = validatedHttps(raw); }
+        catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); return; }
+        // A typed address is an explicit user decision, so the host is
+        // added to the boundary exactly like an approved cross-site hop.
+        String host = target.getHost().toLowerCase(Locale.ROOT);
+        allowedHosts.add(host + ":" + (target.getPort() < 0 ? 443 : target.getPort()));
+        String site = registrableSite(host);
+        if (site != null) { allowedHosts.add(site + ":443"); allowedHosts.add("*." + site + ":443"); }
+        report("addressTyped", host);
+        if (newTab || webView == null) openTab(target.toString(), incognito);
+        else webView.loadUrl(target.toString());
+    }
+
+    private static final java.util.concurrent.ExecutorService SUGGEST_IO = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    /** Dropdown adapter that shows the engine's suggestions as-is (no local prefix filtering). */
+    private static final class SuggestionAdapter extends android.widget.ArrayAdapter<String> {
+        private final List<String> items = new ArrayList<>();
+
+        SuggestionAdapter(android.content.Context context) {
+            super(context, android.R.layout.simple_dropdown_item_1line);
+        }
+
+        void setItems(List<String> next) {
+            synchronized (items) { items.clear(); items.addAll(next); }
+            setNotifyOnChange(false);
+            clear();
+            addAll(next);
+            notifyDataSetChanged();
+        }
+
+        @Override public android.widget.Filter getFilter() {
+            return new android.widget.Filter() {
+                @Override protected FilterResults performFiltering(CharSequence constraint) {
+                    FilterResults results = new FilterResults();
+                    List<String> copy;
+                    synchronized (items) { copy = new ArrayList<>(items); }
+                    results.values = copy;
+                    results.count = copy.size();
+                    return results;
+                }
+
+                @Override protected void publishResults(CharSequence constraint, FilterResults results) {
+                    if (results != null && results.count > 0) notifyDataSetChanged();
+                    else notifyDataSetInvalidated();
+                }
+            };
+        }
     }
 
     // ======================= browser features (overflow menu) =======================
@@ -1695,6 +1801,7 @@ public final class RemoteBrowserActivity extends Activity {
             "Search engine: " + engineName,
             "Home page: " + (store.homePage().isEmpty() ? "Not set" : BrowserLogic.displayHost(store.homePage())),
             "Default text size: " + store.textZoom() + "%",
+            "Search suggestions: " + (store.searchSuggestions() ? "On" : "Off"),
         };
         android.app.AlertDialog.Builder builder = dialogBuilder()
             .setTitle("Browser settings")
@@ -1856,6 +1963,7 @@ public final class RemoteBrowserActivity extends Activity {
             case 4: pickSearchEngine(); break;
             case 5: promptHomePage(); break;
             case 6: showZoomDialog(); break;
+            case 7: store.setSearchSuggestions(!store.searchSuggestions()); showSettings(); break;
             default: break;
         }
     }

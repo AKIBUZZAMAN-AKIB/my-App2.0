@@ -262,6 +262,10 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(RemoteBrowserActivity.EXTRA_RESULT, receiver);
             intent.putExtra(PageAgentHost.EXTRA_ENABLED, !Boolean.FALSE.equals(call.getBoolean("pageAgent", Boolean.TRUE)));
             intent.putExtra(PageAgentHost.EXTRA_LANGUAGE, call.getString("pageAgentLanguage", "en-US"));
+            String searchEngine = call.getString("searchEngine", null);
+            if (BrowserLogic.isEngine(searchEngine)) intent.putExtra(RemoteBrowserActivity.EXTRA_SEARCH_ENGINE, searchEngine);
+            Boolean searchSuggestions = call.getBoolean("searchSuggestions", null);
+            if (searchSuggestions != null) intent.putExtra(RemoteBrowserActivity.EXTRA_SEARCH_SUGGESTIONS, searchSuggestions ? "on" : "off");
             activeRemoteSessionId = sessionId;
             getContext().startActivity(intent);
             IsolatedSessionKeepAliveService.start(getContext());

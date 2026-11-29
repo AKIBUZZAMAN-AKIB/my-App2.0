@@ -13,15 +13,51 @@ import java.util.Set;
 final class BrowserLogic {
     private BrowserLogic() {}
 
-    /** id, display name, query template (%s = encoded query). */
+    /**
+     * id, display name, query template (%s = encoded query), suggestion endpoint
+     * (%s = encoded query, see {@link SearchSuggestions}). Every engine here is
+     * free and needs no API key: a plain results URL plus, where the engine has
+     * one, its public autocomplete endpoint (the same one desktop browsers use).
+     * Engines without a public endpoint borrow DuckDuckGo's (privacy-friendly).
+     */
     static final String[][] SEARCH_ENGINES = {
-        {"google", "Google", "https://www.google.com/search?q=%s"},
-        {"duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s"},
-        {"bing", "Bing", "https://www.bing.com/search?q=%s"},
-        {"brave", "Brave Search", "https://search.brave.com/search?q=%s"},
-        {"startpage", "Startpage", "https://www.startpage.com/do/search?q=%s"},
-        {"yandex", "Yandex", "https://yandex.com/search/?text=%s"},
+        {"google", "Google", "https://www.google.com/search?q=%s",
+            "https://suggestqueries.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q=%s"},
+        {"bing", "Bing", "https://www.bing.com/search?q=%s",
+            "https://www.bing.com/osjson.aspx?query=%s"},
+        {"duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s",
+            "https://duckduckgo.com/ac/?type=list&q=%s"},
+        {"brave", "Brave Search", "https://search.brave.com/search?q=%s",
+            "https://search.brave.com/api/suggest?q=%s"},
+        {"yahoo", "Yahoo", "https://search.yahoo.com/search?p=%s",
+            "https://sugg.search.yahoo.net/sg/?output=fxjson&command=%s"},
+        {"ecosia", "Ecosia", "https://www.ecosia.org/search?q=%s",
+            "https://ac.ecosia.org/autocomplete?type=list&q=%s"},
+        {"startpage", "Startpage", "https://www.startpage.com/do/search?q=%s",
+            "https://duckduckgo.com/ac/?type=list&q=%s"},
+        {"qwant", "Qwant", "https://www.qwant.com/?q=%s",
+            "https://api.qwant.com/v3/suggest?q=%s"},
+        {"mojeek", "Mojeek", "https://www.mojeek.com/search?q=%s",
+            "https://duckduckgo.com/ac/?type=list&q=%s"},
+        {"yandex", "Yandex", "https://yandex.com/search/?text=%s",
+            "https://suggest.yandex.com/suggest-ff.cgi?part=%s"},
+        {"wikipedia", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s",
+            "https://en.wikipedia.org/w/api.php?action=opensearch&limit=8&search=%s"},
+        {"youtube", "YouTube", "https://m.youtube.com/results?search_query=%s",
+            "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&ie=utf-8&oe=utf-8&q=%s"},
     };
+
+    static boolean isEngine(String id) {
+        if (id == null) return false;
+        for (String[] engine : SEARCH_ENGINES) if (engine[0].equals(id)) return true;
+        return false;
+    }
+
+    /** Autocomplete endpoint for the query on this engine, or null for an empty query. */
+    static String suggestUrl(String query, String engineId) {
+        if (query == null || query.trim().isEmpty()) return null;
+        return String.format(Locale.ROOT, engine(engineId)[3], encode(query.trim()));
+    }
 
     /** code, label — languages offered by "Translate page". */
     static final String[][] TRANSLATE_LANGUAGES = {
@@ -104,9 +140,17 @@ final class BrowserLogic {
         try {
             URI uri = new URI(url);
             String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            String key = host.contains("yandex.") ? "text" : "q";
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            String key = host.contains("yandex.") ? "text"
+                : host.contains("yahoo.") ? "p"
+                : host.contains("wikipedia.") ? "search"
+                : host.contains("youtube.") ? "search_query" : "q";
             boolean engine = host.contains("google.") || host.contains("duckduckgo.") || host.contains("bing.")
-                || host.contains("search.brave.") || host.contains("startpage.") || host.contains("yandex.");
+                || host.contains("search.brave.") || host.contains("startpage.") || host.contains("yandex.")
+                || host.contains("search.yahoo.") || host.contains("ecosia.") || host.contains("qwant.")
+                || host.contains("mojeek.")
+                || (host.contains("wikipedia.") && path.startsWith("/w/index.php"))
+                || (host.contains("youtube.") && path.startsWith("/results"));
             if (!engine || uri.getRawQuery() == null) return null;
             for (String part : uri.getRawQuery().split("&")) {
                 int eq = part.indexOf('=');

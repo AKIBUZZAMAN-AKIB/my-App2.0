@@ -53,6 +53,10 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     pageAgent?: boolean;
     /** BCP-47 tag for the in-page agent UI, e.g. "en-US". */
     pageAgentLanguage?: string;
+    /** Default search engine id for the in-browser address bar (google, bing, duckduckgo, ...). */
+    searchEngine?: string;
+    /** Keyword suggestions in the in-browser address bar (default true). */
+    searchSuggestions?: boolean;
   }): Promise<{ sessionId: string }>;
   closeUrl(options: { sessionId: string }): Promise<void>;
   requestPermission(options: {
