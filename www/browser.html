@@ -217,6 +217,157 @@ svg { display: block; }
 .settings-search { display: flex; align-items: center; gap: 0.5rem; height: 3rem; padding: 0 1rem; border-radius: 999px; background: var(--surface); color: var(--faint); margin-top: 0.25rem; }
 .settings-search input { flex: 1; border: 0; background: none; font: inherit; color: var(--foreground); outline: none; }
 .orow[hidden], .card[hidden], .osub[hidden] { display: none; }
+
+/* ==========================================================================
+   Premium layer — design tokens, surfaces, overlays (tabs, menu, settings)
+   ========================================================================== */
+:root {
+  --primary: #6c5cff; --primary-2: #8b7bff; --primary-ink: #ffffff;
+  --lav-1: #f5f2ff; --lav-2: #ebe6ff; --lav-3: #ddd5ff;
+  --tile: #e9e4ff; --tile-ink: #5b49f0;
+  --r-sm: .75rem; --r-md: 1.125rem; --r-lg: 1.5rem; --r-xl: 2rem;
+  --sh-1: 0 1px 2px rgb(60 40 160 / .06), 0 2px 8px -2px rgb(60 40 160 / .08);
+  --sh-2: 0 10px 30px -10px rgb(60 40 160 / .28), 0 2px 6px rgb(60 40 160 / .08);
+  --sh-3: 0 20px 50px -12px rgb(40 20 140 / .45);
+  --bg: var(--lav-1); --surface-2: var(--lav-2); --accent: var(--primary);
+  --dur: 220ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --primary: #8b7bff; --primary-2: #a99cff; --primary-ink: #14102a;
+    --lav-1: #14111f; --lav-2: #272140; --lav-3: #342c57;
+    --tile: #2d2650; --tile-ink: #b5a9ff;
+    --surface: #1d1930; --bg: #14111f; --surface-2: #272140; --accent: var(--primary);
+    --border: #2e2850; --border-strong: #3d3569;
+    --sh-1: 0 1px 2px rgb(0 0 0 / .3); --sh-2: 0 12px 32px -10px rgb(0 0 0 / .65); --sh-3: 0 20px 50px -12px rgb(0 0 0 / .8);
+  }
+}
+body { background: linear-gradient(180deg, var(--lav-2) 0, var(--bg) 14rem) no-repeat, var(--bg); letter-spacing: -.005em; }
+button { transition: transform var(--dur) var(--ease), background var(--dur), opacity var(--dur); }
+button:active:not(:disabled) { transform: scale(.97); }
+.wrap { padding-bottom: 8rem; }
+.eyebrow, .sub, .foot { display: none; }
+.title { font-size: 1.75rem; font-weight: 700; margin: 0; }
+.home-top { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; }
+.home-top .brand { display: flex; align-items: center; gap: .625rem; font-size: 1.375rem; font-weight: 700; letter-spacing: -.03em; }
+.home-top .logo { width: 2.25rem; height: 2.25rem; border-radius: .75rem; background: linear-gradient(135deg, var(--primary-2), var(--primary)); display: grid; place-items: center; color: #fff; box-shadow: var(--sh-2); }
+.tbtn { width: 2.75rem; height: 2.75rem; border-radius: 50%; display: grid; place-items: center; color: var(--foreground); }
+.tbtn:hover { background: var(--lav-2); }
+
+/* pills: engine chip + Ask AI */
+.pills { margin-top: 1rem; }
+.pill { height: 2.5rem; padding: 0 1rem; background: var(--surface); border: 0; box-shadow: var(--sh-1); font-weight: 600; }
+.pill[aria-pressed="true"] { background: linear-gradient(135deg, var(--primary-2), var(--primary)); color: #fff; box-shadow: var(--sh-2); }
+
+/* big search field */
+.omni .address { height: 3.75rem; padding: .375rem .5rem .375rem .875rem; border: 0; background: var(--surface); box-shadow: var(--sh-2), 0 0 0 2px transparent; border-radius: var(--r-xl); transition: box-shadow var(--dur) var(--ease); }
+.omni .address:focus-within { box-shadow: var(--sh-2), 0 0 0 2px var(--primary); }
+.omni .address input { font-size: 1rem; }
+.engine-chip { background: var(--lav-2); padding: .3125rem .5rem .3125rem .3125rem; }
+.go { background: linear-gradient(135deg, var(--primary-2), var(--primary)); box-shadow: 0 6px 14px -6px var(--primary); padding: .625rem 1.125rem; }
+.icon-btn { width: 2.5rem; height: 2.5rem; display: grid; place-items: center; padding: 0; }
+.menu, .suggest { border: 0; border-radius: var(--r-lg); box-shadow: var(--sh-3); animation: pop var(--dur) var(--ease); }
+.opt { min-height: 3rem; border-top-color: color-mix(in srgb, var(--border) 70%, transparent); }
+.card { border-radius: var(--r-lg); box-shadow: var(--sh-1); }
+.zhead { margin: 1.25rem .5rem .375rem; font-size: .9375rem; }
+.chip { background: var(--surface); border: 0; box-shadow: var(--sh-1); padding: .5rem .9375rem; }
+.dial .circle { width: 3.5rem; height: 3.5rem; box-shadow: var(--sh-1); }
+.zsettings { display: none; }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+/* settings tiles: rounded square lavender, purple glyph */
+.orow { min-height: 4.5rem; gap: 1rem; padding: .875rem 1rem; border-top-color: transparent; position: relative; }
+.orow + .orow::before { content: ""; position: absolute; top: 0; left: 4.25rem; right: 1rem; height: 1px; background: var(--border); }
+.orow .oicon { width: 2.75rem; height: 2.75rem; border-radius: .875rem; background: var(--tile) !important; color: var(--tile-ink) !important; }
+.orow .oicon svg { width: 1.375rem; height: 1.375rem; }
+.orow .row-label { font-size: 1rem; font-weight: 560; }
+.orow .row-host { font-size: .8125rem; margin-top: .125rem; color: var(--muted-foreground); }
+.orow[role="button"]:active { background: var(--lav-2); }
+.orow .chev { display: grid; place-items: center; }
+.osub { font-size: .8125rem; font-weight: 700; letter-spacing: .01em; color: var(--primary); margin: 1.5rem 1rem .5rem; }
+.switch { width: 3rem; height: 1.75rem; background: var(--lav-3); border: 0; }
+.switch::after { background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .3); }
+.switch[aria-checked="true"] { background: var(--primary); }
+.settings-search { height: 3rem; background: var(--surface); box-shadow: var(--sh-1); border-radius: var(--r-xl); }
+
+/* bottom floating bar */
+.dock { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); z-index: 40; display: flex; align-items: center; gap: .5rem; padding: .375rem; border-radius: 999px; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(16px); box-shadow: var(--sh-3); animation: rise 320ms var(--ease); }
+.dock .dbtn { min-width: 3rem; height: 3rem; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; padding: 0 1rem; font-weight: 640; font-size: .9375rem; color: var(--foreground); }
+.dock .dbtn:hover { background: var(--lav-2); }
+.dock .dbtn.main { background: var(--lav-2); color: var(--tile-ink); padding: 0 1.5rem; }
+.tabcount { min-width: 1.625rem; height: 1.625rem; border: 2px solid currentColor; border-radius: .5rem; display: inline-grid; place-items: center; font-size: .75rem; font-weight: 750; padding: 0 .25rem; }
+.fab { width: 3.5rem; height: 3.5rem; border-radius: 50%; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, var(--primary-2), var(--primary)); box-shadow: 0 10px 24px -6px var(--primary); }
+.fab .ico { width: 1.75rem; height: 1.75rem; stroke-width: 2.2; }
+
+/* overlays */
+.sheet { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; opacity: 0; visibility: hidden; transform: translateY(16px); transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), visibility 0s linear var(--dur); }
+.sheet.open { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.sheet-head { display: flex; align-items: center; gap: .5rem; padding: calc(env(safe-area-inset-top, 0px) + .5rem) .5rem .5rem; }
+.sheet-head h1 { flex: 1; font-size: 1.25rem; font-weight: 650; }
+
+#settingsSheet { background: var(--lav-1); }
+#settingsSheet .sheet-head { background: var(--lav-2); border-radius: 0 0 var(--r-lg) var(--r-lg); padding-bottom: .75rem; }
+.sheet-body { flex: 1; overflow-y: auto; padding: .75rem var(--pad) 3rem; max-width: 40rem; width: 100%; margin: 0 auto; }
+.promo { display: flex; align-items: center; gap: .875rem; padding: 1rem; border-radius: var(--r-lg); background: linear-gradient(135deg, var(--primary-2), var(--primary)); color: #fff; box-shadow: var(--sh-2); margin: .75rem 0; }
+.promo b { display: block; font-size: 1rem; } .promo span { font-size: .8125rem; opacity: .9; }
+.promo button { margin-left: auto; flex: none; background: #fff; color: var(--primary); font-weight: 700; padding: .625rem 1rem; border-radius: 999px; font-size: .8125rem; }
+.promo .oicon { width: 2.75rem; height: 2.75rem; border-radius: .875rem; background: rgb(255 255 255 / .2); display: grid; place-items: center; flex: none; }
+
+/* overflow menu */
+.scrim { position: fixed; inset: 0; z-index: 70; background: rgb(10 5 30 / .35); opacity: 0; visibility: hidden; transition: opacity var(--dur), visibility 0s linear var(--dur); }
+.scrim.open { opacity: 1; visibility: visible; transition-delay: 0s; }
+.kmenu { position: fixed; right: .75rem; bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px)); z-index: 71; width: min(17rem, calc(100% - 1.5rem)); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--sh-3); padding: .375rem; transform-origin: bottom right; opacity: 0; visibility: hidden; transform: scale(.92); transition: opacity var(--dur), transform var(--dur) var(--ease), visibility 0s linear var(--dur); }
+.kmenu.open { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.kmenu button { display: flex; align-items: center; gap: .875rem; width: 100%; min-height: 3rem; padding: 0 .875rem; border-radius: var(--r-sm); text-align: left; font-size: .9375rem; font-weight: 520; }
+.kmenu button:hover, .kmenu button:active { background: var(--lav-2); }
+.kmenu button .ico { color: var(--tile-ink); }
+.kmenu hr { border: 0; height: 1px; background: var(--border); margin: .25rem .75rem; }
+
+/* tab switcher */
+#tabsSheet { background: linear-gradient(170deg, #7a6bff 0%, #5a45e6 55%, #3c2bb8 100%); color: #fff; }
+@media (prefers-color-scheme: dark) { #tabsSheet { background: linear-gradient(170deg, #4a3bb8 0%, #2b2178 55%, #17123d 100%); } }
+.tabs-top { display: flex; align-items: center; padding: calc(env(safe-area-inset-top, 0px) + .75rem) 1rem .25rem; gap: .5rem; }
+.seg { display: flex; gap: 1.5rem; flex: 1; }
+.seg button { position: relative; font-size: 1.25rem; font-weight: 650; padding: .5rem 0; color: rgb(255 255 255 / .6); }
+.seg button[aria-selected="true"] { color: #fff; }
+.seg button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 3px; background: #fff; }
+.roundbtn { width: 2.75rem; height: 2.75rem; border-radius: 50%; background: rgb(255 255 255 / .18); color: #fff; display: grid; place-items: center; }
+.tabs-body { flex: 1; overflow-y: auto; padding: 1rem 1rem 9rem; }
+.tabs-body.list { display: flex; flex-direction: column; gap: .75rem; }
+.tabs-body.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: .875rem; align-content: start; }
+.tabs-body.carousel { display: flex; align-items: center; gap: 1rem; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 12rem; }
+.tcard { position: relative; border-radius: var(--r-lg); background: rgb(255 255 255 / .94); color: #1b1535; box-shadow: var(--sh-2); overflow: hidden; animation: rise 280ms var(--ease) both; transition: transform var(--dur) var(--ease), opacity var(--dur); }
+.tcard.out { transform: scale(.85); opacity: 0; }
+.tcard .thumb { display: grid; place-items: center; color: #fff; font-weight: 800; background: linear-gradient(135deg, var(--c1), var(--c2)); }
+.tcard .t { font-weight: 620; font-size: .9375rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcard .u { font-size: .75rem; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcard .x { width: 2.5rem; height: 2.5rem; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.tcard .x:hover { background: rgb(0 0 0 / .08); }
+.list .tcard { display: flex; align-items: center; gap: .75rem; padding: .625rem .5rem .625rem .625rem; border-radius: 999px; }
+.list .tcard .thumb { width: 3rem; height: 3rem; border-radius: 50%; font-size: 1.125rem; flex: none; }
+.list .tcard .meta { flex: 1; min-width: 0; }
+.grid .tcard { padding: .5rem; border-radius: 1.25rem; }
+.grid .tcard .thumb { aspect-ratio: 3/4; border-radius: 1rem; font-size: 2.5rem; }
+.grid .tcard .bar { display: flex; align-items: center; gap: .25rem; padding: .5rem .25rem 0; }
+.grid .tcard .meta { flex: 1; min-width: 0; }
+.grid .tcard.active, .list .tcard.active, .carousel .tcard.active { background: var(--primary); color: #fff; outline: 3px solid #fff; }
+.grid .tcard.active .x:hover, .list .tcard.active .x:hover { background: rgb(255 255 255 / .2); }
+.carousel .tcard { flex: none; width: 70%; max-width: 18rem; scroll-snap-align: center; padding: .5rem; }
+.carousel .tcard .thumb { aspect-ratio: 3/5; border-radius: 1.25rem; font-size: 3rem; }
+.carousel .tcard .bar { display: flex; align-items: center; padding: .5rem .25rem 0; gap: .25rem; }
+.carousel .tcard .meta { flex: 1; min-width: 0; }
+.tabs-empty { margin: auto; text-align: center; opacity: .8; }
+.tabs-dock { position: fixed; left: 0; right: 0; bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; justify-content: space-between; padding: 0 1rem; z-index: 2; pointer-events: none; }
+.tabs-dock > * { pointer-events: auto; }
+.vpill { display: flex; gap: .25rem; padding: .375rem; border-radius: 999px; background: rgb(255 255 255 / .96); color: #1b1535; box-shadow: var(--sh-3); }
+.vpill button { width: 3rem; height: 3rem; border-radius: 50%; display: grid; place-items: center; }
+.vpill button[aria-pressed="true"] { background: var(--lav-3); color: var(--primary); }
+.tabs-dock .fab { background: var(--primary); color: #fff; outline: 3px solid rgb(255 255 255 / .85); box-shadow: var(--sh-3); width: 4rem; height: 4rem; }
+.tabs-dock .tabcount, .tabs-dock .kbtn { color: #fff; }
+.tabs-dock .kbtn { width: 3rem; height: 3rem; border-radius: 50%; background: rgb(255 255 255 / .18); display: grid; place-items: center; }
+.tabs-dock .right { display: flex; gap: .5rem; align-items: center; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
@@ -236,7 +387,7 @@ svg { display: block; }
       <button type="button" class="engine-chip" id="engineChip" aria-haspopup="listbox" aria-expanded="false" aria-label="Search engine"></button>
       <input id="url" type="text" enterkeyhint="go" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"
              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest"
-             placeholder="Search or type a web address" aria-label="Search or address">
+             placeholder="Search or type URL" aria-label="Search or address">
       <button type="button" class="clear-btn" id="clearBtn" aria-label="Clear" hidden>
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
       </button>
@@ -291,6 +442,56 @@ svg { display: block; }
   <p class="foot">Pages are rendered by the app's isolated browser: separate cookies, no bridge access to this app,
     HTTPS only. Links tapped anywhere in My App open here instead of dying as an unused target="_blank".</p>
 </div>
+
+
+<!-- Premium shell: dock, overflow menu, tab switcher, settings sheet -->
+<nav class="dock" id="dock" aria-label="Browser">
+  <button type="button" class="dbtn" id="dockTabs" aria-label="Open tab switcher"><span class="tabcount" id="dockCount">1</span></button>
+  <button type="button" class="dbtn main" id="dockSettings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>Settings</button>
+  <button type="button" class="dbtn" id="dockMenu" aria-label="More options" aria-haspopup="menu"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg></button>
+</nav>
+
+<div class="scrim" id="scrim"></div>
+<div class="kmenu" id="kmenu" role="menu" aria-label="Browser menu">
+  <button role="menuitem" data-k="tour"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>Take a tour</button>
+  <button role="menuitem" data-k="settings"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>Settings</button>
+  <hr>
+  <button role="menuitem" data-k="new"><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 9v6M9 12h6"/></svg>New tab</button>
+  <button role="menuitem" data-k="private"><svg class="ico" viewBox="0 0 24 24"><path d="M3 12c3-5 15-5 18 0M5 17a3 3 0 1 0 5 0M14 17a3 3 0 1 0 5 0M10 17h4"/></svg>New private tab</button>
+  <hr>
+  <button role="menuitem" data-k="synced"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="9" rx="2"/><path d="M8 18h3M18 9v8a2 2 0 0 1-2 2"/></svg>Synced tabs</button>
+  <button role="menuitem" data-k="select"><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>Select</button>
+  <button role="menuitem" data-k="closeall"><svg class="ico" viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg>Close all tabs</button>
+</div>
+
+<section class="sheet" id="tabsSheet" aria-label="Tabs" aria-hidden="true">
+  <div class="tabs-top">
+    <div class="seg" role="tablist"><button role="tab" id="segTabs" aria-selected="true">Tabs</button><button role="tab" id="segPriv" aria-selected="false">Private</button></div>
+    <button class="roundbtn" id="tabsSearch" aria-label="Search tabs"><svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+  </div>
+  <div class="tabs-body list" id="tabsBody"></div>
+  <div class="tabs-dock">
+    <div class="vpill" role="group" aria-label="Tab view">
+      <button data-view="grid" aria-label="Grid view"><svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg></button>
+      <button data-view="list" aria-label="List view"><svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <button data-view="carousel" aria-label="Carousel view"><svg class="ico" viewBox="0 0 24 24"><rect x="7" y="5" width="10" height="14" rx="2.5"/><path d="M3.5 8v8M20.5 8v8"/></svg></button>
+    </div>
+    <button class="fab" id="tabsNew" aria-label="New tab"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <div class="right"><button class="roundbtn" id="tabsDone" aria-label="Done"><span class="tabcount" id="tabsCount">1</span></button><button class="kbtn" id="tabsKebab" aria-label="More options"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg></button></div>
+  </div>
+</section>
+
+<section class="sheet" id="settingsSheet" aria-label="Settings" aria-hidden="true">
+  <div class="sheet-head">
+    <button class="tbtn" id="setBack" aria-label="Back"><svg class="ico" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <h1 id="setTitle">Settings</h1>
+    <button class="tbtn" id="setSearch" aria-label="Search settings"><svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+  </div>
+  <div class="sheet-body" id="setBody">
+    <div id="setMain"></div>
+    <div id="setDetail" hidden></div>
+  </div>
+</section>
 
 <div class="toaster" id="toaster" aria-live="polite" aria-atomic="true"></div>
 
@@ -470,7 +671,7 @@ function renderEngine() {
   const current = readEngine();
   document.getElementById('engineChip').innerHTML = `${badge(current)}<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>`;
   document.getElementById('engineChip').setAttribute('aria-label', `Search engine: ${current.name}`);
-  document.getElementById('url').placeholder = askMode ? 'Ask AI anything' : 'Search or ask anything';
+  document.getElementById('url').placeholder = askMode ? 'Ask AI anything' : 'Search or ask AI';
   document.getElementById('engineName').textContent = current.name;
   document.getElementById('enginePill').textContent = `${current.name} ▾`;
   document.getElementById('engineGrid').innerHTML = ENGINES.map((engine) => `
@@ -823,7 +1024,7 @@ function applyPrefs() {
   if (!aiOn) askMode = false;
   else if (prefs.aiMode && !pill.dataset.touched) askMode = true;
   pill.setAttribute('aria-pressed', askMode ? 'true' : 'false');
-  document.getElementById('url').placeholder = askMode ? 'Ask AI anything' : 'Search or ask anything';
+  document.getElementById('url').placeholder = askMode ? 'Ask AI anything' : 'Search or ask AI';
   renderSettings();
 }
 
@@ -1029,7 +1230,7 @@ function wireVoiceAndQr() {
   mic.addEventListener('click', async () => {
     try {
       if (nativeSpeech) {
-        const result = await nativeSpeech.call(native.speech || native.device, { prompt: 'Search or ask anything' });
+        const result = await nativeSpeech.call(native.speech || native.device, { prompt: 'Search or ask AI' });
         const text = result?.text || result?.transcript || (Array.isArray(result?.matches) ? result.matches[0] : '');
         if (text) { field.value = text; field.focus(); onTyping(); }
         return;
@@ -1151,7 +1352,7 @@ function wireSettings() {
     askMode = !askMode;
     pill.setAttribute('aria-pressed', askMode ? 'true' : 'false');
     const field = document.getElementById('url');
-    field.placeholder = askMode ? 'Ask AI anything' : 'Search or ask anything';
+    field.placeholder = askMode ? 'Ask AI anything' : 'Search or ask AI';
     const typed = field.value.trim();
     if (askMode && typed && !looksLikeAddress(typed)) { askAi(typed); return; }
     field.focus();
@@ -1281,6 +1482,194 @@ wireVoiceAndQr();
 applyPrefs();
 renderRecents();
 refreshCapability();
+
+/* ==========================================================================
+   Premium shell: settings icons, dock, overflow menu, tab switcher, settings sheet
+   ========================================================================== */
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const S = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const SET_ICONS = {
+    'AI': '<path d="M12 3.5 13.7 9l5.3 1.8-5.3 1.8L12 18l-1.7-5.4L5 10.8 10.3 9z"/><path d="M19 3v3M17.5 4.5h3"/>',
+    'VPN': '<path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.500 7-10V6z"/><path d="m9.500 12 2 2 3.500-4"/>',
+    'Data Saver': '<path d="M12 3c3 4 6 6.500 6 10a6 6 0 0 1-12 0c0-3.500 3-6 6-10z"/>',
+    'Ad Blocker': '<circle cx="12" cy="12" r="8.500"/><path d="m6 6 12 12"/>',
+    'Tracker Blocker': '<path d="M12 3 5 6v5c0 4.500 3 8 7 10 4-2 7-5.500 7-10V6z"/><path d="M9 12h6"/>',
+    'Night mode': '<path d="M20 14.500A8 8 0 0 1 9.500 4 8 8 0 1 0 20 14.500z"/>',
+    'Startup': '<path d="M4 12a8 8 0 1 0 3-6.200M4 4v4h4"/>',
+    'Language': '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+    'Set as default browser': '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
+    'Default search engine': '<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>',
+    'Appearance': '<path d="M12 3a9 9 0 1 0 0 18c1.500 0 2-1 1.500-2s0-2 1.500-2h2a3 3 0 0 0 3-3A9 9 0 0 0 12 3z"/><circle cx="7.500" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.500" r="1"/>',
+    'Start page': '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>',
+    'Personal data': '<circle cx="12" cy="8" r="3.500"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+    'Privacy & security': '<rect x="5" y="10.500" width="14" height="10" rx="3"/><path d="M8 10.500V8a4 4 0 0 1 8 0v2.500"/>',
+    'Search': '<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>',
+    'Notifications': '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15z"/><path d="M10 21h4"/>',
+    'Media': '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.500 5 2.500-5 2.500z"/>',
+    'Downloads': '<path d="M12 4v11M7.500 11 12 15.500 16.500 11M5 20h14"/>',
+    'Help and feedback': '<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.7.400-1 .900-1 1.700M12 17v.1"/>',
+    'About': '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.500v.1"/>',
+  };
+  const iconFor = (label) => SET_ICONS[label] ? S(SET_ICONS[label]) : null;
+
+  /* swap emoji-ish glyphs for crisp SVG tiles after each settings render */
+  const upgradeTiles = () => {
+    document.querySelectorAll('#operaSettings .orow').forEach((row) => {
+      const label = row.querySelector('.row-label')?.textContent || '';
+      let tile = row.querySelector('.oicon');
+      if (!tile && SET_ICONS[label]) { tile = document.createElement('span'); tile.className = 'oicon'; row.prepend(tile); }
+      const svg = iconFor(label);
+      if (tile && svg && !tile.querySelector('svg')) tile.innerHTML = svg;
+      else if (tile && !svg && !tile.querySelector('svg')) tile.innerHTML = S('<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9"/>');
+      const chev = row.querySelector('.chev');
+      if (chev && !chev.querySelector('svg')) chev.innerHTML = S('<path d="m9 6 6 6-6 6"/>');
+    });
+  };
+  const rs = window.renderSettings;
+  if (typeof renderSettings === 'function') {
+    const orig = renderSettings;
+    renderSettings = function () { orig.apply(this, arguments); upgradeTiles(); };
+    renderSettings();
+  }
+
+  /* home header */
+  const wrap = document.querySelector('.wrap');
+  const titleEl = wrap.querySelector('.title');
+  const top = document.createElement('div');
+  top.className = 'home-top';
+  top.innerHTML = `<div class="brand"><span class="logo">${S('<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.500 2.500 14.500 0 17"/>')}</span>Browser</div>`;
+  titleEl.closest('div,header')?.insertAdjacentElement('beforebegin', top);
+  titleEl.hidden = true;
+
+  /* move the legacy sections into the settings sheet */
+  const legacy = document.createElement('div');
+  [...wrap.children].forEach((el) => { if (el.classList.contains('section') || el.matches('#operaSettings, .settings-search, .engine-grid, .rows, .tip, .foot') || el.tagName === 'LABEL') legacy.appendChild(el); });
+  legacy.id = 'legacy';
+
+  /* ---------- sheets ---------- */
+  const scrim = $('scrim'), kmenu = $('kmenu');
+  const openSheet = (id) => { const s = $(id); s.classList.add('open'); s.removeAttribute('aria-hidden'); };
+  const closeSheet = (id) => { const s = $(id); s.classList.remove('open'); s.setAttribute('aria-hidden', 'true'); };
+  const menu = (on) => { kmenu.classList.toggle('open', on); scrim.classList.toggle('open', on); };
+  $('dockMenu').addEventListener('click', () => menu(!kmenu.classList.contains('open')));
+  $('tabsKebab').addEventListener('click', () => menu(!kmenu.classList.contains('open')));
+  scrim.addEventListener('click', () => menu(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { menu(false); closeSheet('tabsSheet'); if (!$('setDetail').hidden) showMain(); else closeSheet('settingsSheet'); } });
+
+  /* ---------- tabs ---------- */
+  const TKEY = 'b2.tabs.v1';
+  const PAL = [['#8b7bff', '#5a45e6'], ['#ff8a6b', '#e5484d'], ['#34c3a3', '#1e8f78'], ['#4aa8ff', '#3b6ce6'], ['#f6b84a', '#e5832d']];
+  let state;
+  try { state = JSON.parse(localStorage.getItem(TKEY) || 'null'); } catch { state = null; }
+  if (!state) {
+    let recents = []; try { recents = JSON.parse(localStorage.getItem(RECENTS_KEY) || '[]'); } catch { /* none */ }
+    const seed = (recents.length ? recents.slice(0, 3).map((r) => ({ title: r.title || r.url, url: r.url })) : [
+      { title: 'Wikipedia', url: 'https://en.wikipedia.org' }, { title: 'DuckDuckGo', url: 'https://duckduckgo.com' }, { title: 'Hacker News', url: 'https://news.ycombinator.com' }]);
+    state = { view: 'list', active: 0, priv: false, tabs: [{ id: 1, title: 'New tab', url: 'Start page', priv: false }, ...seed.map((s, i) => ({ id: i + 2, title: s.title, url: s.url, priv: false }))] };
+  }
+  const save = () => { try { localStorage.setItem(TKEY, JSON.stringify(state)); } catch { /* ignore */ } };
+  const host = (u) => { try { return new URL(u).host.replace(/^www\./, ''); } catch { return u; } };
+  let nid = Math.max(10, ...state.tabs.map((t) => t.id)) + 1;
+  const visible = () => state.tabs.filter((t) => !!t.priv === !!state.priv);
+  const esc2 = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const xBtn = S('<path d="M7 7l10 10M17 7 7 17"/>');
+  function renderTabs() {
+    const list = visible(); const body = $('tabsBody');
+    body.className = 'tabs-body ' + state.view;
+    document.querySelectorAll('.vpill button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
+    $('segTabs').setAttribute('aria-selected', String(!state.priv)); $('segPriv').setAttribute('aria-selected', String(!!state.priv));
+    const n = state.tabs.filter((t) => !t.priv).length;
+    $('dockCount').textContent = n; $('tabsCount').textContent = list.length;
+    if (!list.length) { body.innerHTML = `<div class="tabs-empty"><p style="font-size:1.125rem;font-weight:650">${state.priv ? 'No private tabs' : 'No tabs open'}</p><p style="opacity:.8">Tap + to open one.</p></div>`; return; }
+    body.innerHTML = list.map((t, i) => {
+      const c = PAL[t.id % PAL.length]; const letter = esc2((t.title || '?').trim().slice(0, 1).toUpperCase());
+      const thumb = `<div class="thumb" style="--c1:${c[0]};--c2:${c[1]}">${state.priv ? S('<path d="M3 12c3-5 15-5 18 0M5 17a3 3 0 1 0 5 0M14 17a3 3 0 1 0 5 0M10 17h4"/>') : letter}</div>`;
+      const meta = `<div class="meta"><div class="t">${esc2(t.title)}</div><div class="u">${esc2(host(t.url))}</div></div>`;
+      const x = `<button class="x" data-close="${t.id}" aria-label="Close ${esc2(t.title)}">${xBtn}</button>`;
+      const act = t.id === state.activeId ? ' active' : '';
+      return state.view === 'list'
+        ? `<div class="tcard${act}" data-tab="${t.id}" role="button" tabindex="0">${thumb}${meta}${x}</div>`
+        : `<div class="tcard${act}" data-tab="${t.id}" role="button" tabindex="0">${thumb}<div class="bar">${meta}${x}</div></div>`;
+    }).join('');
+    if (state.view === 'carousel') body.querySelector('.active, .tcard')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }
+  if (state.activeId == null) state.activeId = state.tabs[0]?.id;
+  function newTab(priv) {
+    const t = { id: nid++, title: priv ? 'Private tab' : 'New tab', url: 'Start page', priv: !!priv };
+    state.tabs.push(t); state.activeId = t.id; state.priv = !!priv; save();
+  }
+  $('dockTabs').addEventListener('click', () => { renderTabs(); openSheet('tabsSheet'); });
+  $('tabsDone').addEventListener('click', () => closeSheet('tabsSheet'));
+  $('tabsNew').addEventListener('click', () => { newTab(state.priv); renderTabs(); closeSheet('tabsSheet'); toast(state.priv ? 'New private tab' : 'New tab'); $('url').focus(); });
+  $('segTabs').addEventListener('click', () => { state.priv = false; save(); renderTabs(); });
+  $('segPriv').addEventListener('click', () => { state.priv = true; save(); renderTabs(); });
+  $('tabsSearch').addEventListener('click', () => { closeSheet('tabsSheet'); $('url').focus(); });
+  document.querySelector('.vpill').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) { state.view = b.dataset.view; save(); renderTabs(); } });
+  $('tabsBody').addEventListener('click', (e) => {
+    const cl = e.target.closest('[data-close]');
+    if (cl) {
+      const card = cl.closest('.tcard'); const id = +cl.dataset.close; card.classList.add('out');
+      setTimeout(() => { state.tabs = state.tabs.filter((t) => t.id !== id); if (state.activeId === id) state.activeId = visible()[0]?.id; save(); renderTabs(); }, 200);
+      return;
+    }
+    const c = e.target.closest('[data-tab]');
+    if (c) { state.activeId = +c.dataset.tab; save(); closeSheet('tabsSheet'); const t = state.tabs.find((x) => x.id === state.activeId); if (t && /^https?:/.test(t.url)) { try { openResolved(t.url); } catch { toast(t.title); } } }
+  });
+
+  /* ---------- menu actions ---------- */
+  kmenu.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-k]'); if (!b) return; menu(false);
+    const k = b.dataset.k;
+    if (k === 'settings') openSettings();
+    else if (k === 'new') { newTab(false); renderTabs(); closeSheet('tabsSheet'); toast('New tab'); }
+    else if (k === 'private') { newTab(true); renderTabs(); openSheet('tabsSheet'); }
+    else if (k === 'closeall') { state.tabs = state.tabs.filter((t) => !!t.priv !== !!state.priv); if (!confirm('Close all ' + (state.priv ? 'private ' : '') + 'tabs?')) return; state.tabs = []; state.activeId = null; save(); renderTabs(); openSheet('tabsSheet'); }
+    else if (k === 'tour') toast('Tabs, search and settings are one tap from the bottom bar.');
+    else if (k === 'synced') toast('Synced tabs are not available in this app.');
+    else if (k === 'select') { renderTabs(); openSheet('tabsSheet'); toast('Tap a tab to open it.'); }
+  });
+
+  /* ---------- settings sheet ---------- */
+  const CATS = [
+    ['Appearance', 'Theme, night mode', 'priv'], ['Start page', 'Speed dials and suggestions', 'search'], ['Personal data', 'Recent searches, clipboard', 'search'],
+    ['Privacy & security', 'Ad blocker, trackers, data saver', 'priv'], ['Search', 'Engine, suggestions', 'search'], ['Notifications', 'Alerts from sites', 'soon'],
+    ['Media', 'Autoplay and video', 'soon'], ['Downloads', 'Where files are saved', 'soon'], ['Help and feedback', 'Tips and support', 'soon'], ['About', 'Version and licences', 'soon'],
+  ];
+  const showMain = () => {
+    $('setDetail').hidden = true; $('setMain').hidden = false; $('setTitle').textContent = 'Settings';
+    const og = $('operaSettings');
+    $('setMain').innerHTML = `
+      <label class="settings-search">${S('<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>')}<input id="mainFilter" type="search" placeholder="Search settings" aria-label="Search settings"></label>
+      <div class="promo"><span class="oicon">${S('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/>')}</span><div><b>Make Browser your default</b><span>Open every link here</span></div><button type="button" id="promoBtn">Set as default</button></div>
+      <div class="card">${CATS.map(([n, s, t]) => `<div class="orow" role="button" tabindex="0" data-cat="${t}" data-name="${esc2(n)}" data-words="${esc2((n + ' ' + s).toLowerCase())}"><span class="oicon">${S(SET_ICONS[n])}</span><span class="row-body"><span class="row-label">${esc2(n)}</span><span class="row-host">${esc2(s)}</span></span></div>`).join('')}</div>`;
+    $('mainFilter').addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      if (q) { showDetail('Settings', null); const f = $('settingsFilter'); f.value = q; f.dispatchEvent(new Event('input', { bubbles: true })); }
+    });
+  };
+  const showDetail = (title, anchor) => {
+    $('setMain').hidden = true; const d = $('setDetail'); d.hidden = false; $('setTitle').textContent = title;
+    if (!d.contains(legacy)) d.appendChild(legacy);
+    upgradeTiles();
+    $('setBody').scrollTop = 0;
+    if (anchor) $(anchor)?.scrollIntoView({ block: 'start' });
+  };
+  function openSettings() { showMain(); openSheet('settingsSheet'); }
+  $('dockSettings').addEventListener('click', openSettings);
+  $('setBack').addEventListener('click', () => { if (!$('setDetail').hidden) showMain(); else closeSheet('settingsSheet'); });
+  $('setSearch').addEventListener('click', () => { showDetail('Settings', null); $('settingsFilter').focus(); });
+  $('setMain').addEventListener('click', (e) => {
+    if (e.target.closest('#promoBtn')) { toast('Open a page, then ⋮ → Settings → Set as default browser.'); return; }
+    const r = e.target.closest('[data-cat]'); if (!r) return;
+    if (r.dataset.cat === 'soon') { toast(r.dataset.name + ' is managed in the native browser’s Settings.'); return; }
+    showDetail(r.dataset.name, r.dataset.cat === 'search' ? 'searchSettingsHead' : null);
+  });
+  $('setMain').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.closest('[data-cat]')?.click(); });
+
+  /* engine dropdown: animate, close on outside tap */
+  renderTabs();
+})();
 </script>
 </body>
 </html>
