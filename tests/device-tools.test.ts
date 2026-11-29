@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { unzipSync, zipSync } from 'fflate';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 import {
   createDeviceToolsTransport,
@@ -8,6 +10,7 @@ import {
   deviceToolNames,
   parseBingResults,
   FOLDER_READ_TOOLS,
+  HOME_TOOLS,
   DEVICE_SERVER_NAME,
   type DeviceToolDeps,
 } from '../bridge/device-tools';
@@ -18,6 +21,7 @@ import {
   type AgentLike,
   type McpServerConfig,
 } from '../bridge/mcp-client';
+import { HOME_BACKGROUND_IDS } from '../bridge/home-layout';
 
 /** First text block of a result, union-safe. */
 function textOf(result: any): string {
@@ -298,6 +302,7 @@ describe('device tools catalogue', () => {
       'network_status', 'schedule_alarm', 'list_alarms', 'cancel_alarm', 'open_url',
       'web_search', 'search_images', 'geocode_location', 'get_weather', 'get_route', 'download_file', 'upload_file', 'toast', 'app_info', 'stop_ringing',
       'show_floating_ui', 'update_floating_ui', 'hide_floating_ui', 'set_widget', 'pin_widget',
+      'home_get_layout', 'home_add_widget', 'home_update_widget', 'home_remove_widget', 'home_move_widget', 'home_set_layout', 'home_control',
       'speak', 'stop_speaking', 'listen', 'scan_qr', 'dial_phone', 'compose_sms', 'torch',
       'battery_status', 'pick_file',
       'ask_user', 'zip_files', 'unzip_file', 'sql_query',
@@ -420,8 +425,8 @@ describe('connectMcpServers wiring', () => {
     for (const entry of catalogue) {
       expect(entry.name.startsWith(`${DEVICE_SERVER_NAME}__`)).toBe(true);
       expect(entry.webviewOnly).toBe(true);
-      // Only reads of a folder the user shared skip the ask; everything else asks.
-      const readsSharedFolder = FOLDER_READ_TOOLS.some((n) => entry.name === namespacedToolName(DEVICE_SERVER_NAME, n));
+      // Only reads of a folder the user shared and the in-app Home layout tools skip the ask; everything else asks.
+      const readsSharedFolder = [...FOLDER_READ_TOOLS, ...HOME_TOOLS].some((n) => entry.name === namespacedToolName(DEVICE_SERVER_NAME, n));
       expect(entry.approvalPolicy).toBe(readsSharedFolder ? 'always_allow' : 'always_ask');
     }
     const names = catalogue.map((entry: any) => entry.name);
@@ -1483,5 +1488,207 @@ describe('home widget kind resolution', () => {
     expect(resolveHomeWidgetKind('nativekit-widget', { homeWidgetKinds: ['nativekit-widget'] })).toEqual({ kind: 'nativekit-widget', note: '' });
     expect(resolveHomeWidgetKind('anything', {}).kind).toBe('anything');
     expect(resolveHomeWidgetKind('x', { homeWidgetKinds: ['nativekit-miniapp-slot-01'] }).kind).toBe('x');
+  });
+});
+
+// ── in-app Home screen tools ────────────────────────────────────────────────
+
+describe('home_* tools', () => {
+  function homeDeps() {
+    let stored: string | null = null;
+    const { deps } = fakeDeps({ home: { read: () => stored, write: (json) => { stored = json; } } });
+    return { deps, layout: () => JSON.parse(stored ?? 'null') };
+  }
+
+  it('are listed and run without an approval prompt', () => {
+    const names = deviceToolNames();
+    for (const name of ['home_get_layout', 'home_add_widget', 'home_update_widget', 'home_remove_widget', 'home_move_widget', 'home_set_layout', 'home_control']) {
+      expect(names).toContain(name);
+      expect(deviceServerConfig().toolApprovalPolicies[name]).toBe('always_allow');
+    }
+  });
+
+  it('reads the default layout with the widget catalogue', async () => {
+    const { deps } = homeDeps();
+    const result = await callTool(deps, 'home_get_layout');
+    const text = textOf(result);
+    const body = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+    expect(body.widgets[0]).toMatchObject({ position: 0, id: 'clock-main', type: 'clock' });
+    expect(Object.keys(body.catalog)).toContain('stat');
+  });
+
+  it('adds, updates, moves and removes widgets and persists the layout', async () => {
+    const { deps, layout } = homeDeps();
+    const added = await callTool(deps, 'home_add_widget', { type: 'stat', size: 's', title: 'Steps', config: { value: '8,420', progress: 0.84 }, position: 0 });
+    expect(added.isError).toBeFalsy();
+    const id = layout().widgets[0].id;
+    expect(layout().widgets[0]).toMatchObject({ type: 'stat', size: 's', title: 'Steps' });
+    expect(layout().updatedBy).toBe('agent');
+
+    await callTool(deps, 'home_update_widget', { id, config: { value: '9,001' } });
+    expect(layout().widgets[0].config).toEqual({ value: '9,001', progress: 0.84 });
+
+    await callTool(deps, 'home_move_widget', { id, position: 3 });
+    expect(layout().widgets[3].id).toBe(id);
+
+    await callTool(deps, 'home_remove_widget', { id });
+    expect(layout().widgets.some((w: any) => w.id === id)).toBe(false);
+  });
+
+  it('rejects unknown types, unknown ids and sizes the type does not have', async () => {
+    const { deps } = homeDeps();
+    const rocket = await callTool(deps, 'home_add_widget', { type: 'rocket' });
+    expect(JSON.stringify(rocket)).toMatch(/rocket|type/);
+    expect(textOf(rocket)).not.toContain('Added');
+    expect(textOf(await callTool(deps, 'home_remove_widget', { id: 'nope' }))).toContain('home_get_layout');
+    expect((await callTool(deps, 'home_update_widget', { id: 'battery-main', size: 'l' })).isError).toBe(true);
+  });
+
+  it('replaces the whole layout and resets to the default', async () => {
+    const { deps, layout } = homeDeps();
+    await callTool(deps, 'home_set_layout', { widgets: [{ type: 'clock', size: 'l' }, { type: 'list', config: { items: ['a', 'b'] } }] });
+    expect(layout().widgets.map((w: any) => w.type)).toEqual(['clock', 'list']);
+    await callTool(deps, 'home_set_layout', { reset: true });
+    expect(layout().widgets[0].id).toBe('clock-main');
+  });
+
+  it('home_control changes settings, runs the stopwatch, ticks items and queues page actions', async () => {
+    let stored: string | null = null;
+    const kv: Record<string, string | null> = { prefs: null, sw: null, cmd: null };
+    const { deps } = fakeDeps({
+      home: { read: () => stored, write: (json) => { stored = json; } },
+      homeState: {
+        readPrefs: () => kv.prefs, writePrefs: (j) => { kv.prefs = j; },
+        readStopwatches: () => kv.sw, writeStopwatches: (j) => { kv.sw = j; },
+        sendCommand: (j) => { kv.cmd = j; },
+      },
+    });
+    // Light/dark is the phone's: the old theme action is refused with a pointer to backgrounds.
+    const theme = await callTool(deps, 'home_control', { action: 'set_theme', value: 'dark' });
+    expect(theme.isError).toBe(true);
+    expect(textOf(theme)).toMatch(/system theme/);
+    expect(kv.prefs).toBeNull();
+    expect((await callTool(deps, 'home_control', { action: 'set_text_size', value: 'huge' })).isError).toBe(true);
+    await callTool(deps, 'home_control', { action: 'set_accent', value: '#6366f1' });
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ accent: '#6366f1' });
+    expect(JSON.parse(kv.prefs!).theme).toBeUndefined();
+
+    await callTool(deps, 'home_control', { action: 'stopwatch_start' });
+    expect(JSON.parse(kv.sw!)['stopwatch-main'].run).toBe(true);
+    await callTool(deps, 'home_control', { action: 'stopwatch_pause', id: 'stopwatch-main' });
+    expect(JSON.parse(kv.sw!)['stopwatch-main'].run).toBe(false);
+
+    await callTool(deps, 'home_control', { action: 'check_item', index: 1, done: true });
+    const notes = JSON.parse(stored!).widgets.find((w: any) => w.id === 'notes-main');
+    expect(notes.config.items[1].done).toBe(true);
+
+    await callTool(deps, 'home_control', { action: 'open_app', value: 'calendar' });
+    expect(JSON.parse(kv.cmd!)).toMatchObject({ action: 'open_app', args: { value: 'calendar' } });
+    expect((await callTool(deps, 'home_control', { action: 'open_app', value: 'nowhere' })).isError).toBe(true);
+    expect((await callTool(deps, 'home_control', { action: 'fly' })).isError).toBe(true);
+
+    const text = textOf(await callTool(deps, 'home_control', { action: 'get_state' }));
+    const state = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+    expect(state.prefs.accent).toBe('#6366f1');
+    expect(state.theme).toBe('system');
+  });
+
+  it('home_control lists, sets and tunes background themes, static and animated', async () => {
+    const kv: Record<string, string | null> = { prefs: null };
+    const { deps } = fakeDeps({
+      home: { read: () => null, write: () => {} },
+      homeState: {
+        readPrefs: () => kv.prefs, writePrefs: (j) => { kv.prefs = j; },
+        readStopwatches: () => null, writeStopwatches: () => {}, sendCommand: () => {},
+      },
+    });
+    const listText = textOf(await callTool(deps, 'home_control', { action: 'list_backgrounds' }));
+    const list = JSON.parse(listText.slice(listText.indexOf('{'), listText.lastIndexOf('}') + 1));
+    expect(list.current).toMatchObject({ id: 'plain', animated: false, speed: 'normal', intensity: 'normal', motion: 'auto' });
+    const ids = list.backgrounds.map((b: any) => b.id);
+    expect(ids).toEqual(expect.arrayContaining(['plain', 'aurora', 'sunset', 'ocean', 'forest', 'dusk', 'aurora_flow', 'ocean_waves', 'starry_night']));
+    expect(list.backgrounds.filter((b: any) => b.animated).length).toBeGreaterThanOrEqual(5);
+
+    expect((await callTool(deps, 'home_control', { action: 'set_background', value: 'sunset' })).isError).toBeFalsy();
+    expect(JSON.parse(kv.prefs!).background).toBe('sunset');
+    // Labels and dashes resolve to the id; options ride along in the same call.
+    const r = await callTool(deps, 'home_control', { action: 'set_background', value: 'Aurora flow', speed: 'slow', intensity: 'vivid' });
+    expect(r.isError).toBeFalsy();
+    expect(textOf(r)).toMatch(/Aurora flow \(animated\)/);
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ background: 'aurora_flow', bgSpeed: 'slow', bgIntensity: 'vivid', bgMotion: 'auto' });
+    await callTool(deps, 'home_control', { action: 'set_background', value: 'ocean-waves' });
+    expect(JSON.parse(kv.prefs!).background).toBe('ocean_waves');
+
+    await callTool(deps, 'home_control', { action: 'set_background_speed', value: 'fast' });
+    await callTool(deps, 'home_control', { action: 'set_background_intensity', value: 'subtle' });
+    await callTool(deps, 'home_control', { action: 'set_background_motion', value: 'off' });
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ background: 'ocean_waves', bgSpeed: 'fast', bgIntensity: 'subtle', bgMotion: 'off' });
+
+    expect((await callTool(deps, 'home_control', { action: 'set_background', value: 'lava' })).isError).toBe(true);
+    expect((await callTool(deps, 'home_control', { action: 'set_background', value: 'dusk', speed: 'warp' })).isError).toBe(true);
+    expect((await callTool(deps, 'home_control', { action: 'set_background_speed', value: 'warp' })).isError).toBe(true);
+    expect((await callTool(deps, 'home_control', { action: 'set_background_motion', value: 'maybe' })).isError).toBe(true);
+    expect(JSON.parse(kv.prefs!).background).toBe('ocean_waves');
+
+    const stateText = textOf(await callTool(deps, 'home_control', { action: 'get_state' }));
+    const state = JSON.parse(stateText.slice(stateText.indexOf('{'), stateText.lastIndexOf('}') + 1));
+    expect(state.background).toMatchObject({ id: 'ocean_waves', animated: true, motion: 'off' });
+  });
+
+  it('home_control sets a custom HTML background, inline or from the example, with limits', async () => {
+    const kv: Record<string, string | null> = { prefs: null };
+    const { deps } = fakeDeps({
+      home: { read: () => null, write: () => {} },
+      homeState: {
+        readPrefs: () => kv.prefs, writePrefs: (j) => { kv.prefs = j; },
+        readStopwatches: () => null, writeStopwatches: () => {}, sendCommand: () => {},
+      },
+    });
+    const page = '<!doctype html><html><body style="background:linear-gradient(#a5b4fc,#5eead4)"></body></html>';
+    const r = await callTool(deps, 'home_control', { action: 'set_background', value: 'html', html: page, name: 'Mint' });
+    expect(r.isError).toBeFalsy();
+    expect(textOf(r)).toMatch(/Custom HTML: "Mint"/);
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ background: 'html', bgHtml: page, bgHtmlName: 'Mint' });
+    // The state the agent reads back does not echo the whole page.
+    const stateText = textOf(await callTool(deps, 'home_control', { action: 'get_state' }));
+    expect(stateText).not.toContain('linear-gradient(#a5b4fc');
+    expect(stateText).toContain('Mint');
+
+    await callTool(deps, 'home_control', { action: 'set_background', value: 'aurora' });
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ background: 'aurora', bgHtml: page }); // saved HTML is kept
+    await callTool(deps, 'home_control', { action: 'set_background', value: 'html' });
+    expect(JSON.parse(kv.prefs!).background).toBe('html');
+
+    expect((await callTool(deps, 'home_control', { action: 'set_background_html', value: 'example' })).isError).toBeFalsy();
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ background: 'html', bgHtml: '' });
+    await callTool(deps, 'home_control', { action: 'set_background_html', value: page, name: 'Again' });
+    expect(JSON.parse(kv.prefs!)).toMatchObject({ bgHtml: page, bgHtmlName: 'Again' });
+
+    expect((await callTool(deps, 'home_control', { action: 'set_background_html', value: 'x'.repeat(60_001) })).isError).toBe(true);
+    expect((await callTool(deps, 'home_control', { action: 'set_background', value: 'sunset', html: page })).isError).toBe(true);
+    expect(JSON.parse(kv.prefs!).bgHtmlName).toBe('Again');
+  });
+
+  it('home.html draws custom HTML in a locked sandbox and ships the example', () => {
+    const html = readFileSync(resolve(__dirname, '../www/home.html'), 'utf8');
+    expect(html).toMatch(/sandbox="allow-scripts"/);
+    expect(html).not.toMatch(/allow-same-origin/);
+    expect(html).toMatch(/default-src 'none'/);
+    expect(html).toMatch(/\.bg-frame \{[^}]*pointer-events: none/);
+    const example = readFileSync(resolve(__dirname, '../www/home-backgrounds/constellation.html'), 'utf8');
+    expect(example).toMatch(/prefers-color-scheme: dark/);
+    expect(example).toMatch(/prefers-reduced-motion/);
+    expect(example).toMatch(/HOME_MOTION/);
+  });
+
+  it('home.html offers exactly the background catalogue the agent can set, and no theme switch', () => {
+    const html = readFileSync(resolve(__dirname, '../www/home.html'), 'utf8');
+    const block = html.slice(html.indexOf('const BACKGROUNDS = ['), html.indexOf('];', html.indexOf('const BACKGROUNDS = [')));
+    const pageIds = [...block.matchAll(/id: '([a-z_]+)'/g)].map((m) => m[1]);
+    expect(pageIds).toEqual(HOME_BACKGROUND_IDS);
+    expect(html).not.toMatch(/id="themeBtn"|id="agentPill"|id="brandMark"/);
+    expect(html).toMatch(/prefers-reduced-motion/);
+    expect(html).not.toMatch(/const ACTIONS = \[[^\]]*'set_theme'/);
+    expect(html).toMatch(/const ACTIONS = \[[^\]]*'set_background'/);
   });
 });

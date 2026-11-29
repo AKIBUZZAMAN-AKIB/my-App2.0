@@ -62,48 +62,55 @@ h1, h2, p { margin: 0; }
 svg { display: block; }
 .ico { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-.wrap { max-width: 40rem; margin: 0 auto; padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 1.25rem) var(--pad) 6rem; }
-.eyebrow { font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-.title { font-size: 2rem; font-weight: 660; letter-spacing: -0.03em; margin-top: 0.1875rem; }
+.wrap { max-width: 40rem; margin: 0 auto; padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 1rem) var(--pad) 6rem; }
+.eyebrow { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
+.title { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; margin-top: 0.25rem; }
 .sub { color: var(--muted-foreground); font-size: 0.875rem; margin-top: 0.25rem; }
 
-.section { display: flex; align-items: baseline; justify-content: space-between; margin: 1.75rem 0 0.625rem; }
-.section h2 { font-size: 0.75rem; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
-.section span { font-size: 0.75rem; color: var(--faint); }
+/* One 8px spacing scale: 8 / 16 / 24. Header sits 8px above its panel. */
+.section { display: flex; align-items: baseline; justify-content: space-between; margin: 1.5rem 0 0.5rem; padding: 0 0.25rem; }
+.section h2 { font-size: 0.8125rem; font-weight: 600; letter-spacing: 0; color: var(--muted-foreground); }
+.section span { font-size: 0.75rem; color: var(--faint); font-variant-numeric: tabular-nums; }
 
-.apps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.625rem; }
-@media (min-width: 30rem) { .apps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* Flat grouped panel: one hairline surface per section, no shadows. */
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 0.5rem; }
+.apps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 0; align-items: start; }
+@media (min-width: 30rem) { .apps { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 36rem) { .apps { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 
 .app {
-  display: flex; flex-direction: column; gap: 0.625rem;
-  padding: 0.8125rem; border-radius: var(--radius);
-  background: var(--surface); border: 1px solid var(--border);
-  text-decoration: none; color: inherit; text-align: left;
-  transition: transform 140ms var(--ease), border-color 140ms;
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem; min-width: 0;
+  padding: 0 0.25rem; border-radius: 0.75rem;
+  text-decoration: none; color: inherit; text-align: center;
+  transition: opacity 120ms var(--ease);
 }
-.app:active { transform: scale(0.975); border-color: var(--border-strong); }
+.app:active { opacity: 0.6; }
+.app[disabled] { opacity: 0.45; }
 .app-icon {
-  width: 2.5rem; height: 2.5rem; display: grid; place-items: center;
-  border-radius: 0.8125rem; color: #fff;
-  background: var(--tint, var(--accent));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  width: 3rem; height: 3rem; display: grid; place-items: center; flex: none;
+  border-radius: 0.875rem; font-weight: 650; font-size: 1.125rem;
+  color: var(--tint, var(--accent));
+  background: color-mix(in srgb, var(--tint, var(--accent)) 12%, var(--surface));
 }
-.app-icon .ico { width: 1.3125rem; height: 1.3125rem; stroke-width: 1.95; }
-.app-name { font-size: 0.8125rem; font-weight: 620; letter-spacing: -0.01em; }
-.app-desc { font-size: 0.6875rem; color: var(--muted-foreground); margin-top: 0.125rem; }
-.app-file { font-size: 0.625rem; color: var(--faint); margin-top: 0.375rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.app-icon .ico { width: 1.375rem; height: 1.375rem; stroke-width: 1.8; }
+.app-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; font-size: 0.75rem; font-weight: 500; line-height: 1.25; color: var(--foreground); overflow: hidden; overflow-wrap: break-word; }
+@media (prefers-color-scheme: dark) {
+  .app-icon { background: color-mix(in srgb, var(--tint, var(--accent)) 20%, var(--surface)); color: color-mix(in srgb, var(--tint, var(--accent)) 75%, white); }
+}
+@media (max-width: 22.5rem) {
+  .panel { padding: 1rem 0.25rem; }
+  .app { padding: 0 0.125rem; }
+  .app-icon { width: 2.75rem; height: 2.75rem; border-radius: 0.8125rem; }
+  .app-name { font-size: 0.6875rem; }
+}
+.empty { margin: 0; padding: 0 0.5rem; font-size: 0.8125rem; line-height: 1.5; color: var(--muted-foreground); text-align: center; }
 
-.rows { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border); background: var(--surface); }
-.row { display: flex; align-items: center; gap: 0.625rem; width: 100%; padding: 0.75rem 0.875rem; border-top: 1px solid var(--border); text-align: left; color: inherit; text-decoration: none; }
-.row:first-child { border-top: 0; }
-.row .ico { color: var(--faint); }
-.row-label { font-size: 0.8125rem; font-weight: 550; }
-.row-value { margin-inline-start: auto; font-size: 0.75rem; color: var(--muted-foreground); max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-value[data-tone="ok"] { color: var(--success); }
-.row-value[data-tone="warn"] { color: var(--warning); }
-.row:active { background: var(--surface-2); }
-
-.foot { margin-top: 1.75rem; font-size: 0.6875rem; line-height: 1.6; color: var(--faint); text-align: center; }
+.host { position: fixed; inset: 0; z-index: 40; display: none; flex-direction: column; background: var(--bg); }
+.host[data-open] { display: flex; }
+.host-bar { display: flex; align-items: center; gap: 0.5rem; padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.5rem) 0.75rem 0.5rem; border-bottom: 1px solid var(--border); }
+.host-bar strong { font-size: 0.9375rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-close { margin-inline-start: auto; padding: 0.375rem 0.75rem; border-radius: 999px; background: var(--surface-2); font-size: 0.8125rem; font-weight: 600; }
+.host-box { flex: 1; min-height: 0; position: relative; }
 
 .toaster { position: fixed; left: 50%; bottom: calc(5rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); transform: translateX(-50%); display: flex; flex-direction: column; gap: 0.375rem; align-items: center; z-index: 30; width: min(22rem, calc(100% - 2rem)); pointer-events: none; }
 .toast { padding: 0.5rem 0.75rem; border-radius: 999px; background: var(--foreground); color: var(--bg); font-size: 0.75rem; font-weight: 560; }
@@ -115,26 +122,22 @@ svg { display: block; }
   <header>
     <p class="eyebrow">My App</p>
     <h1 class="title">More</h1>
-    <p class="sub">Every other app on this device. Each one opens as its own main app page with its own icon, storage and native bridge.</p>
+    <p class="sub">All your apps in one place.</p>
   </header>
 
-  <div class="section"><h2>Apps</h2><span id="appCount">7</span></div>
-  <div class="apps" id="apps"></div>
+  <div class="section"><h2>Built-in Apps</h2><span id="countBuiltin"></span></div>
+  <div class="panel"><div class="apps" id="appsBuiltin"></div></div>
 
-  <div class="section"><h2>Device</h2><span>live</span></div>
-  <div class="rows" id="deviceRows">
-    <div class="row"><span class="ico"></span><span class="row-label">Reading device…</span></div>
-  </div>
+  <div class="section"><h2>My Apps</h2><span id="countMine"></span></div>
+  <div class="panel"><div class="apps" id="appsMine"></div></div>
 
-  <div class="section"><h2>About</h2><span></span></div>
-  <div class="rows">
-    <button type="button" class="row" data-row="share"><svg class="ico" viewBox="0 0 24 24"><path d="M12 15.5V4M8.5 7.5 12 4l3.5 3.5"/><path d="M5.5 13v6.5A1.5 1.5 0 0 0 7 21h10a1.5 1.5 0 0 0 1.5-1.5V13"/></svg><span class="row-label">Share this app</span></button>
-    <button type="button" class="row" data-row="settings"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M4.9 7.5l1.9 1.1M17.2 15.4l1.9 1.1M4.9 16.5l1.9-1.1M17.2 8.6l1.9-1.1"/></svg><span class="row-label">Open system settings</span></button>
-    <a class="row" href="./home.html"><svg class="ico" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg><span class="row-label">Back to Home</span></a>
-  </div>
+  <div class="section"><h2>Installed Apps</h2><span id="countInstalled"></span></div>
+  <div class="panel" id="appsInstalled"><p class="empty">Loading installed apps…</p></div>
+</div>
 
-  <p class="foot">Tabs: Home · Academic · Agent · Calendar · More.<br>
-    Every app runs from the bundled build — nothing is downloaded at runtime.</p>
+<div class="host" id="host" role="dialog" aria-modal="true" aria-labelledby="hostTitle">
+  <div class="host-bar"><strong id="hostTitle">App</strong><button type="button" class="host-close" id="hostClose">Close</button></div>
+  <div class="host-box" id="hostBox"></div>
 </div>
 
 <div class="toaster" id="toaster" aria-live="polite" aria-atomic="true"></div>
@@ -143,8 +146,7 @@ svg { display: block; }
 'use strict';
 /* ==========================================================================
    NativeKit calls used on this page (all documented façade members):
-     app.info() · network.status() · permissions.check()
-     share.show() · permissions.openAppSettings()
+     appBrowser.list() · appBrowser.launch(id, target, {replace:true})
    ========================================================================== */
 const kit = () => (typeof window.NativeKit === 'object' && window.NativeKit ? window.NativeKit : null);
 const ICONS = {
@@ -154,21 +156,22 @@ const ICONS = {
   alarm: '<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.8M5 4.5 7.5 2M19 4.5 16.5 2"/>',
   store: '<path d="M4 9.5V20h16V9.5"/><path d="M3 9.5 5.2 4h13.6L21 9.5a2.5 2.5 0 0 1-4.5 1.4 2.5 2.5 0 0 1-4.5 0 2.5 2.5 0 0 1-4.5 0A2.5 2.5 0 0 1 3 9.5z"/><path d="M9.5 20v-5.5h5V20"/>',
   habit: '<path d="M4 12.5 9 17.5 20 6.5"/>',
-  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 8h.01"/>',
-  wifi: '<path d="M4 9.5a12 12 0 0 1 16 0M6.8 12.8a8 8 0 0 1 10.4 0M9.6 16a4 4 0 0 1 4.8 0"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/>',
-  shield: '<path d="M12 3.5 19 6v6c0 4-3 7-7 8.5-4-1.5-7-4.5-7-8.5V6z"/><path d="m9 12 2 2 4-4"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="2.2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2.2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2.2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2.2"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.3 3.8 8.5S14.5 18.2 12 20.5C9.5 18.2 8.2 15.2 8.2 12S9.5 5.8 12 3.5z"/>',
 };
 const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.grid}</svg>`;
 
-const APPS = [
+/* Built-in: system tools that ship with the app. */
+const BUILTIN = [
   { file: 'browser.html', name: 'Browser', icon: 'globe', tint: 'oklch(0.62 0.15 220)', desc: 'Web pages with the page agent in a side panel.' },
   { file: 'Bluetooth.html', name: 'Nearby Chat', icon: 'bluetooth', tint: 'oklch(0.6 0.14 255)', desc: 'Peer-to-peer messaging over Nearby Connections.' },
+  { file: 'store.html', name: 'Store', icon: 'store', tint: 'oklch(0.6 0.15 285)', desc: 'Browse, install and publish mini apps.' },
+  { file: 'reminder.html', name: 'Reminders', icon: 'alarm', tint: 'oklch(0.64 0.17 18)', desc: 'Alarms and reminders with system notifications.' },
+];
+/* My Apps: the user's own apps, made for this project. */
+const MINE = [
   { file: 'my-note.html', name: 'My Notebook', icon: 'note', tint: 'oklch(0.7 0.14 90)', desc: 'Notebook pages stored on this device.' },
   { file: 'openshelf.html', name: 'OpenShelf', icon: 'shelf', tint: 'oklch(0.63 0.14 165)', desc: 'Open book shelf and reading progress.' },
-  { file: 'reminder.html', name: 'Reminders', icon: 'alarm', tint: 'oklch(0.64 0.17 18)', desc: 'Alarms and reminders with system notifications.' },
-  { file: 'store.html', name: 'Store', icon: 'store', tint: 'oklch(0.6 0.15 285)', desc: 'Browse, install and publish mini apps.' },
   { file: 'habit-tracker.html', name: 'Habit Tracker', icon: 'habit', tint: 'oklch(0.66 0.15 140)', desc: 'Daily habits, streaks and history.' },
 ];
 
@@ -183,67 +186,75 @@ function toast(message, tone = 'ok') {
   setTimeout(() => node.remove(), 2400);
 }
 
-document.getElementById('apps').innerHTML = APPS.map((app) => `
-  <a class="app" href="./${app.file}" style="--tint:${app.tint}">
+const tile = (app) => `
+  <a class="app" href="./${app.file}" style="--tint:${app.tint}" title="${esc(app.desc)}">
     <span class="app-icon">${icon(app.icon)}</span>
-    <span>
-      <span class="app-name">${esc(app.name)}</span>
-      <span class="app-desc">${esc(app.desc)}</span>
-      <span class="app-file">${esc(app.file)}</span>
-    </span>
-  </a>`).join('');
-document.getElementById('appCount').textContent = `${APPS.length} apps`;
+    <span class="app-name">${esc(app.name)}</span>
+  </a>`;
+const count = (n) => `${n} ${n === 1 ? 'app' : 'apps'}`;
+document.getElementById('appsBuiltin').innerHTML = BUILTIN.map(tile).join('');
+document.getElementById('countBuiltin').textContent = count(BUILTIN.length);
+document.getElementById('appsMine').innerHTML = MINE.map(tile).join('');
+document.getElementById('countMine').textContent = count(MINE.length);
 
-const deviceRow = (name, label, value, tone = '') =>
-  `<div class="row">${icon(name)}<span class="row-label">${esc(label)}</span>
-   <span class="row-value"${tone ? ` data-tone="${tone}"` : ''}>${esc(value)}</span></div>`;
+/* Installed Apps: mini apps installed through the Store (appBrowser.list()). */
+const TINTS = ['oklch(0.62 0.15 220)', 'oklch(0.63 0.14 165)', 'oklch(0.64 0.17 18)', 'oklch(0.6 0.15 285)', 'oklch(0.7 0.14 90)', 'oklch(0.66 0.15 140)'];
+const tintOf = (id) => TINTS[[...String(id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % TINTS.length];
+let installed = [];
+let session = null;
 
-async function refreshDevice() {
-  const rows = document.getElementById('deviceRows');
-  const native = kit();
-  if (!native) {
-    rows.innerHTML = [
-      deviceRow('info', 'Build', 'Browser preview', 'warn'),
-      deviceRow('shield', 'Notifications', 'Needs the installed app', 'warn'),
-      deviceRow('wifi', 'Network', 'Unavailable in preview', 'warn'),
-    ].join('');
+async function loadInstalled() {
+  const box = document.getElementById('appsInstalled');
+  const label = document.getElementById('countInstalled');
+  const ab = kit()?.appBrowser;
+  if (!ab || typeof ab.list !== 'function') {
+    box.innerHTML = '<p class="empty">No installed apps yet. Apps you install from the Store show up here.</p>';
+    label.textContent = count(0);
     return;
   }
-  const safe = async (fn) => { try { return await fn(); } catch { return null; } };
-  const [info, net, perms] = await Promise.all([
-    safe(() => native.app.info()),
-    safe(() => native.network.status()),
-    safe(() => native.permissions.check()),
-  ]);
-  const display = perms?.notifications?.display ?? 'unknown';
-  rows.innerHTML = [
-    deviceRow('info', 'App', info ? `${info.name} ${info.version}` : 'Unavailable', info ? '' : 'warn'),
-    deviceRow('info', 'Build', info?.build ? String(info.build) : 'Unavailable', info?.build ? '' : 'warn'),
-    deviceRow('shield', 'Notifications', display, display === 'granted' ? 'ok' : 'warn'),
-    deviceRow('wifi', 'Network', net ? `${net.connectionType || 'unknown'}${net.connected ? '' : ' · offline'}` : 'Unavailable', net?.connected ? 'ok' : 'warn'),
-    deviceRow('grid', 'Apps', `${APPS.length} + 4 tabs`),
-  ].join('');
+  try {
+    const list = await ab.list();
+    installed = Array.isArray(list) ? list : [];
+  } catch { installed = []; }
+  label.textContent = count(installed.length);
+  if (!installed.length) {
+    box.innerHTML = '<p class="empty">No installed apps yet. Apps you install from the Store show up here.</p>';
+    return;
+  }
+  box.innerHTML = `<div class="apps">${installed.map((a) => {
+    const name = a.manifest?.name || a.id;
+    const off = a.policy?.enabled === false;
+    return `<button type="button" class="app" data-installed="${esc(a.id)}" style="--tint:${tintOf(a.id)}"${off ? ' disabled title="Disabled in the Store"' : ''}>
+      <span class="app-icon">${esc(String(name).trim().charAt(0).toUpperCase() || '?')}</span>
+      <span class="app-name">${esc(name)}</span>
+    </button>`;
+  }).join('')}</div>`;
+}
+
+async function closeHost() {
+  const host = document.getElementById('host');
+  try { await session?.stop?.(); } catch {}
+  session = null;
+  host.removeAttribute('data-open');
+  document.getElementById('hostBox').innerHTML = '';
 }
 
 document.addEventListener('click', async (event) => {
-  const row = event.target.closest('[data-row]');
-  if (!row) return;
-  const native = kit();
-  if (!native) { toast('This needs the installed app.', 'error'); return; }
-  if (row.dataset.row === 'settings') {
-    try { await native.permissions.openAppSettings(); }
-    catch { toast('Could not open system settings.', 'error'); }
-    return;
-  }
-  if (row.dataset.row === 'share') {
-    try {
-      const info = await native.app.info();
-      await native.share.show({ title: 'My App', text: `${info.name} ${info.version} (${info.id})`, dialogTitle: 'Share My App' });
-    } catch { toast('Nothing on this device can receive the share.', 'error'); }
-  }
+  if (event.target.closest('#hostClose')) { closeHost(); return; }
+  const btn = event.target.closest('[data-installed]');
+  if (!btn) return;
+  const ab = kit()?.appBrowser;
+  if (!ab) { toast('This needs the installed app.', 'error'); return; }
+  const app = installed.find((a) => a.id === btn.dataset.installed);
+  await closeHost();
+  document.getElementById('hostTitle').textContent = app?.manifest?.name || btn.dataset.installed;
+  document.getElementById('host').setAttribute('data-open', '');
+  try { session = await ab.launch(btn.dataset.installed, document.getElementById('hostBox'), { replace: true }); }
+  catch { closeHost(); toast('Could not open this app.', 'error'); }
 });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHost(); });
 
-refreshDevice();
+loadInstalled();
 </script>
 </body>
 </html>

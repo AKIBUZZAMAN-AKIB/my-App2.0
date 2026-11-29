@@ -37,6 +37,38 @@
  */
 
 import {
+  addWidget as addHomeWidget,
+  describeCatalog as describeHomeCatalog,
+  describeLayout as describeHomeLayout,
+  defaultHomeLayout,
+  HOME_WIDGET_TYPE_IDS,
+  localHomeStore,
+  moveWidget as moveHomeWidget,
+  parseHomeLayout,
+  removeWidget as removeHomeWidget,
+  replaceWidgets as replaceHomeWidgets,
+  updateWidget as updateHomeWidget,
+  applyPref as applyHomePref,
+  checkItem as checkHomeItem,
+  describeHomeBackgrounds,
+  findHomeBackground,
+  HOME_BG_INTENSITIES,
+  HOME_BG_MOTIONS,
+  HOME_BG_SPEEDS,
+  HOME_CONTROL_ACTIONS,
+  HOME_CONTROL_ACTION_IDS,
+  HOME_PAGE_ACTIONS,
+  localHomeStateStore,
+  makeCommand as makeHomeCommand,
+  parseHomePrefs,
+  parseStopwatches,
+  stopwatchAction,
+  type HomeControlAction,
+  type HomeLayout,
+  type HomeStateStore,
+  type HomeStore,
+} from './home-layout';
+import {
   Camera,
   CameraResultType,
   CameraSource,
@@ -96,6 +128,10 @@ export type DeviceToolFeature =
  * assignment never fights optional vendor overloads.
  */
 export interface DeviceToolDeps {
+  /** In-app Home layout store (www/home.html). Defaults to the shared localStorage key. */
+  home?: HomeStore;
+  /** Home settings, stopwatch state and page commands. Defaults to localStorage. */
+  homeState?: HomeStateStore;
   camera: { getPhoto(options: any): Promise<{ base64String?: string; format?: string }> };
   geolocation: {
     requestPermissions(): Promise<Record<string, string>>;
@@ -280,6 +316,29 @@ interface DeviceToolSpec {
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
+
+// ── Home layout helpers ──────────────────────────────────────────────────────
+
+function homeStoreOf(deps: DeviceToolDeps): HomeStore {
+  return deps.home ?? localHomeStore();
+}
+
+function readHome(deps: DeviceToolDeps): HomeLayout {
+  return parseHomeLayout(homeStoreOf(deps).read());
+}
+
+function editHome(
+  deps: DeviceToolDeps,
+  change: (layout: HomeLayout) => { layout: HomeLayout; message: string; data?: Record<string, unknown> },
+): Promise<DeviceOutcome> {
+  try {
+    const { layout, message, data } = change(readHome(deps));
+    homeStoreOf(deps).write(JSON.stringify(layout));
+    return Promise.resolve(textResult(`${message} The user sees it the next time they open Home.`, data));
+  } catch (error) {
+    return Promise.resolve(errorResult(String((error as Error)?.message ?? error)));
+  }
+}
 
 function textResult(text: string, structured?: Record<string, unknown>): DeviceOutcome {
   const safeText = text.length > 1000 ? wrapUntrusted('tool_output', text) : text;
@@ -1710,8 +1769,10 @@ const TOOL_SPECS: DeviceToolSpec[] = [
   {
     name: 'set_widget',
     description:
-      'Create or update a home-screen widget. Two styles: a native card (value/title/subtitle/progress/colors/icon) or an ' +
-      "HTML snapshot (render:'html' with your own HTML). Re-updating refreshes the widget; the user pins it from the " +
+      "Create or update the phone launcher's home-screen widget (outside the app; for the app's own Home use home_* tools). " +
+      'Two styles: a native card (value/title/subtitle/progress/colors/icon) or an ' +
+      "HTML snapshot (render:'html' with your own HTML, drawn at the widget's real size). By default the native card picks its " +
+      "layout from the size the user gives the widget (layout 'auto'); force one with layout small|medium|large. Re-updating refreshes the widget; the user pins it from the " +
       'launcher or with the pin_widget tool.',
     inputSchema: {
       type: 'object',
@@ -1724,6 +1785,11 @@ const TOOL_SPECS: DeviceToolSpec[] = [
         html: { type: 'string', description: 'HTML snapshot style: self-contained HTML (max 100 KB).' },
         backgroundColor: { type: 'string', description: 'Hex background color, e.g. #0F172A.' },
         accentColor: { type: 'string', description: 'Hex accent (value) color.' },
+        titleColor: { type: 'string', description: 'Native style: hex title color (default white).' },
+        subtitleColor: { type: 'string', description: 'Native style: hex subtitle color.' },
+        icon: { type: 'string', description: 'Native style: one emoji or short symbol shown above the value.' },
+        layout: { type: 'string', enum: ['auto', 'small', 'medium', 'large'], description: "Native style: card layout; 'auto' (default) follows the widget's size on the launcher." },
+        align: { type: 'string', enum: ['start', 'center', 'end'], description: 'Native style: content alignment (default center).' },
       },
       required: ['kind'],
     },
@@ -1746,7 +1812,7 @@ const TOOL_SPECS: DeviceToolSpec[] = [
       if (progress !== undefined && (progress < 0 || progress > 1_000_000)) {
         return errorResult("'progress' must be between 0 and 1000000.");
       }
-      for (const colorKey of ['backgroundColor', 'accentColor'] as const) {
+      for (const colorKey of ['backgroundColor', 'accentColor', 'titleColor', 'subtitleColor'] as const) {
         const color = optionalString(args, colorKey, 9);
         if (color && !/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(color)) {
           return errorResult(`'${colorKey}' must be a hex color like #0F172A.`);
@@ -1763,6 +1829,20 @@ const TOOL_SPECS: DeviceToolSpec[] = [
         if (progress !== undefined) { config.progress = progress; config.progressMax = 100; }
         if (optionalString(args, 'backgroundColor', 9)) config.backgroundColor = optionalString(args, 'backgroundColor', 9);
         if (optionalString(args, 'accentColor', 9)) config.accentColor = optionalString(args, 'accentColor', 9);
+        if (optionalString(args, 'titleColor', 9)) config.titleColor = optionalString(args, 'titleColor', 9);
+        if (optionalString(args, 'subtitleColor', 9)) config.subtitleColor = optionalString(args, 'subtitleColor', 9);
+        const icon = optionalString(args, 'icon', 8);
+        if (icon) config.icon = icon;
+        const layout = optionalString(args, 'layout', 10);
+        if (layout) {
+          if (!['auto', 'small', 'medium', 'large'].includes(layout)) return errorResult("'layout' must be auto, small, medium or large.");
+          config.layout = layout;
+        }
+        const align = optionalString(args, 'align', 10);
+        if (align) {
+          if (!['start', 'center', 'end'].includes(align)) return errorResult("'align' must be start, center or end.");
+          config.align = align;
+        }
       }
       try {
         // Bounded so a stuck native call returns a clear error to the model
@@ -1807,6 +1887,205 @@ const TOOL_SPECS: DeviceToolSpec[] = [
         );
       } catch (error) {
         return errorResult(`Pin request failed: ${String((error as Error)?.message ?? error)}`);
+      }
+    },
+  },
+
+  // ── In-app Home screen (www/home.html) ───────────────────────────────────
+  // The agent arranges the app's own Home screen. The layout is saved in the
+  // shared Home store; Home re-renders it as soon as the user opens it.
+
+  {
+    name: 'home_get_layout',
+    description:
+      "Read the app's in-app Home screen: every widget in order with its id, type, size (s/m/l), title and config, plus the " +
+      'catalogue of widget types with the config keys each one reads. Call this before changing Home so you use real ids. ' +
+      '(This is the Home screen inside the app; the phone launcher widget is set_widget.)',
+    inputSchema: { type: 'object', properties: {} },
+    run: async (_args, deps) => {
+      const layout = readHome(deps);
+      return textResult(JSON.stringify({ ...describeHomeLayout(layout), catalog: describeHomeCatalog() }), { layout: describeHomeLayout(layout) });
+    },
+  },
+  {
+    name: 'home_add_widget',
+    description:
+      "Add a widget to the app's Home screen. Types: " + HOME_WIDGET_TYPE_IDS.join(', ') + '. ' +
+      'Sizes: s = half-width square, m = full width, l = full width and double height (not every type has every size; ' +
+      'home_get_layout lists them). Examples: {type:"weather", config:{place:"Chittagong", lat:22.35, lon:91.78}}; ' +
+      '{type:"stat", size:"s", title:"Steps", config:{value:"8,420", caption:"Goal 10,000", progress:0.84, icon:"👟"}}; ' +
+      '{type:"notes", config:{items:["Buy milk",{text:"Call Rafi",done:true}]}}; {type:"clock", size:"s", config:{timezone:"Europe/London", label:"London"}}; ' +
+      '{type:"html", config:{html:"<div style=\'font:600 28px system-ui\'>Hi</div>"}} (sandboxed, no app access). Returns the new widget id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: [...HOME_WIDGET_TYPE_IDS], description: 'Widget type.' },
+        size: { type: 'string', enum: ['s', 'm', 'l'], description: 'Optional size; defaults to the type\'s usual size.' },
+        title: { type: 'string', description: 'Optional card title (max 60 chars).' },
+        accent: { type: 'string', description: 'Optional accent colour, hex like "#6366f1" or a CSS colour name.' },
+        config: { type: 'object', description: 'Type-specific settings; see home_get_layout catalog.' },
+        position: { type: 'number', description: '0-based place in the order; omit to add at the end.' },
+      },
+      required: ['type'],
+    },
+    run: async (args, deps) => editHome(deps, (layout) => {
+      const { layout: next, widget } = addHomeWidget(layout, args);
+      const position = next.widgets.indexOf(widget);
+      return { layout: next, message: `Added ${widget.type} widget '${widget.id}' (size ${widget.size}) at position ${position} on Home.`, data: { widget, position } };
+    }),
+  },
+  {
+    name: 'home_update_widget',
+    description:
+      'Change a Home widget by id: new size, title, accent, or config. config is merged into the existing config ' +
+      '(set replaceConfig true to replace it). Use it to keep a stat, list or note widget current. Pass title:"" to clear the title.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Widget id from home_get_layout.' },
+        size: { type: 'string', enum: ['s', 'm', 'l'] },
+        title: { type: 'string' },
+        accent: { type: 'string' },
+        config: { type: 'object' },
+        replaceConfig: { type: 'boolean', description: 'Replace instead of merge.' },
+      },
+      required: ['id'],
+    },
+    run: async (args, deps) => editHome(deps, (layout) => {
+      const { layout: next, widget } = updateHomeWidget(layout, args);
+      return { layout: next, message: `Updated Home widget '${widget.id}' (${widget.type}, size ${widget.size}).`, data: { widget } };
+    }),
+  },
+  {
+    name: 'home_remove_widget',
+    description: 'Remove a widget from the app\'s Home screen by id.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    run: async (args, deps) => editHome(deps, (layout) => {
+      const { layout: next, widget } = removeHomeWidget(layout, args.id);
+      return { layout: next, message: `Removed ${widget.type} widget '${widget.id}' from Home. ${next.widgets.length} widgets left.`, data: { removed: widget.id } };
+    }),
+  },
+  {
+    name: 'home_move_widget',
+    description: 'Reorder Home: move the widget with this id to a 0-based position (0 = top). Small widgets pair up side by side in order.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' }, position: { type: 'number', description: '0-based target position.' } },
+      required: ['id', 'position'],
+    },
+    run: async (args, deps) => editHome(deps, (layout) => {
+      const { layout: next, widget, position } = moveHomeWidget(layout, args.id, args.position);
+      return { layout: next, message: `Moved '${widget.id}' to position ${position}. Order: ${next.widgets.map((w) => w.id).join(', ')}.`, data: { order: next.widgets.map((w) => w.id) } };
+    }),
+  },
+  {
+    name: 'home_set_layout',
+    description:
+      'Replace the whole Home screen in one call: widgets is the full ordered list of {type, size?, title?, accent?, config?, id?} ' +
+      '(keep an existing id to keep that widget). Or pass reset:true to restore the default Home. Use it for a complete redesign.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        widgets: { type: 'array', items: { type: 'object' }, description: 'Full ordered widget list (max 24).' },
+        reset: { type: 'boolean', description: 'Restore the default Home instead.' },
+      },
+    },
+    run: async (args, deps) => editHome(deps, (layout) => {
+      if (args.reset === true) {
+        const next = { ...defaultHomeLayout(), updatedBy: 'agent' as const };
+        return { layout: next, message: `Home reset to the default ${next.widgets.length} widgets.`, data: { order: next.widgets.map((w) => w.id) } };
+      }
+      const next = replaceHomeWidgets(layout, args.widgets);
+      return { layout: next, message: `Home now has ${next.widgets.length} widgets: ${next.widgets.map((w) => `${w.id} (${w.size})`).join(', ')}.`, data: { order: next.widgets.map((w) => w.id) } };
+    }),
+  },
+
+  {
+    name: 'home_control',
+    description:
+      "Control the app's Home screen the way the user does with their fingers: background theme (static or animated, " +
+      'with speed, intensity and motion), text size, spacing, accent colour, greeting, start/pause/reset/lap a stopwatch ' +
+      'or timer, tick checklist items, open an app screen, edit mode, the add-widget sheet, refresh and scroll to a widget. ' +
+      "Light/dark is not a setting: Home always follows the phone's system theme. Actions: " +
+      HOME_CONTROL_ACTION_IDS.map((a) => `${a} (${HOME_CONTROL_ACTIONS[a]})`).join('; ') +
+      '. Settings and widget state apply even when Home is closed; page actions run as soon as Home is shown. ' +
+      'Use home_get_layout for widget ids and home_add_widget/home_update_widget to change widgets themselves.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...HOME_CONTROL_ACTION_IDS], description: 'What to do.' },
+        value: { description: 'The setting value, background id or app id; see the action list.' },
+        id: { type: 'string', description: 'Widget id, for stopwatch_*, check_item and scroll_to.' },
+        index: { type: 'number', description: 'check_item: 0-based checklist item.' },
+        done: { type: 'boolean', description: 'check_item: true to tick, false to untick; omit to toggle.' },
+        speed: { type: 'string', enum: [...HOME_BG_SPEEDS], description: 'set_background: animation speed (optional).' },
+        intensity: { type: 'string', enum: [...HOME_BG_INTENSITIES], description: 'set_background: colour strength (optional).' },
+        motion: { type: 'string', enum: [...HOME_BG_MOTIONS], description: 'set_background: "auto" animates, "off" keeps it still (optional).' },
+        html: { type: 'string', description: 'set_background with value "html": the whole HTML page to draw behind the widgets (sandboxed, no network, no app data).' },
+        name: { type: 'string', description: 'set_background (html) / set_background_html: a short name for the custom HTML background.' },
+      },
+      required: ['action'],
+    },
+    run: async (args, deps) => {
+      const action = String(args.action ?? '') as HomeControlAction;
+      if ((action as string) === 'set_theme') {
+        return errorResult("Home has no light/dark setting any more: it always follows the phone's system theme. To change the look, use set_background (list_backgrounds shows the choices), set_accent, set_text_size or set_density.");
+      }
+      if (!(HOME_CONTROL_ACTION_IDS as readonly string[]).includes(action)) {
+        return errorResult(`Unknown action "${action}". Use one of ${HOME_CONTROL_ACTION_IDS.join(', ')}.`);
+      }
+      const state = deps.homeState ?? localHomeStateStore();
+      try {
+        if (action === 'get_state') {
+          const layout = readHome(deps);
+          const prefs = parseHomePrefs(state.readPrefs());
+          const body = {
+            prefs: { ...prefs, bgHtml: prefs.bgHtml ? `[${prefs.bgHtml.length} characters]` : '' },
+            theme: 'system',
+            background: describeHomeBackgrounds(prefs).current,
+            widgets: layout.widgets.map((w, position) => ({ position, id: w.id, type: w.type, size: w.size, title: w.title })),
+            stopwatches: parseStopwatches(state.readStopwatches()),
+            actions: HOME_CONTROL_ACTION_IDS,
+          };
+          return textResult(JSON.stringify(body), body);
+        }
+        if (action === 'list_backgrounds') {
+          const body = describeHomeBackgrounds(parseHomePrefs(state.readPrefs()));
+          return textResult(JSON.stringify(body), body);
+        }
+        if (action.startsWith('set_')) {
+          const prefs = applyHomePref(parseHomePrefs(state.readPrefs()), action, args.value, { speed: args.speed, intensity: args.intensity, motion: args.motion, html: args.html, name: args.name });
+          state.writePrefs(JSON.stringify(prefs));
+          if (action.startsWith('set_background')) {
+            const bg = findHomeBackground(prefs.background)!;
+            if (bg.id === 'html') {
+              const what = prefs.bgHtml ? `"${prefs.bgHtmlName || 'Custom'}" (${prefs.bgHtml.length} characters of your HTML)` : 'the built-in Constellation example';
+              return textResult(`Home background is now Custom HTML: ${what}, drawn behind the widgets in a sandbox with no network, no taps and no app data. Motion ${prefs.bgMotion}.`, { prefs: { ...prefs, bgHtml: prefs.bgHtml ? `[${prefs.bgHtml.length} characters]` : '' }, background: describeHomeBackgrounds(prefs).current });
+            }
+            const extras = bg.animated ? `, speed ${prefs.bgSpeed}, intensity ${prefs.bgIntensity}, motion ${prefs.bgMotion}` : `, intensity ${prefs.bgIntensity}`;
+            return textResult(`Home background is now ${bg.label}${bg.animated ? ' (animated)' : ''}${extras}. It adapts to the phone's light/dark theme.`, { prefs, background: describeHomeBackgrounds(prefs).current });
+          }
+          return textResult(`Home ${action.replace(/^set_/, '').replace(/_/g, ' ')} is now ${JSON.stringify(args.value ?? '')}.`, { prefs });
+        }
+        if (action.startsWith('stopwatch_')) {
+          const { all, widget, state: sw } = stopwatchAction(readHome(deps), parseStopwatches(state.readStopwatches()), action, args.id);
+          state.writeStopwatches(JSON.stringify(all));
+          return textResult(`${widget.id}: ${sw.run ? 'running' : 'stopped'} at ${Math.round(sw.acc / 1000)} s${sw.laps.length ? `, ${sw.laps.length} laps` : ''}.`, { id: widget.id, state: sw });
+        }
+        if (action === 'check_item') {
+          return editHome(deps, (layout) => {
+            const { layout: next, widget, item } = checkHomeItem(layout, args.id, args.index, args.done);
+            return { layout: next, message: `"${item.text}" in ${widget.id} is now ${item.done ? 'done' : 'not done'}.`, data: { id: widget.id, item } };
+          });
+        }
+        if ((HOME_PAGE_ACTIONS as readonly string[]).includes(action)) {
+          const command = makeHomeCommand(action, { value: args.value, id: args.id });
+          state.sendCommand(JSON.stringify(command));
+          return textResult(`Sent ${action} to Home; it runs now if Home is open, otherwise the next time the user opens Home.`, { command });
+        }
+        return errorResult(`Unhandled action ${action}.`);
+      } catch (error) {
+        return errorResult(String((error as Error)?.message ?? error));
       }
     },
   },
@@ -3366,6 +3645,8 @@ async function cancellableCopy<T>(api: FolderApi, run: RunContext, start: (copyI
 }
 
 /** Folder tools that only read: offered without asking once the user shares a folder. */
+/** Home screen tools only rearrange the app's own Home page; they run without an approval prompt. */
+export const HOME_TOOLS = ['home_get_layout', 'home_add_widget', 'home_update_widget', 'home_remove_widget', 'home_move_widget', 'home_set_layout', 'home_control'] as const;
 export const FOLDER_READ_TOOLS = ['list_folders', 'folder_list', 'folder_read', 'folder_search'] as const;
 /** Folder tools that change files: always ask by default. */
 export const FOLDER_CHANGE_TOOLS = ['folder_write', 'folder_mkdir', 'folder_move', 'folder_delete', 'folder_copy'] as const;
@@ -3491,7 +3772,7 @@ export function createDeviceToolsTransport(
 /** The server config remote callers pass alongside their own servers. */
 export function deviceServerConfig(): { name: string; url: string; protocolVersion: 'auto'; toolApprovalPolicies: Record<string, 'always_allow'> } {
   // Reading a folder the user picked needs no extra ask; changes stay always_ask.
-  const toolApprovalPolicies = Object.fromEntries(FOLDER_READ_TOOLS.map((name) => [name, 'always_allow' as const]));
+  const toolApprovalPolicies = Object.fromEntries([...FOLDER_READ_TOOLS, ...HOME_TOOLS].map((name) => [name, 'always_allow' as const]));
   return { name: DEVICE_SERVER_NAME, url: 'device://local', protocolVersion: 'auto', toolApprovalPolicies };
 }
 
