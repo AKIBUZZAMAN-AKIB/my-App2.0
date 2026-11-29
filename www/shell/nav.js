@@ -38,6 +38,31 @@
   })();
   const activeTab = (TABS.find((tab) => tab.files.includes(currentFile)) || TABS[0]).id;
 
+  function showPending(nav, link) {
+    document.documentElement.dataset.mnLeaving = 'true';
+    nav.querySelectorAll('.mn-tab[aria-current]').forEach((tab) => tab.removeAttribute('aria-current'));
+    link.setAttribute('aria-current', 'page');
+    link.dataset.pending = 'true';
+    if (!document.getElementById('mnProgress')) {
+      const bar = document.createElement('div');
+      bar.id = 'mnProgress';
+      bar.className = 'mn-progress';
+      bar.setAttribute('aria-hidden', 'true');
+      document.body.append(bar);
+    }
+  }
+
+  // Coming back with the Back button restores the page from the bfcache: clear the pending state.
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    delete document.documentElement.dataset.mnLeaving;
+    document.getElementById('mnProgress')?.remove();
+    document.querySelectorAll('.mn-tab').forEach((tab) => {
+      delete tab.dataset.pending;
+      if (tab.dataset.tab === activeTab) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
+    });
+  });
+
   function build() {
     const nav = document.createElement('nav');
     nav.className = 'mn-nav';
@@ -66,8 +91,13 @@
         return;
       }
       event.preventDefault();
-      document.documentElement.dataset.mnLeaving = 'true';
-      location.href = link.getAttribute('href');
+      // Instant feedback: the old page stays on screen until the next one has
+      // parsed (up to ~1.5 s for the big apps), so mark the tapped tab as active
+      // and start a progress bar in the SAME frame as the tap.
+      showPending(nav, link);
+      // Let that frame paint, then navigate (one rAF, not a timer: no added delay).
+      const href = link.getAttribute('href');
+      requestAnimationFrame(() => setTimeout(() => { location.href = href; }, 0));
     });
 
     return nav;

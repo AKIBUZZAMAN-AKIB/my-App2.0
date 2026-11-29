@@ -159,3 +159,10 @@ html { scroll-padding-bottom: var(--mn-bar-space, 3.5rem); }
 @media (prefers-reduced-motion: reduce) {
   .mn-nav, .mn-nav[data-hidden="true"] { transition-duration: 1ms; }
 }
+
+/* Pending navigation: a thin progress bar so a slow page open never looks frozen. */
+.mn-progress { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 2147483000; pointer-events: none;
+  background: linear-gradient(90deg, #5B4CE8, #8B44E8); transform-origin: left; transform: scaleX(0.05);
+  animation: mn-progress 1.6s cubic-bezier(.1,.7,.2,1) forwards; }
+@keyframes mn-progress { to { transform: scaleX(0.92); } }
+@media (prefers-reduced-motion: reduce) { .mn-progress { animation: none; transform: scaleX(0.6); } }
