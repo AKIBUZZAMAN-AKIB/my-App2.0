@@ -128,9 +128,15 @@
      needs no code for it. Pages that already end above the bar are untouched. */
   function ensureBottomControls() {
     const root = document.documentElement;
-    if (root.classList.contains('mn-reserve-bottom') || root.classList.contains('nk-keyboard')) return;
+    if (root.classList.contains('nk-keyboard')) return;
     const nav = document.getElementById('mnNav');
     if (!nav || nav.dataset.hidden === 'true') return;
+    if (root.classList.contains('mn-reserve-bottom')) {
+      // Keep the reserved band equal to the bar as it is really drawn.
+      const top = nav.getBoundingClientRect().top;
+      if (top > 0 && top < window.innerHeight) root.style.setProperty('--mn-reserve', Math.ceil(window.innerHeight - top) + 'px');
+      return;
+    }
     const scroller = document.scrollingElement || root;
     if (scroller.scrollHeight - scroller.clientHeight > 4) return; // the spacer covers it
     const barTop = nav.getBoundingClientRect().top;
@@ -143,6 +149,7 @@
       if (r.bottom > barTop + 2) {
         const style = window.getComputedStyle(el);
         if (style.visibility === 'hidden' || style.pointerEvents === 'none') continue;
+        root.style.setProperty('--mn-reserve', Math.ceil(window.innerHeight - barTop) + 'px');
         root.classList.add('mn-reserve-bottom');
         return;
       }
