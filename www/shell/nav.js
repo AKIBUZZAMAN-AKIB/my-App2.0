@@ -121,6 +121,34 @@
     document.body.append(spacer);
   }
 
+  /* A page with a fixed-height layout (height: 100vh, a flex column, a composer
+     docked at the bottom) does not scroll, so the spacer above cannot help: its
+     bottom controls would sit behind the bar. When a visible control is found
+     there, the body is given the bar's height as bottom padding, so a new page
+     needs no code for it. Pages that already end above the bar are untouched. */
+  function ensureBottomControls() {
+    const root = document.documentElement;
+    if (root.classList.contains('mn-reserve-bottom') || root.classList.contains('nk-keyboard')) return;
+    const nav = document.getElementById('mnNav');
+    if (!nav || nav.dataset.hidden === 'true') return;
+    const scroller = document.scrollingElement || root;
+    if (scroller.scrollHeight - scroller.clientHeight > 4) return; // the spacer covers it
+    const barTop = nav.getBoundingClientRect().top;
+    if (!(barTop > 0 && barTop < window.innerHeight)) return;
+    const controls = document.querySelectorAll('input:not([type=hidden]), textarea, select, button, [contenteditable="true"], [contenteditable=""], a[href]');
+    for (const el of controls) {
+      if (nav.contains(el) || el.closest('.mn-base')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.top >= window.innerHeight) continue;
+      if (r.bottom > barTop + 2) {
+        const style = window.getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.pointerEvents === 'none') continue;
+        root.classList.add('mn-reserve-bottom');
+        return;
+      }
+    }
+  }
+
   /**
    * Reads the sRGB channels of any CSS colour (the pages use oklch(), which
    * getComputedStyle hands back verbatim). A 1x1 canvas normalises it; if the
@@ -190,6 +218,9 @@
     window.setTimeout(ensureContentClearance, 300);
     window.setTimeout(ensureContentClearance, 1400);
     window.addEventListener('resize', () => window.setTimeout(ensureContentClearance, 120), { passive: true });
+    window.setTimeout(ensureBottomControls, 400);
+    window.setTimeout(ensureBottomControls, 1500);
+    window.addEventListener('resize', () => window.setTimeout(ensureBottomControls, 160), { passive: true });
     window.addEventListener('resize', paintBase, { passive: true });
     window.addEventListener('pageshow', paintBase);
     document.addEventListener('visibilitychange', paintBase);

@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<!-- Home draws its backgrounds under the status bar and pads its own content
+     with the safe-area inset. Every other page is placed below the status bar
+     by the app itself (MainActivity) and needs nothing. -->
+<meta name="nk-edge-to-edge" content="on">
 <script>
 /* Home always follows the phone's light/dark setting (no theme switch). The saved
    text size, density and background theme are applied here, before first paint.
