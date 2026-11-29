@@ -10,6 +10,12 @@
    band reserved at the bottom of every page, so app content always ends ABOVE
    the buttons and never shows behind them. */
 :root {
+  /* The top inset. On the phone MainActivity places every page BELOW the
+     status bar by itself, so this is 0 there and no page needs code for it;
+     only a page with <meta name="nk-edge-to-edge" content="on"> (Home) is
+     drawn under the status bar and gets the real height. In a plain browser it
+     is env(), so a notch is still cleared. */
+  --mn-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
   --mn-bar-h: 3.5rem;
   --mn-bar-space: calc(var(--mn-bar-h) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   --mn-safe-bottom: var(--mn-bar-space);
@@ -21,15 +27,16 @@ input, textarea, [contenteditable="true"], [contenteditable=""] {
   scroll-margin-bottom: 3.5rem;
 }
 
-/* While typing, the bar slides away and the page only has to clear the system
-   inset — the keyboard itself already shrank the viewport. */
+/* While typing, the bar slides away and MainActivity has shrunk the WebView so
+   it ends at the top of the keyboard: there is no bar and no system inset left
+   to clear, so the composer sits right on the keyboard. */
 html.nk-keyboard {
-  --mn-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --mn-safe-bottom: 0px;
 }
 
 /* Pages that centre a sheet on the shorter viewport stay centred while typing. */
 html.nk-keyboard {
-  --app-visible-height: calc(100dvh - var(--keyboard-height, 0px));
+  --app-visible-height: 100dvh; /* the WebView itself is already above the keyboard */
 }
 
 /* ==========================================================================
@@ -56,6 +63,14 @@ html.nk-keyboard {
    only steal height from the app, so it collapses to nothing. */
 html.nk-keyboard .mn-base {
   height: 0;
+}
+
+/* Fixed-height pages with a control behind the bar (see nav.js): the body ends
+   above the bar. While typing --mn-safe-bottom is 0, so the field sits right on
+   the keyboard. */
+html.mn-reserve-bottom body {
+  box-sizing: border-box;
+  padding-bottom: var(--mn-safe-bottom) !important;
 }
 
 /* Inert spacer for document-scrolled pages: keeps the last line of content

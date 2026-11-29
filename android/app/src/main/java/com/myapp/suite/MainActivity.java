@@ -22,9 +22,29 @@ public class MainActivity extends BridgeActivity {
     private int lastInsetRight = 0;
     private int lastInsetBottom = 0;
     private int lastInsetLeft = 0;
-    // IME (on-screen keyboard) inset in px. 0 while the keyboard is closed.
+    // IME (on-screen keyboard) bottom inset in px, measured from the window's
+    // bottom edge, as WindowInsets report it. 0 while the keyboard is closed.
     private int lastImeBottom = 0;
+    // The same value read from the visible display frame, only for devices whose
+    // WindowInsets never report the IME.
+    private int fallbackImeBottom = 0;
+    // True once WindowInsets reported a visible IME. From then on they are the
+    // only source and the visible-frame fallback stays out of it (it used to
+    // overrule them and put the WebView back under the keyboard).
+    private boolean imeInsetsSeen = false;
     private int lastKeyboardHeight = 0;
+
+    // STATUS BAR, for every page with no per-page code: the WebView starts BELOW
+    // the status bar (a top margin of the real inset) and the strip above it is
+    // painted in the colour at the top of the page, so no header can ever slide
+    // under the clock. Pages then see a top inset of 0, so headers that already
+    // add var(--safe-area-inset-top) or env() get no double gap.
+    // A page that wants to draw under the status bar itself (Home, with its
+    // animated backgrounds) opts in with <meta name="nk-edge-to-edge" content="on">
+    // and gets the real inset published instead, exactly as before.
+    private boolean edgeToEdgePage = false;
+    private int topStripColor = 0xFF060B16;
+    private int appliedTopMargin = -1;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -40,10 +60,11 @@ public class MainActivity extends BridgeActivity {
         installImmersiveJsBridge();
         installImeFallback();
 
-        // Deterministic safe-area bridge: we ONLY read insets here and publish them as
-        // --safe-area-inset-* CSS variables. Nothing pads or resizes for the IME
-        // (SystemBars insetsHandling=disable), so the keyboard can never shrink the
-        // viewport twice — that double-shrink used to leave a keyboard-sized gap.
+        // Deterministic safe-area bridge: read the insets and publish them as
+        // --safe-area-inset-* CSS variables. The keyboard has exactly ONE owner:
+        // applyImeInset() below (SystemBars insetsHandling=disable, and the IME
+        // inset is removed before it reaches the views under the decor), so the
+        // keyboard can never shrink the viewport twice.
         View decor = getWindow().getDecorView();
         ViewCompat.setOnApplyWindowInsetsListener(decor, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
@@ -51,27 +72,55 @@ public class MainActivity extends BridgeActivity {
             lastInsetRight = bars.right;
             lastInsetBottom = bars.bottom;
             lastInsetLeft = bars.left;
-            // KEYBOARD: edge-to-edge means adjustResize no longer shrinks the
-            // window, so nothing moved the page out from under the IME and the
-            // field being typed into stayed hidden behind the keyboard. The IME
-            // inset is the only reliable source: pad the WebView with it (a real
-            // resize, which fixed composers and 100vh layouts follow) and publish
-            // the height so the shell can react as well.
+            // KEYBOARD: edge-to-edge means the system never resizes the window
+            // for the IME, so the WebView itself is shrunk to end at the top of
+            // the keyboard (applyImeInset): fixed composers and 100dvh layouts
+            // follow it like in a phone browser. The manifest asks for
+            // adjustResize so this inset is dispatched on every Android version.
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
-            lastImeBottom = imeVisible ? Math.max(0, ime.bottom) : 0;
-            lastKeyboardHeight = imeVisible ? Math.max(0, ime.bottom - bars.bottom) : 0;
+            boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0;
+            if (imeVisible) imeInsetsSeen = true;
+            lastImeBottom = imeVisible ? ime.bottom : 0;
             applyImeInset();
             injectSafeAreaCss();
-            return insets;
+            applyBarsTone();
+            // The WebView already sits below the status bar: it must not see a
+            // top inset as well, or env(safe-area-inset-top) would add it twice.
+            boolean clearTop = !edgeToEdgePage && lastInsetTop > 0;
+            if (!imeVisible && !clearTop) return insets;
+            try {
+                WindowInsetsCompat.Builder out = new WindowInsetsCompat.Builder(insets);
+                // The WebView is already shrunk: nothing below the decor may lift
+                // the page for the keyboard a second time.
+                if (imeVisible) out.setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE);
+                if (clearTop) {
+                    for (int type : new int[]{ WindowInsetsCompat.Type.statusBars(),
+                            WindowInsetsCompat.Type.captionBar(), WindowInsetsCompat.Type.displayCutout() }) {
+                        try {
+                            Insets in = insets.getInsets(type);
+                            out.setInsets(type, Insets.of(in.left, 0, in.right, in.bottom));
+                        } catch (Throwable ignored) { /* type not settable on this API level */ }
+                    }
+                }
+                return out.build();
+            } catch (Throwable ignored) {
+                return insets;
+            }
         });
         ViewCompat.requestApplyInsets(decor);
+        applyTopStrip();
 
         getBridge().addWebViewListener(new WebViewListener() {
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                injectTopChrome(view);
+            }
+
             @Override
             public void onPageLoaded(WebView webView) {
                 applyImeInset();
                 injectSafeAreaCss();
+                injectTopChrome(webView);
             }
         });
     }
@@ -196,6 +245,25 @@ public class MainActivity extends BridgeActivity {
                     applyBarsTone();
                 });
             }
+
+            // Sent by shell/theme-boot.js while the page is still parsing, so the
+            // WebView is placed before the first frame is drawn.
+            @JavascriptInterface
+            public void setEdgeToEdge(final boolean edge) {
+                runOnUiThread(() -> applyPageTopMode(edge));
+            }
+
+            // Sent by TOP_CHROME_JS on every page: whether it opted in to drawing
+            // under the status bar, and the 0xRRGGBB colour at its top edge.
+            @JavascriptInterface
+            public void setTopChrome(final boolean edge, final int rgb) {
+                runOnUiThread(() -> {
+                    topStripColor = 0xFF000000 | (rgb & 0xFFFFFF);
+                    applyTopStrip();
+                    applyPageTopMode(edge);
+                    applyBarsTone();
+                });
+            }
         }, "NativeKitImmersive");
         installProJsBridge(wv);
     }
@@ -249,8 +317,67 @@ public class MainActivity extends BridgeActivity {
 
     private void applyBarsTone() {
         WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(lightSystemBarIcons);
+        // Under the WebView's top margin the status bar sits on the painted strip,
+        // so its icons follow the strip colour; on an edge-to-edge page they
+        // follow the page tone the shell measured, as before.
+        controller.setAppearanceLightStatusBars(edgeToEdgePage ? lightSystemBarIcons : isLightColor(topStripColor));
         controller.setAppearanceLightNavigationBars(lightSystemBarIcons);
+    }
+
+    private static boolean isLightColor(int color) {
+        double r = Color.red(color) / 255.0, g = Color.green(color) / 255.0, b = Color.blue(color) / 255.0;
+        r = r <= 0.03928 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+        g = g <= 0.03928 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+        b = b <= 0.03928 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45;
+    }
+
+    /** The strip above the WebView (and behind the keyboard) shows the parent. */
+    private void applyTopStrip() {
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        if (webView == null || !(webView.getParent() instanceof View)) return;
+        ((View) webView.getParent()).setBackgroundColor(topStripColor);
+    }
+
+    private void applyPageTopMode(boolean edge) {
+        if (edge == edgeToEdgePage) return;
+        edgeToEdgePage = edge;
+        applyImeInset();
+        injectSafeAreaCss();
+        applyBarsTone();
+        // Re-dispatch so the insets the WebView sees match the new placement.
+        ViewCompat.requestApplyInsets(getWindow().getDecorView());
+    }
+
+    /**
+     * Runs on every page the WebView shows, shell or not (a new .html file, an
+     * installed app): reports the top colour and the opt-in, keeps reporting
+     * when the theme or the page changes, and scrolls the focused field into
+     * view when the keyboard opens. Installs itself once per document.
+     */
+    private static final String TOP_CHROME_JS =
+            "(function(){try{var w=window,d=document,b=w.NativeKitImmersive;if(!b||!b.setTopChrome)return;if(w.__nkTopChrome){w.__nkTopChrome();return;}"
+            + "var cv=d.createElement('canvas');cv.width=1;cv.height=1;"
+            + "var cx=cv.getContext('2d',{willReadFrequently:true});"
+            + "function rgba(c){if(!c||!cx)return null;cx.clearRect(0,0,1,1);cx.fillStyle='rgba(0,0,0,0)';cx.fillStyle=c;cx.fillRect(0,0,1,1);return cx.getImageData(0,0,1,1).data;}"
+            + "function bgOf(el){while(el&&el.nodeType===1){var p=rgba(getComputedStyle(el).backgroundColor);if(p&&p[3]>200)return p;el=el.parentElement;}return null;}"
+            + "function edge(){var m=d.querySelector('meta[name=\"nk-edge-to-edge\"]');return !!m&&!/^(off|false|no|0)$/i.test((m.getAttribute('content')||'').trim());}"
+            + "function themeColor(){var ms=d.querySelectorAll('meta[name=\"theme-color\"]');for(var i=0;i<ms.length;i++){var md=ms[i].getAttribute('media');if(!md||w.matchMedia(md).matches){var p=rgba(ms[i].getAttribute('content'));if(p&&p[3]>200)return p;}}return null;}"
+            + "function topColor(){var x=Math.max(1,Math.floor(w.innerWidth/2));"
+            + "var el=d.elementFromPoint?d.elementFromPoint(x,1):null;"
+            + "var p=bgOf(el)||bgOf(d.body)||bgOf(d.documentElement)||themeColor();if(!p){var dark=w.matchMedia&&w.matchMedia('(prefers-color-scheme: dark)').matches;p=dark?[0,0,0]:[255,255,255];}return (p[0]<<16)|(p[1]<<8)|p[2];}"
+            + "var last='';"
+            + "function report(){var e=edge(),c=topColor(),k=e+':'+c;if(k===last)return;last=k;b.setTopChrome(e,c);}"
+            + "var t=0;"
+            + "function soon(){if(t)return;t=setTimeout(function(){t=0;report();},200);}w.__nkTopChrome=function(){last='';report();};report();"
+            + "var kb=false;"
+            + "function onKeyboard(){var open=d.documentElement.classList.contains('nk-keyboard');if(open&&!kb){var a=d.activeElement;if(a&&(a.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))){setTimeout(function(){try{a.scrollIntoView({block:'nearest',inline:'nearest'});}catch(e){}},80);}}kb=open;}"
+            + "if(w.MutationObserver){new MutationObserver(function(){onKeyboard();soon();}).observe(d.documentElement,{attributes:true,childList:true,subtree:true,attributeFilter:['class','style','data-theme','data-mode','hidden','open']});}"
+            + "['resize','scroll','pageshow','transitionend'].forEach(function(n){w.addEventListener(n,soon,{passive:true,capture:true});});d.addEventListener('visibilitychange',soon);try{w.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',soon);}catch(e){}}catch(e){}})();";
+
+    private void injectTopChrome(WebView webView) {
+        if (webView == null) return;
+        try { webView.evaluateJavascript(TOP_CHROME_JS, null); } catch (Throwable ignored) {}
     }
 
     private void applyImmersive(boolean active) {
@@ -263,21 +390,25 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    /**
-     * Pads the WebView's container by the IME inset. The WebView is match_parent
-     * inside that container, so its layout viewport really shrinks - exactly what
-     * adjustResize used to do before edge-to-edge was enforced. This is what keeps
-     * a focused field (and the text around it) visible while typing.
-     */
     private int appliedImeHeight = -1;
+
+    /** The WebView's top margin: the status bar, unless the page draws under it. */
+    private int currentTopMargin() {
+        return edgeToEdgePage ? 0 : Math.max(0, lastInsetTop);
+    }
+
+    /** The keyboard's bottom inset in px from the one source this device uses. */
+    private int currentImeBottom() {
+        return imeInsetsSeen ? lastImeBottom : fallbackImeBottom;
+    }
 
     /**
      * Edge-to-edge (targetSdk 35+) stops the system from resizing the window for
-     * the keyboard and makes adjustResize a no-op, so the WebView itself has to
-     * shrink — the same reflow a real browser does. Padding the parent was not
-     * enough (CoordinatorLayout does not shrink its match_parent child for us),
-     * so the height is set explicitly and the page's 100dvh layout, its scroll
-     * containers and the focused field all move up with the keyboard.
+     * the keyboard, so the WebView itself has to shrink: the same reflow a phone
+     * browser does. The new height ends exactly at the top of the keyboard,
+     * measured in window coordinates, so if a system ever does resize the window
+     * itself, nothing is covered and the WebView simply stays match_parent
+     * (no double lift).
      */
     private void applyImeInset() {
         WebView webView = getBridge() == null ? null : getBridge().getWebView();
@@ -288,15 +419,27 @@ public class MainActivity extends BridgeActivity {
         android.view.ViewGroup.LayoutParams params = webView.getLayoutParams();
         if (params == null) return;
 
-        int keyboard = Math.max(0, lastImeBottom);
+        int topMargin = currentTopMargin();
+        int imeBottom = Math.max(0, currentImeBottom());
+        lastKeyboardHeight = imeBottom > 0 ? Math.max(0, imeBottom - lastInsetBottom) : 0;
         int height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-        if (keyboard > 0) {
-            int available = parent.getHeight();
-            if (available <= keyboard) return;   // not laid out yet; the next pass fixes it
-            height = available - keyboard;
+        if (imeBottom > 0) {
+            int full = parent.getHeight();
+            int windowHeight = getWindow().getDecorView().getHeight();
+            if (full <= 0 || windowHeight <= 0) return;   // not laid out yet; the next pass fixes it
+            int[] at = new int[2];
+            parent.getLocationInWindow(at);
+            // The WebView starts topMargin below the parent's top edge.
+            int available = (windowHeight - imeBottom) - at[1] - topMargin;
+            if (available <= 0) return;
+            if (available < full - topMargin) height = available;
         }
-        if (appliedImeHeight == height) return;
+        if (appliedImeHeight == height && appliedTopMargin == topMargin) return;
         appliedImeHeight = height;
+        appliedTopMargin = topMargin;
+        if (params instanceof ViewGroup.MarginLayoutParams) {
+            ((ViewGroup.MarginLayoutParams) params).topMargin = topMargin;
+        }
         params.height = height;
         webView.setLayoutParams(params);
         webView.requestLayout();
@@ -304,23 +447,22 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * Safety net for devices that never dispatch IME window insets to the view
-     * tree: the visible display frame still knows how much the keyboard covers.
-     * It only acts when the two sources disagree, so it can never double-lift.
+     * tree: the visible display frame still knows how much the keyboard covers
+     * (adjustResize makes it include the IME). As soon as the insets report the
+     * keyboard even once, they win and this listener does nothing, so the two
+     * sources can never fight over the WebView's height.
      */
     private void installImeFallback() {
         View root = getWindow().getDecorView();
         root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            if (imeInsetsSeen) return;
             android.graphics.Rect frame = new android.graphics.Rect();
             root.getWindowVisibleDisplayFrame(frame);
             int obscured = root.getHeight() - frame.bottom;
             int threshold = Math.round(120 * getResources().getDisplayMetrics().density);
             int keyboard = obscured >= threshold ? obscured : 0;
-            boolean insetsSaidKeyboard = lastImeBottom > 0;
-            if (keyboard == lastImeBottom) return;
-            // Disagreement only matters when one of the two says "keyboard".
-            if (keyboard > 0 && insetsSaidKeyboard) return;
-            lastImeBottom = keyboard;
-            lastKeyboardHeight = keyboard;
+            if (keyboard == fallbackImeBottom) return;
+            fallbackImeBottom = keyboard;
             applyImeInset();
             injectSafeAreaCss();
         });
@@ -329,11 +471,16 @@ public class MainActivity extends BridgeActivity {
     private void injectSafeAreaCss() {
         if (getBridge() == null || getBridge().getWebView() == null) return;
         float density = getResources().getDisplayMetrics().density;
-        int top = Math.round(lastInsetTop / density);
+        // Below-the-status-bar pages (the default) have no top inset left to
+        // clear; only a page that opted in to edge-to-edge gets the real one.
+        int top = edgeToEdgePage ? Math.round(lastInsetTop / density) : 0;
         int right = Math.round(lastInsetRight / density);
-        int bottom = Math.round(lastInsetBottom / density);
+        boolean keyboardOpen = currentImeBottom() > 0;
+        // While the keyboard is open the WebView ends at its top edge, far above
+        // the navigation bar, so there is no bottom inset left to clear.
+        int bottom = keyboardOpen ? 0 : Math.round(lastInsetBottom / density);
         int left = Math.round(lastInsetLeft / density);
-        int keyboard = Math.round(lastKeyboardHeight / density);
+        int keyboard = keyboardOpen ? Math.max(1, Math.round(lastKeyboardHeight / density)) : 0;
         String script = String.format(Locale.US,
                 "(function(){try{var s=document.documentElement.style;"
                         + "s.setProperty('--safe-area-inset-top','%dpx');"

@@ -5,10 +5,19 @@
    still parsing: it repaints the canvas in the colour the previous page was
    using, so switching apps never flashes a white (or black) frame before the
    new page has drawn itself. shell/nav.js stores the value.
+
+   It also tells the native shell, before the first frame, whether this page
+   draws under the status bar itself (<meta name="nk-edge-to-edge" content="on">)
+   or is placed below it, which is the default for every page.
    ========================================================================== */
 
 (() => {
   'use strict';
+  try {
+    const meta = document.querySelector('meta[name="nk-edge-to-edge"]');
+    const edge = !!meta && !/^(off|false|no|0)$/i.test((meta.getAttribute('content') || '').trim());
+    window.NativeKitImmersive?.setEdgeToEdge?.(edge);
+  } catch { /* plain web target: no native shell */ }
   try {
     const color = window.localStorage.getItem('mn:color');
     if (!color) return;

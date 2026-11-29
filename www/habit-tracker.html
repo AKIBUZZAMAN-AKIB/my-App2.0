@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <title>Habit Tracker</title>
     <meta name="theme-color" content="#3b82f6">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Cpath d='M7 15l4-4 3 3 5-6'/%3E%3C/svg%3E">
@@ -40,7 +40,7 @@
 
         /* HEADER */
         .top-bar { 
-            height: 60px; padding: 0 16px; display: flex; justify-content: space-between; align-items: center; 
+            height: calc(60px + var(--mn-safe-top, 0px)); padding: var(--mn-safe-top, 0px) 16px 0; display: flex; justify-content: space-between; align-items: center; 
             background: #fff; border-bottom: 1px solid var(--border); z-index: 50; box-shadow: var(--shadow);
         }
         .brand { font-weight: 800; font-size: 1.2rem; display: flex; align-items: center; gap: 8px; color: var(--text-main); letter-spacing: -0.5px; }
@@ -199,7 +199,7 @@
         
         .fab { position: fixed; bottom: 30px; right: 30px; width: 60px; height: 60px; background: var(--text-main); color: white; border-radius: 20px; display: flex; align-items: center; justify-content: center; box-shadow: 0 10px 30px rgba(0,0,0,0.3); cursor: pointer; z-index: 60; transition: 0.2s; }
         .fab:active { transform: scale(0.9); }
-        .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #1e293b; color: white; padding: 12px 24px; border-radius: 30px; font-weight: 600; z-index: 200; animation: slideDown 0.3s; pointer-events: none; box-shadow: 0 10px 20px rgba(0,0,0,0.2); }
+        .toast { position: fixed; top: calc(20px + var(--mn-safe-top, 0px)); left: 50%; transform: translateX(-50%); background: #1e293b; color: white; padding: 12px 24px; border-radius: 30px; font-weight: 600; z-index: 200; animation: slideDown 0.3s; pointer-events: none; box-shadow: 0 10px 20px rgba(0,0,0,0.2); }
         
         @keyframes slideDown { from{transform:translate(-50%, -20px);opacity:0;} to{transform:translate(-50%, 0);opacity:1;} }
         
