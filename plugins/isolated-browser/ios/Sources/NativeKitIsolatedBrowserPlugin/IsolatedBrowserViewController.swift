@@ -189,6 +189,11 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         }
 
         let configuration = WKWebViewConfiguration()
+        // Per-app process: a fresh WKProcessPool per mini-app controller gives this app its own
+        // WebContent process (never shared with another mini app or the host UI), and the
+        // per-app WKWebsiteDataStore below gives it its own storage. Permission prompts and
+        // the control panel are UIKit in the host app process; script messages from this
+        // page can only carry authenticated RPC requests, never a grant.
         configuration.processPool = WKProcessPool()
         if #available(iOS 17.0, *) {
             configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: IsolatedAppStore.profileIdentifier(appId))

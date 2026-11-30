@@ -151,7 +151,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                       let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { completion(nil, "Invalid control panel request"); return }
                 let requestId = UUID().uuidString
                 self.pendingPanel[requestId] = (sessionId, completion)
-                self.notifyListeners("isolatedBrowserPanelRequest", data: ["sessionId": sessionId, "appId": appId, "requestId": requestId, "action": action, "payload": json])
+                self.notifyListeners("isolatedBrowserPanelRequest", data: ["sessionId": sessionId, "appId": appId, "requestId": requestId, "action": action, "payload": json, "source": "host"])
                 DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
                     if let pending = self?.pendingPanel.removeValue(forKey: requestId) { pending.completion(nil, "The host app did not respond. Try again.") }
                 }

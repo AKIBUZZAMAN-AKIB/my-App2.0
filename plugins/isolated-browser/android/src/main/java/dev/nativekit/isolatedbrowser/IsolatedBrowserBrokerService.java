@@ -2,6 +2,7 @@ package dev.nativekit.isolatedbrowser;
 
 import android.app.Service;
 import android.content.Intent;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -15,24 +16,46 @@ import android.os.SystemClock;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Host-process broker between the trusted host bridge and mini-app slot processes.
+ *
+ * Channel binding (Chromium-style per-renderer pipe): every session gets its own
+ * Messenger created here, in the host, when the host registers the session. Its
+ * Handler is closed over that one SessionRecord, so the app id, bridge token and
+ * slot of anything arriving on it come from the host's record and never from the
+ * message. The channel binder travels only in the launch intent of the slot
+ * activity the host started for that app id; binders cannot be forged or guessed,
+ * so another slot process cannot speak for this session. The service's own
+ * onBind() returns a liveness-only binder that accepts no messages at all.
+ *
+ * Host-only grants: the slot channel carries RPC requests, status and eval replies,
+ * and a payload-free "please open the panel" ask. It has no message that grants,
+ * revokes or answers a permission prompt. The retired grant-capable message types
+ * (permission result, panel request/response) are treated as a policy violation:
+ * the session is reported and the host kills the slot process.
+ */
 public final class IsolatedBrowserBrokerService extends Service {
     static final int MSG_REGISTER = 1;
     static final int MSG_STATUS = 4;
     static final int MSG_CLOSE = 5;
     static final int MSG_REQUEST_CHUNK = 6;
     static final int MSG_RESPONSE_CHUNK = 7;
+    /** RETIRED: prompts are shown by MiniAppTrustedUiActivity in the host process. Never sent. */
     static final int MSG_PERMISSION_PROMPT = 8;
+    /** RETIRED grant path: a permission decision arriving from a slot process is a policy violation. */
     static final int MSG_PERMISSION_RESULT = 9;
+    /** RETIRED: never sent. */
     static final int MSG_PERMISSION_DISMISS = 10;
     static final int MSG_EVAL_REQUEST = 11;
     static final int MSG_EVAL_RESPONSE = 12;
-    /** Isolated activity -> host: the native mini-app control panel asks the host bridge for data or a policy change. */
+    /** RETIRED grant path: panel actions (setCapability, setMethod, ...) from a slot process are a policy violation. */
     static final int MSG_PANEL_REQUEST = 13;
-    /** Host -> isolated activity: reply to MSG_PANEL_REQUEST (JSON result or error). */
+    /** RETIRED: never sent. */
     static final int MSG_PANEL_RESPONSE = 14;
-    static final int MAX_PANEL_CHARS = 400_000;
-    private static final java.util.Set<String> PANEL_ACTIONS = new java.util.HashSet<>(java.util.Arrays.asList(
-        "snapshot", "setCapability", "setMethod", "setNetworkMode", "clearData", "clearActivity", "close"));
+    /** Slot -> host: the user tapped the info button; asks the host to show its own trusted panel. Carries no payload. */
+    static final int MSG_PANEL_OPEN = 15;
+    static final String STATUS_POLICY_VIOLATION = "policyViolation";
+    private static final long PANEL_OPEN_MIN_INTERVAL_MS = 750L;
 
     static final int MAX_MESSAGE_CHARS = 2_800_000;
     static final int MAX_IPC_CHUNK_CHARS = 120_000;
@@ -44,21 +67,8 @@ public final class IsolatedBrowserBrokerService extends Service {
     interface Listener {
         void onRequest(String sessionId, String appId, String token, String origin, String request);
         void onStatus(String sessionId, String appId, String state, String reason);
-        /** Control-panel request from the trusted native UI of an authenticated session. appId comes from the broker record, never from the client. */
-        default void onPanelRequest(String sessionId, String appId, String requestId, String action, String payload) {}
-    }
-
-    interface PermissionCallback {
-        void onResult(String action, String error);
-    }
-
-    private static final class PendingPermission {
-        final String sessionId;
-        final PermissionCallback callback;
-        PendingPermission(String sessionId, PermissionCallback callback) {
-            this.sessionId = sessionId;
-            this.callback = callback;
-        }
+        /** The slot asked the host to open its trusted panel. appId/sessionId come from the host record. */
+        default void onPanelOpen(String sessionId, String appId) {}
     }
 
     private static final class SessionRecord {
@@ -66,6 +76,9 @@ public final class IsolatedBrowserBrokerService extends Service {
         final String appId;
         final String token;
         final String rendererToken;
+        final int slot;
+        final Messenger channel;
+        long lastPanelOpen;
         final OrderedChunkAccumulator incoming = new OrderedChunkAccumulator(
             MAX_IPC_CHUNK_CHARS, MAX_MESSAGE_CHARS, MAX_TRANSFER_CHUNKS,
             MAX_ACTIVE_TRANSFERS, MAX_ORIGIN_CHARS, TRANSFER_TIMEOUT_MS
@@ -74,16 +87,19 @@ public final class IsolatedBrowserBrokerService extends Service {
         volatile IBinder clientBinder;
         volatile IBinder.DeathRecipient deathRecipient;
 
-        SessionRecord(String sessionId, String appId, String token, String rendererToken) {
+        SessionRecord(String sessionId, String appId, String token, String rendererToken, int slot) {
             this.sessionId = sessionId;
             this.appId = appId;
             this.token = token;
             this.rendererToken = rendererToken;
+            this.slot = slot;
+            // The handler is bound to THIS record: nothing in an inbound message can
+            // redirect it to another session or app id.
+            this.channel = new Messenger(new Handler(Looper.getMainLooper(), message -> handleSessionMessage(this, message)));
         }
     }
 
     private static final Map<String, SessionRecord> sessions = new ConcurrentHashMap<>();
-    private static final Map<String, PendingPermission> pendingPermissions = new ConcurrentHashMap<>();
     private static final Map<String, PendingEval> pendingEvals = new ConcurrentHashMap<>();
 
     interface EvalCallback {
@@ -100,80 +116,31 @@ public final class IsolatedBrowserBrokerService extends Service {
 
     static void setListener(Listener next) { listener = next; }
 
-    static void registerSession(String sessionId, String appId, String token, String rendererToken) {
-        SessionRecord next = new SessionRecord(sessionId, appId, token, rendererToken);
+    /**
+     * Registers a host-opened session and returns its private channel. The caller puts
+     * the channel only into the launch intent of the slot activity for this app id.
+     */
+    static Messenger registerSession(String sessionId, String appId, String token, String rendererToken, int slot) {
+        SessionRecord next = new SessionRecord(sessionId, appId, token, rendererToken, slot);
         SessionRecord previous = sessions.put(sessionId, next);
         if (previous != null) retire(previous, true);
+        return next.channel;
     }
 
     static void unregisterSession(String sessionId, boolean closeClient) {
         SessionRecord record = sessions.remove(sessionId);
         if (record != null) retire(record, closeClient);
-        cancelPermissions(sessionId, "The isolated app session was closed");
         cancelEvals(sessionId, "The isolated app session was closed");
     }
 
-    static boolean requestPermission(
-        String sessionId,
-        String requestId,
-        String appName,
-        String capability,
-        String method,
-        String argumentSummary,
-        long timeoutMs,
-        PermissionCallback callback
-    ) {
+    static boolean isRegistered(String sessionId, String appId) {
         SessionRecord record = sessions.get(sessionId);
-        Messenger client;
-        IBinder clientBinder;
-        if (record == null || requestId.length() > 100 || appName.length() > 120 || capability.length() > 80 || method.length() > 200 || argumentSummary.length() > 1_500) return false;
-        synchronized (record) {
-            client = record.client;
-            clientBinder = record.clientBinder;
-            if (sessions.get(sessionId) != record || client == null || clientBinder == null) return false;
-        }
-        PendingPermission pending = new PendingPermission(sessionId, callback);
-        if (pendingPermissions.putIfAbsent(requestId, pending) != null) return false;
-        Bundle data = identityBundle(record);
-        data.putString("requestId", requestId);
-        data.putString("appName", appName);
-        data.putString("capability", capability);
-        data.putString("method", method);
-        data.putString("argumentSummary", argumentSummary);
-        data.putLong("timeoutMs", Math.max(1_000L, Math.min(120_000L, timeoutMs)));
-        Message output = Message.obtain(null, MSG_PERMISSION_PROMPT);
-        output.setData(data);
-        try {
-            client.send(output);
-            mainHandler.postDelayed(() -> {
-                PendingPermission expired = pendingPermissions.remove(requestId);
-                if (expired == pending) expired.callback.onResult(null, "Trusted permission prompt timed out");
-            }, Math.max(1_000L, Math.min(120_000L, timeoutMs)));
-            return true;
-        } catch (RemoteException error) {
-            pendingPermissions.remove(requestId, pending);
-            reportProcessGone(record, clientBinder, "permission transport failed");
-            return false;
-        }
+        return record != null && record.appId.equals(appId);
     }
 
-    static boolean dismissPermission(String sessionId, String requestId) {
+    static int slotOf(String sessionId) {
         SessionRecord record = sessions.get(sessionId);
-        if (record == null) return false;
-        PendingPermission pending = pendingPermissions.get(requestId);
-        if (pending != null && (!pending.sessionId.equals(sessionId) || !pendingPermissions.remove(requestId, pending))) return false;
-        if (pending != null) pending.callback.onResult(null, "Permission request was resolved by the trusted host");
-        Messenger client;
-        synchronized (record) {
-            client = record.client;
-            if (sessions.get(sessionId) != record || client == null) return false;
-        }
-        Message output = Message.obtain(null, MSG_PERMISSION_DISMISS);
-        Bundle data = identityBundle(record);
-        data.putString("requestId", requestId);
-        output.setData(data);
-        try { client.send(output); return true; }
-        catch (RemoteException error) { return false; }
+        return record == null ? -1 : record.slot;
     }
 
     static boolean requestEval(String sessionId, String evalId, String script, EvalCallback callback) {
@@ -203,30 +170,6 @@ public final class IsolatedBrowserBrokerService extends Service {
         } catch (RemoteException error) {
             pendingEvals.remove(evalId, pending);
             reportProcessGone(record, clientBinder, "eval transport failed");
-            return false;
-        }
-    }
-
-    static boolean deliverPanelResponse(String sessionId, String requestId, String result, String error) {
-        SessionRecord record = sessions.get(sessionId);
-        if (record == null || requestId == null || requestId.isEmpty() || requestId.length() > 100) return false;
-        if ((result != null && result.length() > MAX_PANEL_CHARS) || (error != null && error.length() > 2_000)) return false;
-        Messenger client;
-        IBinder clientBinder;
-        synchronized (record) {
-            client = record.client;
-            clientBinder = record.clientBinder;
-            if (sessions.get(sessionId) != record || client == null || clientBinder == null) return false;
-        }
-        Bundle data = identityBundle(record);
-        data.putString("requestId", requestId);
-        data.putString("result", result == null ? "" : result);
-        data.putString("error", error == null ? "" : error);
-        Message output = Message.obtain(null, MSG_PANEL_RESPONSE);
-        output.setData(data);
-        try { client.send(output); return true; }
-        catch (RemoteException failure) {
-            reportProcessGone(record, clientBinder, "panel transport failed");
             return false;
         }
     }
@@ -266,80 +209,101 @@ public final class IsolatedBrowserBrokerService extends Service {
         }
     }
 
-    private final Handler handler = new Handler(Looper.getMainLooper(), this::handleMessage);
-    private final Messenger messenger = new Messenger(handler);
+    /**
+     * Liveness/importance only: slot activities bind this so the host process stays at
+     * their priority and they notice host death. It is a bare Binder with no transaction
+     * handler, so nothing sent to it reaches the broker; traffic uses the per-session
+     * channel.
+     */
+    private final IBinder liveness = new Binder();
 
-    @Override public IBinder onBind(Intent intent) { return messenger.getBinder(); }
+    @Override public IBinder onBind(Intent intent) { return liveness; }
 
-    private boolean handleMessage(Message message) {
+    private static boolean handleSessionMessage(SessionRecord record, Message message) {
         if (message.sendingUid != Process.myUid() && message.sendingUid != 0) return true;
+        if (sessions.get(record.sessionId) != record) return true;
         Bundle data = message.getData();
-        String sessionId = data.getString("sessionId", "");
-        String rendererToken = data.getString("rendererToken", "");
-        SessionRecord record = sessions.get(sessionId);
-        if (record == null || !constantTimeEquals(record.rendererToken, rendererToken)) return true;
+        // Defense in depth: the channel already identifies the session; the stamped ids
+        // must still match the host record or the message is dropped.
+        if (!record.sessionId.equals(data.getString("sessionId", "")) || !constantTimeEquals(record.rendererToken, data.getString("rendererToken", ""))) return true;
 
-        if (message.what == MSG_REGISTER) {
-            if (message.replyTo == null) return true;
-            synchronized (record) {
-                if (sessions.get(sessionId) != record) return true;
-                unlinkDeath(record);
-                record.client = message.replyTo;
-                IBinder binder = message.replyTo.getBinder();
-                record.clientBinder = binder;
-                record.deathRecipient = () -> reportProcessGone(record, binder, "isolated Android process exited");
-                try { binder.linkToDeath(record.deathRecipient, 0); }
-                catch (RemoteException error) {
-                    reportProcessGone(record, binder, "isolated Android process was already dead");
-                    return true;
+        switch (message.what) {
+            case MSG_REGISTER: {
+                if (message.replyTo == null) return true;
+                synchronized (record) {
+                    if (sessions.get(record.sessionId) != record) return true;
+                    unlinkDeath(record);
+                    record.client = message.replyTo;
+                    IBinder binder = message.replyTo.getBinder();
+                    record.clientBinder = binder;
+                    record.deathRecipient = () -> reportProcessGone(record, binder, "mini-app process exited");
+                    try { binder.linkToDeath(record.deathRecipient, 0); }
+                    catch (RemoteException error) {
+                        reportProcessGone(record, binder, "mini-app process was already dead");
+                        return true;
+                    }
+                    notifyStatus(record, "connected", "");
                 }
-                notifyStatus(record, "connected", "");
+                return true;
             }
-            return true;
-        }
-        if (message.what == MSG_REQUEST_CHUNK) {
-            acceptRequestChunk(record, data);
-            return true;
-        }
-        if (message.what == MSG_STATUS) {
-            notifyStatus(record, data.getString("state", "unknown"), data.getString("reason", ""));
-            return true;
-        }
-        if (message.what == MSG_PANEL_REQUEST) {
-            String requestId = data.getString("requestId", "");
-            String action = data.getString("action", "");
-            String payload = data.getString("payload", "{}");
-            if (requestId.isEmpty() || requestId.length() > 100 || !PANEL_ACTIONS.contains(action) || payload == null || payload.length() > 20_000) return true;
-            if (sessions.get(record.sessionId) != record) return true;
-            Listener active = listener;
-            if (active != null) active.onPanelRequest(record.sessionId, record.appId, requestId, action, payload);
-            return true;
-        }
-        if (message.what == MSG_EVAL_RESPONSE) {
-            String evalId = data.getString("evalId", "");
-            String result = data.getString("result", "");
-            String error = data.getString("error", "");
-            PendingEval pending = pendingEvals.get(evalId);
-            if (pending != null && pendingEvals.remove(evalId, pending)) {
-                if (error != null && !error.isEmpty()) pending.callback.onResult(null, error);
-                else pending.callback.onResult(result, null);
+            case MSG_REQUEST_CHUNK:
+                acceptRequestChunk(record, data);
+                return true;
+            case MSG_STATUS: {
+                String state = data.getString("state", "unknown");
+                // A slot cannot forge host-only states.
+                if (STATUS_POLICY_VIOLATION.equals(state) || "processGone".equals(state)) return true;
+                notifyStatus(record, state, data.getString("reason", ""));
+                return true;
             }
-            return true;
-        }
-        if (message.what == MSG_PERMISSION_RESULT) {
-            String requestId = data.getString("requestId", "");
-            String action = data.getString("action", "");
-            if (!"allow_once".equals(action) && !"allow_always".equals(action) && !"block_once".equals(action) && !"block_always".equals(action)) return true;
-            PendingPermission pending = pendingPermissions.get(requestId);
-            if (pending != null && pending.sessionId.equals(record.sessionId) && pendingPermissions.remove(requestId, pending)) {
-                pending.callback.onResult(action, null);
+            case MSG_PANEL_OPEN: {
+                long now = SystemClock.elapsedRealtime();
+                if (now - record.lastPanelOpen < PANEL_OPEN_MIN_INTERVAL_MS) return true;
+                record.lastPanelOpen = now;
+                Listener active = listener;
+                if (active != null) active.onPanelOpen(record.sessionId, record.appId);
+                return true;
             }
-            return true;
+            case MSG_EVAL_RESPONSE: {
+                String evalId = data.getString("evalId", "");
+                String result = data.getString("result", "");
+                String error = data.getString("error", "");
+                PendingEval pending = pendingEvals.get(evalId);
+                if (pending != null && pending.sessionId.equals(record.sessionId) && pendingEvals.remove(evalId, pending)) {
+                    if (error != null && !error.isEmpty()) pending.callback.onResult(null, error);
+                    else pending.callback.onResult(result, null);
+                }
+                return true;
+            }
+            case MSG_PERMISSION_RESULT:
+            case MSG_PANEL_REQUEST:
+            case MSG_PERMISSION_PROMPT:
+            case MSG_PERMISSION_DISMISS:
+            case MSG_PANEL_RESPONSE:
+                // Only the host grants. A legitimate slot never sends these, so this is a
+                // compromised or impersonating process: reject and report it.
+                rejectGrantAttempt(record, message.what);
+                return true;
+            default:
+                return true;
         }
-        return true;
     }
 
-    private void acceptRequestChunk(SessionRecord record, Bundle data) {
+    /** Visible for tests: the decision for a message type arriving on a slot channel. */
+    static boolean isGrantMessage(int what) {
+        return what == MSG_PERMISSION_RESULT || what == MSG_PANEL_REQUEST || what == MSG_PERMISSION_PROMPT
+            || what == MSG_PERMISSION_DISMISS || what == MSG_PANEL_RESPONSE;
+    }
+
+    private static void rejectGrantAttempt(SessionRecord record, int what) {
+        synchronized (record) {
+            if (sessions.get(record.sessionId) != record) return;
+            record.incoming.clear();
+        }
+        notifyStatus(record, STATUS_POLICY_VIOLATION, "mini-app process sent a host-only permission message (" + what + "); grants are accepted only from the host");
+    }
+
+    private static void acceptRequestChunk(SessionRecord record, Bundle data) {
         String transferId = data.getString("transferId", "");
         String origin = data.getString("origin", "");
         int index = data.getInt("index", -1);
@@ -359,7 +323,7 @@ public final class IsolatedBrowserBrokerService extends Service {
             if (result.complete) {
                 dispatchRequest(record, origin, result.value);
             } else if (index == 0) {
-                handler.postDelayed(() -> {
+                mainHandler.postDelayed(() -> {
                     synchronized (record) {
                         if (sessions.get(record.sessionId) == record && record.incoming.pruneExpired(SystemClock.elapsedRealtime()) > 0) {
                             notifyStatus(record, "protocolError", "request transfer timed out");
@@ -405,7 +369,7 @@ public final class IsolatedBrowserBrokerService extends Service {
             record.incoming.clear();
             notifyStatus(record, "processGone", reason);
         }
-        cancelPermissions(record.sessionId, reason);
+        cancelEvals(record.sessionId, reason);
     }
 
     private static void cancelEvals(String sessionId, String reason) {
@@ -415,12 +379,16 @@ public final class IsolatedBrowserBrokerService extends Service {
         }
     }
 
-    private static void cancelPermissions(String sessionId, String reason) {
-        for (Map.Entry<String, PendingPermission> entry : pendingPermissions.entrySet()) {
-            PendingPermission pending = entry.getValue();
-            if (pending.sessionId.equals(sessionId) && pendingPermissions.remove(entry.getKey(), pending)) pending.callback.onResult(null, reason);
-        }
-        cancelEvals(sessionId, reason);
+    /** Host-initiated close (e.g. the trusted panel's Close button): the slot closes and reports "closed". */
+    static boolean requestClientClose(String sessionId) {
+        SessionRecord record = sessions.get(sessionId);
+        if (record == null) return false;
+        Messenger client;
+        synchronized (record) { client = record.client; }
+        if (client == null) return false;
+        Message close = Message.obtain(null, MSG_CLOSE);
+        close.setData(identityBundle(record));
+        try { client.send(close); return true; } catch (RemoteException ignored) { return false; }
     }
 
     private static void retire(SessionRecord record, boolean closeClient) {

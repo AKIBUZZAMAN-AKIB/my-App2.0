@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import { NativeKitIsolatedBrowser } from '@nativekit/isolated-browser';
-import { buildMiniAppPanelSnapshot, parseMiniAppPanelRequest } from './mini-app-panel';
+import { buildMiniAppPanelSnapshot, isHostPanelRequest, parseMiniAppPanelRequest } from './mini-app-panel';
 import {
   ARTIFACT_KINDS,
   NATIVE_ARTIFACT_LIMITS,
@@ -1952,11 +1952,14 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             } catch { /* Malformed isolated messages fail closed in the native and host transports. */ }
           }),
           NativeKitIsolatedBrowser.addListener('isolatedBrowserPanelRequest', (event: any) => {
-            // appId/sessionId are stamped by the broker from its authenticated session record.
+            // Panel requests come only from the trusted panel the native HOST draws in its
+            // own process (Android MiniAppTrustedUiActivity, iOS UIKit sheet); the mini-app
+            // process has no message that can produce one. appId/sessionId are stamped by
+            // the host from its own session record, and source marks the host origin.
             const sessionId = String(event.sessionId ?? '');
             const requestId = String(event.requestId ?? '');
             const session = sessions.get(sessionId);
-            if (!session || session.renderer !== 'isolated' || event.appId !== session.app.id || !requestId) return;
+            if (!session || !isHostPanelRequest(event, session)) return;
             const respond = (body: { result?: string; error?: string }) => Promise.resolve(NativeKitIsolatedBrowser.panelResponse({ sessionId, requestId, ...body })).then(() => undefined);
             void handlePanelRequest(session.app.id, sessionId, String(event.action ?? ''), event.payload, (result) => respond({ result: JSON.stringify(result) }))
               .catch((error) => respond({ error: error instanceof Error ? error.message : String(error) }).catch(() => undefined));
@@ -2658,7 +2661,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   async function clearAppDataFromPanel(appId: string): Promise<void> {
     await cleanupApp(appId);
     // Isolated WebView profile (cookies, localStorage, IndexedDB, cache) lives in the
-    // ':nativekit_isolated' process; delete it once the session is closed.
+    // app's own mini-app process slot (':nativekit_appN', plus any pre-slot copy in
+    // ':nativekit_isolated'); delete it once the session is closed.
     if (typeof (NativeKitIsolatedBrowser as any)?.clearSiteData === 'function') {
       try { await (NativeKitIsolatedBrowser as any).clearSiteData({ appId }); } catch { /* Not available on this platform / web. */ }
     }

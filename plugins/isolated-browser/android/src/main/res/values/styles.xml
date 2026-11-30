@@ -30,6 +30,16 @@
     <item name="android:windowAnimationStyle">@style/NativeKitIsolatedBrowserAnimation</item>
   </style>
 
+  <!-- Trusted consent surface (MiniAppTrustedUiActivity, HOST process): a
+       transparent window over the mini app that only hosts the permission
+       dialog / control-panel sheet, styled like the mini-app shell. -->
+  <style name="NativeKitTrustedUiTheme" parent="NativeKitIsolatedAppTheme">
+    <item name="android:windowIsTranslucent">true</item>
+    <item name="android:windowBackground">@android:color/transparent</item>
+    <item name="android:backgroundDimEnabled">false</item>
+    <item name="android:windowAnimationStyle">@null</item>
+  </style>
+
   <style name="NativeKitIsolatedBrowserAnimation" parent="@android:style/Animation.Activity">
     <item name="android:activityOpenEnterAnimation">@anim/nativekit_slide_up_in</item>
     <item name="android:activityOpenExitAnimation">@anim/nativekit_no_anim</item>

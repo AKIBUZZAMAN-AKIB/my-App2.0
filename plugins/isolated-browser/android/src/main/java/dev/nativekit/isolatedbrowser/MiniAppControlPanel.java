@@ -34,10 +34,13 @@ import java.util.Set;
 /**
  * Native "App info & permissions" bottom sheet for a running mini app.
  *
- * Runs in the isolated process, but owns no policy state: every value shown comes
- * from the host bridge (bridge/app-browser.ts) through the authenticated broker
- * channel (MSG_PANEL_REQUEST / MSG_PANEL_RESPONSE), and every change is applied by
- * the host through the same setCapabilityDecision / setMethodDecision /
+ * Runs ONLY in the trusted host process, inside MiniAppTrustedUiActivity (like the
+ * system permission dialog, which lives in the permission controller and never in
+ * the requesting app). It is never instantiated in a mini-app slot process: the
+ * slot can only ask the host to open it (MSG_PANEL_OPEN, no payload). It owns no
+ * policy state: every value shown comes from the host bridge
+ * (bridge/app-browser.ts) through an in-process host channel, and every change is
+ * applied by the host through the same setCapabilityDecision / setMethodDecision /
  * setNetworkMode / cleanupApp paths the bridge enforces on each native call. The
  * panel re-renders from the snapshot the host returns, so what the user sees is
  * what the policy store holds.
@@ -51,6 +54,8 @@ final class MiniAppControlPanel {
         void request(String action, JSONObject payload, Callback callback);
         /** Closes the mini app (same path as the toolbar Close button). */
         void closeApp();
+        /** The sheet went away (any reason); the trusted host activity finishes with it. */
+        default void dismissed() {}
     }
 
     private static final String[] DECISIONS = { "allow", "ask", "block" };
@@ -97,6 +102,9 @@ final class MiniAppControlPanel {
         background.setCornerRadii(new float[] { radius, radius, radius, radius, 0, 0, 0, 0 });
         frame.setBackground(background);
         frame.setClipToOutline(true);
+        // Tapjacking guard (as in the system permission UI): ignore touches while another
+        // window, e.g. an overlay, covers the sheet.
+        frame.setFilterTouchesWhenObscured(true);
 
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -139,7 +147,10 @@ final class MiniAppControlPanel {
                 }
             });
         }
-        sheet.setOnDismissListener(d -> { if (dialog == sheet) dialog = null; });
+        sheet.setOnDismissListener(d -> {
+            if (dialog == sheet) dialog = null;
+            host.dismissed();
+        });
         dialog = sheet;
         renderLoading();
         sheet.show();

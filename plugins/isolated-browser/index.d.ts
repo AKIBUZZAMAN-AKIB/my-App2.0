@@ -90,6 +90,8 @@ export interface IsolatedBrowserPanelRequestEvent {
   action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'clearData' | 'clearActivity' | 'close';
   /** JSON object string. */
   payload: string;
+  /** Always 'host': the request came from the trusted panel the native host draws, never from a mini-app process. */
+  source: 'host';
 }
 
 export declare const NativeKitIsolatedBrowser: NativeKitIsolatedBrowserPlugin;

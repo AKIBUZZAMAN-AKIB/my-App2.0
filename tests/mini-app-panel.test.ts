@@ -85,13 +85,16 @@ describe('mini app control panel wiring', () => {
     expect(bridge).toMatch(/async function clearAppDataFromPanel[\s\S]*?await cleanupApp\(appId\)/);
   });
 
-  it('routes the native panel through the authenticated broker channel', () => {
+  it('routes the native panel through the trusted host, never the mini-app channel', () => {
     const broker = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/IsolatedBrowserBrokerService.java');
-    expect(broker).toContain('MSG_PANEL_REQUEST');
-    expect(broker).toMatch(/onPanelRequest\(record\.sessionId, record\.appId/);
+    expect(broker).toContain('MSG_PANEL_OPEN');
+    expect(broker).toMatch(/onPanelOpen\(record\.sessionId, record\.appId\)/);
+    expect(broker).not.toContain('onPanelRequest(');
     const plugin = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/NativeKitIsolatedBrowserPlugin.java');
     expect(plugin).toContain('public void panelResponse(PluginCall call)');
     expect(plugin).toContain('"isolatedBrowserPanelRequest"');
+    expect(plugin).toContain('event.put("source", "host")');
+    expect(bridge).toContain('isHostPanelRequest(event, session)');
   });
 
   it('styles the mini app toolbar without the default Button drawable', () => {

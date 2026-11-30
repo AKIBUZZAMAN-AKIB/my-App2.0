@@ -2,7 +2,6 @@ package dev.nativekit.isolatedbrowser;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -71,7 +70,26 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-public final class IsolatedBrowserActivity extends Activity {
+/**
+ * Mini-app shell. Runs in ONE per-app process slot (:nativekit_app0..3, see
+ * MiniAppProcessSlots); each slot is its own manifest-declared subclass below so it
+ * gets its own Linux process, its own WebView data directory and its own Chromium
+ * renderer. It holds no trusted UI: permission prompts and the control panel are
+ * drawn by MiniAppTrustedUiActivity in the host process. The only channel to the
+ * host is the per-session Messenger the host put into this launch intent, and that
+ * channel has no message that grants, revokes or answers a permission.
+ */
+public class IsolatedBrowserActivity extends Activity {
+    public static final class Slot0 extends IsolatedBrowserActivity { @Override int processSlot() { return 0; } }
+    public static final class Slot1 extends IsolatedBrowserActivity { @Override int processSlot() { return 1; } }
+    public static final class Slot2 extends IsolatedBrowserActivity { @Override int processSlot() { return 2; } }
+    public static final class Slot3 extends IsolatedBrowserActivity { @Override int processSlot() { return 3; } }
+
+    /** The process slot this class is declared in. The base class is not declared and never launches. */
+    int processSlot() { return -1; }
+
+    static final String EXTRA_CHANNEL = "dev.nativekit.isolatedbrowser.channel";
+    static final String EXTRA_SLOT = "dev.nativekit.isolatedbrowser.slot";
     static final String EXTRA_SESSION_ID = "sessionId";
     static final String EXTRA_TOKEN = "token";
     static final String EXTRA_RENDERER_TOKEN = "rendererToken";
@@ -105,6 +123,7 @@ public final class IsolatedBrowserActivity extends Activity {
         30_000L
     );
     private Messenger broker;
+    private Messenger channel;
     private Messenger incoming;
     private boolean bound;
     private WebView webView;
@@ -125,8 +144,6 @@ public final class IsolatedBrowserActivity extends Activity {
     private View shellDivider;
     private android.widget.ImageButton infoButton;
     private TextView closeButton;
-    private MiniAppControlPanel controlPanel;
-    private final java.util.Map<String, MiniAppControlPanel.Callback> pendingPanel = new java.util.HashMap<>();
     private boolean revealed;
     private JavaScriptReplyProxy replyProxy;
     private String sessionId;
@@ -146,14 +163,14 @@ public final class IsolatedBrowserActivity extends Activity {
     private int networkRequests;
     private final Map<String, Integer> networkHosts = new HashMap<>();
     private Runnable pendingTermination;
-    private AlertDialog permissionDialog;
-    private Runnable permissionTimeout;
-    private String permissionRequestId;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
-            broker = new Messenger(service);
-            bound = true;
+            // The service binder is liveness-only; traffic goes over the per-session
+            // channel the host bound to this app id and put into the launch intent.
+            broker = channel;
+            bound = broker != null;
+            if (!bound) { showFailure("Host broker channel is missing", false); return; }
             sendRegistration();
             for (Message pending : new ArrayList<>(pendingMessages)) sendMessage(pending);
             pendingMessages.clear();
@@ -173,13 +190,18 @@ public final class IsolatedBrowserActivity extends Activity {
             finish();
             return;
         }
+        int slot = processSlot();
+        if (slot < 0 || slot >= MiniAppProcessSlots.SLOT_COUNT) {
+            finish();
+            return;
+        }
         theme = BrowserTheme.system(this);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
-        try { WebView.setDataDirectorySuffix("nativekit-isolated-v1"); }
-        catch (IllegalStateException ignored) { /* This process already initialized WebView with the same fixed suffix. */ }
-        // A real session is taking over this process: hand the warm-up WebView's
-        // memory back immediately (the expensive provider init already happened).
-        IsolatedBrowserWarmupService.releaseForSession();
+        // One WebView data directory per slot process (Android 9+ forbids sharing one
+        // directory between processes), so cookies, storage, cache and the Chromium
+        // browser process are never shared with another slot or the remote browser.
+        try { WebView.setDataDirectorySuffix(MiniAppProcessSlots.dataDirectorySuffix(slot)); }
+        catch (IllegalStateException ignored) { /* This process already initialized WebView with its slot suffix. */ }
         incoming = new Messenger(new Handler(Looper.getMainLooper(), message -> {
             Bundle data = message.getData();
             String target = data.getString("sessionId", "");
@@ -189,12 +211,6 @@ public final class IsolatedBrowserActivity extends Activity {
                 acceptResponseChunk(data);
             } else if (message.what == IsolatedBrowserBrokerService.MSG_EVAL_REQUEST) {
                 handleEvalRequest(data);
-            } else if (message.what == IsolatedBrowserBrokerService.MSG_PERMISSION_PROMPT) {
-                showPermissionPrompt(data);
-            } else if (message.what == IsolatedBrowserBrokerService.MSG_PERMISSION_DISMISS) {
-                dismissPermissionPrompt(data.getString("requestId", ""));
-            } else if (message.what == IsolatedBrowserBrokerService.MSG_PANEL_RESPONSE) {
-                completePanelRequest(data.getString("requestId", ""), data.getString("result", ""), data.getString("error", ""));
             } else if (message.what == IsolatedBrowserBrokerService.MSG_CLOSE) {
                 closeMiniApp();
             }
@@ -212,6 +228,7 @@ public final class IsolatedBrowserActivity extends Activity {
         if (bound) unbindService(connection);
         bound = false;
         broker = null;
+        channel = null;
         initializeFromIntent(intent);
     }
 
@@ -283,70 +300,6 @@ public final class IsolatedBrowserActivity extends Activity {
         ic.setAppearanceLightNavigationBars(lightPage);
     }
 
-    private void showPermissionPrompt(Bundle data) {
-        String requestId = data.getString("requestId", "");
-        String appName = data.getString("appName", "Installed app");
-        String capability = data.getString("capability", "native API");
-        String method = data.getString("method", "unknown");
-        String argumentSummary = data.getString("argumentSummary", "");
-        long timeoutMs = Math.max(1_000L, Math.min(120_000L, data.getLong("timeoutMs", 90_000L)));
-        if (requestId.isEmpty() || requestId.length() > 100 || permissionDialog != null) {
-            if (!requestId.isEmpty()) sendPermissionResult(requestId, "block_once");
-            return;
-        }
-        permissionRequestId = requestId;
-        String title = appName + " requests native access";
-        String message = "Capability: " + capability + "\nMethod: " + method + (argumentSummary.isEmpty() ? "" : "\nArguments: " + argumentSummary) + "\n\nOnly approve if you trust this installed app and expect this action.";
-        String[] actions = new String[] { "Allow once", "Always allow this method", "Block once", "Always block this method" };
-        permissionDialog = new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setItems(actions, (dialog, which) -> {
-                String action = which == 0 ? "allow_once" : which == 1 ? "allow_always" : which == 2 ? "block_once" : "block_always";
-                completePermissionPrompt(requestId, action);
-            })
-            .setCancelable(false)
-            .create();
-        permissionDialog.setOnDismissListener(dialog -> {
-            if (requestId.equals(permissionRequestId)) completePermissionPrompt(requestId, "block_once");
-        });
-        permissionTimeout = () -> {
-            if (requestId.equals(permissionRequestId)) completePermissionPrompt(requestId, "block_once");
-        };
-        handler.postDelayed(permissionTimeout, timeoutMs);
-        permissionDialog.show();
-    }
-
-    private void completePermissionPrompt(String requestId, String action) {
-        if (!requestId.equals(permissionRequestId)) return;
-        permissionRequestId = null;
-        if (permissionTimeout != null) handler.removeCallbacks(permissionTimeout);
-        permissionTimeout = null;
-        AlertDialog dialog = permissionDialog;
-        permissionDialog = null;
-        if (dialog != null && dialog.isShowing()) dialog.dismiss();
-        sendPermissionResult(requestId, action);
-    }
-
-    private void dismissPermissionPrompt(String requestId) {
-        if (!requestId.equals(permissionRequestId)) return;
-        permissionRequestId = null;
-        if (permissionTimeout != null) handler.removeCallbacks(permissionTimeout);
-        permissionTimeout = null;
-        AlertDialog dialog = permissionDialog;
-        permissionDialog = null;
-        if (dialog != null && dialog.isShowing()) dialog.dismiss();
-    }
-
-    private void sendPermissionResult(String requestId, String action) {
-        Message result = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PERMISSION_RESULT);
-        Bundle data = sessionBundle();
-        data.putString("requestId", requestId);
-        data.putString("action", action);
-        result.setData(data);
-        sendMessage(result);
-    }
-
     private void initializeFromIntent(Intent intent) {
         applySystemBars(intent.getStringExtra(EXTRA_COLOR_SCHEME));
         if (!decorWatcherArmed) installImmersiveWatcher();
@@ -355,6 +308,11 @@ public final class IsolatedBrowserActivity extends Activity {
             token = required(intent, EXTRA_TOKEN);
             rendererToken = required(intent, EXTRA_RENDERER_TOKEN);
             appId = required(intent, EXTRA_APP_ID);
+            // The host chose this slot for this app id; a launch meant for another
+            // slot class (or without the host's channel) is refused.
+            if (intent.getIntExtra(EXTRA_SLOT, -1) != processSlot() || MiniAppProcessSlots.slotFor(appId) != processSlot()) throw new IllegalStateException("Mini-app launched in the wrong process slot");
+            channel = intent.getParcelableExtra(EXTRA_CHANNEL);
+            if (channel == null) throw new IllegalStateException("Host broker channel is missing");
             String title = required(intent, EXTRA_TITLE);
             String integrity = required(intent, EXTRA_INTEGRITY);
             entry = IsolatedAppStore.validatePath(required(intent, EXTRA_ENTRY));
@@ -431,7 +389,7 @@ public final class IsolatedBrowserActivity extends Activity {
         shellTitle = heading;
         toolbar.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         infoButton = MiniAppUi.iconButton(this, theme, R.drawable.nk_ic_info, "App info and permissions");
-        infoButton.setOnClickListener(view -> showControlPanel());
+        infoButton.setOnClickListener(view -> requestTrustedPanel());
         LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         infoParams.rightMargin = dp(4);
         toolbar.addView(infoButton, infoParams);
@@ -996,11 +954,6 @@ public final class IsolatedBrowserActivity extends Activity {
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
         if (shellBuilt) applyShellTheme();
         applySystemBars(getIntent().getStringExtra(EXTRA_COLOR_SCHEME));
-        if (controlPanel != null && controlPanel.isShowing()) {
-            controlPanel.dismiss();
-            controlPanel = null;
-            showControlPanel();
-        }
     }
 
     private void applyShellTheme() {
@@ -1021,57 +974,24 @@ public final class IsolatedBrowserActivity extends Activity {
         }
     }
 
-    /** Single close path for the toolbar, the control panel and the host's MSG_CLOSE. */
+    /** Single close path for the toolbar and the host's MSG_CLOSE (also sent by the host's trusted panel). */
     private void closeMiniApp() {
-        if (controlPanel != null) controlPanel.dismiss();
-        controlPanel = null;
         if (!isFinishing()) finish();
     }
 
-    private void showControlPanel() {
+    /**
+     * The info button only ASKS the host to open its own trusted panel. The message has
+     * no payload: the host takes the app id from this channel's session record and
+     * draws the panel in its own process, where nothing in this process can reach it.
+     */
+    private void requestTrustedPanel() {
         if (sessionId == null || isFinishing()) return;
-        if (controlPanel != null && controlPanel.isShowing()) return;
-        String title = shellTitle == null ? "Mini app" : String.valueOf(shellTitle.getText());
-        controlPanel = new MiniAppControlPanel(this, theme == null ? BrowserTheme.system(this) : theme, title, new MiniAppControlPanel.Host() {
-            @Override public void request(String action, org.json.JSONObject payload, MiniAppControlPanel.Callback callback) {
-                sendPanelRequest(action, payload, callback);
-            }
-            @Override public void closeApp() { closeMiniApp(); }
-        });
-        controlPanel.show();
-    }
-
-    /** Sends a control-panel request to the host bridge over the authenticated broker channel. */
-    private void sendPanelRequest(String action, org.json.JSONObject payload, MiniAppControlPanel.Callback callback) {
-        if (sessionId == null) { callback.done(null, "The app session is not ready"); return; }
-        String requestId = java.util.UUID.randomUUID().toString();
-        pendingPanel.put(requestId, callback);
-        Bundle data = sessionBundle();
-        data.putString("requestId", requestId);
-        data.putString("action", action);
-        data.putString("payload", payload == null ? "{}" : payload.toString());
-        Message output = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PANEL_REQUEST);
-        output.setData(data);
+        Message output = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PANEL_OPEN);
+        output.setData(sessionBundle());
         sendMessage(output);
-        handler.postDelayed(() -> {
-            MiniAppControlPanel.Callback expired = pendingPanel.remove(requestId);
-            if (expired != null) expired.done(null, "The host app did not respond. Try again.");
-        }, 15_000L);
-    }
-
-    private void completePanelRequest(String requestId, String result, String error) {
-        MiniAppControlPanel.Callback callback = pendingPanel.remove(requestId);
-        if (callback == null) return;
-        if (error != null && !error.isEmpty()) { callback.done(null, error); return; }
-        try { callback.done(new org.json.JSONObject(result == null || result.isEmpty() ? "{}" : result), null); }
-        catch (Exception failure) { callback.done(null, "The host returned an invalid response"); }
     }
 
     @Override protected void onDestroy() {
-        if (controlPanel != null) controlPanel.dismiss();
-        controlPanel = null;
-        pendingPanel.clear();
-        if (permissionRequestId != null) completePermissionPrompt(permissionRequestId, "block_once");
         flushNetworkStats();
         if (!isChangingConfigurations()) sendStatus("closed", "isolated activity closed");
         destroyWebView(false);

@@ -1,9 +1,13 @@
 /**
  * Mini-app control panel model.
  *
- * The native "App info & permissions" sheet (IsolatedBrowserActivity on Android,
- * IsolatedBrowserViewController on iOS) owns no policy state. It sends panel
- * requests to the host over the authenticated broker channel; the host bridge
+ * The native "App info & permissions" sheet owns no policy state and is drawn by
+ * the trusted HOST, never inside a mini-app process: on Android by
+ * MiniAppTrustedUiActivity in the host process (the mini-app slot process can only
+ * ask for it to be opened, with no payload), on iOS by UIKit in the app process
+ * while the mini app's page runs in its own WebContent process. Its requests reach
+ * the host bridge as isolatedBrowserPanelRequest events marked source 'host'; the
+ * host bridge
  * (app-browser.ts) answers with a snapshot built here from the real stores
  * (IndexedDB 'policies', 'audit', 'netstats', plus appUsage) and applies changes
  * through the same setCapabilityDecision / setMethodDecision / setNetworkMode /
@@ -57,6 +61,23 @@ export function capabilityLabel(capability: string): { label: string; descriptio
   if (known) return known;
   const label = capability.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (c) => c.toUpperCase());
   return { label, description: '' };
+}
+
+/**
+ * Origin check for an isolatedBrowserPanelRequest event: the only way a grant,
+ * revocation or other policy change reaches the bridge from native UI. Accepted
+ * only when the native host marked it as coming from its own trusted panel
+ * (source 'host'), it names a live isolated session, and the app id the host
+ * stamped matches the app that session was opened for. Everything else (no
+ * source, any other source, unknown session, another app's id) is rejected.
+ */
+export function isHostPanelRequest(
+  event: { source?: unknown; sessionId?: unknown; appId?: unknown; requestId?: unknown } | null | undefined,
+  session: { renderer: string; app: { id: string } } | null | undefined,
+): boolean {
+  if (!event || event.source !== 'host' || !session || session.renderer !== 'isolated') return false;
+  if (typeof event.requestId !== 'string' || !event.requestId) return false;
+  return typeof event.appId === 'string' && event.appId === session.app.id;
 }
 
 /** Validates and narrows a panel request coming from the native UI. Throws on anything else. */

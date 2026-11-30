@@ -102,18 +102,22 @@ describe('isolated renderer lifecycle hardening', () => {
 });
 
 describe('trusted call-time consent and bridge-free URL mode', () => {
-  it('keeps four-action mini-app permission approval in trusted Android native UI and authenticated IPC', () => {
+  it('keeps four-action mini-app permission approval in trusted Android native UI in the host process', () => {
     const service = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/IsolatedBrowserBrokerService.java');
     const activity = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/IsolatedBrowserActivity.java');
+    const trusted = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/MiniAppTrustedUiActivity.java');
     const plugin = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/NativeKitIsolatedBrowserPlugin.java');
     for (const action of ['allow_once', 'allow_always', 'block_once', 'block_always']) {
-      expect(activity).toContain(action);
-      expect(service).toContain(action);
+      expect(trusted).toContain(action);
+      // The mini-app process neither draws nor answers the prompt.
+      expect(activity).not.toContain(action);
+      expect(service).not.toContain(`"${action}"`);
     }
-    expect(service).toContain('pendingPermissions');
+    expect(service).not.toContain('pendingPermissions');
     expect(service).toContain('rendererToken');
     expect(plugin).toContain('public void requestPermission(PluginCall call)');
     expect(plugin).toContain('public void dismissPermission(PluginCall call)');
+    expect(plugin).toContain('TrustedUiRegistry.issueConsent(');
   });
 
   it('keeps four-action mini-app permission approval in trusted iOS native UI', () => {
