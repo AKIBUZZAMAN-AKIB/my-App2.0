@@ -363,7 +363,9 @@ async function registerStorageKey(appId: string, kind: 'preference' | 'secure', 
   const logicalId = String(logicalKey ?? '');
   const nativeKey = appKey(appId, logicalId);
   const resourceId = `${kind}:${appId}:${logicalId}`;
-  if (await idbGet<NativeResource>('resources', resourceId)) return { nativeKey, resourceId, created: false };
+  const existing = await idbGet<NativeResource>('resources', resourceId);
+  // Keep writing to the key this app already owns (pre-v2 records keep their legacy native key).
+  if (existing && (existing.kind === 'preference' || existing.kind === 'secure') && existing.appId === appId) return { nativeKey: existing.nativeKey, resourceId, created: false };
   const resources = await idbGetAll<NativeResource>('resources');
   if (resources.filter((item) => item.kind === kind && item.appId === appId).length >= 64) throw new Error(`At most 64 ${kind} keys are allowed per app`);
   const resource: NativeResource = kind === 'preference'
@@ -384,6 +386,20 @@ export async function writeOwnedStorage<T>(appId: string, kind: 'preference' | '
     }
     throw error;
   }
+}
+
+/**
+ * Resolves the native key for a read/remove only when the calling app owns the
+ * logical key in the ownership registry. Unregistered keys are never derived,
+ * so a crafted app id cannot address another app's native key.
+ */
+export async function ownedStorageKey(appId: string, kind: 'preference' | 'secure', logicalKey: unknown): Promise<{ nativeKey: string; resourceId: string } | null> {
+  const logicalId = String(logicalKey ?? '');
+  appKey(appId, logicalId);
+  const resourceId = `${kind}:${appId}:${logicalId}`;
+  const existing = await idbGet<NativeResource>('resources', resourceId);
+  if (!existing || existing.kind !== kind || existing.appId !== appId) return null;
+  return { nativeKey: existing.nativeKey, resourceId };
 }
 
 async function registerSandboxDatabase(appId: string, logicalName: unknown): Promise<string> {
@@ -660,10 +676,21 @@ export function safeRelativeDataPath(appId: string, value: unknown): string {
   return raw === '' ? root : `${root}/${normalizePath(raw)}`;
 }
 
-function appKey(appId: string, value: unknown): string {
+const APP_KEY_PREFIX = 'nativekit.appBrowser.v2.';
+
+function base64UrlToken(input: string): string {
+  return bytesToBase64(textEncoder.encode(input)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
+/** Native key namespace for one app. The app id is base64url-encoded (no dots), so no id can be a prefix of another id's namespace. */
+export function appKeyPrefix(appId: string): string {
+  return `${APP_KEY_PREFIX}${base64UrlToken(appId)}.`;
+}
+
+export function appKey(appId: string, value: unknown): string {
   const key = String(value ?? '');
   if (!key || key.length > 200 || /[\0\r\n]/.test(key)) throw new Error('Storage key must be 1–200 safe characters');
-  return `nativekit.appBrowser.${appId}.${key}`;
+  return `${appKeyPrefix(appId)}${key}`;
 }
 
 function boundedString(value: unknown, maxBytes: number, label: string): string {
@@ -688,8 +715,7 @@ function boundedRpcPayload(value: unknown): unknown {
 export function appDatabase(appId: string, value: unknown): string {
   const name = String(value ?? 'main');
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) throw new Error('Database name must be 1–40 letters, numbers, dots, underscores, or hyphens');
-  const token = (input: string) => bytesToBase64(textEncoder.encode(input)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-  return `nk_${token(appId)}_${token(name)}`;
+  return `nk_${base64UrlToken(appId)}_${base64UrlToken(name)}`;
 }
 
 export function safeSql(value: unknown): string {
@@ -1260,13 +1286,13 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
   table['http.get'] = { capability: 'http', run: async (ctx, [url, options]) => sanitizeHttpResponse(await nativeKit.http.request(httpOptions(ctx, { ...(options ?? {}), url }, 'GET'))) };
   table['http.post'] = { capability: 'http', run: async (ctx, [url, data, options]) => sanitizeHttpResponse(await nativeKit.http.request(httpOptions(ctx, { ...(options ?? {}), url, data }, 'POST'))) };
   table['preferences.set'] = { capability: 'preferences', run: (ctx, [key, value]) => serialStorage(async () => { await writeOwnedStorage(ctx.app.id, 'preference', key, (nativeKey) => nativeKit.preferences.set(nativeKey, boundedString(value, 1_048_576, 'Preferences value'))); }) };
-  table['preferences.get'] = { capability: 'preferences', run: async (ctx, [key]) => { const value = await nativeKit.preferences.get(appKey(ctx.app.id, key)); return value == null ? null : boundedString(value, 1_048_576, 'Preferences value'); } };
-  table['preferences.remove'] = { capability: 'preferences', run: (ctx, [key]) => serialStorage(async () => { await nativeKit.preferences.remove(appKey(ctx.app.id, key)); await idbDelete('resources', `preference:${ctx.app.id}:${String(key)}`); }) };
+  table['preferences.get'] = { capability: 'preferences', run: async (ctx, [key]) => { const owned = await ownedStorageKey(ctx.app.id, 'preference', key); if (!owned) return null; const value = await nativeKit.preferences.get(owned.nativeKey); return value == null ? null : boundedString(value, 1_048_576, 'Preferences value'); } };
+  table['preferences.remove'] = { capability: 'preferences', run: (ctx, [key]) => serialStorage(async () => { const owned = await ownedStorageKey(ctx.app.id, 'preference', key); if (!owned) return; await nativeKit.preferences.remove(owned.nativeKey); await idbDelete('resources', owned.resourceId); }) };
   table['preferences.setJSON'] = { capability: 'preferences', run: (ctx, [key, value]) => serialStorage(async () => { await writeOwnedStorage(ctx.app.id, 'preference', key, (nativeKey) => nativeKit.preferences.setJSON(nativeKey, boundedJson(value, 1_048_576))); }) };
-  table['preferences.getJSON'] = { capability: 'preferences', run: async (ctx, [key]) => boundedJson(await nativeKit.preferences.getJSON(appKey(ctx.app.id, key)), 1_048_576, 'Preferences JSON value') };
+  table['preferences.getJSON'] = { capability: 'preferences', run: async (ctx, [key]) => { const owned = await ownedStorageKey(ctx.app.id, 'preference', key); return owned ? boundedJson(await nativeKit.preferences.getJSON(owned.nativeKey), 1_048_576, 'Preferences JSON value') : null; } };
   table['secureStorage.set'] = { capability: 'secureStorage', run: (ctx, [key, value]) => serialStorage(async () => { await writeOwnedStorage(ctx.app.id, 'secure', key, (nativeKey) => nativeKit.secureStorage.set(nativeKey, boundedString(value, 65_536, 'Secure-storage value'))); }) };
-  table['secureStorage.get'] = { capability: 'secureStorage', run: async (ctx, [key]) => { const value = await nativeKit.secureStorage.get(appKey(ctx.app.id, key)); return value == null ? null : boundedString(value, 65_536, 'Secure-storage value'); } };
-  table['secureStorage.remove'] = { capability: 'secureStorage', run: (ctx, [key]) => serialStorage(async () => { await nativeKit.secureStorage.remove(appKey(ctx.app.id, key)); await idbDelete('resources', `secure:${ctx.app.id}:${String(key)}`); }) };
+  table['secureStorage.get'] = { capability: 'secureStorage', run: async (ctx, [key]) => { const owned = await ownedStorageKey(ctx.app.id, 'secure', key); if (!owned) return null; const value = await nativeKit.secureStorage.get(owned.nativeKey); return value == null ? null : boundedString(value, 65_536, 'Secure-storage value'); } };
+  table['secureStorage.remove'] = { capability: 'secureStorage', run: (ctx, [key]) => serialStorage(async () => { const owned = await ownedStorageKey(ctx.app.id, 'secure', key); if (!owned) return; await nativeKit.secureStorage.remove(owned.nativeKey); await idbDelete('resources', owned.resourceId); }) };
   table['sqlite.execute'] = {
     capability: 'sqlite',
     run: (ctx, [logicalName, statements, transaction]) => serialSqlite(async () => { const name = await registerSandboxDatabase(ctx.app.id, logicalName); await ensureSandboxDatabase(name); return sanitizeSqliteChanges(await nativeKit.sqlite.execute(name, safeSql(statements), transaction !== false)); }),
@@ -2075,6 +2101,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   }
   registerArtifactBrokerMethods();
 
+  function defaultCapabilityDecisions(app: AppMetadata): Record<string, AppBrowserPermissionDecision> {
+    return Object.fromEntries(APP_BROWSER_CAPABILITIES.map((capability) => {
+      const requested = app.manifest.requestedCapabilities.includes(capability);
+      const configured = config.defaultCapabilities.includes(capability) && requested
+        ? 'allow'
+        : requested ? permissionPrompts.requestedCapabilityDefault : permissionPrompts.unrequestedCapabilityDefault;
+      return [capability, validPermissionDecision(configured) ? configured : requested ? 'ask' : 'block'];
+    })) as Record<string, AppBrowserPermissionDecision>;
+  }
+
   async function getPolicy(app: AppMetadata): Promise<AppPolicy> {
     const stored = await idbGet<AppPolicy>('policies', app.id);
     if (stored) {
@@ -2082,13 +2118,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       if (!stored.capabilityDecisions || !stored.methodDecisions) await idbPut('policies', migrated);
       return migrated;
     }
-    const capabilityDecisions = Object.fromEntries(APP_BROWSER_CAPABILITIES.map((capability) => {
-      const requested = app.manifest.requestedCapabilities.includes(capability);
-      const configured = config.defaultCapabilities.includes(capability) && requested
-        ? 'allow'
-        : requested ? permissionPrompts.requestedCapabilityDefault : permissionPrompts.unrequestedCapabilityDefault;
-      return [capability, validPermissionDecision(configured) ? configured : requested ? 'ask' : 'block'];
-    })) as Record<string, AppBrowserPermissionDecision>;
+    const capabilityDecisions = defaultCapabilityDecisions(app);
     return normalizePolicy({
       appId: app.id,
       enabled: true,
@@ -2337,6 +2367,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (integrityChanged) {
       cancelPendingPermissions((request) => request.appId === app.id, 'The app package was replaced while permission was pending');
       policy.enabled = false;
+      // Grants given to the old code must not carry over to the new code: re-derive
+      // decisions from the new manifest (requested -> ask, dropped -> block), keep
+      // only the user's explicit blocks, and drop every method-level allow.
+      const defaults = defaultCapabilityDecisions(app);
+      const capabilityDecisions = { ...defaults };
+      for (const capability of APP_BROWSER_CAPABILITIES) {
+        if (policy.capabilityDecisions[capability] === 'block' && manifest.requestedCapabilities.includes(capability)) capabilityDecisions[capability] = 'block';
+      }
+      const methodDecisions = Object.fromEntries(Object.entries(policy.methodDecisions).filter(([, decision]) => decision === 'block'));
+      policy = normalizePolicy({ ...policy, capabilityDecisions, methodDecisions, grants: {}, methodOverrides: {} });
     }
     policy.updatedAt = now;
     // Commit changed bytes and their disabled policy atomically so a crash cannot launch new code under an old enabled policy.
@@ -2393,7 +2433,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   async function deleteOwnedStorageAndFiles(appId: string): Promise<void> {
     const errors: Error[] = [];
-    const prefix = `nativekit.appBrowser.${appId}.`;
+    // Exact registry keys plus the unambiguous v2 namespace. Legacy undelimited
+    // keys are only removed via the registry: a legacy prefix scan would also
+    // match ids such as `${appId}.x`.
+    const prefix = appKeyPrefix(appId);
     const resources = (await idbGetAll<NativeResource>('resources')).filter((item) => item.appId === appId);
     const preferenceTargets = new Map(resources.filter((item): item is Extract<NativeResource, { kind: 'preference' }> => item.kind === 'preference').map((item) => [item.nativeKey, item]));
     try {
