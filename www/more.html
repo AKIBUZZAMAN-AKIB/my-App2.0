@@ -109,7 +109,8 @@ svg { display: block; }
 .host[data-open] { display: flex; }
 .host-bar { display: flex; align-items: center; gap: 0.5rem; padding: calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 0.5rem) 0.75rem 0.5rem; border-bottom: 1px solid var(--border); }
 .host-bar strong { font-size: 0.9375rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-close { margin-inline-start: auto; padding: 0.375rem 0.75rem; border-radius: 999px; background: var(--surface-2); font-size: 0.8125rem; font-weight: 600; }
+.host-close { margin-inline-start: auto; min-height: 40px; padding: 0 1rem; border: 0; border-radius: 999px; background: var(--surface-2); color: var(--text, inherit); font: inherit; font-size: 0.875rem; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.host-close:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
 .host-box { flex: 1; min-height: 0; position: relative; }
 
 .toaster { position: fixed; left: 50%; bottom: calc(5rem + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); transform: translateX(-50%); display: flex; flex-direction: column; gap: 0.375rem; align-items: center; z-index: 30; width: min(22rem, calc(100% - 2rem)); pointer-events: none; }
@@ -136,7 +137,7 @@ svg { display: block; }
 </div>
 
 <div class="host" id="host" role="dialog" aria-modal="true" aria-labelledby="hostTitle">
-  <div class="host-bar"><strong id="hostTitle">App</strong><button type="button" class="host-close" id="hostClose">Close</button></div>
+  <div class="host-bar"><strong id="hostTitle">App</strong><button type="button" class="host-close" id="hostClose" aria-label="Close app">Close</button></div>
   <div class="host-box" id="hostBox"></div>
 </div>
 
@@ -231,28 +232,58 @@ async function loadInstalled() {
   }).join('')}</div>`;
 }
 
+// Mini-app open/close lifecycle.
+// The isolated renderer is a full-screen native activity with its own toolbar and
+// Close button. The web #host overlay is only the container for the iframe
+// fallback. Opening the overlay before launch (the old flow) stacked two shells:
+// the native activity on top and this overlay underneath, so closing the native
+// app revealed an empty white page with only a Close button. Now the app is
+// launched into a detached holder first, and the overlay opens only when the
+// bridge actually returned an iframe session.
+let opening = false;
 async function closeHost() {
   const host = document.getElementById('host');
-  try { await session?.stop?.(); } catch {}
-  session = null;
-  host.removeAttribute('data-open');
-  document.getElementById('hostBox').innerHTML = '';
+  const s = session; session = null;
+  try { await s?.stop?.(); } catch {}
+  hideHost();
 }
+function hideHost() {
+  const host = document.getElementById('host');
+  host.removeAttribute('data-open');
+  document.getElementById('hostBox').replaceChildren();
+}
+window.addEventListener('nativekitappbrowserstatus', (event) => {
+  const d = event.detail || {};
+  if (!session || d.sessionId !== session.id) return;
+  // The native activity was closed (toolbar Close, back, control panel, crash):
+  // the bridge already stops the session; just drop our reference and any shell.
+  if (['closed', 'processGone', 'rendererGone'].includes(d.state)) { session = null; hideHost(); }
+});
 
 document.addEventListener('click', async (event) => {
   if (event.target.closest('#hostClose')) { closeHost(); return; }
   const btn = event.target.closest('[data-installed]');
-  if (!btn) return;
+  if (!btn || opening) return;
   const ab = kit()?.appBrowser;
   if (!ab) { toast('This needs the installed app.', 'error'); return; }
   const app = installed.find((a) => a.id === btn.dataset.installed);
-  await closeHost();
-  document.getElementById('hostTitle').textContent = app?.manifest?.name || btn.dataset.installed;
-  document.getElementById('host').setAttribute('data-open', '');
-  try { session = await ab.launch(btn.dataset.installed, document.getElementById('hostBox'), { replace: true }); }
-  catch { closeHost(); toast('Could not open this app.', 'error'); }
+  opening = true;
+  try {
+    await closeHost();
+    const holder = document.createElement('div');
+    let launched;
+    try { launched = await ab.launch(btn.dataset.installed, holder, { replace: true }); }
+    catch { toast('Could not open this app.', 'error'); return; }
+    session = launched;
+    if (launched?.renderer === 'isolated') return; // native activity is the only UI
+    document.getElementById('hostTitle').textContent = app?.manifest?.name || btn.dataset.installed;
+    // First insertion of the (still unloaded) iframe: it loads exactly once.
+    document.getElementById('hostBox').replaceChildren(...holder.childNodes);
+    document.getElementById('host').setAttribute('data-open', '');
+    document.getElementById('hostClose').focus();
+  } finally { opening = false; }
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHost(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.getElementById('host').hasAttribute('data-open')) closeHost(); });
 
 loadInstalled();
 </script>
