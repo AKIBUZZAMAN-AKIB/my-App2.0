@@ -15,6 +15,21 @@
     <item name="android:windowAnimationStyle">@style/NativeKitIsolatedBrowserAnimation</item>
   </style>
 
+  <!-- Mini-app shell (IsolatedBrowserActivity): follows the system light/dark
+       theme; on Android 12+ the window ground is the Material You neutral
+       surface (values-v31 / values-night-v31). Bars are transparent: the
+       activity draws edge-to-edge and sets icon contrast itself. -->
+  <style name="NativeKitIsolatedAppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <item name="android:windowActionModeOverlay">true</item>
+    <item name="android:windowNoTitle">true</item>
+    <item name="colorAccent">@color/nativekit_isolated_app_accent</item>
+    <item name="android:colorAccent">@color/nativekit_isolated_app_accent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:windowBackground">@color/nativekit_isolated_app_bg</item>
+    <item name="android:windowAnimationStyle">@style/NativeKitIsolatedBrowserAnimation</item>
+  </style>
+
   <style name="NativeKitIsolatedBrowserAnimation" parent="@android:style/Animation.Activity">
     <item name="android:activityOpenEnterAnimation">@anim/nativekit_slide_up_in</item>
     <item name="android:activityOpenExitAnimation">@anim/nativekit_no_anim</item>

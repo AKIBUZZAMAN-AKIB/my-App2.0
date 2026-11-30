@@ -52,11 +52,20 @@ final class BrowserTheme {
     final int backdropTop;
     final int backdropBottom;
     final int incognito;
+    /** Material 3 tonal roles used by the mini-app shell and control panel. */
+    final int secondaryContainer;
+    final int onSecondaryContainer;
+    final int error;
+    final int outline;
 
     private BrowserTheme(boolean dark, int accent, int backdrop) {
         this.dark = dark;
         this.accent = accent;
         this.onAccent = Color.WHITE;
+        this.secondaryContainer = blend(accent, dark ? Color.rgb(18, 20, 24) : Color.WHITE, dark ? 0.70f : 0.82f);
+        this.onSecondaryContainer = dark ? Color.rgb(236, 239, 244) : Color.rgb(17, 24, 39);
+        this.error = dark ? Color.rgb(255, 180, 171) : Color.rgb(186, 26, 26);
+        this.outline = dark ? Color.rgb(140, 145, 153) : Color.rgb(116, 119, 127);
         if (dark) {
             ground = Color.rgb(18, 20, 24);
             chrome = Color.rgb(28, 31, 36);
@@ -95,6 +104,75 @@ final class BrowserTheme {
         Object[] a = ACCENTS[clamp(store == null ? 0 : store.accentIndex(), ACCENTS.length)];
         int accent = (Integer) (dark ? a[2] : a[1]);
         return new BrowserTheme(dark, accent, store == null ? 0 : store.backdropIndex());
+    }
+
+    /** Explicit-palette constructor (used for Material You dynamic colours). */
+    private BrowserTheme(boolean dark, int accent, int onAccent, int ground, int chrome, int surface, int surface2,
+                         int text, int muted, int border, int outline, int secondaryContainer,
+                         int onSecondaryContainer, int error) {
+        this.dark = dark;
+        this.accent = accent;
+        this.onAccent = onAccent;
+        this.ground = ground;
+        this.chrome = chrome;
+        this.surface = surface;
+        this.surface2 = surface2;
+        this.text = text;
+        this.muted = muted;
+        this.border = border;
+        this.outline = outline;
+        this.secondaryContainer = secondaryContainer;
+        this.onSecondaryContainer = onSecondaryContainer;
+        this.error = error;
+        this.incognito = dark ? Color.rgb(91, 33, 182) : Color.rgb(109, 40, 217);
+        this.backdropTop = ground;
+        this.backdropBottom = ground;
+    }
+
+    /** True when the system is currently in dark mode. */
+    static boolean systemDark(Context context) {
+        int night = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return night == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /**
+     * System theme for the mini-app shell: follows the system light/dark mode and,
+     * on Android 12+ (API 31), the user's Material You wallpaper palette
+     * (android.R.color.system_accent1_* / system_neutral*_*). Older releases fall
+     * back to the shell's neutral palette with the default blue accent.
+     */
+    static BrowserTheme system(Context context) {
+        boolean dark = systemDark(context);
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                if (dark) {
+                    return new BrowserTheme(true,
+                        sys(context, android.R.color.system_accent1_200), sys(context, android.R.color.system_accent1_800),
+                        sys(context, android.R.color.system_neutral1_900), sys(context, android.R.color.system_neutral1_900),
+                        sys(context, android.R.color.system_neutral1_800), sys(context, android.R.color.system_neutral1_700),
+                        sys(context, android.R.color.system_neutral1_100), sys(context, android.R.color.system_neutral2_200),
+                        sys(context, android.R.color.system_neutral2_700), sys(context, android.R.color.system_neutral2_400),
+                        sys(context, android.R.color.system_accent2_700), sys(context, android.R.color.system_accent2_100),
+                        Color.rgb(255, 180, 171));
+                }
+                return new BrowserTheme(false,
+                    sys(context, android.R.color.system_accent1_600), sys(context, android.R.color.system_accent1_0),
+                    sys(context, android.R.color.system_neutral1_10), sys(context, android.R.color.system_neutral1_10),
+                    sys(context, android.R.color.system_neutral1_50), sys(context, android.R.color.system_neutral1_100),
+                    sys(context, android.R.color.system_neutral1_900), sys(context, android.R.color.system_neutral2_700),
+                    sys(context, android.R.color.system_neutral2_200), sys(context, android.R.color.system_neutral2_500),
+                    sys(context, android.R.color.system_accent2_100), sys(context, android.R.color.system_accent2_900),
+                    Color.rgb(186, 26, 26));
+            } catch (Exception ignored) {
+                // Fall through to the static palette (OEM builds without the system palette).
+            }
+        }
+        Object[] a = ACCENTS[0];
+        return new BrowserTheme(dark, (Integer) (dark ? a[2] : a[1]), 0);
+    }
+
+    private static int sys(Context context, int id) {
+        return context.getResources().getColor(id, context.getTheme());
     }
 
     /** Colour with the given alpha (0..255). */
