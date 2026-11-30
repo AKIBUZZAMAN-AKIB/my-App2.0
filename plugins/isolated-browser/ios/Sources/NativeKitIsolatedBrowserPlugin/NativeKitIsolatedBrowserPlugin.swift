@@ -21,7 +21,9 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "requestPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "dismissPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "postMessage", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "panelResponse", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearSiteData", returnType: CAPPluginReturnPromise)
     ]
 
     private var controllers: [String: IsolatedBrowserViewController] = [:]
@@ -38,6 +40,8 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
     private var pendingPermissions: [String: PendingPermission] = [:]
+    private var pendingPanel: [String: (sessionId: String, completion: ([String: Any]?, String?) -> Void)] = [:]
+    private static let panelActions: Set<String> = ["snapshot", "setCapability", "setMethod", "setNetworkMode", "clearData", "clearActivity", "close"]
 
     @objc func runtimeInfo(_ call: CAPPluginCall) {
         call.resolve([
@@ -142,7 +146,18 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                     "reason": reason
                 ], retainUntilConsumed: true)
             }
+            controller.onPanelRequest = { [weak self] action, payload, completion in
+                guard let self, Self.panelActions.contains(action),
+                      let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { completion(nil, "Invalid control panel request"); return }
+                let requestId = UUID().uuidString
+                self.pendingPanel[requestId] = (sessionId, completion)
+                self.notifyListeners("isolatedBrowserPanelRequest", data: ["sessionId": sessionId, "appId": appId, "requestId": requestId, "action": action, "payload": json])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    if let pending = self?.pendingPanel.removeValue(forKey: requestId) { pending.completion(nil, "The host app did not respond. Try again.") }
+                }
+            }
             controller.onClose = { [weak self] in
+                self?.pendingPanel = self?.pendingPanel.filter { $0.value.sessionId != sessionId } ?? [:]
                 self?.cancelPermissionRequests(sessionId: sessionId, reason: "The isolated app session was closed")
                 self?.controllers.removeValue(forKey: sessionId)
             }
@@ -285,6 +300,37 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                     else { call.resolve() }
                 }
             }
+        } catch { reject(call, error) }
+    }
+
+    @objc func panelResponse(_ call: CAPPluginCall) {
+        let sessionId = call.getString("sessionId") ?? ""
+        let requestId = call.getString("requestId") ?? ""
+        let resultJson = call.getString("result") ?? ""
+        let error = call.getString("error") ?? ""
+        DispatchQueue.main.async { [weak self] in
+            guard let pending = self?.pendingPanel[requestId], pending.sessionId == sessionId else { call.reject("Isolated control panel channel is unavailable"); return }
+            self?.pendingPanel.removeValue(forKey: requestId)
+            if !error.isEmpty { pending.completion(nil, error) }
+            else {
+                let object = (resultJson.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                pending.completion(object ?? [:], object == nil ? "The host returned an invalid response" : nil)
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func clearSiteData(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            guard controllers.isEmpty else { throw pluginError("Close the isolated app before clearing its site data") }
+            if #available(iOS 17.0, *) {
+                let identifier = IsolatedAppStore.profileIdentifier(appId)
+                Task {
+                    do { try await WKWebsiteDataStore.remove(forIdentifier: identifier); call.resolve() }
+                    catch { self.reject(call, error) }
+                }
+            } else { call.resolve() }
         } catch { reject(call, error) }
     }
 

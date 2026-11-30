@@ -73,9 +73,23 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   dismissPermission(options: { sessionId: string; requestId: string }): Promise<void>;
   postMessage(options: { sessionId: string; message: string }): Promise<void>;
   close(options: { sessionId: string }): Promise<void>;
+  /** Reply to an isolatedBrowserPanelRequest from the native mini-app control panel. */
+  panelResponse(options: { sessionId: string; requestId: string; result?: string; error?: string }): Promise<void>;
+  /** Deletes an app's isolated WebView site data (cookies, storage, cache); the app must be closed. */
+  clearSiteData(options: { appId: string }): Promise<void>;
   addListener(eventName: 'isolatedBrowserRequest', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'isolatedBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: 'isolatedBrowserPanelRequest', listenerFunc: (event: IsolatedBrowserPanelRequestEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'remoteBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
+}
+
+export interface IsolatedBrowserPanelRequestEvent {
+  sessionId: string;
+  appId: string;
+  requestId: string;
+  action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'clearData' | 'clearActivity' | 'close';
+  /** JSON object string. */
+  payload: string;
 }
 
 export declare const NativeKitIsolatedBrowser: NativeKitIsolatedBrowserPlugin;

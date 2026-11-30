@@ -113,28 +113,59 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         try {
             String appId = required(call, "appId");
             IsolatedAppStore.removeApp(getContext(), appId);
-            if (Build.VERSION.SDK_INT < 28) {
-                call.resolve();
-                return;
+            deleteSiteData(call, appId);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    /**
+     * Deletes the isolated WebView profile / site data (cookies, localStorage,
+     * IndexedDB, cache) for one app while keeping its staged package. Used by the
+     * mini-app control panel's "Clear app data" after the session has closed.
+     */
+    @PluginMethod
+    public void clearSiteData(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            if (activeSessionId != null) throw new IllegalStateException("Close the isolated app before clearing its site data");
+            deleteSiteData(call, appId);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    private void deleteSiteData(PluginCall call, String appId) {
+        if (Build.VERSION.SDK_INT < 28) {
+            call.resolve();
+            return;
+        }
+        AtomicBoolean completed = new AtomicBoolean(false);
+        Handler handler = new Handler(Looper.getMainLooper());
+        Runnable timeout = () -> {
+            if (completed.compareAndSet(false, true)) call.reject("Timed out while deleting isolated browser data");
+        };
+        ResultReceiver receiver = new ResultReceiver(handler) {
+            @Override protected void onReceiveResult(int resultCode, Bundle resultData) {
+                if (!completed.compareAndSet(false, true)) return;
+                handler.removeCallbacks(timeout);
+                if (resultCode == IsolatedStorageCleanupService.RESULT_OK) call.resolve();
+                else call.reject(resultData == null ? "Could not delete isolated browser data" : resultData.getString("error", "Could not delete isolated browser data"));
             }
-            AtomicBoolean completed = new AtomicBoolean(false);
-            Handler handler = new Handler(Looper.getMainLooper());
-            Runnable timeout = () -> {
-                if (completed.compareAndSet(false, true)) call.reject("Timed out while deleting isolated browser data");
-            };
-            ResultReceiver receiver = new ResultReceiver(handler) {
-                @Override protected void onReceiveResult(int resultCode, Bundle resultData) {
-                    if (!completed.compareAndSet(false, true)) return;
-                    handler.removeCallbacks(timeout);
-                    if (resultCode == IsolatedStorageCleanupService.RESULT_OK) call.resolve();
-                    else call.reject(resultData == null ? "Could not delete isolated browser data" : resultData.getString("error", "Could not delete isolated browser data"));
-                }
-            };
-            Intent cleanup = new Intent(getContext(), IsolatedStorageCleanupService.class);
-            cleanup.putExtra(IsolatedStorageCleanupService.EXTRA_APP_ID, appId);
-            cleanup.putExtra(IsolatedStorageCleanupService.EXTRA_RESULT, receiver);
-            getContext().startService(cleanup);
-            handler.postDelayed(timeout, 20_000L);
+        };
+        Intent cleanup = new Intent(getContext(), IsolatedStorageCleanupService.class);
+        cleanup.putExtra(IsolatedStorageCleanupService.EXTRA_APP_ID, appId);
+        cleanup.putExtra(IsolatedStorageCleanupService.EXTRA_RESULT, receiver);
+        getContext().startService(cleanup);
+        handler.postDelayed(timeout, 20_000L);
+    }
+
+    /** Host bridge reply to an isolatedBrowserPanelRequest event. */
+    @PluginMethod
+    public void panelResponse(PluginCall call) {
+        try {
+            String sessionId = required(call, "sessionId");
+            String requestId = required(call, "requestId");
+            String result = call.getString("result", "");
+            String error = call.getString("error", "");
+            if (!IsolatedBrowserBrokerService.deliverPanelResponse(sessionId, requestId, result, error)) throw new IllegalStateException("Isolated control panel channel is unavailable");
+            call.resolve();
         } catch (Exception error) { call.reject(message(error), error); }
     }
 
@@ -366,6 +397,16 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         event.put("origin", origin);
         event.put("request", request);
         notifyListeners("isolatedBrowserRequest", event, true);
+    }
+
+    @Override public void onPanelRequest(String sessionId, String appId, String requestId, String action, String payload) {
+        JSObject event = new JSObject();
+        event.put("sessionId", sessionId);
+        event.put("appId", appId);
+        event.put("requestId", requestId);
+        event.put("action", action);
+        event.put("payload", payload);
+        notifyListeners("isolatedBrowserPanelRequest", event, false);
     }
 
     @Override public void onStatus(String sessionId, String appId, String state, String reason) {

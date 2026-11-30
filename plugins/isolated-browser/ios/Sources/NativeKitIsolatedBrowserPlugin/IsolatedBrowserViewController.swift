@@ -122,6 +122,8 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
     var onRequest: ((String, String) -> Void)?
     var onStatus: ((String, String) -> Void)?
     var onClose: (() -> Void)?
+    /// Control-panel request to the host bridge (wired by the plugin to isolatedBrowserPanelRequest / panelResponse).
+    var onPanelRequest: ((_ action: String, _ payload: [String: Any], _ completion: @escaping ([String: Any]?, String?) -> Void) -> Void)?
 
     private let packageRoot: URL
     private let entry: String
@@ -163,7 +165,12 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
+        // System-styled bar (follows light/dark): Close plus an app-info button that opens the control panel.
+        let closeItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
+        closeItem.accessibilityLabel = "Close mini app"
+        let infoItem = UIBarButtonItem(image: UIImage(systemName: "info.circle"), style: .plain, target: self, action: #selector(infoTapped))
+        infoItem.accessibilityLabel = "App info and permissions"
+        navigationItem.rightBarButtonItems = [closeItem, infoItem]
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applicationWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         createWebView()
@@ -317,6 +324,20 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
     }
 
     @objc private func closeTapped() { close() }
+
+    @objc private func infoTapped() {
+        guard presentedViewController == nil else { return }
+        let panel = MiniAppControlPanelViewController(title: title ?? "Mini app", request: { [weak self] action, payload, completion in
+            guard let request = self?.onPanelRequest else { completion(nil, "The host app is unavailable"); return }
+            request(action, payload, completion)
+        }, onCloseApp: { [weak self] in self?.close() })
+        let navigation = UINavigationController(rootViewController: panel)
+        if #available(iOS 15.0, *), let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(navigation, animated: true)
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)

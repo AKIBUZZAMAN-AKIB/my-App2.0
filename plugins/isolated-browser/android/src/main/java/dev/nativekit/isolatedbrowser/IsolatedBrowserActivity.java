@@ -118,6 +118,15 @@ public final class IsolatedBrowserActivity extends Activity {
     private FrameLayout cover;
     private TextView shellTitle;
     private boolean shellBuilt;
+    // System theme (light/dark + Material You on Android 12+) for the shell chrome.
+    private BrowserTheme theme;
+    private LinearLayout shellRoot;
+    private LinearLayout shellToolbar;
+    private View shellDivider;
+    private android.widget.ImageButton infoButton;
+    private TextView closeButton;
+    private MiniAppControlPanel controlPanel;
+    private final java.util.Map<String, MiniAppControlPanel.Callback> pendingPanel = new java.util.HashMap<>();
     private boolean revealed;
     private JavaScriptReplyProxy replyProxy;
     private String sessionId;
@@ -164,6 +173,8 @@ public final class IsolatedBrowserActivity extends Activity {
             finish();
             return;
         }
+        theme = BrowserTheme.system(this);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
         try { WebView.setDataDirectorySuffix("nativekit-isolated-v1"); }
         catch (IllegalStateException ignored) { /* This process already initialized WebView with the same fixed suffix. */ }
         // A real session is taking over this process: hand the warm-up WebView's
@@ -182,8 +193,10 @@ public final class IsolatedBrowserActivity extends Activity {
                 showPermissionPrompt(data);
             } else if (message.what == IsolatedBrowserBrokerService.MSG_PERMISSION_DISMISS) {
                 dismissPermissionPrompt(data.getString("requestId", ""));
+            } else if (message.what == IsolatedBrowserBrokerService.MSG_PANEL_RESPONSE) {
+                completePanelRequest(data.getString("requestId", ""), data.getString("result", ""), data.getString("error", ""));
             } else if (message.what == IsolatedBrowserBrokerService.MSG_CLOSE) {
-                finish();
+                closeMiniApp();
             }
             return true;
         }));
@@ -263,7 +276,10 @@ public final class IsolatedBrowserActivity extends Activity {
         window.setNavigationBarColor(Color.TRANSPARENT);
         WindowInsetsControllerCompat ic = new WindowInsetsControllerCompat(window, window.getDecorView());
         boolean lightPage = "light".equals(scheme);
-        ic.setAppearanceLightStatusBars(lightPage);
+        // The status bar sits over the system-themed toolbar, so its icons follow
+        // the system theme; the navigation bar sits over the page, so it follows
+        // the app's declared colorScheme.
+        ic.setAppearanceLightStatusBars(theme == null ? lightPage : !theme.dark);
         ic.setAppearanceLightNavigationBars(lightPage);
     }
 
@@ -391,33 +407,51 @@ public final class IsolatedBrowserActivity extends Activity {
             if (shellTitle != null) shellTitle.setText(title);
             return;
         }
+        if (theme == null) theme = BrowserTheme.system(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(7, 17, 31));
+        shellRoot = root;
 
+        // Material 3 top app bar (64dp): title, app-info icon button, tonal Close.
+        // Every control has an explicit shape+ripple background; the old plain
+        // android.widget.Button fell back to the theme's default inset/shadowed
+        // drawable, which on the hard-coded #07111F bar read as a black border.
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), dp(8), dp(8), dp(8));
+        toolbar.setPadding(dp(16), 0, dp(12), 0);
+        shellToolbar = toolbar;
         TextView heading = new TextView(this);
         heading.setText(title);
-        heading.setTextColor(Color.WHITE);
-        heading.setTextSize(16);
+        heading.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
+        heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         heading.setSingleLine(true);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         shellTitle = heading;
-        toolbar.addView(heading, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button close = new Button(this);
-        close.setText("Close");
-        close.setOnClickListener(view -> finish());
-        toolbar.addView(close, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
-        root.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+        toolbar.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        infoButton = MiniAppUi.iconButton(this, theme, R.drawable.nk_ic_info, "App info and permissions");
+        infoButton.setOnClickListener(view -> showControlPanel());
+        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        infoParams.rightMargin = dp(4);
+        toolbar.addView(infoButton, infoParams);
+        closeButton = MiniAppUi.tonalButton(this, theme, "Close");
+        closeButton.setContentDescription("Close mini app");
+        closeButton.setOnClickListener(view -> closeMiniApp());
+        // 40dp visual height inside a 48dp touch target (toolbar row is 64dp).
+        toolbar.addView(closeButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        root.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+        shellDivider = new View(this);
+        shellDivider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(shellDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2)));
 
         content = new FrameLayout(this);
-        // Dark shell ground (matches the theme windowBackground): every state the
-        // user can see before the first paint is this color, never white.
-        content.setBackgroundColor(Color.rgb(7, 17, 31));
+        // Shell ground (matches the window background): every state the user can
+        // see before the first paint is the system surface colour, never a flash.
         root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
         shellBuilt = true;
+        applyShellTheme();
         ImeInsetsHelper.apply(root);
     }
 
@@ -426,14 +460,16 @@ public final class IsolatedBrowserActivity extends Activity {
     // pre-paint white surface can never reach the screen.
     private void installCover() {
         FrameLayout layout = new FrameLayout(this);
-        layout.setBackgroundColor(Color.rgb(7, 17, 31));
+        layout.setBackgroundColor(theme == null ? Color.rgb(18, 20, 24) : theme.ground);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.addView(new ProgressBar(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ProgressBar spinner = new ProgressBar(this);
+        if (theme != null) spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(theme.accent));
+        box.addView(spinner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView label = new TextView(this);
-        label.setText("Loading isolated app…");
-        label.setTextColor(Color.rgb(148, 163, 184));
+        label.setText("Loading app…");
+        label.setTextColor(theme == null ? Color.rgb(148, 163, 184) : theme.muted);
         label.setTextSize(14);
         label.setPadding(0, dp(14), 0, 0);
         box.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -500,7 +536,7 @@ public final class IsolatedBrowserActivity extends Activity {
         // Pre-paint surface color: the WebView stays INVISIBLE under the loading
         // cover until its first committed frame, and this dark ground prevents
         // any sub-frame white from ever escaping during the swap.
-        webView.setBackgroundColor(Color.rgb(7, 17, 31));
+        webView.setBackgroundColor(theme == null ? Color.rgb(18, 20, 24) : theme.ground);
         webView.setVisibility(View.INVISIBLE);
         webView.setAlpha(0f);
         // IMPORTANT while this activity is visible, waived as soon as it is not:
@@ -917,15 +953,15 @@ public final class IsolatedBrowserActivity extends Activity {
         panel.setPadding(dp(24), dp(24), dp(24), dp(24));
         TextView text = new TextView(this);
         text.setText(message);
-        text.setTextColor(Color.rgb(30, 41, 59));
+        // Was a hard-coded slate (#1E293B) on the dark shell: unreadable.
+        text.setTextColor(theme == null ? Color.WHITE : theme.text);
         text.setTextSize(17);
         text.setGravity(Gravity.CENTER);
         panel.addView(text, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         if (canReload) {
-            Button reload = new Button(this);
-            reload.setText("Reload isolated app");
+            TextView reload = MiniAppUi.filledButton(this, theme == null ? BrowserTheme.system(this) : theme, "Reload isolated app");
             reload.setOnClickListener(view -> createWebView());
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
             params.topMargin = dp(18);
             panel.addView(reload, params);
         }
@@ -951,7 +987,90 @@ public final class IsolatedBrowserActivity extends Activity {
         }
     }
 
+    /** Re-themes the shell when the system light/dark mode or wallpaper palette changes (uiMode is in configChanges, so the activity is not recreated). */
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        BrowserTheme next = BrowserTheme.system(this);
+        if (theme != null && next.dark == theme.dark && next.accent == theme.accent) return;
+        theme = next;
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
+        if (shellBuilt) applyShellTheme();
+        applySystemBars(getIntent().getStringExtra(EXTRA_COLOR_SCHEME));
+        if (controlPanel != null && controlPanel.isShowing()) {
+            controlPanel.dismiss();
+            controlPanel = null;
+            showControlPanel();
+        }
+    }
+
+    private void applyShellTheme() {
+        if (theme == null) return;
+        if (shellRoot != null) shellRoot.setBackgroundColor(theme.chrome);
+        if (shellToolbar != null) shellToolbar.setBackgroundColor(theme.chrome);
+        if (shellDivider != null) shellDivider.setBackgroundColor(theme.border);
+        if (shellTitle != null) shellTitle.setTextColor(theme.text);
+        if (content != null) content.setBackgroundColor(theme.ground);
+        if (cover != null) cover.setBackgroundColor(theme.ground);
+        if (infoButton != null) {
+            infoButton.setImageTintList(android.content.res.ColorStateList.valueOf(theme.muted));
+            infoButton.setBackground(MiniAppUi.ripple(theme, MiniAppUi.shape(0x00000000, dp(24), 0, 0), dp(24)));
+        }
+        if (closeButton != null) {
+            closeButton.setTextColor(theme.onSecondaryContainer);
+            closeButton.setBackground(MiniAppUi.ripple(theme, MiniAppUi.shape(theme.secondaryContainer, dp(20), 0, 0), dp(20)));
+        }
+    }
+
+    /** Single close path for the toolbar, the control panel and the host's MSG_CLOSE. */
+    private void closeMiniApp() {
+        if (controlPanel != null) controlPanel.dismiss();
+        controlPanel = null;
+        if (!isFinishing()) finish();
+    }
+
+    private void showControlPanel() {
+        if (sessionId == null || isFinishing()) return;
+        if (controlPanel != null && controlPanel.isShowing()) return;
+        String title = shellTitle == null ? "Mini app" : String.valueOf(shellTitle.getText());
+        controlPanel = new MiniAppControlPanel(this, theme == null ? BrowserTheme.system(this) : theme, title, new MiniAppControlPanel.Host() {
+            @Override public void request(String action, org.json.JSONObject payload, MiniAppControlPanel.Callback callback) {
+                sendPanelRequest(action, payload, callback);
+            }
+            @Override public void closeApp() { closeMiniApp(); }
+        });
+        controlPanel.show();
+    }
+
+    /** Sends a control-panel request to the host bridge over the authenticated broker channel. */
+    private void sendPanelRequest(String action, org.json.JSONObject payload, MiniAppControlPanel.Callback callback) {
+        if (sessionId == null) { callback.done(null, "The app session is not ready"); return; }
+        String requestId = java.util.UUID.randomUUID().toString();
+        pendingPanel.put(requestId, callback);
+        Bundle data = sessionBundle();
+        data.putString("requestId", requestId);
+        data.putString("action", action);
+        data.putString("payload", payload == null ? "{}" : payload.toString());
+        Message output = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PANEL_REQUEST);
+        output.setData(data);
+        sendMessage(output);
+        handler.postDelayed(() -> {
+            MiniAppControlPanel.Callback expired = pendingPanel.remove(requestId);
+            if (expired != null) expired.done(null, "The host app did not respond. Try again.");
+        }, 15_000L);
+    }
+
+    private void completePanelRequest(String requestId, String result, String error) {
+        MiniAppControlPanel.Callback callback = pendingPanel.remove(requestId);
+        if (callback == null) return;
+        if (error != null && !error.isEmpty()) { callback.done(null, error); return; }
+        try { callback.done(new org.json.JSONObject(result == null || result.isEmpty() ? "{}" : result), null); }
+        catch (Exception failure) { callback.done(null, "The host returned an invalid response"); }
+    }
+
     @Override protected void onDestroy() {
+        if (controlPanel != null) controlPanel.dismiss();
+        controlPanel = null;
+        pendingPanel.clear();
         if (permissionRequestId != null) completePermissionPrompt(permissionRequestId, "block_once");
         flushNetworkStats();
         if (!isChangingConfigurations()) sendStatus("closed", "isolated activity closed");

@@ -1,5 +1,6 @@
 import { unzipSync } from 'fflate';
 import { NativeKitIsolatedBrowser } from '@nativekit/isolated-browser';
+import { buildMiniAppPanelSnapshot, parseMiniAppPanelRequest } from './mini-app-panel';
 import {
   ARTIFACT_KINDS,
   NATIVE_ARTIFACT_LIMITS,
@@ -1924,6 +1925,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               void execute(session, message.id, message.method, message.args);
             } catch { /* Malformed isolated messages fail closed in the native and host transports. */ }
           }),
+          NativeKitIsolatedBrowser.addListener('isolatedBrowserPanelRequest', (event: any) => {
+            // appId/sessionId are stamped by the broker from its authenticated session record.
+            const sessionId = String(event.sessionId ?? '');
+            const requestId = String(event.requestId ?? '');
+            const session = sessions.get(sessionId);
+            if (!session || session.renderer !== 'isolated' || event.appId !== session.app.id || !requestId) return;
+            const respond = (body: { result?: string; error?: string }) => Promise.resolve(NativeKitIsolatedBrowser.panelResponse({ sessionId, requestId, ...body })).then(() => undefined);
+            void handlePanelRequest(session.app.id, sessionId, String(event.action ?? ''), event.payload, (result) => respond({ result: JSON.stringify(result) }))
+              .catch((error) => respond({ error: error instanceof Error ? error.message : String(error) }).catch(() => undefined));
+          }),
           NativeKitIsolatedBrowser.addListener('isolatedBrowserStatus', (event: any) => {
             const sessionId = String(event.sessionId ?? '');
             const session = sessions.get(sessionId);
@@ -2560,6 +2571,100 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     return normalized;
   }
 
+  async function setNetworkMode(appId: string, mode: string): Promise<AppPolicy> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    const next = normalizeAppBrowserNetworkMode(mode);
+    const previous = policy.networkMode ?? 'full';
+    if (next === previous) return policy;
+    policy.networkMode = next;
+    policy.updatedAt = new Date().toISOString();
+    const normalized = normalizePolicy(policy);
+    await idbPut('policies', normalized);
+    // Running sessions keep their launch-time network mode; stop them so the new mode applies.
+    await stopAppSessions(appId);
+    return normalized;
+  }
+
+  // ---------------------------------------------------------------- mini-app control panel
+  // Data shown by the native info sheet comes from the real stores, and every change
+  // goes through the same functions that the RPC path enforces (getPolicy /
+  // getAppBrowserPermissionDecision read 'policies' on every native call).
+
+  async function panelSnapshot(app: AppMetadata): Promise<Record<string, any>> {
+    const policy = await getPolicy(app);
+    const audit = (await idbGetAll<AuditRecord>('audit')).filter((row) => row.appId === app.id);
+    const netUsage = (await idbGet<NetUsageRecord>('netstats', app.id)) ?? null;
+    let usage: Record<string, any> | null = null; let usageError = '';
+    try { usage = await appUsage(app.id); } catch (error) { usageError = `Storage usage is unavailable: ${error instanceof Error ? error.message : String(error)}`; }
+    const session = Array.from(sessions.values()).find((item) => item.app.id === app.id);
+    return buildMiniAppPanelSnapshot({
+      app: app as any,
+      renderer: session?.renderer ?? 'isolated',
+      policy,
+      capabilities: APP_BROWSER_CAPABILITIES,
+      methodCapabilities: Object.fromEntries(Object.entries(methods).map(([method, definition]) => [method, (definition as MethodDefinition).capability])),
+      effective: (method, capability) => getAppBrowserPermissionDecision(policy, method, capability as AppBrowserCapability),
+      audit,
+      auditLimit: config.auditLogLimit,
+      netUsage,
+      usage,
+      usageError,
+    });
+  }
+
+  async function clearAppDataFromPanel(appId: string): Promise<void> {
+    await cleanupApp(appId);
+    // Isolated WebView profile (cookies, localStorage, IndexedDB, cache) lives in the
+    // ':nativekit_isolated' process; delete it once the session is closed.
+    if (typeof (NativeKitIsolatedBrowser as any)?.clearSiteData === 'function') {
+      try { await (NativeKitIsolatedBrowser as any).clearSiteData({ appId }); } catch { /* Not available on this platform / web. */ }
+    }
+    window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { appId, state: 'dataCleared' } }));
+  }
+
+  /**
+   * Handles one control-panel action for an app. Returns `{ snapshot }` after a
+   * change, the snapshot itself for 'snapshot', or `{ closing: true }` when the
+   * action closes the app (the caller replies before the session is torn down so
+   * the native sheet can dismiss cleanly).
+   */
+  async function handlePanelRequest(appId: string, sessionId: string | undefined, action: string, payload: unknown, reply?: (result: Record<string, any>) => Promise<void>): Promise<Record<string, any>> {
+    const request = parseMiniAppPanelRequest(action, payload);
+    const app = await getApp(appId, false);
+    const answer = async (result: Record<string, any>) => { if (reply) { try { await reply(result); } catch { /* channel closed */ } } return result; };
+    switch (request.action) {
+      case 'snapshot':
+        return answer(await panelSnapshot(app));
+      case 'setCapability':
+        if (!(APP_BROWSER_CAPABILITIES as readonly string[]).includes(request.capability)) throw new Error('Unknown capability');
+        await setCapabilityDecision(appId, request.capability as AppBrowserCapability, request.decision);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'setMethod':
+        await setMethodDecision(appId, request.method, request.decision);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'clearActivity':
+        for (const row of await idbGetAll<AuditRecord>('audit')) if (row.id != null && row.appId === appId) await idbDelete('audit', row.id);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'setNetworkMode': {
+        const policy = await getPolicy(app);
+        if ((policy.networkMode ?? 'full') === request.mode) return answer({ snapshot: await panelSnapshot(app) });
+        const result = await answer({ closing: true });
+        await setNetworkMode(appId, request.mode);
+        return result;
+      }
+      case 'clearData': {
+        const result = await answer({ closing: true });
+        await clearAppDataFromPanel(appId);
+        return result;
+      }
+      case 'close': {
+        const result = await answer({ closing: true });
+        if (sessionId) await stop(sessionId); else await stopAppSessions(appId);
+        return result;
+      }
+    }
+  }
+
   async function setMethodDecision(appId: string, method: string, decision: AppBrowserPermissionDecision | 'inherit'): Promise<AppPolicy> {
     assertExposedMethod(method);
     if (decision !== 'inherit' && !validPermissionDecision(decision)) throw new Error('Method decision must be inherit, ask, allow, or block');
@@ -2820,19 +2925,12 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     setMethodDecision,
     setMethodPermission: async (appId: string, method: string, enabled: boolean | null) => setMethodDecision(appId, method, enabled == null ? 'inherit' : enabled ? 'allow' : 'block'),
     setAllowedHosts: async (appId: string, hosts: string[]) => { const app = await getApp(appId); const policy = await getPolicy(app); const requested = new Set(app.manifest.allowedHosts); const previous = policy.allowedHosts.join('\n'); policy.allowedHosts = validateHosts(hosts).filter((host) => requested.has(host)); policy.updatedAt = new Date().toISOString(); await idbPut('policies', policy); if (policy.allowedHosts.join('\n') !== previous) await stopAppSessions(appId); return policy; },
-    setNetworkMode: async (appId: string, mode: string) => {
-      const app = await getApp(appId); const policy = await getPolicy(app);
-      const next = normalizeAppBrowserNetworkMode(mode);
-      const previous = policy.networkMode ?? 'full';
-      if (next === previous) return policy;
-      policy.networkMode = next;
-      policy.updatedAt = new Date().toISOString();
-      const normalized = normalizePolicy(policy);
-      await idbPut('policies', normalized);
-      // Running sessions keep their launch-time network mode; stop them so the new mode applies.
-      await stopAppSessions(appId);
-      return normalized;
-    },
+    setNetworkMode,
+    /** Mini-app control panel: the same model and actions the native info sheet uses. */
+    panel: Object.freeze({
+      snapshot: async (appId: string) => panelSnapshot(await getApp(appId, false)),
+      handle: (appId: string, action: string, payload: unknown = {}) => handlePanelRequest(appId, undefined, action, payload),
+    }),
     setMediaAutoplay: async (appId: string, enabled: boolean) => {
       const app = await getApp(appId); const policy = await getPolicy(app);
       policy.mediaAutoplay = !!enabled;

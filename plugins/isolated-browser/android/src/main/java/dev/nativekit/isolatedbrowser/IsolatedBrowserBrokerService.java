@@ -26,6 +26,13 @@ public final class IsolatedBrowserBrokerService extends Service {
     static final int MSG_PERMISSION_DISMISS = 10;
     static final int MSG_EVAL_REQUEST = 11;
     static final int MSG_EVAL_RESPONSE = 12;
+    /** Isolated activity -> host: the native mini-app control panel asks the host bridge for data or a policy change. */
+    static final int MSG_PANEL_REQUEST = 13;
+    /** Host -> isolated activity: reply to MSG_PANEL_REQUEST (JSON result or error). */
+    static final int MSG_PANEL_RESPONSE = 14;
+    static final int MAX_PANEL_CHARS = 400_000;
+    private static final java.util.Set<String> PANEL_ACTIONS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "snapshot", "setCapability", "setMethod", "setNetworkMode", "clearData", "clearActivity", "close"));
 
     static final int MAX_MESSAGE_CHARS = 2_800_000;
     static final int MAX_IPC_CHUNK_CHARS = 120_000;
@@ -37,6 +44,8 @@ public final class IsolatedBrowserBrokerService extends Service {
     interface Listener {
         void onRequest(String sessionId, String appId, String token, String origin, String request);
         void onStatus(String sessionId, String appId, String state, String reason);
+        /** Control-panel request from the trusted native UI of an authenticated session. appId comes from the broker record, never from the client. */
+        default void onPanelRequest(String sessionId, String appId, String requestId, String action, String payload) {}
     }
 
     interface PermissionCallback {
@@ -198,6 +207,30 @@ public final class IsolatedBrowserBrokerService extends Service {
         }
     }
 
+    static boolean deliverPanelResponse(String sessionId, String requestId, String result, String error) {
+        SessionRecord record = sessions.get(sessionId);
+        if (record == null || requestId == null || requestId.isEmpty() || requestId.length() > 100) return false;
+        if ((result != null && result.length() > MAX_PANEL_CHARS) || (error != null && error.length() > 2_000)) return false;
+        Messenger client;
+        IBinder clientBinder;
+        synchronized (record) {
+            client = record.client;
+            clientBinder = record.clientBinder;
+            if (sessions.get(sessionId) != record || client == null || clientBinder == null) return false;
+        }
+        Bundle data = identityBundle(record);
+        data.putString("requestId", requestId);
+        data.putString("result", result == null ? "" : result);
+        data.putString("error", error == null ? "" : error);
+        Message output = Message.obtain(null, MSG_PANEL_RESPONSE);
+        output.setData(data);
+        try { client.send(output); return true; }
+        catch (RemoteException failure) {
+            reportProcessGone(record, clientBinder, "panel transport failed");
+            return false;
+        }
+    }
+
     static boolean deliver(String sessionId, String value) {
         SessionRecord record = sessions.get(sessionId);
         Messenger client;
@@ -270,6 +303,16 @@ public final class IsolatedBrowserBrokerService extends Service {
         }
         if (message.what == MSG_STATUS) {
             notifyStatus(record, data.getString("state", "unknown"), data.getString("reason", ""));
+            return true;
+        }
+        if (message.what == MSG_PANEL_REQUEST) {
+            String requestId = data.getString("requestId", "");
+            String action = data.getString("action", "");
+            String payload = data.getString("payload", "{}");
+            if (requestId.isEmpty() || requestId.length() > 100 || !PANEL_ACTIONS.contains(action) || payload == null || payload.length() > 20_000) return true;
+            if (sessions.get(record.sessionId) != record) return true;
+            Listener active = listener;
+            if (active != null) active.onPanelRequest(record.sessionId, record.appId, requestId, action, payload);
             return true;
         }
         if (message.what == MSG_EVAL_RESPONSE) {
