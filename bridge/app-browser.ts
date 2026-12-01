@@ -23,6 +23,7 @@ import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STOR
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
 import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
+import { showPermissionDialog } from './mini-app-permission-dialog';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
 
 export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
@@ -2022,35 +2023,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   /** Trusted host-page dialog (the host DOM is not reachable by mini apps). */
   function hostPermissionDialog(request: PermissionAsk): Promise<PermissionChoice> {
     if (agentPermissionHandler) return agentPermissionHandler(request);
-    return new Promise((resolve) => {
-      const labels: Record<PermissionChoice, string> = { allow_always: 'Always allow', allow_session: 'Allow for this chat', allow_once: request.access === 'read' ? 'Allow once' : 'Allow', deny: 'Don\'t allow' };
-      const overlay = document.createElement('div');
-      overlay.setAttribute('role', 'dialog');
-      overlay.setAttribute('aria-modal', 'true');
-      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;font:15px system-ui,sans-serif';
-      const card = document.createElement('div');
-      card.style.cssText = 'background:#fff;color:#111;border-radius:16px 16px 0 0;padding:20px;max-width:520px;width:100%;box-sizing:border-box';
-      const title = document.createElement('div');
-      title.style.cssText = 'font-weight:600;margin-bottom:8px';
-      title.textContent = request.access === 'read' ? `Let the assistant read from ${request.appName}?` : request.access === 'undo' ? `Let the assistant undo a change in ${request.appName}?` : `Let the assistant change data in ${request.appName}?`;
-      const body = document.createElement('div');
-      body.style.cssText = 'opacity:.8;margin-bottom:16px;word-break:break-word';
-      body.textContent = request.summary;
-      card.append(title, body);
-      let settled = false;
-      const timer = setTimeout(() => finish('deny'), 110_000);
-      function finish(choice: PermissionChoice) { if (settled) return; settled = true; clearTimeout(timer); overlay.remove(); resolve(choice); }
-      for (const choice of request.choices) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = labels[choice];
-        button.style.cssText = `display:block;width:100%;margin-top:8px;padding:12px;border-radius:10px;border:0;font:inherit;${choice === 'deny' ? 'background:#eee;color:#111' : 'background:#111;color:#fff'}`;
-        button.addEventListener('click', () => finish(choice));
-        card.append(button);
-      }
-      overlay.append(card);
-      document.body.append(overlay);
-    });
+    return showPermissionDialog(request);
   }
   const agentTools = createAgentToolBroker({
     listApps: async () => (await Promise.all((await idbGetAll<StoredInstalledApp>('apps')).map((app) => agentAppEntry(app.id).catch(() => undefined)))).filter((entry): entry is InstalledAgentApp => !!entry),
@@ -2081,6 +2054,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
   });
   let unregisterAgentTools: (() => Promise<void>) | undefined;
+  let registeringAgentTools: Promise<void> | undefined;
 
   const identityConfig = normalizeIdentityConfig(config.identity);
   if (identityConfig.problems.length) console.warn('[app-browser] mini-app identity disabled:', identityConfig.problems);
@@ -3499,13 +3473,21 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       revoke: (appId: string, tool?: string) => agentTools.revoke(appId, tool),
       endSession: (sessionKey: string) => agentTools.endSession(sessionKey),
       setPermissionHandler: (handler?: (request: PermissionAsk) => Promise<PermissionChoice>) => { agentPermissionHandler = typeof handler === 'function' ? handler : undefined; },
+      // Called by the agent's chat page (www/agent.html, module 72-miniapp-tools) after boot.
+      // Idempotent: concurrent calls share one registration.
       registerWithAgent: async () => {
         if (unregisterAgentTools) return { registered: true };
-        if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
-        unregisterAgentTools = await registerAgentTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, agentTools);
+        if (!registeringAgentTools) {
+          if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
+          registeringAgentTools = registerAgentTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, agentTools)
+            .then((off) => { unregisterAgentTools = off; })
+            .finally(() => { registeringAgentTools = undefined; });
+        }
+        await registeringAgentTools;
         return { registered: true };
       },
-      unregisterFromAgent: async () => { const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); return { registered: false }; },
+      isRegisteredWithAgent: () => !!unregisterAgentTools,
+      unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); return { registered: false }; },
     }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),
     /**

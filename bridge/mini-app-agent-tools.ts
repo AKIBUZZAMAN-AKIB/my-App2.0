@@ -367,6 +367,13 @@ function lookup(name: string, ctx: TemplateContext): unknown {
 }
 
 /** "{x}" alone is replaced by the raw input value (omitted when absent); other strings interpolate. */
+/** The device's local calendar date (YYYY-MM-DD); mini apps such as ProFit key days by local date. */
+export function localDate(now: number): string {
+  const d = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function renderTemplate(template: unknown, ctx: TemplateContext): unknown {
   if (typeof template === 'string') {
     const exact = /^\{(\$?[A-Za-z_][A-Za-z0-9_]*)\}$/.exec(template);
@@ -433,7 +440,7 @@ export function runRead(doc: Record<string, any>, operation: Extract<Operation, 
 
 /** Applies a write operation to doc (mutates it) and returns the undo patches. */
 export function runWrite(doc: Record<string, any>, operation: Exclude<Operation, { op: 'read' }>, input: Record<string, unknown>, now: number, randomId: () => string): { patches: UndoPatch[]; result: Record<string, unknown> } {
-  const ctx: TemplateContext = { input, now, today: new Date(now).toISOString().slice(0, 10) };
+  const ctx: TemplateContext = { input, now, today: localDate(now) };
   checkRefs(doc, operation.require, input);
   switch (operation.op) {
     case 'set-entry': case 'remove-entry': {
@@ -841,7 +848,7 @@ export type UiToolRegistrar = {
 };
 
 export async function registerAgentTools(registry: UiToolRegistrar, broker: AgentToolBroker): Promise<() => Promise<void>> {
-  const handles = await Promise.all([
+  const settled = await Promise.allSettled([
     registry.register({
       name: 'miniapp_tools',
       description: 'List the tools that installed mini apps offer (habits, notes, ...). Call miniapp_skill for an app before you use its tools.',
@@ -868,5 +875,13 @@ export async function registerAgentTools(registry: UiToolRegistrar, broker: Agen
       },
     }),
   ]);
-  return async () => { await Promise.all(handles.map((handle) => handle.unregister().catch(() => undefined))); };
+  const handles = settled.filter((r): r is PromiseFulfilledResult<{ unregister: () => Promise<void> }> => r.status === 'fulfilled').map((r) => r.value);
+  const unregisterAll = async () => { await Promise.all(handles.map((handle) => handle.unregister().catch(() => undefined))); };
+  const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) {
+    // All three or none: a half-registered set would let the agent list tools it cannot call.
+    await unregisterAll();
+    throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
+  }
+  return unregisterAll;
 }
