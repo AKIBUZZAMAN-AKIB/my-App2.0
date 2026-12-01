@@ -113,6 +113,10 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   policyGet(options: { appId: string }): Promise<{ policy: NativeMiniAppPolicy | null }>;
   policySetDecision(options: { appId: string; appName?: string; capability?: string; method?: string; decision: 'allow' | 'ask' | 'block' | 'inherit' }): Promise<{ policy: NativeMiniAppPolicy }>;
   policySetEnabled(options: { appId: string; appName?: string; enabled: boolean }): Promise<{ policy: NativeMiniAppPolicy }>;
+  /** Key-based shared storage: native trusted UI confirms, then native stores the reader's sread:/swrite: grants. */
+  policyAddShareGrant(options: { appId: string; appName?: string; owner: string; ownerName?: string; store: string; access: 'read' | 'write' | 'readwrite' }): Promise<{ policy: NativeMiniAppPolicy }>;
+  /** Removes a reader's sread:/swrite: grants for one owner store. Never prompts. */
+  policyRemoveShareGrant(options: { appId: string; owner: string; store: string; access?: 'read' | 'write' | 'readwrite' }): Promise<{ policy: NativeMiniAppPolicy | null }>;
   /** Iframe fallback: the native gate decides (and prompts for) one call. Rejects when denied. */
   authorizeCall(options: { appId: string; appName?: string; method: string; argumentSummary?: string }): Promise<{ authorization: 'stored_allow' | 'allow_once' | 'allow_always'; capability: string }>;
   addListener(eventName: 'isolatedBrowserRequest', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
@@ -142,6 +146,10 @@ export interface NativeMiniAppPolicy {
   capabilityDecisions: Record<string, 'allow' | 'ask' | 'block'>;
   methodDecisions: Record<string, 'allow' | 'ask' | 'block'>;
   requested: string[];
+  /** Keyed policy keys the package declares (identity:, msg:, share:). */
+  declared?: string[];
+  /** Key-based shared-storage grants (sread:/swrite:) the user confirmed natively. */
+  shareGrants?: string[];
   failClosed: boolean;
   source: 'native';
 }

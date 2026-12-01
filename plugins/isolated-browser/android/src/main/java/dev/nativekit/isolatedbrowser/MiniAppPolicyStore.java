@@ -49,6 +49,7 @@ final class MiniAppPolicyStore {
     private static final int GCM_IV_BYTES = 12;
     private static final int MAX_METHOD_OVERRIDES = 512;
     private static final int MAX_DECLARED_KEYS = 64;
+    static final int MAX_SHARE_GRANTS = 128;
 
     private MiniAppPolicyStore() {}
 
@@ -156,8 +157,67 @@ final class MiniAppPolicyStore {
         JSONArray declaredJson = new JSONArray();
         for (String key : declared) declaredJson.put(key);
         record.put("declared", declaredJson);
+        // Share grants (sread:/swrite:) survive package updates like persisted URI grants, but
+        // only for this reader, and they all go when the package stops requesting dataSharing.
+        JSONArray grants = new JSONArray();
+        if (requestedSet.contains("dataSharing")) {
+            List<String> kept = new ArrayList<>();
+            for (String key : stringSet(record.optJSONArray("shareGrants"))) {
+                if (kept.size() >= MAX_SHARE_GRANTS) break;
+                if (appId.equals(MiniAppPolicyKeys.grantReader(key))) kept.add(key);
+            }
+            java.util.Collections.sort(kept);
+            for (String key : kept) grants.put(key);
+        }
+        record.put("shareGrants", grants);
         save(context, appId, record);
         return record;
+    }
+
+    /**
+     * Adds share grants for this reader. Only called after the user confirmed the redemption
+     * in native trusted UI (NativeKitIsolatedBrowserPlugin.policyAddShareGrant).
+     */
+    static synchronized JSONObject addShareGrants(Context context, String appId, List<String> keys) throws Exception {
+        JSONObject record = get(context, appId);
+        if (record == null) throw new IllegalStateException("No native policy exists for this app");
+        if (!stringSet(record.optJSONArray("requested")).contains("dataSharing")) throw new IllegalStateException("The app does not request dataSharing");
+        Set<String> grants = stringSet(record.optJSONArray("shareGrants"));
+        for (String key : keys) {
+            if (!appId.equals(MiniAppPolicyKeys.grantReader(key))) throw new IllegalArgumentException("Invalid share grant");
+            if (!grants.contains(key) && grants.size() >= MAX_SHARE_GRANTS) throw new IllegalStateException("Too many share grants");
+            grants.add(key);
+        }
+        putSorted(record, "shareGrants", grants);
+        save(context, appId, record);
+        return record;
+    }
+
+    /** Removes share grants (owner revoke, reader release, uninstall). Lowering: no prompt. */
+    static synchronized JSONObject removeShareGrants(Context context, String appId, List<String> keys) throws Exception {
+        JSONObject record = get(context, appId);
+        if (record == null) return null;
+        Set<String> grants = stringSet(record.optJSONArray("shareGrants"));
+        for (String key : keys) grants.remove(key);
+        putSorted(record, "shareGrants", grants);
+        save(context, appId, record);
+        return record;
+    }
+
+    /** True when every key is already granted, so no prompt is needed. */
+    static boolean hasShareGrants(JSONObject record, List<String> keys) {
+        if (record == null) return false;
+        Set<String> grants = stringSet(record.optJSONArray("shareGrants"));
+        for (String key : keys) if (!grants.contains(key)) return false;
+        return true;
+    }
+
+    private static void putSorted(JSONObject record, String field, Set<String> values) throws Exception {
+        List<String> sorted = new ArrayList<>(values);
+        java.util.Collections.sort(sorted);
+        JSONArray array = new JSONArray();
+        for (String value : sorted) array.put(value);
+        record.put(field, array);
     }
 
     /** The effective decision for one call. Disabled apps and unknown values are blocked. */
@@ -167,6 +227,16 @@ final class MiniAppPolicyStore {
     }
 
     static String effectiveIgnoringEnabled(JSONObject record, String method, String capability) {
+        if (method != null && MiniAppPolicyKeys.isStoreGrant(method)) {
+            // Key-based shared storage: allowed only for the reader this record belongs to,
+            // only while it holds the exact grant, and never while dataSharing is blocked.
+            if (!"dataSharing".equals(capability)) return BLOCK;
+            if (!record.optString("appId", "").equals(MiniAppPolicyKeys.grantReader(method))) return BLOCK;
+            if (!stringSet(record.optJSONArray("shareGrants")).contains(method)) return BLOCK;
+            JSONObject capabilities = record.optJSONObject("capabilityDecisions");
+            String decision = capabilities == null ? BLOCK : capabilities.optString("dataSharing", BLOCK);
+            return !isDecision(decision) || BLOCK.equals(decision) ? BLOCK : ALLOW;
+        }
         if (method != null && MiniAppPolicyKeys.isKeyed(method)) {
             if (!stringSet(record.optJSONArray("declared")).contains(method)) return BLOCK;
             if (!capability.equals(MiniAppPolicyKeys.capabilityFor(method))) return BLOCK;
@@ -205,6 +275,7 @@ final class MiniAppPolicyStore {
         if (method != null) {
             if (method.isEmpty() || method.length() > MiniAppPolicyKeys.MAX_POLICY_KEY_LENGTH || (method.length() > 200 && !MiniAppPolicyKeys.isKeyed(method))) throw new IllegalArgumentException("Invalid method");
             if (capabilityForPolicyMethod(method) == null) throw new IllegalArgumentException("Unknown method");
+            if (MiniAppPolicyKeys.isStoreGrant(method)) throw new IllegalArgumentException("Share grants change only through policyAddShareGrant / policyRemoveShareGrant");
             JSONObject methods = record.optJSONObject("methodDecisions");
             if (methods == null) { methods = new JSONObject(); record.put("methodDecisions", methods); }
             if (INHERIT.equals(decision)) methods.remove(method);
@@ -257,6 +328,7 @@ final class MiniAppPolicyStore {
         view.put("methodDecisions", new JSONObject(record.optJSONObject("methodDecisions") == null ? "{}" : record.optJSONObject("methodDecisions").toString()));
         view.put("requested", new JSONArray(record.optJSONArray("requested") == null ? "[]" : record.optJSONArray("requested").toString()));
         view.put("declared", new JSONArray(record.optJSONArray("declared") == null ? "[]" : record.optJSONArray("declared").toString()));
+        view.put("shareGrants", new JSONArray(record.optJSONArray("shareGrants") == null ? "[]" : record.optJSONArray("shareGrants").toString()));
         view.put("failClosed", record.optBoolean("failClosed", false));
         view.put("source", "native");
         return view;

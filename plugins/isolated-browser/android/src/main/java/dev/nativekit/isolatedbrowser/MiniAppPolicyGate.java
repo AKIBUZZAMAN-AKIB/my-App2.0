@@ -61,6 +61,8 @@ final class MiniAppPolicyGate {
             if (key == null || capability == null) return new Classified(Kind.UNKNOWN, id, method, method, "", "");
             String summary = "identity".equals(keyedKind) ? "Sign in to service: " + first
                 : "share".equals(keyedKind) ? "Read \"" + second + "\" shared by " + first
+                : "sread".equals(keyedKind) ? "Read the \"" + second + "\" storage shared by " + first
+                : "swrite".equals(keyedKind) ? "Write to the \"" + second + "\" storage shared by " + first
                 : "Send to " + first + " (topic " + second + ")";
             return new Classified(Kind.CALL, id, method, key, capability, summary);
         }

@@ -36,7 +36,7 @@ final class MiniAppMethodCapabilities {
 
     static final Map<String, String> METHODS;
     static final Map<String, String> SUBSCRIPTIONS;
-    /** Methods decided under an argument-derived key: method -> "identity" | "message" | "share". */
+    /** Methods decided under an argument-derived key: method -> "identity" | "message" | "share" | "sread" | "swrite". */
     static final Map<String, String> KEYED;
     static final java.util.Set<String> CONTROL;
 
@@ -64,9 +64,25 @@ final class MiniAppMethodCapabilities {
         methods.put("browser.open", "browser");
         methods.put("camera.getPhoto", "camera");
         methods.put("camera.pickImages", "camera");
+        methods.put("data.createKey", "dataSharing");
+        methods.put("data.listGrants", "dataSharing");
+        methods.put("data.listKeys", "dataSharing");
         methods.put("data.listPublished", "dataSharing");
+        methods.put("data.myGrants", "dataSharing");
         methods.put("data.publish", "dataSharing");
         methods.put("data.read", "dataSharing");
+        methods.put("data.redeemKey", "dataSharing");
+        methods.put("data.releaseGrant", "dataSharing");
+        methods.put("data.revokeGrant", "dataSharing");
+        methods.put("data.revokeKey", "dataSharing");
+        methods.put("data.sharedDelete", "dataSharing");
+        methods.put("data.sharedGet", "dataSharing");
+        methods.put("data.sharedList", "dataSharing");
+        methods.put("data.sharedSet", "dataSharing");
+        methods.put("data.storeDelete", "dataSharing");
+        methods.put("data.storeGet", "dataSharing");
+        methods.put("data.storeList", "dataSharing");
+        methods.put("data.storeSet", "dataSharing");
         methods.put("data.unpublish", "dataSharing");
         methods.put("filesystem.appendFile", "filesystem");
         methods.put("filesystem.deleteFile", "filesystem");
@@ -150,6 +166,10 @@ final class MiniAppMethodCapabilities {
         keyed.put("apps.request", "message");
         keyed.put("apps.send", "message");
         keyed.put("data.read", "share");
+        keyed.put("data.sharedDelete", "swrite");
+        keyed.put("data.sharedGet", "sread");
+        keyed.put("data.sharedList", "sread");
+        keyed.put("data.sharedSet", "swrite");
         keyed.put("identity.getToken", "identity");
         keyed.put("identity.request", "identity");
         KEYED = Collections.unmodifiableMap(keyed);

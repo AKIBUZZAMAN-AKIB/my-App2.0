@@ -122,8 +122,53 @@ enum MiniAppPolicyStore {
             record["methodDecisions"] = methods.filter { !MiniAppPolicyKeys.isKeyed($0.key) || declared.contains($0.key) }
         }
         record["declared"] = declared
+        // Share grants (sread:/swrite:) survive package updates like persisted URI grants, but
+        // only for this reader, and they all go when the package stops requesting dataSharing.
+        if requestedSet.contains("dataSharing") {
+            let kept = (record["shareGrants"] as? [String] ?? []).filter { MiniAppPolicyKeys.grantReader($0) == appId }
+            record["shareGrants"] = Array(Array(Set(kept)).sorted().prefix(maxShareGrants))
+        } else {
+            record["shareGrants"] = [String]()
+        }
         try save(appId, record)
         return record
+    }
+
+    static let maxShareGrants = 128
+
+    /// Adds share grants for this reader. Only called after the user confirmed the redemption
+    /// in native trusted UI (NativeKitIsolatedBrowserPlugin.policyAddShareGrant).
+    static func addShareGrants(appId: String, keys: [String]) throws -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var record = load(appId) else { throw policyError("No native policy exists for this app") }
+        guard (record["requested"] as? [String] ?? []).contains("dataSharing") else { throw policyError("The app does not request dataSharing") }
+        var grants = Set(record["shareGrants"] as? [String] ?? [])
+        for key in keys {
+            guard MiniAppPolicyKeys.grantReader(key) == appId else { throw policyError("Invalid share grant") }
+            if !grants.contains(key) && grants.count >= maxShareGrants { throw policyError("Too many share grants") }
+            grants.insert(key)
+        }
+        record["shareGrants"] = grants.sorted()
+        try save(appId, record)
+        return record
+    }
+
+    /// Removes share grants (owner revoke, reader release). Lowering: no prompt.
+    static func removeShareGrants(appId: String, keys: [String]) throws -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var record = load(appId) else { return nil }
+        let drop = Set(keys)
+        record["shareGrants"] = (record["shareGrants"] as? [String] ?? []).filter { !drop.contains($0) }.sorted()
+        try save(appId, record)
+        return record
+    }
+
+    static func hasShareGrants(_ record: [String: Any]?, keys: [String]) -> Bool {
+        guard let record = record else { return false }
+        let grants = Set(record["shareGrants"] as? [String] ?? [])
+        return keys.allSatisfy { grants.contains($0) }
     }
 
     /// The effective decision for one call. Disabled apps and unknown values are blocked.
@@ -133,6 +178,15 @@ enum MiniAppPolicyStore {
     }
 
     static func effectiveIgnoringEnabled(_ record: [String: Any], method: String, capability: String) -> String {
+        if MiniAppPolicyKeys.isStoreGrant(method) {
+            // Key-based shared storage: allowed only for this record's reader, only while it
+            // holds the exact grant, and never while dataSharing is blocked.
+            guard capability == "dataSharing",
+                  MiniAppPolicyKeys.grantReader(method) == (record["appId"] as? String ?? ""),
+                  (record["shareGrants"] as? [String] ?? []).contains(method) else { return block }
+            let decision = (record["capabilityDecisions"] as? [String: Any] ?? [:])["dataSharing"] as? String
+            return isDecision(decision) && decision != block ? allow : block
+        }
         if MiniAppPolicyKeys.isKeyed(method) {
             let declared = record["declared"] as? [String] ?? []
             if !declared.contains(method) || MiniAppPolicyKeys.capability(for: method) != capability { return block }
@@ -164,6 +218,7 @@ enum MiniAppPolicyStore {
         guard var record = load(appId) else { throw policyError("No native policy exists for this app") }
         if let method = method {
             guard !method.isEmpty, method.count <= 200 || (method.count <= MiniAppPolicyKeys.maxPolicyKeyLength && MiniAppPolicyKeys.isKeyed(method)), capabilityForPolicyMethod(method) != nil else { throw policyError("Unknown method") }
+            guard !MiniAppPolicyKeys.isStoreGrant(method) else { throw policyError("Share grants change only through policyAddShareGrant / policyRemoveShareGrant") }
             var methods = record["methodDecisions"] as? [String: Any] ?? [:]
             if decision == inherit { methods.removeValue(forKey: method) }
             else if isDecision(decision) {
@@ -213,6 +268,7 @@ enum MiniAppPolicyStore {
             "methodDecisions": record["methodDecisions"] as? [String: Any] ?? [:],
             "requested": record["requested"] as? [String] ?? [],
             "declared": record["declared"] as? [String] ?? [],
+            "shareGrants": record["shareGrants"] as? [String] ?? [],
             "failClosed": record["failClosed"] as? Bool ?? false,
             "source": "native"
         ]
@@ -328,6 +384,8 @@ enum MiniAppPolicyGate {
             }
             let summary = keyedKind == "identity" ? "Sign in to service: \(first!)"
                 : keyedKind == "share" ? "Read \"\(second!)\" shared by \(first!)"
+                : keyedKind == "sread" ? "Read the \"\(second!)\" storage shared by \(first!)"
+                : keyedKind == "swrite" ? "Write to the \"\(second!)\" storage shared by \(first!)"
                 : "Send to \(first!) (topic \(second!))"
             return Classified(kind: .call, id: id, method: method, policyMethod: key, capability: capability, summary: summary)
         }

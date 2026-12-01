@@ -28,6 +28,8 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "policyGet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "policySetDecision", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "policySetEnabled", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "policyAddShareGrant", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "policyRemoveShareGrant", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "authorizeCall", returnType: CAPPluginReturnPromise)
     ]
 
@@ -651,6 +653,50 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                 try MiniAppPolicyStore.applyDecision(appId: appId, capability: capability, method: method, decision: decision)
             }
         } catch { reject(call, error) }
+    }
+
+    /// Key-based shared storage: the reader redeemed an access key the owner generated. Host JS
+    /// verified the key; the reader's sread:/swrite: grants are added only after the user
+    /// confirms natively. Keys are built here from validated ids, never taken from host JS.
+    @objc func policyAddShareGrant(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            let owner = try required(call, "owner")
+            let store = try required(call, "store")
+            let access = try required(call, "access")
+            let keys = try shareGrantKeys(appId: appId, owner: owner, store: store, access: access)
+            let record = MiniAppPolicyStore.get(appId)
+            guard record != nil else { throw pluginError("No native policy exists for this app") }
+            if MiniAppPolicyStore.hasShareGrants(record, keys: keys) {
+                call.resolve(["policy": MiniAppPolicyStore.publicView(record!)])
+                return
+            }
+            let verb = access == "read" ? "read" : access == "write" ? "write to (but not read)" : "read and write"
+            let ownerName = String((call.getString("ownerName") ?? owner).prefix(80))
+            confirmNatively(call: call, appId: appId, appName: call.getString("appName") ?? appId,
+                            message: "Capability: dataSharing\nTarget: \(owner) / \(store)\nLet this app \(verb) the \"\(store)\" storage shared by \(ownerName) (\(owner))? It used an access key from that app.") {
+                try MiniAppPolicyStore.addShareGrants(appId: appId, keys: keys)
+            }
+        } catch { reject(call, error) }
+    }
+
+    /// Removes a reader's grants for one owner store (revoke / release). Lowering: no prompt.
+    @objc func policyRemoveShareGrant(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            let keys = try shareGrantKeys(appId: appId, owner: try required(call, "owner"), store: try required(call, "store"), access: call.getString("access") ?? "readwrite")
+            if let record = try MiniAppPolicyStore.removeShareGrants(appId: appId, keys: keys) { call.resolve(["policy": MiniAppPolicyStore.publicView(record)]) }
+            else { call.resolve(["policy": NSNull()]) }
+        } catch { reject(call, error) }
+    }
+
+    private func shareGrantKeys(appId: String, owner: String, store: String, access: String) throws -> [String] {
+        var keys: [String?] = []
+        if access == "read" || access == "readwrite" { keys.append(MiniAppPolicyKeys.key(kind: "sread", appId: appId, first: owner, second: store)) }
+        if access == "write" || access == "readwrite" { keys.append(MiniAppPolicyKeys.key(kind: "swrite", appId: appId, first: owner, second: store)) }
+        let valid = keys.compactMap { $0 }
+        guard !keys.isEmpty, valid.count == keys.count else { throw pluginError("Invalid share grant") }
+        return valid
     }
 
     @objc func policySetEnabled(_ call: CAPPluginCall) {

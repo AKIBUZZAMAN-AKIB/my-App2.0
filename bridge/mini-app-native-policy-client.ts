@@ -28,6 +28,8 @@ export type NativePolicyView = {
   requested: string[];
   /** Keyed policy keys (identity:<service>, msg:<from>><to>:<topic>) the package declares. */
   declared: string[];
+  /** Key-based shared-storage grants (sread:/swrite:) the user confirmed natively. */
+  shareGrants: string[];
   failClosed: boolean;
 };
 
@@ -37,6 +39,8 @@ export type NativePolicyPlugin = {
   policySetDecision(options: { appId: string; appName?: string; capability?: string; method?: string; decision: string }): Promise<{ policy: NativePolicyView }>;
   policySetEnabled(options: { appId: string; appName?: string; enabled: boolean }): Promise<{ policy: NativePolicyView }>;
   authorizeCall(options: { appId: string; appName?: string; method: string; argumentSummary?: string }): Promise<{ authorization: string; capability: string }>;
+  policyAddShareGrant(options: { appId: string; appName?: string; owner: string; ownerName?: string; store: string; access: string }): Promise<{ policy: NativePolicyView }>;
+  policyRemoveShareGrant(options: { appId: string; owner: string; store: string; access?: string }): Promise<{ policy: NativePolicyView | null }>;
 };
 
 type PolicyApp = { id: string; integrity: string; manifest: { name: string; requestedCapabilities: string[] }; declaredKeys?: string[] };
@@ -79,6 +83,7 @@ export function sanitizeNativePolicy(policy: NativePolicyView | null | undefined
     methodDecisions: decisionMap(policy.methodDecisions),
     requested: Array.isArray(policy.requested) ? policy.requested.filter((item): item is string => typeof item === 'string') : [],
     declared: Array.isArray(policy.declared) ? policy.declared.filter((item): item is string => typeof item === 'string') : [],
+    shareGrants: Array.isArray(policy.shareGrants) ? policy.shareGrants.filter((item): item is string => typeof item === 'string') : [],
     failClosed: policy.failClosed === true,
   };
 }
@@ -137,6 +142,23 @@ export function createNativePolicyAuthority(plugin: unknown, isActive: () => boo
     async setEnabled(app: PolicyApp, enabled: boolean): Promise<NativePolicyView> {
       try {
         return sanitizeNativePolicy((await native.policySetEnabled({ appId: app.id, appName: app.manifest.name, enabled })).policy, app.id);
+      } catch (error) { rethrow(error, 'POLICY_CHANGE_FAILED'); }
+    },
+
+    /**
+     * Key-based shared storage: asks native trusted UI to confirm, then native stores the
+     * reader's sread:/swrite: grants. Native builds the keys itself from the validated ids.
+     */
+    async addShareGrant(app: PolicyApp, owner: string, ownerName: string, store: string, access: string): Promise<NativePolicyView> {
+      try {
+        return sanitizeNativePolicy((await native.policyAddShareGrant({ appId: app.id, appName: app.manifest.name, owner, ownerName, store, access })).policy, app.id);
+      } catch (error) { rethrow(error, 'DATA_GRANT_DECLINED'); }
+    },
+
+    /** Removes a reader's grants for one owner store. Lowering, so native never prompts. */
+    async removeShareGrant(appId: string, owner: string, store: string, access = 'readwrite'): Promise<void> {
+      try {
+        await native.policyRemoveShareGrant({ appId, owner, store, access });
       } catch (error) { rethrow(error, 'POLICY_CHANGE_FAILED'); }
     },
 

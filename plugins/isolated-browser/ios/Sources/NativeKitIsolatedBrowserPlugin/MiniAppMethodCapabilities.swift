@@ -53,9 +53,25 @@ enum MiniAppMethodCapabilities {
         "browser.open": "browser",
         "camera.getPhoto": "camera",
         "camera.pickImages": "camera",
+        "data.createKey": "dataSharing",
+        "data.listGrants": "dataSharing",
+        "data.listKeys": "dataSharing",
         "data.listPublished": "dataSharing",
+        "data.myGrants": "dataSharing",
         "data.publish": "dataSharing",
         "data.read": "dataSharing",
+        "data.redeemKey": "dataSharing",
+        "data.releaseGrant": "dataSharing",
+        "data.revokeGrant": "dataSharing",
+        "data.revokeKey": "dataSharing",
+        "data.sharedDelete": "dataSharing",
+        "data.sharedGet": "dataSharing",
+        "data.sharedList": "dataSharing",
+        "data.sharedSet": "dataSharing",
+        "data.storeDelete": "dataSharing",
+        "data.storeGet": "dataSharing",
+        "data.storeList": "dataSharing",
+        "data.storeSet": "dataSharing",
         "data.unpublish": "dataSharing",
         "filesystem.appendFile": "filesystem",
         "filesystem.deleteFile": "filesystem",
@@ -137,11 +153,15 @@ enum MiniAppMethodCapabilities {
         "push.received": "pushNotifications",
     ]
 
-    /// Methods decided under an argument-derived key: method -> "identity" | "message" | "share".
+    /// Methods decided under an argument-derived key: method -> "identity" | "message" | "share" | "sread" | "swrite".
     static let keyed: [String: String] = [
         "apps.request": "message",
         "apps.send": "message",
         "data.read": "share",
+        "data.sharedDelete": "swrite",
+        "data.sharedGet": "sread",
+        "data.sharedList": "sread",
+        "data.sharedSet": "swrite",
         "identity.getToken": "identity",
         "identity.request": "identity",
     ]

@@ -33,7 +33,19 @@ import { isMiniAppId, isMiniAppTopic, sharePolicyKey } from './mini-app-native-p
 
 export type SharingOffer = { key: string; to: string[] };
 export type SharingRead = { from: string; key: string };
-export type ManifestSharing = { offers: SharingOffer[]; reads: SharingRead[] };
+export type SharingAccess = 'read' | 'write' | 'readwrite';
+/** A named storage area the owner may hand out access keys for (key-based shared storage). */
+export type SharingStoreDecl = { name: string; access: SharingAccess };
+export type ManifestSharing = {
+  offers: SharingOffer[];
+  reads: SharingRead[];
+  /** Owner: storage areas it may generate access keys for, with the most a key may grant. */
+  stores?: SharingStoreDecl[];
+  /** Reader: it may redeem access keys from apps it does not know yet, up to this access. */
+  keyAccess?: SharingAccess;
+};
+export const SHARING_MAX_STORES = 16;
+const SHARING_ACCESS: readonly string[] = ['read', 'write', 'readwrite'];
 
 export const SHARING_MAX_ENTRIES = 32;
 export const SHARING_MAX_READERS_PER_OFFER = 16;
@@ -55,7 +67,7 @@ function plainObject(value: unknown, label: string): Record<string, unknown> {
 export function parseManifestSharing(value: unknown, selfId: string): ManifestSharing | undefined {
   if (value === undefined || value === null) return undefined;
   const raw = plainObject(value, 'sharing');
-  const unknownKeys = Object.keys(raw).filter((key) => key !== 'offers' && key !== 'reads');
+  const unknownKeys = Object.keys(raw).filter((key) => !['offers', 'reads', 'stores', 'keyAccess'].includes(key));
   if (unknownKeys.length) throw new Error(`Unknown sharing fields: ${unknownKeys.join(', ')}`);
 
   const offers: SharingOffer[] = [];
@@ -100,8 +112,29 @@ export function parseManifestSharing(value: unknown, selfId: string): ManifestSh
       reads.push({ from: read.from, key: read.key });
     }
   }
-  if (!offers.length && !reads.length) return undefined;
-  return { offers, reads };
+  const stores: SharingStoreDecl[] = [];
+  if (raw.stores !== undefined) {
+    if (!Array.isArray(raw.stores)) throw new Error('sharing.stores must be an array');
+    if (raw.stores.length > SHARING_MAX_STORES) throw new Error(`sharing.stores lists more than ${SHARING_MAX_STORES} stores`);
+    const seen = new Set<string>();
+    for (const entry of raw.stores) {
+      const store = plainObject(entry, 'sharing.stores entries');
+      const extra = Object.keys(store).filter((key) => key !== 'name' && key !== 'access');
+      if (extra.length) throw new Error(`Unknown sharing.stores fields: ${extra.join(', ')}`);
+      if (!isMiniAppTopic(store.name)) throw new Error('sharing.stores[].name must be a lowercase name like "notes"');
+      if (seen.has(store.name)) throw new Error(`sharing.stores lists ${store.name} twice`);
+      seen.add(store.name);
+      if (typeof store.access !== 'string' || !SHARING_ACCESS.includes(store.access)) throw new Error('sharing.stores[].access must be "read", "write" or "readwrite"');
+      stores.push({ name: store.name, access: store.access as SharingAccess });
+    }
+  }
+  let keyAccess: SharingAccess | undefined;
+  if (raw.keyAccess !== undefined) {
+    if (typeof raw.keyAccess !== 'string' || !SHARING_ACCESS.includes(raw.keyAccess)) throw new Error('sharing.keyAccess must be "read", "write" or "readwrite"');
+    keyAccess = raw.keyAccess as SharingAccess;
+  }
+  if (!offers.length && !reads.length && !stores.length && !keyAccess) return undefined;
+  return { offers, reads, ...(stores.length ? { stores } : {}), ...(keyAccess ? { keyAccess } : {}) };
 }
 
 /** The share:<reader>><owner>:<key> policy keys a manifest declares (its reads). */

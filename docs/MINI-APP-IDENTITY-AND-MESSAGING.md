@@ -194,6 +194,14 @@ the entry), `data.unpublish(key)`, `data.listPublished()`. Reader method:
   credentials. The capability is never in `defaultCapabilities`, so the host
   cannot pre-allow it.
 
+### Sharing with apps published later
+
+`sharing.offers[].to` needs the reader's id up front. For apps that do not exist yet,
+use key-based shared storage: the owner declares `sharing.stores`, generates short
+access keys (read / write / readwrite) with `data.createKey`, and a reader that
+declares `sharing.keyAccess` redeems one with `data.redeemKey`. See
+MINI-APP-SHARED-STORAGE.md.
+
 ## Native parity
 
 `MiniAppPolicyKeys.java/.swift` mirror `bridge/mini-app-native-policy.ts`. Run

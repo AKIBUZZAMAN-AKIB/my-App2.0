@@ -784,6 +784,55 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         } catch (Exception error) { call.reject(message(error), error); }
     }
 
+    /**
+     * Key-based shared storage: the reader redeemed an access key the owner generated. Host
+     * JS verified the key; this adds the reader's sread:/swrite: grants only after the user
+     * confirms in native trusted UI. The keys are built here from validated ids, so host JS
+     * cannot smuggle any other policy key in.
+     */
+    @PluginMethod
+    public void policyAddShareGrant(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            String owner = required(call, "owner");
+            String store = required(call, "store");
+            List<String> keys = shareGrantKeys(appId, owner, store, required(call, "access"));
+            JSONObject record = MiniAppPolicyStore.get(getContext(), appId);
+            if (record == null) throw new IllegalStateException("No native policy exists for this app");
+            if (MiniAppPolicyStore.hasShareGrants(record, keys)) { resolvePolicy(call, record); return; }
+            String access = call.getString("access");
+            String verb = "read".equals(access) ? "read" : "write".equals(access) ? "write to (but not read)" : "read and write";
+            String ownerName = call.getString("ownerName", owner);
+            if (ownerName.length() > 80) ownerName = ownerName.substring(0, 80);
+            confirmNatively(appId, call.getString("appName", appId), "dataSharing", owner + " / " + store,
+                "Let this app " + verb + " the \"" + store + "\" storage shared by " + ownerName + " (" + owner + ")? It used an access key from that app. Choose Allow to confirm.",
+                () -> MiniAppPolicyStore.addShareGrants(getContext(), appId, keys), call);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    /** Removes a reader's grants for one owner store (revoke / release). Lowering: no prompt. */
+    @PluginMethod
+    public void policyRemoveShareGrant(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            List<String> keys = shareGrantKeys(appId, required(call, "owner"), required(call, "store"), call.getString("access", "readwrite"));
+            JSONObject record = MiniAppPolicyStore.removeShareGrants(getContext(), appId, keys);
+            if (record == null) {
+                JSObject result = new JSObject();
+                result.put("policy", JSONObject.NULL);
+                call.resolve(result);
+            } else resolvePolicy(call, record);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    private static List<String> shareGrantKeys(String appId, String owner, String store, String access) {
+        List<String> keys = new ArrayList<>();
+        if ("read".equals(access) || "readwrite".equals(access)) keys.add(MiniAppPolicyKeys.keyFor("sread", appId, owner, store));
+        if ("write".equals(access) || "readwrite".equals(access)) keys.add(MiniAppPolicyKeys.keyFor("swrite", appId, owner, store));
+        if (keys.isEmpty() || keys.contains(null)) throw new IllegalArgumentException("Invalid share grant");
+        return keys;
+    }
+
     /** Iframe fallback (no isolated renderer): the same native decision, prompt included. */
     @PluginMethod
     public void authorizeCall(PluginCall call) {

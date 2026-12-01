@@ -37,6 +37,17 @@ const CLASSIFY_VECTORS: Array<{ appId: string; method: string; args: unknown[]; 
   { appId: 'edu.results', method: 'data.read', args: ['edu.fees', 'fees:summary'], expected: 'UNKNOWN|data.read|' },
   { appId: 'edu.results', method: 'data.read', args: ['edu.fees'], expected: 'UNKNOWN|data.read|' },
   { appId: 'edu.fees', method: 'data.publish', args: ['fees.summary', {}], expected: 'CALL|data.publish|dataSharing' },
+  // Key-based shared storage: the reader is always the caller; owner + store come from args.
+  { appId: 'edu.results', method: 'data.sharedGet', args: ['edu.fees', 'notes', 'a'], expected: 'CALL|sread:edu.results>edu.fees:notes|dataSharing' },
+  { appId: 'edu.results', method: 'data.sharedList', args: ['edu.fees', 'notes'], expected: 'CALL|sread:edu.results>edu.fees:notes|dataSharing' },
+  { appId: 'edu.results', method: 'data.sharedSet', args: ['edu.fees', 'notes', 'a', 1], expected: 'CALL|swrite:edu.results>edu.fees:notes|dataSharing' },
+  { appId: 'edu.results', method: 'data.sharedDelete', args: ['edu.fees', 'notes', 'a'], expected: 'CALL|swrite:edu.results>edu.fees:notes|dataSharing' },
+  { appId: 'edu.results', method: 'data.sharedGet', args: ['edu.results', 'notes', 'a'], expected: 'UNKNOWN|data.sharedGet|' },
+  { appId: 'edu.results', method: 'data.sharedSet', args: ['edu.fees', 'Notes', 'a', 1], expected: 'UNKNOWN|data.sharedSet|' },
+  { appId: 'edu.results', method: 'data.sharedGet', args: ['edu.fees>x', 'notes', 'a'], expected: 'UNKNOWN|data.sharedGet|' },
+  { appId: 'edu.results', method: 'data.redeemKey', args: ['ABCD-EFGH-JKMN'], expected: 'CALL|data.redeemKey|dataSharing' },
+  { appId: 'edu.fees', method: 'data.createKey', args: ['notes', { access: 'read' }], expected: 'CALL|data.createKey|dataSharing' },
+  { appId: 'edu.fees', method: 'data.storeSet', args: ['notes', 'a', 1], expected: 'CALL|data.storeSet|dataSharing' },
 ];
 
 function tsClassify(appId: string, method: string, args: unknown[]): string {
@@ -64,12 +75,24 @@ const CAP_VECTORS: Array<[string, string]> = [
   ['share:>edu.fees:k', '-'],
   ['share:edu.results:edu.fees>k', '-'],
   ['data.read', 'dataSharing'],
+  ['sread:edu.results>edu.fees:notes', 'dataSharing'],
+  ['swrite:edu.results>edu.fees:notes', 'dataSharing'],
+  ['sread:edu.fees>edu.fees:notes', '-'],
+  ['swrite:edu.results>edu.fees:', '-'],
+  ['sread:>edu.fees:notes', '-'],
+  ['sread:edu.results>edu.fees:Notes', '-'],
+  ['sdelete:edu.results>edu.fees:notes', '-'],
+  ['data.redeemKey', 'dataSharing'],
+  ['data.sharedSet', 'dataSharing'],
   ['apps.send', 'messaging'],
   ['events.apps.message', 'messaging'],
 ];
 
 const record = (methodDecisions: Record<string, string>, declared: string[]) => JSON.stringify({
   enabled: true, capabilityDecisions: { messaging: 'allow', identity: 'allow' }, methodDecisions, declared,
+});
+const grantRecord = (dataSharing: string, shareGrants: string[]) => JSON.stringify({
+  appId: 'edu.results', enabled: true, capabilityDecisions: { dataSharing }, methodDecisions: {}, declared: [], shareGrants,
 });
 const shareRecord = (methodDecisions: Record<string, string>, declared: string[]) => JSON.stringify({
   enabled: true, capabilityDecisions: { dataSharing: 'ask', messaging: 'allow' }, methodDecisions, declared,
@@ -86,6 +109,16 @@ const EFFECTIVE_VECTORS: Array<[string, string, string, string]> = [
   [shareRecord({}, []), 'share:edu.results>edu.fees:fees.summary', 'dataSharing', 'block'],
   [shareRecord({}, ['share:edu.results>edu.fees:fees.summary']), 'share:edu.results>edu.fees:fees.summary', 'dataSharing', 'ask'],
   [shareRecord({}, ['share:edu.results>edu.fees:fees.summary']), 'share:edu.results>edu.fees:fees.summary', 'messaging', 'block'],
+  // Store grants: allowed only for the record's own reader, only with the exact grant, and
+  // never while dataSharing is blocked. A declared key or a method decision cannot stand in.
+  [grantRecord('ask', []), 'sread:edu.results>edu.fees:notes', 'dataSharing', 'block'],
+  [grantRecord('ask', ['sread:edu.results>edu.fees:notes']), 'sread:edu.results>edu.fees:notes', 'dataSharing', 'allow'],
+  [grantRecord('ask', ['sread:edu.results>edu.fees:notes']), 'swrite:edu.results>edu.fees:notes', 'dataSharing', 'block'],
+  [grantRecord('block', ['sread:edu.results>edu.fees:notes']), 'sread:edu.results>edu.fees:notes', 'dataSharing', 'block'],
+  [grantRecord('allow', ['swrite:edu.results>edu.fees:notes']), 'swrite:edu.results>edu.fees:notes', 'dataSharing', 'allow'],
+  [grantRecord('allow', ['swrite:edu.results>edu.fees:notes']), 'swrite:edu.results>edu.fees:notes', 'messaging', 'block'],
+  [grantRecord('allow', ['sread:edu.other>edu.fees:notes']), 'sread:edu.other>edu.fees:notes', 'dataSharing', 'block'],
+  [JSON.stringify({ appId: 'edu.results', enabled: true, capabilityDecisions: { dataSharing: 'allow' }, methodDecisions: { 'sread:edu.results>edu.fees:notes': 'allow' }, declared: ['sread:edu.results>edu.fees:notes'], shareGrants: [] }), 'sread:edu.results>edu.fees:notes', 'dataSharing', 'block'],
 ];
 
 describe('keyed mini-app policy keys', () => {
@@ -94,6 +127,7 @@ describe('keyed mini-app policy keys', () => {
     for (const [key, capability] of CAP_VECTORS) expect(capabilityForMiniAppPolicyKey(key) ?? '-', key).toBe(capability);
     expect(parseMiniAppPolicyKey('msg:edu.fees>edu.results:fees.dues')).toEqual({ kind: 'message', capability: 'messaging', from: 'edu.fees', to: 'edu.results', topic: 'fees.dues' });
     expect(parseMiniAppPolicyKey('share:edu.results>edu.fees:fees.summary')).toEqual({ kind: 'share', capability: 'dataSharing', reader: 'edu.results', owner: 'edu.fees', key: 'fees.summary' });
+    expect(parseMiniAppPolicyKey('swrite:edu.results>edu.fees:notes')).toEqual({ kind: 'swrite', capability: 'dataSharing', reader: 'edu.results', owner: 'edu.fees', store: 'notes' });
   });
 
   it('puts every new broker method in an explicit rate-limit tier', () => {
@@ -102,6 +136,9 @@ describe('keyed mini-app policy keys', () => {
     for (const method of ['identity.getToken', 'identity.request', 'apps.send', 'apps.request']) expect(explicitRateLimitTier(method), method).toBe('medium');
     expect(explicitRateLimitTier('data.read')).toBe('light');
     for (const method of ['data.publish', 'data.unpublish']) expect(explicitRateLimitTier(method), method).toBe('medium');
+    for (const method of ['data.storeGet', 'data.storeList', 'data.listKeys', 'data.listGrants', 'data.myGrants', 'data.sharedGet', 'data.sharedList']) expect(explicitRateLimitTier(method), method).toBe('light');
+    for (const method of ['data.storeSet', 'data.storeDelete', 'data.revokeKey', 'data.revokeGrant', 'data.releaseGrant', 'data.sharedSet', 'data.sharedDelete']) expect(explicitRateLimitTier(method), method).toBe('medium');
+    for (const method of ['data.createKey', 'data.redeemKey']) expect(explicitRateLimitTier(method), method).toBe('userVisible');
   });
 });
 

@@ -62,6 +62,8 @@ const LIGHT_METHODS = [
   'homeWidget.list', 'homeWidget.get',
   'identity.status', 'apps.reply',
   'data.listPublished', 'data.read',
+  'data.storeGet', 'data.storeList', 'data.listKeys', 'data.listGrants', 'data.myGrants',
+  'data.sharedGet', 'data.sharedList',
 ] as const;
 
 const MEDIUM_METHODS = [
@@ -80,6 +82,8 @@ const MEDIUM_METHODS = [
   'identity.getToken', 'identity.request',
   'apps.send', 'apps.request',
   'data.publish', 'data.unpublish',
+  'data.storeSet', 'data.storeDelete', 'data.revokeKey', 'data.revokeGrant', 'data.releaseGrant',
+  'data.sharedSet', 'data.sharedDelete',
 ] as const;
 
 const USER_VISIBLE_METHODS = [
@@ -93,6 +97,9 @@ const USER_VISIBLE_METHODS = [
   'camera.getPhoto', 'camera.pickImages',
   'floatingUI.requestPermission', 'floatingUI.show',
   'homeWidget.requestPin',
+  // Key-based shared storage: generating keys and redeeming them (which can prompt the user)
+  // sit in the strict tier; redeemKey also has its own persisted failure lockout.
+  'data.createKey', 'data.redeemKey',
 ] as const;
 
 const METHOD_TIERS: ReadonlyMap<string, RateLimitTier> = new Map<string, RateLimitTier>([

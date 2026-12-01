@@ -6,6 +6,11 @@ import Foundation
 ///   identity.getToken / identity.request  ->  identity:<service>
 ///   apps.send / apps.request              ->  msg:<fromApp>><toApp>:<topic>
 ///   data.read                             ->  share:<readerApp>><ownerApp>:<key>
+///   data.sharedGet / data.sharedList      ->  sread:<readerApp>><ownerApp>:<store>
+///   data.sharedSet / data.sharedDelete    ->  swrite:<readerApp>><ownerApp>:<store>
+///
+/// sread / swrite keys are never manifest-declared; they are allowed only while the reader's
+/// policy record holds them as share grants the user confirmed in native trusted UI.
 ///
 /// The sender id always comes from the authenticated session, never from the page.
 enum MiniAppPolicyKeys {
@@ -43,7 +48,24 @@ enum MiniAppPolicyKeys {
             guard isAppId(appId), isAppId(first), isTopic(second), appId != first else { return nil }
             return "share:\(appId)>\(first!):\(second!)"
         }
+        if kind == "sread" || kind == "swrite" {
+            guard isAppId(appId), isAppId(first), isTopic(second), appId != first else { return nil }
+            return "\(kind):\(appId)>\(first!):\(second!)"
+        }
         return nil
+    }
+
+    /// True for sread: / swrite: keys (key-based shared storage grants).
+    static func isStoreGrant(_ key: String) -> Bool {
+        (key.hasPrefix("sread:") || key.hasPrefix("swrite:")) && capability(for: key) == "dataSharing"
+    }
+
+    /// The reader app of a well-formed sread: / swrite: key, else nil.
+    static func grantReader(_ key: String) -> String? {
+        guard isStoreGrant(key), let colon = key.firstIndex(of: ":") else { return nil }
+        let body = key[key.index(after: colon)...]
+        guard let arrow = body.firstIndex(of: ">") else { return nil }
+        return String(body[..<arrow])
     }
 
     /// Capability for a keyed key, or nil when it is not a well-formed keyed key.
@@ -69,6 +91,17 @@ enum MiniAppPolicyKeys {
             let owner = String(rest[..<colon])
             let name = String(rest[rest.index(after: colon)...])
             return isAppId(reader) && isAppId(owner) && isTopic(name) && reader != owner ? "dataSharing" : nil
+        }
+        if key.hasPrefix("sread:") || key.hasPrefix("swrite:") {
+            guard let prefixEnd = key.firstIndex(of: ":") else { return nil }
+            let body = String(key[key.index(after: prefixEnd)...])
+            guard let arrow = body.firstIndex(of: ">"), arrow != body.startIndex else { return nil }
+            let rest = body[body.index(after: arrow)...]
+            guard let colon = rest.firstIndex(of: ":"), colon != rest.startIndex else { return nil }
+            let reader = String(body[..<arrow])
+            let owner = String(rest[..<colon])
+            let store = String(rest[rest.index(after: colon)...])
+            return isAppId(reader) && isAppId(owner) && isTopic(store) && reader != owner ? "dataSharing" : nil
         }
         return nil
     }
