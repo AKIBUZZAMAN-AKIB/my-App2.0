@@ -40,7 +40,7 @@ Each is its own top-level page with its own icon, colour, storage and native bri
 | OpenShelf | `www/openshelf.html` | `shelf` |
 | Reminders | `www/reminder.html` | `alarm` |
 | Store | `www/store.html` | `store` |
-| Habit Tracker | `www/habit-tracker.html` | `habit` |
+| ProFit | `www/profit.html` | `habit` |
 
 ---
 
@@ -58,7 +58,7 @@ index.html ── location.replace('./home.html')      (launcher only)
 home.html ──── academic.html ──── agent.html ──── calendar.html ──── more.html
                                                           │
                         Bluetooth.html · my-note.html · openshelf.html
-                        reminder.html · store.html · habit-tracker.html
+                        reminder.html · store.html · profit.html
 ```
 
 * **The 5-button bar is shared, not duplicated.** `www/shell/nav.js` + `nav.css` are

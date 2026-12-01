@@ -123,7 +123,7 @@
     store: 'store.html',
     notes: 'my-note.html',
     reminder: 'reminder.html',
-    habits: 'habit-tracker.html',
+    habits: 'profit.html',
     shelf: 'openshelf.html',
     bluetooth: 'Bluetooth.html',
   });

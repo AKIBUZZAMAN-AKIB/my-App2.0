@@ -68,7 +68,7 @@ describe('native web staging', () => {
     for (const href of ['./home.html', './academic.html', './agent.html', './calendar.html', './more.html']) {
       expect(nav, `bottom bar must link ${href}`).toContain(href);
     }
-    for (const extra of ['browser.html', 'Bluetooth.html', 'my-note.html', 'openshelf.html', 'reminder.html', 'store.html', 'habit-tracker.html']) {
+    for (const extra of ['browser.html', 'Bluetooth.html', 'my-note.html', 'openshelf.html', 'reminder.html', 'store.html', 'profit.html']) {
       expect(nav, `bottom bar must know the ${extra} app`).toContain(extra);
     }
   });
