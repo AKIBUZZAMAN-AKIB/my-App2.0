@@ -27,6 +27,7 @@ enum MiniAppMethodCapabilities {
         "homeWidget",
         "identity",
         "messaging",
+        "dataSharing",
     ]
 
     static let methods: [String: String] = [
@@ -52,6 +53,10 @@ enum MiniAppMethodCapabilities {
         "browser.open": "browser",
         "camera.getPhoto": "camera",
         "camera.pickImages": "camera",
+        "data.listPublished": "dataSharing",
+        "data.publish": "dataSharing",
+        "data.read": "dataSharing",
+        "data.unpublish": "dataSharing",
         "filesystem.appendFile": "filesystem",
         "filesystem.deleteFile": "filesystem",
         "filesystem.mkdir": "filesystem",
@@ -132,10 +137,11 @@ enum MiniAppMethodCapabilities {
         "push.received": "pushNotifications",
     ]
 
-    /// Methods decided under an argument-derived key: method -> "identity" | "message".
+    /// Methods decided under an argument-derived key: method -> "identity" | "message" | "share".
     static let keyed: [String: String] = [
         "apps.request": "message",
         "apps.send": "message",
+        "data.read": "share",
         "identity.getToken": "identity",
         "identity.request": "identity",
     ]

@@ -56,6 +56,7 @@ export const CAPABILITY_LABELS: Record<string, { label: string; description: str
   homeWidget: { label: 'Home widget', description: 'Put a widget on your home screen' },
   identity: { label: 'Your account', description: 'Use your super-app sign-in with this app\'s own services (a separate, limited token per service)' },
   messaging: { label: 'Talk to other apps', description: 'Send messages to the specific apps and topics it declares' },
+  dataSharing: { label: 'Share saved data', description: 'Publish named data for the specific apps it lists, and read data other apps offer it (you approve each one)' },
 };
 
 export function capabilityLabel(capability: string): { label: string; description: string } {

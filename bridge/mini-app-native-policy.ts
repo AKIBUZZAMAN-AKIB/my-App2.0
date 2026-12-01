@@ -21,6 +21,7 @@ export const MINI_APP_POLICY_CAPABILITIES: readonly string[] = Object.freeze([
   'permissions', 'http', 'camera', 'location', 'backgroundLocation', 'haptics', 'notifications', 'alarms',
   'background', 'preferences', 'secureStorage', 'sqlite', 'filesystem', 'fileTransfer', 'browser', 'sharing',
   'networkStatus', 'appInfo', 'pushNotifications', 'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging',
+  'dataSharing',
 ]);
 
 /** Broker method -> capability. Every method the in-app NativeKit object exposes is listed. */
@@ -111,6 +112,10 @@ export const MINI_APP_METHOD_CAPABILITIES: Readonly<Record<string, string>> = Ob
   'apps.send': 'messaging',
   'apps.request': 'messaging',
   'apps.reply': 'messaging',
+  'data.publish': 'dataSharing',
+  'data.unpublish': 'dataSharing',
+  'data.listPublished': 'dataSharing',
+  'data.read': 'dataSharing',
 });
 
 /** `@subscribe` event name -> capability. */
@@ -148,15 +153,17 @@ export const MINI_APP_CONTROL_METHODS: readonly string[] = Object.freeze(['@capa
  *
  *   identity: identity:<service>              (identity.getToken / identity.request)
  *   message:  msg:<fromApp>><toApp>:<topic>   (apps.send / apps.request)
+ *   share:    share:<readerApp>><ownerApp>:<key> (data.read; reader = the calling app)
  *
  * The same rules are implemented natively in MiniAppPolicyKeys.java / .swift; the parity
  * test runs both against the vectors in tests/mini-app-native-policy.test.ts.
  */
-export const MINI_APP_KEYED_METHODS: Readonly<Record<string, 'identity' | 'message'>> = Object.freeze({
+export const MINI_APP_KEYED_METHODS: Readonly<Record<string, 'identity' | 'message' | 'share'>> = Object.freeze({
   'identity.getToken': 'identity',
   'identity.request': 'identity',
   'apps.send': 'message',
   'apps.request': 'message',
+  'data.read': 'share',
 });
 
 export const MINI_APP_ID_RE = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
@@ -185,10 +192,16 @@ export function messagePolicyKey(fromApp: string, toApp: string, topic: string):
   if (!isMiniAppId(fromApp) || !isMiniAppId(toApp) || !isMiniAppTopic(topic)) throw new Error('Invalid message route');
   return `msg:${fromApp}>${toApp}:${topic}`;
 }
+/** Shared-data read: the reader (always the calling app) reads one named entry the owner published. */
+export function sharePolicyKey(readerApp: string, ownerApp: string, key: string): string {
+  if (!isMiniAppId(readerApp) || !isMiniAppId(ownerApp) || !isMiniAppTopic(key) || readerApp === ownerApp) throw new Error('Invalid shared-data key');
+  return `share:${readerApp}>${ownerApp}:${key}`;
+}
 
 export type ParsedMiniAppPolicyKey =
   | { kind: 'identity'; capability: 'identity'; service: string }
-  | { kind: 'message'; capability: 'messaging'; from: string; to: string; topic: string };
+  | { kind: 'message'; capability: 'messaging'; from: string; to: string; topic: string }
+  | { kind: 'share'; capability: 'dataSharing'; reader: string; owner: string; key: string };
 
 /** Parses a keyed policy key; undefined when the key is not a well-formed keyed key. */
 export function parseMiniAppPolicyKey(key: unknown): ParsedMiniAppPolicyKey | undefined {
@@ -208,6 +221,17 @@ export function parseMiniAppPolicyKey(key: unknown): ParsedMiniAppPolicyKey | un
     if (!isMiniAppId(from) || !isMiniAppId(to) || !isMiniAppTopic(topic)) return undefined;
     return { kind: 'message', capability: 'messaging', from, to, topic };
   }
+  if (key.startsWith('share:')) {
+    const body = key.slice(6);
+    const arrow = body.indexOf('>');
+    const colon = body.indexOf(':', arrow + 1);
+    if (arrow <= 0 || colon <= arrow + 1) return undefined;
+    const reader = body.slice(0, arrow);
+    const owner = body.slice(arrow + 1, colon);
+    const name = body.slice(colon + 1);
+    if (!isMiniAppId(reader) || !isMiniAppId(owner) || !isMiniAppTopic(name) || reader === owner) return undefined;
+    return { kind: 'share', capability: 'dataSharing', reader, owner, key: name };
+  }
   return undefined;
 }
 
@@ -223,6 +247,7 @@ export function miniAppPolicyKey(appId: string, method: string, args: unknown): 
   const list = Array.isArray(args) ? args : [];
   try {
     if (kind === 'identity') return identityPolicyKey(list[0] as string);
+    if (kind === 'share') return sharePolicyKey(appId, list[0] as string, list[1] as string);
     return messagePolicyKey(appId, list[0] as string, list[1] as string);
   } catch {
     return undefined;
@@ -254,7 +279,7 @@ export function renderJavaMiniAppPolicyTables(): string {
   lines.push('    };', '');
   lines.push('    static final Map<String, String> METHODS;');
   lines.push('    static final Map<String, String> SUBSCRIPTIONS;');
-  lines.push('    /** Methods decided under an argument-derived key: method -> "identity" | "message". */');
+  lines.push('    /** Methods decided under an argument-derived key: method -> "identity" | "message" | "share". */');
   lines.push('    static final Map<String, String> KEYED;');
   lines.push('    static final java.util.Set<String> CONTROL;', '');
   lines.push('    static {');
@@ -289,7 +314,7 @@ export function renderSwiftMiniAppPolicyTables(): string {
   lines.push('    static let subscriptions: [String: String] = [');
   for (const [event, capability] of sortedEntries(MINI_APP_SUBSCRIPTION_CAPABILITIES)) lines.push(`        "${event}": "${capability}",`);
   lines.push('    ]', '');
-  lines.push('    /// Methods decided under an argument-derived key: method -> "identity" | "message".');
+  lines.push('    /// Methods decided under an argument-derived key: method -> "identity" | "message" | "share".');
   lines.push('    static let keyed: [String: String] = [');
   for (const [method, kind] of sortedEntries(MINI_APP_KEYED_METHODS)) lines.push(`        "${method}": "${kind}",`);
   lines.push('    ]', '');

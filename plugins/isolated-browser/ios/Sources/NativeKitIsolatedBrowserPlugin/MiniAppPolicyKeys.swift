@@ -5,6 +5,7 @@ import Foundation
 ///
 ///   identity.getToken / identity.request  ->  identity:<service>
 ///   apps.send / apps.request              ->  msg:<fromApp>><toApp>:<topic>
+///   data.read                             ->  share:<readerApp>><ownerApp>:<key>
 ///
 /// The sender id always comes from the authenticated session, never from the page.
 enum MiniAppPolicyKeys {
@@ -38,6 +39,10 @@ enum MiniAppPolicyKeys {
             guard isAppId(appId), isAppId(first), isTopic(second) else { return nil }
             return "msg:\(appId)>\(first!):\(second!)"
         }
+        if kind == "share" {
+            guard isAppId(appId), isAppId(first), isTopic(second), appId != first else { return nil }
+            return "share:\(appId)>\(first!):\(second!)"
+        }
         return nil
     }
 
@@ -54,6 +59,16 @@ enum MiniAppPolicyKeys {
             let to = String(rest[..<colon])
             let topic = String(rest[rest.index(after: colon)...])
             return isAppId(from) && isAppId(to) && isTopic(topic) ? "messaging" : nil
+        }
+        if key.hasPrefix("share:") {
+            let body = String(key.dropFirst(6))
+            guard let arrow = body.firstIndex(of: ">"), arrow != body.startIndex else { return nil }
+            let rest = body[body.index(after: arrow)...]
+            guard let colon = rest.firstIndex(of: ":"), colon != rest.startIndex else { return nil }
+            let reader = String(body[..<arrow])
+            let owner = String(rest[..<colon])
+            let name = String(rest[rest.index(after: colon)...])
+            return isAppId(reader) && isAppId(owner) && isTopic(name) && reader != owner ? "dataSharing" : nil
         }
         return nil
     }

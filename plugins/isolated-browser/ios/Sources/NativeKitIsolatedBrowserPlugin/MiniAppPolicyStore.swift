@@ -326,7 +326,9 @@ enum MiniAppPolicyGate {
                   let key = MiniAppPolicyKeys.key(kind: keyedKind, appId: appId, first: first, second: second) else {
                 return Classified(kind: .unknown, id: id, method: method, policyMethod: method, capability: "", summary: "")
             }
-            let summary = keyedKind == "identity" ? "Sign in to service: \(first!)" : "Send to \(first!) (topic \(second!))"
+            let summary = keyedKind == "identity" ? "Sign in to service: \(first!)"
+                : keyedKind == "share" ? "Read \"\(second!)\" shared by \(first!)"
+                : "Send to \(first!) (topic \(second!))"
             return Classified(kind: .call, id: id, method: method, policyMethod: key, capability: capability, summary: summary)
         }
         if method == "@subscribe" {

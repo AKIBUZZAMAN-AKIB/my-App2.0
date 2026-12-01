@@ -19,6 +19,7 @@ import {
 import { createMiniAppArtifactManager, MINI_APP_HOME_WIDGET_SLOT_PREFIX } from './mini-app-artifacts';
 import { MiniAppRateLimiter, resolveRateLimits, type RateLimitConfig, type RateLimitTier } from './mini-app-rate-limit';
 import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messagePolicyKey } from './mini-app-native-policy';
+import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
 
@@ -29,7 +30,7 @@ export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'permissions', 'http', 'camera', 'location', 'backgroundLocation', 'haptics',
   'notifications', 'alarms', 'background', 'preferences', 'secureStorage', 'sqlite',
   'filesystem', 'fileTransfer', 'sharing', 'networkStatus', 'appInfo', 'pushNotifications', 'browser',
-  'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging',
+  'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging', 'dataSharing',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];
@@ -105,6 +106,8 @@ type AppManifest = {
   messaging?: ManifestMessaging;
   /** Identity services this app may obtain user tokens for (bridge/mini-app-identity.ts). */
   identity?: ManifestIdentity;
+  /** Named JSON entries this app offers to / reads from other apps (bridge/mini-app-data-sharing.ts). */
+  sharing?: ManifestSharing;
 };
 type InstalledApp = {
   id: string;
@@ -690,6 +693,7 @@ function parseManifest(files: PackageFile[], options: Record<string, any>, integ
     ...(webComponent ? { webComponent } : {}),
     ...withOptional('messaging', parseManifestMessaging(raw.messaging, id)),
     ...withOptional('identity', parseManifestIdentity(raw.identity)),
+    ...withOptional('sharing', parseManifestSharing(raw.sharing, id)),
   };
 }
 
@@ -1654,6 +1658,7 @@ export const APP_BROWSER_BOOTSTRAP_METHODS: readonly string[] = Object.freeze([
     'homeWidget.publish', 'homeWidget.list', 'homeWidget.get', 'homeWidget.remove', 'homeWidget.activate', 'homeWidget.requestPin',
     'identity.status', 'identity.getToken', 'identity.request',
     'apps.send', 'apps.request', 'apps.reply',
+    'data.publish', 'data.unpublish', 'data.listPublished', 'data.read',
 ]);
 
 function bootstrapSource(token: string, app: InstalledApp): string {
@@ -1886,6 +1891,47 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   methods['apps.send'] = { capability: 'messaging', run: sessionOnly };
   methods['apps.request'] = { capability: 'messaging', run: sessionOnly };
   methods['apps.reply'] = { capability: 'messaging', run: sessionOnly };
+  // Shared data (plan item 5): host-mediated, both-sides-declared, user-consented, read-only
+  // copies. No app ever touches another app's storage, cookies or WebView profile.
+  const sharedData = createSharedDataStore({
+    storage: {
+      get: (key) => nativeKit.preferences.get(key),
+      set: (key, value) => nativeKit.preferences.set(key, value),
+      remove: (key) => nativeKit.preferences.remove(key),
+      keys: async () => ((await nativeKit.preferences.keys())?.keys ?? []).map(String).filter((key: string) => key.startsWith(SHARING_STORAGE_PREFIX)),
+    },
+    resolveOwner: async (ownerId) => {
+      const owner = await getApp(ownerId, false).catch(() => undefined);
+      if (!owner) return undefined;
+      const ownerPolicy = await getPolicy(owner).catch(() => undefined);
+      return { sharing: owner.manifest.sharing, enabled: !!ownerPolicy?.enabled, dataSharingBlocked: !ownerPolicy || ownerPolicy.capabilityDecisions.dataSharing === 'block' };
+    },
+    audit: (event) => {
+      // Successful reads are audited on both sides, so the owner's activity log shows who
+      // read what. Failed reads are logged for the reader only (the owner may not exist).
+      const rows = event.reader ? (event.outcome === 'ok' ? [event.reader, event.owner] : [event.reader]) : [event.owner];
+      for (const appId of rows) {
+        void saveAudit({
+          appId,
+          appName: Array.from(sessions.values()).find((session) => session.app.id === appId)?.app.manifest.name ?? appId,
+          capability: 'dataSharing',
+          method: `data.${event.action}:${appId === event.owner ? (event.reader ?? event.owner) : event.owner}:${event.key}`.slice(0, 200),
+          outcome: event.outcome === 'ok' ? 'success' : 'error', authorization: 'control',
+          timestamp: new Date().toISOString(), durationMs: 0, ...(event.outcome !== 'ok' ? { error: event.outcome === 'denied' ? 'POLICY_DENIED' : 'CALL_FAILED' } : {}),
+        }).catch(() => undefined);
+      }
+    },
+  });
+  methods['data.publish'] = { capability: 'dataSharing', run: (ctx, [key, value]) => sharedData.publish({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }, key, value) };
+  methods['data.unpublish'] = { capability: 'dataSharing', run: (ctx, [key]) => sharedData.unpublish({ id: ctx.app.id }, key) };
+  methods['data.listPublished'] = { capability: 'dataSharing', run: (ctx) => sharedData.listPublished({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }) };
+  methods['data.read'] = {
+    capability: 'dataSharing',
+    run: (ctx, [owner, key]) => {
+      if (owner === ctx.app.id) throw sharingError('DATA_INVALID', 'Read your own data with preferences/secureStorage, not data.read');
+      return sharedData.read({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }, owner, key);
+    },
+  };
   // Resolved once per browser instance; every session gets its own buckets from it.
   const rateLimits: RateLimitConfig = resolveRateLimits(config);
   const stoppingSessions = new Set<string>();
@@ -2448,12 +2494,14 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           let policyKey = method;
           if (MINI_APP_KEYED_METHODS[method]) {
             const key = miniAppPolicyKey(session.app.id, method, args);
-            if (!key) throw permissionFailure('POLICY_DENIED', `Invalid ${MINI_APP_KEYED_METHODS[method] === 'identity' ? 'identity service' : 'message target or topic'} for ${method}`);
+            if (!key) throw permissionFailure('POLICY_DENIED', `Invalid ${MINI_APP_KEYED_METHODS[method] === 'identity' ? 'identity service' : MINI_APP_KEYED_METHODS[method] === 'share' ? 'shared-data owner or key' : 'message target or topic'} for ${method}`);
             auditedMethod = key;
             if (!declaredPolicyKeys({ ...session.app.manifest, id: session.app.id }).includes(key)) {
               throw permissionFailure('POLICY_DENIED', MINI_APP_KEYED_METHODS[method] === 'identity'
                 ? `The app manifest does not declare identity service ${String(args[0])}`
-                : `messaging.sends does not declare ${String(args[0])} / ${String(args[1])}`);
+                : MINI_APP_KEYED_METHODS[method] === 'share'
+                  ? `sharing.reads does not declare ${String(args[0])} / ${String(args[1])}`
+                  : `messaging.sends does not declare ${String(args[0])} / ${String(args[1])}`);
             }
             policyKey = key;
           }
@@ -2708,6 +2756,11 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       try { await nativeKit.secureStorage.remove(resource.nativeKey); await idbDelete('resources', resource.id); }
       catch (error) { errors.push(cleanupError(`secure-storage key ${resource.logicalId}`, error)); }
     }
+    // Uninstall and clear-data delete everything this app published for other apps. (Closing
+    // or disabling the app keeps it; disabled owners are simply unreadable. A dataSharing
+    // block deletes it through setCapabilityDecision.)
+    try { await sharedData.dropOwner(appId); }
+    catch (error) { errors.push(cleanupError('shared-data deletion', error)); }
     if (nativeKit.config.features.filesystem === true) for (const directory of ['Data', 'Cache']) {
       try { await nativeKit.filesystem.rmdir({ directory, path: safeRelativeDataPath(appId, ''), recursive: true }); }
       catch (error) { if (!isMissingResourceError(error)) errors.push(cleanupError(`${directory} filesystem root`, error)); }
@@ -2856,7 +2909,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message']);
 
   function assertExposedMethod(method: string): void {
-    if (parseMiniAppPolicyKey(method)) return; // identity:<service> or msg:<from>><to>:<topic>
+    if (parseMiniAppPolicyKey(method)) return; // identity:<service>, msg:<from>><to>:<topic> or share:<reader>><owner>:<key>
     if (!METHOD_RE.test(method) || (!methods[method] && !subscriptionMethods.has(method))) throw new Error('Method is not exposed by App Browser');
   }
 
@@ -2881,6 +2934,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       ['native resource revocation', () => releaseOwnedNativeState(appId, capability)],
       ...((capability === 'miniUI' || capability === 'floatingUI' || capability === 'homeWidget')
         ? [['UI artifact deactivation', () => artifactManager.deactivateOwner(artifactOwner(app), capability === 'miniUI' ? 'mini-ui' : capability === 'floatingUI' ? 'floating-ui' : 'home-widget')] as [string, () => Promise<void>]] : []),
+      ...(capability === 'dataSharing' && decision === 'block'
+        ? [['shared-data deletion', async () => { await sharedData.dropOwner(appId); }] as [string, () => Promise<void>]] : []),
     ]);
     return normalized;
   }

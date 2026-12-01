@@ -31,11 +31,12 @@ final class MiniAppMethodCapabilities {
         "homeWidget",
         "identity",
         "messaging",
+        "dataSharing",
     };
 
     static final Map<String, String> METHODS;
     static final Map<String, String> SUBSCRIPTIONS;
-    /** Methods decided under an argument-derived key: method -> "identity" | "message". */
+    /** Methods decided under an argument-derived key: method -> "identity" | "message" | "share". */
     static final Map<String, String> KEYED;
     static final java.util.Set<String> CONTROL;
 
@@ -63,6 +64,10 @@ final class MiniAppMethodCapabilities {
         methods.put("browser.open", "browser");
         methods.put("camera.getPhoto", "camera");
         methods.put("camera.pickImages", "camera");
+        methods.put("data.listPublished", "dataSharing");
+        methods.put("data.publish", "dataSharing");
+        methods.put("data.read", "dataSharing");
+        methods.put("data.unpublish", "dataSharing");
         methods.put("filesystem.appendFile", "filesystem");
         methods.put("filesystem.deleteFile", "filesystem");
         methods.put("filesystem.mkdir", "filesystem");
@@ -144,6 +149,7 @@ final class MiniAppMethodCapabilities {
         Map<String, String> keyed = new HashMap<>();
         keyed.put("apps.request", "message");
         keyed.put("apps.send", "message");
+        keyed.put("data.read", "share");
         keyed.put("identity.getToken", "identity");
         keyed.put("identity.request", "identity");
         KEYED = Collections.unmodifiableMap(keyed);

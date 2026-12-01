@@ -33,7 +33,7 @@ final class MiniAppPolicyGate {
 
     private MiniAppPolicyGate() {}
 
-    /** Classifies without a session app id; keyed message calls are then UNKNOWN (denied). */
+    /** Classifies without a session app id; keyed message/share calls are then UNKNOWN (denied). */
     static Classified classify(String requestJson) { return classify(requestJson, null); }
 
     static Classified classify(String requestJson, String appId) {
@@ -59,7 +59,9 @@ final class MiniAppPolicyGate {
             String second = args == null || !(args.opt(1) instanceof String) ? null : args.optString(1);
             String key = MiniAppPolicyKeys.keyFor(keyedKind, appId, first, second);
             if (key == null || capability == null) return new Classified(Kind.UNKNOWN, id, method, method, "", "");
-            String summary = "identity".equals(keyedKind) ? "Sign in to service: " + first : "Send to " + first + " (topic " + second + ")";
+            String summary = "identity".equals(keyedKind) ? "Sign in to service: " + first
+                : "share".equals(keyedKind) ? "Read \"" + second + "\" shared by " + first
+                : "Send to " + first + " (topic " + second + ")";
             return new Classified(Kind.CALL, id, method, key, capability, summary);
         }
         if ("@subscribe".equals(method)) {

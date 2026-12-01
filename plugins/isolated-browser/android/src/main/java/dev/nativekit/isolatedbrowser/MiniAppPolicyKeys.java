@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
  *
  *   identity.getToken / identity.request  ->  identity:&lt;service&gt;
  *   apps.send / apps.request              ->  msg:&lt;fromApp&gt;&gt;&lt;toApp&gt;:&lt;topic&gt;
+ *   data.read                             ->  share:&lt;readerApp&gt;&gt;&lt;ownerApp&gt;:&lt;key&gt;
  *
  * The sender id always comes from the authenticated session (the broker service's record of
  * the renderer), never from the page, so a page cannot ask for another app's route.
@@ -33,6 +34,10 @@ final class MiniAppPolicyKeys {
             if (!isAppId(appId) || !isAppId(first) || !isTopic(second)) return null;
             return "msg:" + appId + ">" + first + ":" + second;
         }
+        if ("share".equals(kind)) {
+            if (!isAppId(appId) || !isAppId(first) || !isTopic(second) || appId.equals(first)) return null;
+            return "share:" + appId + ">" + first + ":" + second;
+        }
         return null;
     }
 
@@ -49,6 +54,16 @@ final class MiniAppPolicyKeys {
             String to = body.substring(arrow + 1, colon);
             String topic = body.substring(colon + 1);
             return isAppId(from) && isAppId(to) && isTopic(topic) ? "messaging" : null;
+        }
+        if (key.startsWith("share:")) {
+            String body = key.substring(6);
+            int arrow = body.indexOf('>');
+            int colon = arrow < 0 ? -1 : body.indexOf(':', arrow + 1);
+            if (arrow <= 0 || colon <= arrow + 1) return null;
+            String reader = body.substring(0, arrow);
+            String owner = body.substring(arrow + 1, colon);
+            String name = body.substring(colon + 1);
+            return isAppId(reader) && isAppId(owner) && isTopic(name) && !reader.equals(owner) ? "dataSharing" : null;
         }
         return null;
     }

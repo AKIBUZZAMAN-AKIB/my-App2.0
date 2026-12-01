@@ -146,6 +146,54 @@ still accepts the route, sender still installed, enabled, declaring it and not
 blocked. Messages that fail are dropped silently (audited). Uninstalling either
 app drops its queued mail. The mailbox does not survive a host restart.
 
+## Shared data (`dataSharing` capability)
+
+Mini apps never get each other's preferences, secure storage, databases, files,
+cookies or WebView profile. To share saved data, an owner app publishes a named
+JSON entry into a host-only store and a reader app reads a copy of it through the
+broker. Both sides declare it, exactly, with no wildcards:
+
+```json
+// owner (edu.fees)
+"requestedCapabilities": ["dataSharing"],
+"sharing": { "offers": [{ "key": "fees.summary", "to": ["edu.results"] }] }
+
+// reader (edu.results)
+"requestedCapabilities": ["dataSharing"],
+"sharing": { "reads": [{ "from": "edu.fees", "key": "fees.summary" }] }
+```
+
+Owner methods (decided under `dataSharing`): `data.publish(key, value)` (replaces
+the entry), `data.unpublish(key)`, `data.listPublished()`. Reader method:
+`data.read(owner, key)` returns `{ from, key, value, updatedAt }`.
+
+- Each read route is decided by the user under
+  `share:<reader>><owner>:<key>` (prompt: Read "<key>" shared by <owner>). The
+  reader is always the calling session's app id. Keys not in the reader's
+  `sharing.reads` are blocked natively without a prompt.
+- The broker checks again at read time that the owner is installed, enabled, not
+  blocked for `dataSharing`, still offers the key to this reader, and has published
+  it. Every one of those failures is the same `DATA_UNAVAILABLE`, so a reader
+  cannot probe installs. Undeclared reads fail with `DATA_NOT_DECLARED`.
+- Reads return a fresh JSON copy. Only the owner can write, and only keys in its
+  own `sharing.offers`.
+- Limits: 32 offers / reads, 16 readers per offer, 64 KiB per entry, 256 KiB and 32
+  entries per owner (`DATA_TOO_LARGE`, `DATA_QUOTA`). `data.read` and
+  `data.listPublished` are in the light rate-limit tier; `data.publish` and
+  `data.unpublish` in the medium tier.
+- Storage: native preferences under `nativekit.appBrowser.shared.v1.<base64url(owner)>.<key>`,
+  outside every app's `nativekit.appBrowser.v2.<id>.` namespace, so no mini app
+  can name it through `preferences.*`. It survives restarts.
+- Lifetime: uninstall and clear-data delete the owner's entries; blocking
+  `dataSharing` for the owner deletes them; disabling keeps them but makes them
+  unreadable; an update that withdraws an offer makes the entry unreadable and it
+  is pruned on the next read.
+- Audit: every publish, unpublish and read is recorded on the owner's and the
+  reader's activity logs (`data.read:<peer>:<key>`).
+- Not for secrets: tokens stay with the identity broker; do not publish
+  credentials. The capability is never in `defaultCapabilities`, so the host
+  cannot pre-allow it.
+
 ## Native parity
 
 `MiniAppPolicyKeys.java/.swift` mirror `bridge/mini-app-native-policy.ts`. Run

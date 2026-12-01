@@ -30,6 +30,13 @@ const CLASSIFY_VECTORS: Array<{ appId: string; method: string; args: unknown[]; 
   { appId: 'edu.fees', method: 'identity.status', args: [], expected: 'CALL|identity.status|identity' },
   { appId: 'edu.fees', method: 'apps.reply', args: ['req', {}], expected: 'CONTROL|apps.reply|broker' },
   { appId: 'edu.fees', method: '@subscribe', args: ['apps.message'], expected: 'CALL|events.apps.message|messaging' },
+  // Shared data: the reader is always the calling app; it cannot name itself or inject separators.
+  { appId: 'edu.results', method: 'data.read', args: ['edu.fees', 'fees.summary'], expected: 'CALL|share:edu.results>edu.fees:fees.summary|dataSharing' },
+  { appId: 'edu.results', method: 'data.read', args: ['edu.results', 'fees.summary'], expected: 'UNKNOWN|data.read|' },
+  { appId: 'edu.results', method: 'data.read', args: ['edu.fees>edu.results', 'fees.summary'], expected: 'UNKNOWN|data.read|' },
+  { appId: 'edu.results', method: 'data.read', args: ['edu.fees', 'fees:summary'], expected: 'UNKNOWN|data.read|' },
+  { appId: 'edu.results', method: 'data.read', args: ['edu.fees'], expected: 'UNKNOWN|data.read|' },
+  { appId: 'edu.fees', method: 'data.publish', args: ['fees.summary', {}], expected: 'CALL|data.publish|dataSharing' },
 ];
 
 function tsClassify(appId: string, method: string, args: unknown[]): string {
@@ -51,12 +58,21 @@ const CAP_VECTORS: Array<[string, string]> = [
   ['msg:>edu.results:t', '-'],
   ['msg:edu.fees:edu.results>t', '-'],
   [`msg:edu.fees>edu.results:${'a'.repeat(65)}`, '-'],
+  ['share:edu.results>edu.fees:fees.summary', 'dataSharing'],
+  ['share:edu.fees>edu.fees:fees.summary', '-'],
+  ['share:edu.results>edu.fees:', '-'],
+  ['share:>edu.fees:k', '-'],
+  ['share:edu.results:edu.fees>k', '-'],
+  ['data.read', 'dataSharing'],
   ['apps.send', 'messaging'],
   ['events.apps.message', 'messaging'],
 ];
 
 const record = (methodDecisions: Record<string, string>, declared: string[]) => JSON.stringify({
   enabled: true, capabilityDecisions: { messaging: 'allow', identity: 'allow' }, methodDecisions, declared,
+});
+const shareRecord = (methodDecisions: Record<string, string>, declared: string[]) => JSON.stringify({
+  enabled: true, capabilityDecisions: { dataSharing: 'ask', messaging: 'allow' }, methodDecisions, declared,
 });
 const EFFECTIVE_VECTORS: Array<[string, string, string, string]> = [
   // Undeclared keyed keys are blocked even when the whole capability is allowed.
@@ -66,6 +82,10 @@ const EFFECTIVE_VECTORS: Array<[string, string, string, string]> = [
   // A keyed key decided under the wrong capability is blocked.
   [record({}, ['identity:fees']), 'identity:fees', 'messaging', 'block'],
   [record({}, ['identity:fees']), 'identity:fees', 'identity', 'allow'],
+  // Share keys follow the same rules: undeclared = blocked, capability must match.
+  [shareRecord({}, []), 'share:edu.results>edu.fees:fees.summary', 'dataSharing', 'block'],
+  [shareRecord({}, ['share:edu.results>edu.fees:fees.summary']), 'share:edu.results>edu.fees:fees.summary', 'dataSharing', 'ask'],
+  [shareRecord({}, ['share:edu.results>edu.fees:fees.summary']), 'share:edu.results>edu.fees:fees.summary', 'messaging', 'block'],
 ];
 
 describe('keyed mini-app policy keys', () => {
@@ -73,12 +93,15 @@ describe('keyed mini-app policy keys', () => {
     for (const vector of CLASSIFY_VECTORS) expect(tsClassify(vector.appId, vector.method, vector.args), vector.method + JSON.stringify(vector.args)).toBe(vector.expected);
     for (const [key, capability] of CAP_VECTORS) expect(capabilityForMiniAppPolicyKey(key) ?? '-', key).toBe(capability);
     expect(parseMiniAppPolicyKey('msg:edu.fees>edu.results:fees.dues')).toEqual({ kind: 'message', capability: 'messaging', from: 'edu.fees', to: 'edu.results', topic: 'fees.dues' });
+    expect(parseMiniAppPolicyKey('share:edu.results>edu.fees:fees.summary')).toEqual({ kind: 'share', capability: 'dataSharing', reader: 'edu.results', owner: 'edu.fees', key: 'fees.summary' });
   });
 
   it('puts every new broker method in an explicit rate-limit tier', () => {
     expect(explicitRateLimitTier('identity.status')).toBe('light');
     expect(explicitRateLimitTier('apps.reply')).toBe('light');
     for (const method of ['identity.getToken', 'identity.request', 'apps.send', 'apps.request']) expect(explicitRateLimitTier(method), method).toBe('medium');
+    expect(explicitRateLimitTier('data.read')).toBe('light');
+    for (const method of ['data.publish', 'data.unpublish']) expect(explicitRateLimitTier(method), method).toBe('medium');
   });
 });
 

@@ -24,6 +24,7 @@
  */
 
 import { isMiniAppId, isMiniAppTopic, messagePolicyKey, identityPolicyKey } from './mini-app-native-policy';
+import { declaredSharePolicyKeys, type ManifestSharing } from './mini-app-data-sharing';
 
 export type MessagingRoute = { to: string; topic: string };
 export type MessagingAccept = { from: string; topic: string };
@@ -109,10 +110,11 @@ export function parseManifestMessaging(value: unknown, selfId: string): Manifest
  * Every keyed policy key a manifest declares. Native blocks any keyed call whose key is not
  * in this list, so a package cannot even raise a prompt for a route it did not declare.
  */
-export function declaredPolicyKeys(manifest: { id: string; messaging?: ManifestMessaging; identity?: { services: Array<{ service: string }> } }): string[] {
+export function declaredPolicyKeys(manifest: { id: string; messaging?: ManifestMessaging; identity?: { services: Array<{ service: string }> }; sharing?: ManifestSharing }): string[] {
   const keys = new Set<string>();
   for (const route of manifest.messaging?.sends ?? []) keys.add(messagePolicyKey(manifest.id, route.to, route.topic));
   for (const entry of manifest.identity?.services ?? []) keys.add(identityPolicyKey(entry.service));
+  for (const key of declaredSharePolicyKeys(manifest.id, manifest.sharing)) keys.add(key);
   return Array.from(keys).sort();
 }
 
