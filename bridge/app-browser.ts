@@ -1,5 +1,7 @@
 import { unzipSync } from 'fflate';
+import { Capacitor } from '@capacitor/core';
 import { NativeKitIsolatedBrowser } from '@nativekit/isolated-browser';
+import { createNativePolicyAuthority, type NativeCallGrant } from './mini-app-native-policy-client';
 import { buildMiniAppPanelSnapshot, isHostPanelRequest, parseMiniAppPanelRequest } from './mini-app-panel';
 import {
   ARTIFACT_KINDS,
@@ -1863,7 +1865,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       if (!session || session.app.id !== request.appId || stoppingSessions.has(session.id)) throw permissionFailure('PERMISSION_CANCELLED', 'The requesting app session is no longer active');
       const current = await getApp(request.appId);
       if (current.integrity !== session.app.integrity) throw permissionFailure('PERMISSION_CANCELLED', 'The app package changed while permission was pending');
-      if (action === 'allow_always' || action === 'block_always') {
+      if ((action === 'allow_always' || action === 'block_always') && !nativePolicy.active()) {
         const policy = await getPolicy(current);
         if (!policy.enabled) throw permissionFailure('PERMISSION_CANCELLED', 'The app was disabled while permission was pending');
         policy.methodDecisions[request.method] = action === 'allow_always' ? 'allow' : 'block';
@@ -1944,7 +1946,20 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     }
   }
 
-  async function authorize(session: RpcSession, callId: number, method: string, capability: AppBrowserCapability, args: any[], audit: AuditRecord): Promise<{ policy: AppPolicy; authorization: AuditRecord['authorization'] }> {
+  async function authorize(session: RpcSession, callId: number, method: string, capability: AppBrowserCapability, args: any[], audit: AuditRecord, nativeGrant?: NativeCallGrant): Promise<{ policy: AppPolicy; authorization: AuditRecord['authorization'] }> {
+    if (nativePolicy.active()) {
+      // The decision was made natively. Isolated sessions arrive with the native gate's
+      // authorization stamped on the event; iframe-fallback sessions ask the native gate now.
+      // JS never turns a native "no" into a "yes" and never prompts or writes policy here.
+      const authorization = session.renderer === 'isolated'
+        ? nativePolicy.acceptGrant(nativeGrant, method, capability)
+        : await nativePolicy.authorizeCall(session.app, method, summarizePermissionArguments(args));
+      const active = sessions.get(session.id);
+      if (active !== session || stoppingSessions.has(session.id)) throw permissionFailure('PERMISSION_CANCELLED', 'The app session changed before permission could be used');
+      const policy = await getPolicy(session.app);
+      if (!policy.enabled) throw permissionFailure('PERMISSION_CANCELLED', 'The app was disabled before the native operation started');
+      return { policy, authorization: authorization as AuditRecord['authorization'] };
+    }
     let policy = await getPolicy(session.app);
     const decision = getAppBrowserPermissionDecision(policy, method, capability);
     if (decision === 'block') throw permissionFailure('POLICY_DENIED', `Native API blocked for ${session.app.id}: ${method}`);
@@ -1976,7 +1991,11 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             try {
               const message = boundedJson(JSON.parse(event.request), 2_097_152, 'Isolated RPC envelope') as any;
               if (message?.channel !== RPC_CHANNEL || message.direction !== 'request' || message.token !== session.token || !Number.isSafeInteger(message.id) || typeof message.method !== 'string') return;
-              void execute(session, message.id, message.method, message.args);
+              // Only calls the native policy gate let through carry an authorization; the
+              // native side already answered blocked calls. Anything else is dropped.
+              const nativeGrant = nativePolicy.grantFromEvent(event);
+              if (!nativeGrant) return;
+              void execute(session, message.id, message.method, message.args, nativeGrant);
             } catch { /* Malformed isolated messages fail closed in the native and host transports. */ }
           }),
           NativeKitIsolatedBrowser.addListener('isolatedBrowserPanelRequest', (event: any) => {
@@ -2142,7 +2161,26 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     })) as Record<string, AppBrowserPermissionDecision>;
   }
 
+  /**
+   * On Android/iOS the permission decisions (enabled, capability and method allow/ask/block)
+   * live in the native policy store, which host JS can read but not grant from. The IndexedDB
+   * 'policies' row then only carries non-decision settings (allowed hosts, network mode, media,
+   * colour scheme); its decision fields are ignored, and on first sight they are migrated
+   * fail-closed (only blocks and a disabled state carry over, every allow becomes ask).
+   */
+  // Active whenever the native isolated-browser plugin (which owns the store) is in the
+  // build. Without it there is no native gate, so the IndexedDB policy stays in charge
+  // (the web/dev build, and unit tests that fake a native shell without the plugin).
+  const nativePolicy = createNativePolicyAuthority(NativeKitIsolatedBrowser, () => nativeKit?.isNative === true && Capacitor.isPluginAvailable('NativeKitIsolatedBrowser'));
+
   async function getPolicy(app: AppMetadata): Promise<AppPolicy> {
+    const local = await getLocalPolicy(app);
+    if (!nativePolicy.active()) return local;
+    const native = await nativePolicy.read(app, local);
+    return normalizePolicy({ ...local, enabled: native.enabled, capabilityDecisions: native.capabilityDecisions, methodDecisions: native.methodDecisions, grants: {}, methodOverrides: {} });
+  }
+
+  async function getLocalPolicy(app: AppMetadata): Promise<AppPolicy> {
     const stored = await idbGet<AppPolicy>('policies', app.id);
     if (stored) {
       const migrated = normalizePolicy(stored);
@@ -2188,7 +2226,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       session.frame?.contentWindow?.postMessage(payload, '*');
     }
   }
-  async function execute(session: RpcSession, id: number, method: string, args: any[]): Promise<void> {
+  async function execute(session: RpcSession, id: number, method: string, args: any[], nativeGrant?: NativeCallGrant): Promise<void> {
     const started = performance.now();
     let auditedMethod = method.slice(0, 200);
     let capability = 'broker'; let outcome: AuditOutcome = 'error'; let errorText: string | undefined; let errorCode: string | undefined;
@@ -2244,7 +2282,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             const globalFeature = globalFeatureMap[subscriptionCapability];
             if (globalFeature && nativeKit.config.features[globalFeature] !== true) throw new Error(`Global NativeKit feature is disabled: ${globalFeature}`);
             if (eventName === 'http.stream' && nativeKit.config.features.nativeSSE !== true) throw new Error('Global NativeKit nativeSSE feature is disabled');
-            const authorized = await authorize(session, id, auditedMethod, subscriptionCapability, [options], auditRecord);
+            const authorized = await authorize(session, id, auditedMethod, subscriptionCapability, [options], auditRecord, nativeGrant);
             policy = authorized.policy; auditRecord.authorization = authorized.authorization;
             const subscription = await subscribe(session, policy, eventName, options);
             capability = subscription.capability;
@@ -2254,7 +2292,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           const definition = methods[method]; capability = definition.capability;
           const globalFeature = globalFeatureMap[definition.capability];
           if (globalFeature && nativeKit.config.features[globalFeature] !== true) throw new Error(`Global NativeKit feature is disabled: ${globalFeature}`);
-          const authorized = await authorize(session, id, method, definition.capability, args, auditRecord);
+          const authorized = await authorize(session, id, method, definition.capability, args, auditRecord, nativeGrant);
           policy = authorized.policy; auditRecord.authorization = authorized.authorization;
           const result = await definition.run({ app: session.app, policy }, args);
           post(session, { direction: 'response', id, ok: true, result }); outcome = 'success';
@@ -2639,10 +2677,18 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (!APP_BROWSER_CAPABILITIES.includes(capability)) throw new Error(`Unknown capability: ${capability}`);
     if (!validPermissionDecision(decision)) throw new Error('Capability decision must be ask, allow, or block');
     cancelPendingPermissions((request) => request.appId === appId && request.capability === capability, `Capability ${capability} policy changed while permission was pending`);
-    const app = await getApp(appId); const policy = await getPolicy(app);
-    policy.capabilityDecisions[capability] = decision;
-    const normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
-    await idbPut('policies', normalized);
+    const app = await getApp(appId);
+    let normalized: AppPolicy;
+    if (nativePolicy.active()) {
+      // Native applies a lowering at once; a raise waits for the user in native trusted UI.
+      await nativePolicy.setCapability(app, capability, decision);
+      normalized = await getPolicy(app);
+    } else {
+      const policy = await getPolicy(app);
+      policy.capabilityDecisions[capability] = decision;
+      normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
+      await idbPut('policies', normalized);
+    }
     if (decision !== 'allow') await runCleanupOperations(`Capability ${capability} was revoked, but some active resources could not be released`, [
       ['subscription revocation', () => removeSubscriptions(appId, (subscription) => subscription.capability === capability)],
       ['native resource revocation', () => releaseOwnedNativeState(appId, capability)],
@@ -2751,10 +2797,17 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     assertExposedMethod(method);
     if (decision !== 'inherit' && !validPermissionDecision(decision)) throw new Error('Method decision must be inherit, ask, allow, or block');
     cancelPendingPermissions((request) => request.appId === appId && request.method === method, `Method ${method} policy changed while permission was pending`);
-    const app = await getApp(appId); const policy = await getPolicy(app);
-    if (decision === 'inherit') delete policy.methodDecisions[method]; else policy.methodDecisions[method] = decision;
-    const normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
-    await idbPut('policies', normalized);
+    const app = await getApp(appId);
+    let normalized: AppPolicy;
+    if (nativePolicy.active()) {
+      await nativePolicy.setMethod(app, method, decision);
+      normalized = await getPolicy(app);
+    } else {
+      const policy = await getPolicy(app);
+      if (decision === 'inherit') delete policy.methodDecisions[method]; else policy.methodDecisions[method] = decision;
+      normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
+      await idbPut('policies', normalized);
+    }
     if (decision === 'ask' || decision === 'block') {
       const resourceCapability = method === 'backgroundLocation.start' ? 'backgroundLocation' : method === 'notifications.schedule' ? 'notifications' : method === 'alarms.schedule' ? 'alarms' : undefined;
       const operations: Array<[string, () => Promise<void>]> = [['subscription revocation', () => removeSubscriptions(appId, (subscription) => subscription.method === method)]];
@@ -2860,7 +2913,9 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     cleanup: cleanupApp,
     remove: async (appId: string) => {
       cancelPendingPermissions((request) => request.appId === appId, 'The requesting app was removed');
-      const app = await getApp(appId); const policy = await getPolicy(app);
+      const app = await getApp(appId);
+      if (nativePolicy.active()) await nativePolicy.setEnabled(app, false);
+      const policy = await getPolicy(app);
       policy.enabled = false; policy.updatedAt = new Date().toISOString(); await idbPut('policies', policy);
       await runCleanupOperations(`App ${appId} was disabled but could not be fully removed; retry removal after resolving the reported native cleanup failures`, [
         ['session shutdown', () => stopAppSessions(appId)],
@@ -2995,8 +3050,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     resolvePermissionRequest: async (requestId: string, action: AppBrowserPermissionAction) => resolvePermissionRequest(String(requestId), action),
     setEnabled: async (appId: string, enabled: boolean) => {
       if (!enabled) cancelPendingPermissions((request) => request.appId === appId, 'The requesting app was disabled');
-      const app = await getApp(appId); const policy = await getPolicy(app); policy.enabled = !!enabled;
-      const normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() }); await idbPut('policies', normalized);
+      const app = await getApp(appId);
+      let normalized: AppPolicy;
+      if (nativePolicy.active()) {
+        // Turning an app off applies at once; turning it on needs the user's native confirmation.
+        await nativePolicy.setEnabled(app, !!enabled);
+        normalized = await getPolicy(app);
+      } else {
+        const policy = await getPolicy(app); policy.enabled = !!enabled;
+        normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() }); await idbPut('policies', normalized);
+      }
       if (!enabled) await runCleanupOperations(`App ${appId} was disabled, but some active resources could not be revoked`, [
         ['session shutdown', () => stopAppSessions(appId)],
         ['native resource revocation', () => releaseOwnedNativeState(appId)],
