@@ -22,6 +22,7 @@ import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messag
 import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
+import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
 
 export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
@@ -190,6 +191,7 @@ type RpcSession = {
 type MethodContext = { app: InstalledApp; policy: AppPolicy; session?: RpcSession; callId?: number };
 type MethodDefinition = { capability: AppBrowserCapability; run: (context: MethodContext, args: any[]) => Promise<any> | any };
 
+const MAILBOX_PREFERENCE_KEY = 'nativekit.appBrowser.mailbox.v1';
 const DB_NAME = 'nativekit-app-browser-v1';
 const DB_VERSION = 4;
 const RPC_CHANNEL = 'nativekit-app-browser-v1';
@@ -1894,6 +1896,20 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     launchTarget: (appId, sender) => launchForMessage(appId, sender),
     // A queued message is delivered only if, at delivery time, the sender is still
     // installed and enabled, still declares the route, and the user has not blocked it.
+    // The mailbox survives a host restart: it is kept in host-only native preferences.
+    mailboxStore: {
+      load: async () => {
+        const text = await nativeKit.preferences.get(MAILBOX_PREFERENCE_KEY).catch(() => null);
+        if (!text) return undefined;
+        try { return JSON.parse(String(text)); } catch { return undefined; }
+      },
+      save: async (snapshot) => { await nativeKit.preferences.set(MAILBOX_PREFERENCE_KEY, JSON.stringify(snapshot)); },
+    },
+    // Host (agent tool) messages: only topics the app's verified agent manifest declares.
+    hostTopicAllowed: async (appId, topic) => {
+      const entry = await agentAppEntry(appId).catch(() => undefined);
+      return !!entry?.enabled && hostTopics(entry.manifest).includes(topic);
+    },
     mailboxAllowed: async (envelope) => {
       const senderApp = await getApp(envelope.from, false).catch(() => undefined);
       if (!senderApp?.manifest.messaging?.sends.some((route) => route.to === envelope.to && route.topic === envelope.topic)) return false;
@@ -1950,6 +1966,121 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     } catch { return undefined; }
     return waitForListener(appId, 15_000);
   }
+
+  // ---- Mini-app agent tools (docs/MINI-APP-AGENT-TOOLS.md) --------------------------------
+  // nativekit.agent.json and the skill file are package files: the package integrity hash
+  // covers them, and the parsed manifest is cached per integrity.
+  const agentManifestCache = new Map<string, { integrity: string; manifest: AgentManifest; skill: string } | { integrity: string; none: true }>();
+  async function agentAppEntry(appId: string): Promise<InstalledAgentApp | undefined> {
+    const stored = await idbGet<StoredInstalledApp>('apps', appId);
+    if (!stored) return undefined;
+    let cached = agentManifestCache.get(appId);
+    if (!cached || cached.integrity !== stored.integrity) {
+      const app = await getApp(appId);
+      const file = app.files.find((item) => item.path === AGENT_MANIFEST_FILE);
+      if (!file) cached = { integrity: stored.integrity, none: true };
+      else {
+        const text = textDecoder.decode(file.bytes);
+        let skillPath: string | undefined;
+        try { skillPath = JSON.parse(text)?.skill; } catch { /* parse reports it */ }
+        const skillFile = typeof skillPath === 'string' ? app.files.find((item) => item.path === normalizePath(skillPath!)) : undefined;
+        const skill = skillFile ? textDecoder.decode(skillFile.bytes) : '';
+        try {
+          const manifest = parseAgentManifest(text, appId, skill);
+          // Storage tools act on the app's own sandbox: only for apps that asked for the filesystem.
+          if (manifest.tools.some((tool) => tool.execution === 'storage') && !stored.manifest.requestedCapabilities.includes('filesystem')) {
+            throw new Error('storage tools need the "filesystem" capability in nativekit.manifest.json');
+          }
+          cached = { integrity: stored.integrity, manifest, skill };
+        }
+        catch (error) { console.warn(`[app-browser] ${appId}: ${AGENT_MANIFEST_FILE} ignored:`, serializeError(error).message); cached = { integrity: stored.integrity, none: true }; }
+      }
+      agentManifestCache.set(appId, cached);
+    }
+    if ('none' in cached) return undefined;
+    const policy = await getPolicy(stored).catch(() => undefined);
+    return { appId, name: stored.manifest.name, enabled: !!policy?.enabled, manifest: cached.manifest, skill: cached.skill };
+  }
+  /** The app's own sandbox, through the same brokered methods (path mapping, limits, quota) it uses. */
+  function agentSandboxFs(appId: string): ShardedFs {
+    const call = async (method: string, options: Record<string, unknown>) => {
+      const app = await getApp(appId, false);
+      return methods[method].run({ app, policy: await getPolicy(app) } as MethodContext, [{ directory: 'Data', ...options }]);
+    };
+    const exists = (path: string) => call('filesystem.stat', { path }).then(() => true, () => false);
+    return {
+      read: async (path) => {
+        try { return String((await call('filesystem.readFile', { path, encoding: 'utf8' }))?.data ?? ''); }
+        catch (error) { if (await exists(path)) throw error; return null; }
+      },
+      write: (path, text) => call('filesystem.writeFile', { path, data: text, encoding: 'utf8', recursive: true }),
+      remove: (path) => call('filesystem.deleteFile', { path }),
+      list: async (path) => { try { return (await call('filesystem.readdir', { path }))?.files ?? []; } catch { return []; } },
+    };
+  }
+  let agentPermissionHandler: ((request: PermissionAsk) => Promise<PermissionChoice>) | undefined;
+  /** Trusted host-page dialog (the host DOM is not reachable by mini apps). */
+  function hostPermissionDialog(request: PermissionAsk): Promise<PermissionChoice> {
+    if (agentPermissionHandler) return agentPermissionHandler(request);
+    return new Promise((resolve) => {
+      const labels: Record<PermissionChoice, string> = { allow_always: 'Always allow', allow_session: 'Allow for this chat', allow_once: request.access === 'read' ? 'Allow once' : 'Allow', deny: 'Don\'t allow' };
+      const overlay = document.createElement('div');
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;font:15px system-ui,sans-serif';
+      const card = document.createElement('div');
+      card.style.cssText = 'background:#fff;color:#111;border-radius:16px 16px 0 0;padding:20px;max-width:520px;width:100%;box-sizing:border-box';
+      const title = document.createElement('div');
+      title.style.cssText = 'font-weight:600;margin-bottom:8px';
+      title.textContent = request.access === 'read' ? `Let the assistant read from ${request.appName}?` : request.access === 'undo' ? `Let the assistant undo a change in ${request.appName}?` : `Let the assistant change data in ${request.appName}?`;
+      const body = document.createElement('div');
+      body.style.cssText = 'opacity:.8;margin-bottom:16px;word-break:break-word';
+      body.textContent = request.summary;
+      card.append(title, body);
+      let settled = false;
+      const timer = setTimeout(() => finish('deny'), 110_000);
+      function finish(choice: PermissionChoice) { if (settled) return; settled = true; clearTimeout(timer); overlay.remove(); resolve(choice); }
+      for (const choice of request.choices) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = labels[choice];
+        button.style.cssText = `display:block;width:100%;margin-top:8px;padding:12px;border-radius:10px;border:0;font:inherit;${choice === 'deny' ? 'background:#eee;color:#111' : 'background:#111;color:#fff'}`;
+        button.addEventListener('click', () => finish(choice));
+        card.append(button);
+      }
+      overlay.append(card);
+      document.body.append(overlay);
+    });
+  }
+  const agentTools = createAgentToolBroker({
+    listApps: async () => (await Promise.all((await idbGetAll<StoredInstalledApp>('apps')).map((app) => agentAppEntry(app.id).catch(() => undefined)))).filter((entry): entry is InstalledAgentApp => !!entry),
+    sandboxFs: agentSandboxFs,
+    ask: hostPermissionDialog,
+    kv: {
+      get: async (key) => { const text = await nativeKit.preferences.get(`nativekit.appBrowser.${key}`).catch(() => null); if (!text) return undefined; try { return JSON.parse(String(text)); } catch { return undefined; } },
+      set: async (key, value) => { await nativeKit.preferences.set(`nativekit.appBrowser.${key}`, JSON.stringify(value)); },
+    },
+    hostSend: (appId, topic, payload) => messageRouter.hostSend(appId, topic, payload, { queue: true }),
+    hostRequest: (target, topic, payload, options) => messageRouter.hostRequest(target, topic, payload, options),
+    resolveTarget: (appId) => messageRouterTarget(appId),
+    launchHidden: async (appId) => {
+      const before = new Set(Array.from(sessions.values()).filter((session) => session.app.id === appId).map((session) => session.id));
+      const container = document.createElement('div');
+      container.style.cssText = 'position:fixed;width:1px;height:1px;left:-10000px;top:0;overflow:hidden;opacity:0;pointer-events:none';
+      container.setAttribute('aria-hidden', 'true');
+      document.body.append(container);
+      try { await hostSurface.launch(appId, container, { replace: false }); }
+      catch (error) { container.remove(); throw error; }
+      const target = await waitForListener(appId, 15_000);
+      const close = async () => {
+        for (const session of Array.from(sessions.values())) if (session.app.id === appId && !before.has(session.id)) await stop(session.id).catch(() => undefined);
+        container.remove();
+      };
+      if (!target) { await close(); throw new Error(`${appId} did not start listening for messages`); }
+      return { target, close };
+    },
+  });
+  let unregisterAgentTools: (() => Promise<void>) | undefined;
 
   const identityConfig = normalizeIdentityConfig(config.identity);
   if (identityConfig.problems.length) console.warn('[app-browser] mini-app identity disabled:', identityConfig.problems);
@@ -3352,6 +3483,30 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   const hostSurface = Object.freeze({
     capabilities: APP_BROWSER_CAPABILITIES,
+    /**
+     * Mini-app agent tools. registerWithAgent() publishes miniapp_tools / miniapp_skill /
+     * miniapp_call to the native agent (NativeKit.agent.registerUiTool); the rest is for host UI
+     * (activity / undo screens) and tests.
+     */
+    agentTools: Object.freeze({
+      list: () => agentTools.listTools(),
+      skill: (appId: string) => agentTools.getSkill(appId),
+      call: (appId: string, tool: string, input?: unknown, options?: { sessionKey?: string }) => agentTools.call(appId, tool, input, options),
+      undo: (undoId: string, options?: { sessionKey?: string }) => agentTools.undo(undoId, options),
+      auditLog: (limit?: number) => agentTools.auditLog(limit),
+      undoLog: (limit?: number) => agentTools.undoLog(limit),
+      grants: () => agentTools.grants(),
+      revoke: (appId: string, tool?: string) => agentTools.revoke(appId, tool),
+      endSession: (sessionKey: string) => agentTools.endSession(sessionKey),
+      setPermissionHandler: (handler?: (request: PermissionAsk) => Promise<PermissionChoice>) => { agentPermissionHandler = typeof handler === 'function' ? handler : undefined; },
+      registerWithAgent: async () => {
+        if (unregisterAgentTools) return { registered: true };
+        if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
+        unregisterAgentTools = await registerAgentTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, agentTools);
+        return { registered: true };
+      },
+      unregisterFromAgent: async () => { const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); return { registered: false }; },
+    }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),
     /**
      * Zero-config quick add: the developer uploads a single web component module (`.js`/`.mjs`)

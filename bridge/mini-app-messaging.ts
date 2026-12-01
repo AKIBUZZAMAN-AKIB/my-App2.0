@@ -175,6 +175,30 @@ export function parseSendOptions(value: unknown, expectReply: boolean): SendOpti
 
 type Queued = { envelope: MessageEnvelope; bytes: number; expiresAt: number };
 
+/** Sender id of messages the host itself sends (agent tools): never a valid mini-app id. */
+export const HOST_AGENT_SENDER = 'nativekit:host';
+
+/** On-disk mailbox: the host persists queued messages so a restart does not lose them. */
+export type MailboxStore = {
+  load: () => Promise<unknown> | unknown;
+  save: (snapshot: { v: 1; entries: Queued[] }) => Promise<void> | void;
+};
+
+function restoredEntries(raw: unknown, at: number): Queued[] {
+  const list = raw && typeof raw === 'object' && (raw as any).v === 1 && Array.isArray((raw as any).entries) ? (raw as any).entries as unknown[] : [];
+  const out: Queued[] = [];
+  for (const item of list) {
+    const entry = item as any;
+    const envelope = entry?.envelope;
+    if (!envelope || typeof envelope !== 'object' || envelope.v !== 1 || typeof envelope.id !== 'string' || !envelope.id) continue;
+    if (!(isMiniAppId(envelope.from) || envelope.from === HOST_AGENT_SENDER) || !isMiniAppId(envelope.to) || !isMiniAppTopic(envelope.topic)) continue;
+    if (envelope.expectsReply !== false || typeof envelope.sentAt !== 'string') continue;
+    if (typeof entry.bytes !== 'number' || typeof entry.expiresAt !== 'number' || entry.expiresAt <= at) continue;
+    out.push({ envelope: { v: 1, id: envelope.id, from: envelope.from, to: envelope.to, topic: envelope.topic, payload: envelope.payload, expectsReply: false, sentAt: envelope.sentAt }, bytes: entry.bytes, expiresAt: entry.expiresAt });
+  }
+  return out;
+}
+
 export type MessageAuditEvent = {
   appId: string;
   direction: 'delivered' | 'replied';
@@ -213,6 +237,13 @@ export type MessageRouterOptions = {
    * allows it. Messages that fail it are dropped silently.
    */
   mailboxAllowed?: (message: MessageEnvelope) => Promise<boolean> | boolean;
+  /** Persists the mailbox (host storage). Without it the mailbox lives in memory only. */
+  mailboxStore?: MailboxStore;
+  /**
+   * Host-originated messages (from HOST_AGENT_SENDER): may this app receive this topic?
+   * The host answers from the app's verified agent manifest (notify / hidden-launch topics).
+   */
+  hostTopicAllowed?: (appId: string, topic: string) => Promise<boolean> | boolean;
   limits?: Partial<MessagingLimits>;
   now?: () => number;
   randomId?: () => string;
@@ -255,12 +286,46 @@ export function createMessageRouter(options: MessageRouterOptions) {
   const launching = new Map<string, Promise<MessageTarget | 'declined' | undefined>>();
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
+  // Persistence: every change is written (serialized, latest state wins); restore runs once at start.
+  let saveChain: Promise<void> = Promise.resolve();
+  let saveQueued = false;
+  function persist(): void {
+    if (!options.mailboxStore || saveQueued) return;
+    saveQueued = true;
+    saveChain = saveChain.then(async () => {
+      saveQueued = false;
+      const entries = Array.from(mailbox.values()).flat();
+      try { await options.mailboxStore!.save({ v: 1, entries }); } catch { /* keep in memory; next change retries */ }
+    });
+  }
+  const ready: Promise<void> = (async () => {
+    if (!options.mailboxStore) return;
+    let raw: unknown;
+    try { raw = await options.mailboxStore.load(); } catch { return; }
+    const restored = restoredEntries(raw, now());
+    if (!restored.length) return;
+    const seen = new Set(Array.from(mailbox.values()).flat().map((entry) => entry.envelope.id));
+    for (const entry of restored) {
+      if (seen.has(entry.envelope.id)) continue;
+      const list = mailbox.get(entry.envelope.to) ?? [];
+      if (list.length >= limits.mailboxMaxPerTarget) continue;
+      // Restored (older) messages go before anything queued since start.
+      list.unshift(entry);
+      list.sort((a, b) => a.expiresAt - b.expiresAt);
+      mailbox.set(entry.envelope.to, list);
+    }
+    persist();
+  })();
+
   function pruneMailbox(): void {
     const at = now();
+    let changed = false;
     for (const [to, list] of Array.from(mailbox.entries())) {
       const live = list.filter((entry) => entry.expiresAt > at);
+      if (live.length !== list.length) changed = true;
       if (live.length) mailbox.set(to, live); else mailbox.delete(to);
     }
+    if (changed) persist();
   }
 
   /** Queues a message for a target that is not running. Over-limit messages evict the oldest of the same route. */
@@ -283,6 +348,7 @@ export function createMessageRouter(options: MessageRouterOptions) {
     }
     list.push({ envelope, bytes, expiresAt: now() + limits.mailboxTtlMs });
     mailbox.set(envelope.to, list);
+    persist();
   }
 
   /**
@@ -290,17 +356,21 @@ export function createMessageRouter(options: MessageRouterOptions) {
    * after checking each message again against the manifests and the user's policy.
    */
   async function deliverQueued(target: MessageTarget): Promise<number> {
+    await ready;
     pruneMailbox();
     const list = mailbox.get(target.appId);
     if (!list?.length) return 0;
     mailbox.delete(target.appId);
+    persist();
     let delivered = 0;
     for (const entry of list) {
       const { envelope } = entry;
       let allowed = false;
       try {
-        allowed = target.accepts.some((accept) => accept.from === envelope.from && accept.topic === envelope.topic)
-          && (options.mailboxAllowed ? await options.mailboxAllowed(envelope) : false);
+        allowed = envelope.from === HOST_AGENT_SENDER
+          ? (options.hostTopicAllowed ? await options.hostTopicAllowed(target.appId, envelope.topic) === true : false)
+          : target.accepts.some((accept) => accept.from === envelope.from && accept.topic === envelope.topic)
+            && (options.mailboxAllowed ? await options.mailboxAllowed(envelope) : false);
       } catch { allowed = false; }
       if (!allowed) {
         audit({ appId: target.appId, direction: 'delivered', peer: envelope.from, topic: envelope.topic, outcome: 'error', error: 'queued message no longer allowed' });
@@ -484,6 +554,76 @@ export function createMessageRouter(options: MessageRouterOptions) {
       const kept = list.filter((entry) => entry.envelope.from !== appId);
       if (kept.length) mailbox.set(to, kept); else mailbox.delete(to);
     }
+    persist();
+  }
+
+  async function hostAllowed(appId: string, topic: string): Promise<boolean> {
+    try { return options.hostTopicAllowed ? await options.hostTopicAllowed(appId, topic) === true : false; } catch { return false; }
+  }
+
+  function hostEnvelope(to: string, topic: string, body: unknown, expectsReply: boolean): MessageEnvelope {
+    return { v: 1, id: randomId(), from: HOST_AGENT_SENDER, to, topic, payload: body, expectsReply, sentAt: new Date(now()).toISOString() };
+  }
+
+  /**
+   * The host (agent tools) notifies an app: delivered now when it is running and listening,
+   * else queued in the persisted mailbox when queue is true. Only topics the app's verified
+   * agent manifest declares (hostTopicAllowed) are allowed.
+   */
+  async function hostSend(to: string, topic: string, payload: unknown, sendOptions: { queue?: boolean } = {}): Promise<{ id: string; delivered: true } | { id: string; queued: true } | { id: string; dropped: true }> {
+    if (!isMiniAppId(to)) throw messagingError('MESSAGE_INVALID', 'Message target must be a mini-app id');
+    if (!isMiniAppTopic(topic)) throw messagingError('MESSAGE_INVALID', 'Message topic must be a lowercase topic like "fees.dues"');
+    if (!await hostAllowed(to, topic)) throw messagingError('MESSAGE_NOT_DECLARED', `${to} does not declare host topic ${topic}`);
+    const body = boundedMessagePayload(payload, limits.maxPayloadBytes);
+    const target = await options.resolveTarget(to);
+    if (target && target.appId === to) {
+      const envelope = hostEnvelope(to, topic, body, false);
+      try {
+        target.deliver(envelope);
+        audit({ appId: to, direction: 'delivered', peer: HOST_AGENT_SENDER, topic, outcome: 'success' });
+        return { id: envelope.id, delivered: true };
+      } catch {
+        audit({ appId: to, direction: 'delivered', peer: HOST_AGENT_SENDER, topic, outcome: 'error', error: 'delivery failed' });
+      }
+    }
+    const envelope = hostEnvelope(to, topic, body, false);
+    if (sendOptions.queue) {
+      await ready;
+      enqueue(envelope);
+      return { id: envelope.id, queued: true };
+    }
+    return { id: envelope.id, dropped: true };
+  }
+
+  /**
+   * The host asks a running (possibly hidden) app session for a result; the app answers with
+   * apps.reply. Rejects with MESSAGE_TIMEOUT after timeoutMs (bounded like apps.request).
+   */
+  async function hostRequest(target: MessageTarget, topic: string, payload: unknown, requestOptions: { timeoutMs?: number } = {}): Promise<MessageReply> {
+    if (!isMiniAppTopic(topic)) throw messagingError('MESSAGE_INVALID', 'Message topic must be a lowercase topic like "fees.dues"');
+    if (!await hostAllowed(target.appId, topic)) throw messagingError('MESSAGE_NOT_DECLARED', `${target.appId} does not declare host topic ${topic}`);
+    const body = boundedMessagePayload(payload, limits.maxPayloadBytes);
+    const timeoutMs = Math.min(limits.maxRequestTimeoutMs, Math.max(1_000, Math.floor(Number(requestOptions.timeoutMs ?? limits.requestTimeoutMs)) || limits.requestTimeoutMs));
+    const envelope = hostEnvelope(target.appId, topic, body, true);
+    return new Promise<MessageReply>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (pending.delete(envelope.id)) reject(messagingError('MESSAGE_TIMEOUT', `${target.appId} did not reply to ${topic} within ${timeoutMs} ms`));
+      }, timeoutMs);
+      pending.set(envelope.id, {
+        id: envelope.id, from: HOST_AGENT_SENDER, to: target.appId, topic,
+        senderSessionId: `${HOST_AGENT_SENDER}:${envelope.id}`, targetSessionId: target.sessionId,
+        timer, resolve, reject,
+      });
+      try {
+        target.deliver(envelope);
+        audit({ appId: target.appId, direction: 'delivered', peer: HOST_AGENT_SENDER, topic, outcome: 'success' });
+      } catch {
+        clearTimeout(timer);
+        pending.delete(envelope.id);
+        audit({ appId: target.appId, direction: 'delivered', peer: HOST_AGENT_SENDER, topic, outcome: 'error', error: 'delivery failed' });
+        reject(unavailable());
+      }
+    });
   }
 
   return {
@@ -492,6 +632,12 @@ export function createMessageRouter(options: MessageRouterOptions) {
     dropSession,
     dropApp,
     deliverQueued,
+    hostSend,
+    hostRequest,
+    /** Resolves once the persisted mailbox was restored. */
+    ready: () => ready,
+    /** Resolves once every mailbox change so far was handed to the store. */
+    flushMailbox: async () => { await ready; await saveChain; },
     pendingCount: () => pending.size,
     queuedCount: (appId?: string) => { pruneMailbox(); return appId ? (mailbox.get(appId)?.length ?? 0) : Array.from(mailbox.values()).reduce((sum, items) => sum + items.length, 0); },
     /** Sessions with an open request (either side): their slots must not be recycled. */

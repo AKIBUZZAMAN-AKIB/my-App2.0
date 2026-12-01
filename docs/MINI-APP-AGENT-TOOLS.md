@@ -1,63 +1,108 @@
-# Mini app tools and skills for the AI agent (proposal, v1)
+# Mini app tools and skills for the AI agent (v1)
 
-Status: design + example package (`examples/profit-mini-app`). No host code consumes these
-files yet; unknown manifest keys are ignored by `parseManifest`, so shipping them is safe.
+Status: implemented in the host (`bridge/mini-app-agent-tools.ts`, wired in
+`bridge/app-browser.ts`), with the ProFit example package (`examples/profit-mini-app`).
+Tests: `tests/mini-app-agent-tools.test.ts`, `tests/mini-app-messaging-persistence.test.ts`,
+`tests/mini-app-sharded-store.test.ts`, `tests/profit-storage.test.ts`, and the Chromium suite
+`tools/agent-html-tests/profit-mini-app.js`.
 
 ## Goal
 
-The agent can read a mini app's data when the user granted read access, and can write only
-with the user's permission. Any mini app can opt in the same way.
+The assistant can read a mini app's data once the user allowed it, and can change it only with
+the user's permission. Any mini app opts in the same way, by shipping two files.
 
-## Options considered
+## Why tools + a skill file
 
-1. **Shared data / peer read-write** (`dataSharing`, keyed shared storage). Works today, but the
-   agent would need to know each app's private data format, and there is no app-level meaning
-   ("log a habit") — only raw keys.
-2. **Messages / mailbox** (`apps.send` with `queue: true`). Good for "the agent changed X, apply
-   it?" notifications, but the mailbox is in-memory and is lost on host restart, and the
-   agent cannot get a result back unless the app is running.
-3. **Tools + skill file per app (chosen).** The app declares what it can do; the agent learns it
-   from the skill file; the host executes calls under policy. 1 and 2 become transport details.
+1. Shared data / peer read-write: the assistant would need each app's private format and there
+   is no app-level meaning ("log a habit"), only raw keys.
+2. Messages / mailbox alone: good for "I changed X" notifications, but no result comes back
+   unless the app runs.
+3. Tools + skill file per app (chosen). The app declares what can be done; the assistant reads
+   the skill file; the host executes under policy. 1 and 2 are transport details of 3.
 
 ## Package files
 
 ```
-nativekit.manifest.json   "agent": { "tools": "nativekit.agent.json", "skill": "SKILL.md" }
-nativekit.agent.json      tool list (name, description, JSON-schema input, access, execution)
-SKILL.md                  short markdown the agent reads before using the tools
+nativekit.agent.json   tools, storage declarations, schema version, appId (must match the package)
+SKILL.md               markdown the assistant reads before using the tools (path from "skill")
 ```
 
-Both files are part of the package, so they are covered by the package integrity hash: a
-changed tool list disables the app until the user re-enables it, like any code change.
+Both are ordinary package files, so the package integrity hash covers them: a changed tool list
+is a changed package and is disabled until the user enables it again. Read grants are bound to
+the digest of the manifest + skill text, so a changed tool list also asks again.
 
-## Tool fields
+The host validates the manifest strictly (`parseAgentManifest`): unknown execution kinds,
+write operations on read tools, template placeholders the input does not declare, storage paths
+that are not plain relative directories, timeouts above 30 s and duplicate names are refused, and
+the app's agent tools are then ignored (the app itself still runs).
+
+## Tools
 
 | Field | Values | Meaning |
 |---|---|---|
-| `access` | `read` / `write` | `read` runs once the user granted `agent:<appId>:read`. `write` asks the user per call (or per session if they choose "allow for this chat"), policy key `agent:<appId>:write:<tool>`. |
-| `execution` | `storage` | Host reads/writes the declared storage entry directly (per-app sandbox path) **without launching the app**. |
-| | `hidden-launch` | Host launches the app in a hidden process slot (existing launch-on-message), delivers `apps.request` on `topic`, waits for `apps.reply`, then lets the LRU slot reclaim it. |
-| `storage` | key into `storage{}` | Which native file/preference the storage tool touches. |
-| `notify.topic` | string | After a successful storage write, the host sends this topic to the app if it is running (queued otherwise), so the UI reloads. ProFit listens for `profit.refresh`. |
+| `access` | `read` / `write` | Read: asked once; "Always allow" is stored. Write: asked every call; "Allow for this chat" lasts for that agent session only. |
+| `execution` | `storage` | The host reads/writes the app's sandbox directly, without opening the app. |
+| | `hidden-launch` | The host uses the running session or opens the app hidden, sends an `apps.request` on `topic` from `nativekit:host`, waits for `apps.reply` (default 10 s, max 30 s; launch max 15 s), then closes the hidden session. |
+| `storage` | key of `storage{}` | Which sharded store a storage tool uses. |
+| `operation` | `read`, `set-entry`, `remove-entry`, `append`, `update-item` | Declarative, no app code. Templates use `{input}`, `{$now}`, `{$today}`; `require` checks that a referenced id exists. |
+| `notify.topic` | topic | Sent after a successful write: delivered if the app runs, else kept in the persisted mailbox. ProFit listens for `profit.refresh`. |
+
+Input is validated against the declared schema (types, enums, dates, lengths, 16 KB max);
+results over 256 KB are refused with `RESULT_TOO_LARGE`.
+
+## Storage format (`sharded-json`)
+
+`bridge/nk-sharded-store.js` (a byte-identical copy ships in the package; a test enforces it):
+
+- Top-level keys go to a `core` shard; maps listed in `shardBy` (`"month"`) are split by the
+  `YYYY-MM-DD` at the end of each key (ProFit logs: one shard per month).
+- Each shard is split into content-addressed pieces under 1.6 MB, below the 1,835,008-byte
+  limit of one brokered filesystem write, so the total size is bounded only by the sandbox quota.
+- Commit: write the new pieces, read each back, write the other of two meta slots, read it back;
+  only then delete pieces neither slot references (after a grace period). A failure at any
+  step leaves the previous version readable. Loading checks every piece hash and falls back to
+  the older slot; when nothing is readable it reports `corrupt` and deletes nothing.
+- Two writers (the open app and an agent tool): a commit that finds a newer version than it
+  loaded merges three-way (per key, per log entry, per item id); the app applies the merged
+  result to the screen. Import uses `replace` and overwrites.
+
+## Migration in ProFit (`profit-storage.js`)
+
+Runs only while the native store is empty: native v1 file (`profit/main.json`) first, else
+IndexedDB `ProFitDB`. It commits, reads the data back and compares it, then writes
+`profit/store/migration.json`, marks IndexedDB with `migratedToNative` (the data is kept as a
+backup) or deletes the v1 file. Any failure leaves the old copy untouched and the next launch
+tries again. Without NativeKit the app keeps using IndexedDB.
+
+Agent storage writes are refused with `STORAGE_EMPTY` until the app has saved native data once,
+so the assistant cannot create a store that would hide unmigrated IndexedDB data.
 
 ## Call flow
 
 ```
-agent ──tool call──> host broker
-   ├─ policy gate: read grant? write → user permission prompt
-   ├─ execution=storage      → native filesystem/preferences of that app's sandbox → result
-   │                            └─ notify.topic → apps.send(queue)  (open UI refreshes)
-   └─ execution=hidden-launch → slot launch (hidden) → apps.request(topic, input)
-                                 → app runs its own code → apps.reply(result)
+agent ──miniapp_call──> broker (createAgentToolBroker)
+   ├─ validate input ─ permission (host dialog / setPermissionHandler) ─ audit log
+   ├─ storage:       per-app lock → load → operation → verified commit → undo log
+   │                   └─ notify.topic → hostSend (delivered or persisted mailbox)
+   └─ hidden-launch: running session or hidden launch → hostRequest → apps.reply → close
 ```
 
-Every call is audited like broker calls today (method, app, outcome; no payloads).
+The agent sees three tools (`miniapp_tools`, `miniapp_skill`, `miniapp_call`), registered with
+`appBrowser.agentTools.registerWithAgent()` through `NativeKit.agent.registerUiTool`. A write
+result carries `undoId`; `miniapp_call {"undo": id}` reverts it after asking the user, and is
+refused (`UNDO_CONFLICT`) when the same data changed since. Audit log: last 500 calls (tool,
+access, decision, outcome, a short input summary). Undo log: last 50 writes, max 512 KB.
+Both, the read grants and the mailbox are kept in host-only native preferences.
 
-## Implementation steps (host)
+## Host messages and the mailbox
 
-1. `parseManifest`: read `agent`, load + validate `nativekit.agent.json` from the package.
-2. Policy keys `agent:<appId>:read` and `agent:<appId>:write:<tool>` in the native policy gate.
-3. Agent side: expose each enabled app's tools as `miniapp.<appId>.<tool>` and inject its
-   `SKILL.md` on demand (load only when the tool is relevant).
-4. Storage executor reusing `safeRelativeDataPath` and the existing filesystem limits.
-5. Hidden-launch executor reusing process slots + `apps.request`.
+`hostSend` / `hostRequest` send as `nativekit:host` (not a valid app id, so no app can pose as
+it) and only on topics the app's verified agent manifest declares. The mailbox is persisted
+(`nativekit.appBrowser.mailbox.v1`), restored at start (expired or malformed entries dropped),
+and saved after every change.
+
+## Not covered by CI
+
+- Real Android/iOS devices: the native filesystem, preferences and hidden launch are tested
+  through the TypeScript broker and a fake NativeKit, not on a device.
+- The permission dialog's look on small screens.
