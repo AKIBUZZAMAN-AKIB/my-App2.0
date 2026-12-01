@@ -508,7 +508,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
     }
 
     private void gateRequest(String sessionId, String appId, String token, String origin, String request) {
-        MiniAppPolicyGate.Classified call = MiniAppPolicyGate.classify(request);
+        MiniAppPolicyGate.Classified call = MiniAppPolicyGate.classify(request, appId);
         if (call.kind == MiniAppPolicyGate.Kind.MALFORMED) return; // The host bridge drops malformed envelopes too.
         if (call.kind == MiniAppPolicyGate.Kind.CONTROL) {
             forwardRequest(sessionId, appId, token, origin, request, call, "control");
@@ -650,8 +650,10 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             String integrity = required(call, "integrity");
             List<String> requested = new ArrayList<>();
             for (String capability : stringArray(call.getArray("requestedCapabilities"))) requested.add(capability);
+            List<String> declared = new ArrayList<>();
+            if (call.getArray("declaredKeys") != null) for (String key : stringArray(call.getArray("declaredKeys"))) declared.add(key);
             JSONObject legacy = call.getObject("legacy");
-            resolvePolicy(call, MiniAppPolicyStore.register(getContext(), appId, integrity, requested, legacy));
+            resolvePolicy(call, MiniAppPolicyStore.register(getContext(), appId, integrity, requested, declared, legacy));
         } catch (Exception error) { call.reject(message(error), error); }
     }
 

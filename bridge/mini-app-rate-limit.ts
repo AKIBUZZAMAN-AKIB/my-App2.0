@@ -60,6 +60,7 @@ const LIGHT_METHODS = [
   'miniUI.list', 'miniUI.get',
   'floatingUI.list', 'floatingUI.get', 'floatingUI.checkPermission',
   'homeWidget.list', 'homeWidget.get',
+  'identity.status', 'apps.reply',
 ] as const;
 
 const MEDIUM_METHODS = [
@@ -75,6 +76,8 @@ const MEDIUM_METHODS = [
   'miniUI.publish', 'miniUI.remove',
   'floatingUI.publish', 'floatingUI.remove', 'floatingUI.hide',
   'homeWidget.publish', 'homeWidget.remove', 'homeWidget.activate',
+  'identity.getToken', 'identity.request',
+  'apps.send', 'apps.request',
 ] as const;
 
 const USER_VISIBLE_METHODS = [

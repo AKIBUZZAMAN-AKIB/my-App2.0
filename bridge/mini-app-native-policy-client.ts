@@ -8,6 +8,9 @@
  * about to run was authorized by the native gate for exactly that method.
  */
 
+import { MINI_APP_CONTROL_METHODS } from './mini-app-native-policy';
+import { declaredPolicyKeys } from './mini-app-messaging';
+
 export type NativePolicyDecision = 'allow' | 'ask' | 'block';
 
 export type NativeCallGrant = {
@@ -23,23 +26,25 @@ export type NativePolicyView = {
   capabilityDecisions: Record<string, NativePolicyDecision>;
   methodDecisions: Record<string, NativePolicyDecision>;
   requested: string[];
+  /** Keyed policy keys (identity:<service>, msg:<from>><to>:<topic>) the package declares. */
+  declared: string[];
   failClosed: boolean;
 };
 
 export type NativePolicyPlugin = {
-  policyRegister(options: { appId: string; integrity: string; requestedCapabilities: string[]; legacy?: Record<string, unknown> }): Promise<{ policy: NativePolicyView }>;
+  policyRegister(options: { appId: string; integrity: string; requestedCapabilities: string[]; declaredKeys?: string[]; legacy?: Record<string, unknown> }): Promise<{ policy: NativePolicyView }>;
   policyGet(options: { appId: string }): Promise<{ policy: NativePolicyView | null }>;
   policySetDecision(options: { appId: string; appName?: string; capability?: string; method?: string; decision: string }): Promise<{ policy: NativePolicyView }>;
   policySetEnabled(options: { appId: string; appName?: string; enabled: boolean }): Promise<{ policy: NativePolicyView }>;
   authorizeCall(options: { appId: string; appName?: string; method: string; argumentSummary?: string }): Promise<{ authorization: string; capability: string }>;
 };
 
-type PolicyApp = { id: string; integrity: string; manifest: { name: string; requestedCapabilities: string[] } };
+type PolicyApp = { id: string; integrity: string; manifest: { name: string; requestedCapabilities: string[] }; declaredKeys?: string[] };
 type LocalPolicy = { enabled?: boolean; capabilityDecisions?: Record<string, string>; methodDecisions?: Record<string, string> };
 
 /** Authorizations the native gate issues for a call it let through. */
 export const NATIVE_CALL_AUTHORIZATIONS: ReadonlySet<string> = new Set(['stored_allow', 'allow_once', 'allow_always']);
-const CONTROL_METHODS = new Set(['@capabilities', '@unsubscribe']);
+const CONTROL_METHODS: ReadonlySet<string> = new Set(MINI_APP_CONTROL_METHODS);
 
 function policyError(code: string, message: string): Error {
   return Object.assign(new Error(message), { name: 'NativeKitPermissionError', code });
@@ -73,8 +78,15 @@ export function sanitizeNativePolicy(policy: NativePolicyView | null | undefined
     capabilityDecisions: decisionMap(policy.capabilityDecisions),
     methodDecisions: decisionMap(policy.methodDecisions),
     requested: Array.isArray(policy.requested) ? policy.requested.filter((item): item is string => typeof item === 'string') : [],
+    declared: Array.isArray(policy.declared) ? policy.declared.filter((item): item is string => typeof item === 'string') : [],
     failClosed: policy.failClosed === true,
   };
+}
+
+function sameKeys(stored: unknown, expected: string[]): boolean {
+  if (!Array.isArray(stored) || stored.length !== expected.length) return false;
+  const sorted = stored.map(String).sort();
+  return sorted.every((key, index) => key === expected[index]);
 }
 
 function rethrow(error: unknown, fallbackCode: string): never {
@@ -93,14 +105,19 @@ export function createNativePolicyAuthority(plugin: unknown, isActive: () => boo
     /** Reads (registering on first sight) the native record for an installed app. */
     async read(app: PolicyApp, local?: LocalPolicy): Promise<NativePolicyView> {
       let { policy } = await native.policyGet({ appId: app.id });
+      const declaredKeys = [...(app.declaredKeys ?? declaredPolicyKeys({ ...(app.manifest as any), id: app.id }))].sort();
       if (!policy) {
-        ({ policy } = await native.policyRegister({ appId: app.id, integrity: app.integrity, requestedCapabilities: app.manifest.requestedCapabilities, legacy: legacyRestrictions(local) }));
+        ({ policy } = await native.policyRegister({ appId: app.id, integrity: app.integrity, requestedCapabilities: app.manifest.requestedCapabilities, declaredKeys, legacy: legacyRestrictions(local) }));
       } else if (policy.integrity !== app.integrity) {
         // New package bytes: native drops every allow back to ask; a changed package also
         // stays off until the user turns it back on in native trusted UI.
         const packageChanged = policy.integrity !== '';
-        ({ policy } = await native.policyRegister({ appId: app.id, integrity: app.integrity, requestedCapabilities: app.manifest.requestedCapabilities }));
+        ({ policy } = await native.policyRegister({ appId: app.id, integrity: app.integrity, requestedCapabilities: app.manifest.requestedCapabilities, declaredKeys }));
         if (packageChanged && policy?.enabled) ({ policy } = await native.policySetEnabled({ appId: app.id, appName: app.manifest.name, enabled: false }));
+      } else if (!sameKeys(policy.declared, declaredKeys)) {
+        // A record written before keyed policies existed (or by an older build): register
+        // again so native learns the declared keys. Registering never grants anything.
+        ({ policy } = await native.policyRegister({ appId: app.id, integrity: app.integrity, requestedCapabilities: app.manifest.requestedCapabilities, declaredKeys }));
       }
       return sanitizeNativePolicy(policy, app.id);
     },

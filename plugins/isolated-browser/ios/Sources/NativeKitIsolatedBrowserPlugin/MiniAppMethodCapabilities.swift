@@ -25,6 +25,8 @@ enum MiniAppMethodCapabilities {
         "miniUI",
         "floatingUI",
         "homeWidget",
+        "identity",
+        "messaging",
     ]
 
     static let methods: [String: String] = [
@@ -37,6 +39,9 @@ enum MiniAppMethodCapabilities {
         "alarms.stop": "alarms",
         "app.info": "appInfo",
         "app.state": "appInfo",
+        "apps.reply": "messaging",
+        "apps.request": "messaging",
+        "apps.send": "messaging",
         "background.checkPermissions": "background",
         "background.dispatch": "background",
         "background.requestPermissions": "background",
@@ -75,6 +80,9 @@ enum MiniAppMethodCapabilities {
         "http.get": "http",
         "http.post": "http",
         "http.request": "http",
+        "identity.getToken": "identity",
+        "identity.request": "identity",
+        "identity.status": "identity",
         "location.current": "location",
         "miniUI.get": "miniUI",
         "miniUI.list": "miniUI",
@@ -113,6 +121,7 @@ enum MiniAppMethodCapabilities {
     static let subscriptions: [String: String] = [
         "alarms.fired": "alarms",
         "app.stateChange": "appInfo",
+        "apps.message": "messaging",
         "backgroundLocation.location": "backgroundLocation",
         "http.stream": "http",
         "location.watch": "location",
@@ -121,5 +130,19 @@ enum MiniAppMethodCapabilities {
         "notifications.received": "notifications",
         "push.action": "pushNotifications",
         "push.received": "pushNotifications",
+    ]
+
+    /// Methods decided under an argument-derived key: method -> "identity" | "message".
+    static let keyed: [String: String] = [
+        "apps.request": "message",
+        "apps.send": "message",
+        "identity.getToken": "identity",
+        "identity.request": "identity",
+    ]
+
+    static let control: Set<String> = [
+        "@capabilities",
+        "@unsubscribe",
+        "apps.reply",
     ]
 }

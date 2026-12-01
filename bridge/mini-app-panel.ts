@@ -54,6 +54,8 @@ export const CAPABILITY_LABELS: Record<string, { label: string; description: str
   miniUI: { label: 'Mini UI', description: 'Show compact UI outside the app' },
   floatingUI: { label: 'Floating UI', description: 'Show a floating bubble over other apps' },
   homeWidget: { label: 'Home widget', description: 'Put a widget on your home screen' },
+  identity: { label: 'Your account', description: 'Use your super-app sign-in with this app\'s own services (a separate, limited token per service)' },
+  messaging: { label: 'Talk to other apps', description: 'Send messages to the specific apps and topics it declares' },
 };
 
 export function capabilityLabel(capability: string): { label: string; description: string } {

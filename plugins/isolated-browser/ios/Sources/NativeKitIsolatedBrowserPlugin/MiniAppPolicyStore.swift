@@ -21,6 +21,7 @@ enum MiniAppPolicyStore {
     private static let service = "dev.nativekit.miniapp.policy.v1"
     private static let installMarker = "dev.nativekit.miniapp.policy.v1.installed"
     private static let maxMethodOverrides = 512
+    private static let maxDeclaredKeys = 64
     private static let lock = NSLock()
 
     static func isDecision(_ value: String?) -> Bool {
@@ -39,6 +40,7 @@ enum MiniAppPolicyStore {
 
     /// Capability for a policy key: a broker method, location.watch / http.stream, or events.<name>.
     static func capabilityForPolicyMethod(_ method: String) -> String? {
+        if let keyed = MiniAppPolicyKeys.capability(for: method) { return keyed }
         if let capability = MiniAppMethodCapabilities.methods[method] { return capability }
         if method.hasPrefix("events.") { return MiniAppMethodCapabilities.subscriptions[String(method.dropFirst(7))] }
         return MiniAppMethodCapabilities.subscriptions[method]
@@ -52,7 +54,16 @@ enum MiniAppPolicyStore {
     }
 
     /// Creates the record on first sight, or reconciles it with a new package. Never grants.
-    static func register(appId: String, integrity: String, requested: [String], legacy: [String: Any]?) throws -> [String: Any] {
+    /// declaredKeys are the keyed policy keys (identity:<service>, msg:<from>><to>:<topic>) the
+    /// package manifest declares. A keyed call whose key is not declared is always blocked.
+    /// Message keys must name this app as the sender.
+    static func register(appId: String, integrity: String, requested: [String], declaredKeys: [String] = [], legacy: [String: Any]?) throws -> [String: Any] {
+        var declared: [String] = []
+        for key in declaredKeys where declared.count < maxDeclaredKeys && MiniAppPolicyKeys.isKeyed(key) && !declared.contains(key) {
+            if key.hasPrefix("msg:") && !key.hasPrefix("msg:\(appId)>") { continue }
+            declared.append(key)
+        }
+        declared.sort()
         lock.lock()
         defer { lock.unlock() }
         resetIfFreshInstall()
@@ -106,6 +117,11 @@ enum MiniAppPolicyStore {
             ]
         }
         record["requested"] = MiniAppMethodCapabilities.capabilities.filter { requestedSet.contains($0) }
+        if let methods = record["methodDecisions"] as? [String: Any] {
+            // Decisions for a service or route the package no longer declares are dropped.
+            record["methodDecisions"] = methods.filter { !MiniAppPolicyKeys.isKeyed($0.key) || declared.contains($0.key) }
+        }
+        record["declared"] = declared
         try save(appId, record)
         return record
     }
@@ -117,6 +133,10 @@ enum MiniAppPolicyStore {
     }
 
     static func effectiveIgnoringEnabled(_ record: [String: Any], method: String, capability: String) -> String {
+        if MiniAppPolicyKeys.isKeyed(method) {
+            let declared = record["declared"] as? [String] ?? []
+            if !declared.contains(method) || MiniAppPolicyKeys.capability(for: method) != capability { return block }
+        }
         if let methods = record["methodDecisions"] as? [String: Any], let override = methods[method] as? String, isDecision(override) {
             return override
         }
@@ -143,7 +163,7 @@ enum MiniAppPolicyStore {
         defer { lock.unlock() }
         guard var record = load(appId) else { throw policyError("No native policy exists for this app") }
         if let method = method {
-            guard !method.isEmpty, method.count <= 200, capabilityForPolicyMethod(method) != nil else { throw policyError("Unknown method") }
+            guard !method.isEmpty, method.count <= 200 || (method.count <= MiniAppPolicyKeys.maxPolicyKeyLength && MiniAppPolicyKeys.isKeyed(method)), capabilityForPolicyMethod(method) != nil else { throw policyError("Unknown method") }
             var methods = record["methodDecisions"] as? [String: Any] ?? [:]
             if decision == inherit { methods.removeValue(forKey: method) }
             else if isDecision(decision) {
@@ -192,6 +212,7 @@ enum MiniAppPolicyStore {
             "capabilityDecisions": record["capabilityDecisions"] as? [String: Any] ?? [:],
             "methodDecisions": record["methodDecisions"] as? [String: Any] ?? [:],
             "requested": record["requested"] as? [String] ?? [],
+            "declared": record["declared"] as? [String] ?? [],
             "failClosed": record["failClosed"] as? Bool ?? false,
             "source": "native"
         ]
@@ -284,7 +305,7 @@ enum MiniAppPolicyGate {
         let summary: String
     }
 
-    static func classify(_ request: String) -> Classified {
+    static func classify(_ request: String, appId: String = "") -> Classified {
         guard let data = request.data(using: .utf8),
               let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return Classified(kind: .malformed, id: nil, method: "", policyMethod: "", capability: "", summary: "")
@@ -295,8 +316,18 @@ enum MiniAppPolicyGate {
             return Classified(kind: .malformed, id: id, method: method, policyMethod: "", capability: "", summary: "")
         }
         let args = message["args"] as? [Any] ?? []
-        if method == "@capabilities" || method == "@unsubscribe" {
+        if MiniAppMethodCapabilities.control.contains(method) {
             return Classified(kind: .control, id: id, method: method, policyMethod: method, capability: "broker", summary: "")
+        }
+        if let keyedKind = MiniAppMethodCapabilities.keyed[method] {
+            let first = args.count > 0 ? args[0] as? String : nil
+            let second = args.count > 1 ? args[1] as? String : nil
+            guard let capability = MiniAppMethodCapabilities.methods[method],
+                  let key = MiniAppPolicyKeys.key(kind: keyedKind, appId: appId, first: first, second: second) else {
+                return Classified(kind: .unknown, id: id, method: method, policyMethod: method, capability: "", summary: "")
+            }
+            let summary = keyedKind == "identity" ? "Sign in to service: \(first!)" : "Send to \(first!) (topic \(second!))"
+            return Classified(kind: .call, id: id, method: method, policyMethod: key, capability: capability, summary: summary)
         }
         if method == "@subscribe" {
             let eventName = args.first as? String ?? ""

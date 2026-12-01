@@ -432,7 +432,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
     /// through a native alert whose answer is written straight into the native store, and
     /// only allowed calls are forwarded to the host bridge with the native authorization.
     private func gateRequest(sessionId: String, appId: String, token: String, origin: String, request: String, title: String) {
-        let call = MiniAppPolicyGate.classify(request)
+        let call = MiniAppPolicyGate.classify(request, appId: appId)
         switch call.kind {
         case .malformed:
             return
@@ -613,7 +613,8 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
             let integrity = try required(call, "integrity")
             let requested = call.getArray("requestedCapabilities", String.self) ?? []
             let legacy = call.options?["legacy"] as? [String: Any]
-            let record = try MiniAppPolicyStore.register(appId: appId, integrity: integrity, requested: requested, legacy: legacy)
+            let declared = call.getArray("declaredKeys", String.self) ?? []
+            let record = try MiniAppPolicyStore.register(appId: appId, integrity: integrity, requested: requested, declaredKeys: declared, legacy: legacy)
             call.resolve(["policy": MiniAppPolicyStore.publicView(record)])
         } catch { reject(call, error) }
     }

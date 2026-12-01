@@ -18,6 +18,171 @@
     "security"
   ],
   "properties": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Mini-app identity (Architecture Paper section 8). The user signs in once in the host with OAuth 2.0 authorization code + PKCE; mini apps get short-lived, audience-restricted tokens per declared service, never the host session. Any invalid field disables identity (fail closed). See docs/MINI-APP-IDENTITY-AND-MESSAGING.md.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "issuer": {
+          "type": "string",
+          "format": "uri"
+        },
+        "authorizationEndpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "tokenEndpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "revocationEndpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "redirectUri": {
+          "type": "string",
+          "description": "https or private-use scheme redirect URI (RFC 8252)."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$"
+          },
+          "default": [
+            "openid",
+            "offline_access"
+          ]
+        },
+        "exchange": {
+          "enum": [
+            "token-exchange",
+            "refresh-resource"
+          ],
+          "default": "token-exchange",
+          "description": "token-exchange: RFC 8693 using the host access token as subject. refresh-resource: refresh grant with an RFC 8707 resource indicator."
+        },
+        "appIdParameter": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "default": "mini_app_id",
+          "description": "Token-request parameter that tells the IdP which mini app the token is for, so it can put it in a claim."
+        },
+        "maxTokenLifetimeSeconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600,
+          "default": 600
+        },
+        "services": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]{0,39}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "audience",
+              "apiHosts"
+            ],
+            "properties": {
+              "audience": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "resource": {
+                "type": "string",
+                "format": "uri"
+              },
+              "apiHosts": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Exact hostnames identity.request may call with the token. No wildcards."
+              },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$"
+                }
+              },
+              "apps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "When set, only these mini-app ids may use the service."
+              },
+              "tokenDelivery": {
+                "enum": [
+                  "broker",
+                  "app"
+                ],
+                "default": "broker",
+                "description": "broker: the token never leaves the broker (identity.request). app: identity.getToken may return it to the mini app."
+              }
+            }
+          }
+        }
+      }
+    },
+    "messaging": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Limits for inter-mini-app messaging through the broker (Architecture Paper section 9).",
+      "properties": {
+        "maxPayloadBytes": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 1048576,
+          "default": 65536
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 110000,
+          "default": 30000
+        },
+        "maxRequestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 110000,
+          "default": 110000
+        },
+        "perRoutePerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6000,
+          "default": 60
+        },
+        "perTargetInboundPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12000,
+          "default": 120
+        },
+        "maxPendingPerSender": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256,
+          "default": 16
+        }
+      }
+    },
     "$schema": {
       "type": "string"
     },

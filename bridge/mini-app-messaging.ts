@@ -1,0 +1,324 @@
+/**
+ * Inter-mini-app messaging (Architecture Paper section 9, audit gap #3).
+ *
+ * Mini apps never talk to each other directly: every message goes through the broker,
+ * which stamps the true sender, checks both manifests and the user's policy, delivers to
+ * the target's isolated session, correlates replies, and audits the route. This module is
+ * the router; bridge/app-browser.ts wires it to sessions, policy and audit.
+ *
+ * Rules enforced here (each one closes a specific attack):
+ *  - The sender id is the broker's record of the calling session, never a field the sender
+ *    supplies, so an app cannot pose as another app.                       (spoofing)
+ *  - The sender must declare `messaging.sends: [{to, topic}]`, and the target must declare
+ *    `messaging.accepts: [{from, topic}]` for that exact pair. No wildcards. (confused deputy)
+ *  - The user decides each route under the key msg:<from>><to>:<topic> (decided natively
+ *    before this router runs; see mini-app-native-policy.ts).               (consent)
+ *  - A target that is not installed, disabled, not running, not listening, or that does
+ *    not accept the route all fail with the same MESSAGE_UNAVAILABLE, so a sender cannot
+ *    probe which other apps the user has installed.                        (enumeration)
+ *  - Payloads are plain JSON, size-bounded; per-route and per-target inbound rates and the
+ *    number of open requests per sender are capped.                        (flooding / DoS)
+ *  - Request ids are broker-generated random UUIDs. A reply is accepted only from the very
+ *    session the request was delivered to, once, before the timeout.       (reply forgery)
+ *  - Pending requests die with either session.                             (dangling state)
+ */
+
+import { isMiniAppId, isMiniAppTopic, messagePolicyKey, identityPolicyKey } from './mini-app-native-policy';
+
+export type MessagingRoute = { to: string; topic: string };
+export type MessagingAccept = { from: string; topic: string };
+export type ManifestMessaging = { sends: MessagingRoute[]; accepts: MessagingAccept[] };
+
+export const MESSAGING_MAX_ROUTES = 32;
+export type MessagingLimits = {
+  maxPayloadBytes: number;
+  requestTimeoutMs: number;
+  maxRequestTimeoutMs: number;
+  perRoutePerMinute: number;
+  perTargetInboundPerMinute: number;
+  maxPendingPerSender: number;
+};
+export const MESSAGING_DEFAULTS: Readonly<MessagingLimits> = Object.freeze({
+  maxPayloadBytes: 64 * 1024,
+  requestTimeoutMs: 30_000,
+  maxRequestTimeoutMs: 110_000,
+  perRoutePerMinute: 60,
+  perTargetInboundPerMinute: 120,
+  maxPendingPerSender: 16,
+});
+
+function messagingError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { name: 'NativeKitMessagingError', code });
+}
+
+function parseRoutes<T extends 'to' | 'from'>(value: unknown, peerKey: T, label: string, selfId: string): Array<Record<T, string> & { topic: string }> {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`messaging.${label} must be an array`);
+  if (value.length > MESSAGING_MAX_ROUTES) throw new Error(`messaging.${label} lists more than ${MESSAGING_MAX_ROUTES} routes`);
+  const seen = new Set<string>();
+  const routes: Array<Record<T, string> & { topic: string }> = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`messaging.${label} entries must be objects`);
+    const peer = (entry as Record<string, unknown>)[peerKey];
+    const topic = (entry as Record<string, unknown>).topic;
+    if (!isMiniAppId(peer)) throw new Error(`messaging.${label}[].${peerKey} must be a mini-app id`);
+    if (peer === selfId) throw new Error(`messaging.${label}[].${peerKey} cannot be the app itself`);
+    if (!isMiniAppTopic(topic)) throw new Error(`messaging.${label}[].topic must be a lowercase topic like "fees.dues"`);
+    const key = `${peer}\u0000${topic}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    routes.push({ [peerKey]: peer, topic } as Record<T, string> & { topic: string });
+  }
+  return routes;
+}
+
+/** Validates the manifest `messaging` block. Undefined when the app does not message. */
+export function parseManifestMessaging(value: unknown, selfId: string): ManifestMessaging | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('messaging must be an object');
+  const raw = value as Record<string, unknown>;
+  const unknownKeys = Object.keys(raw).filter((key) => key !== 'sends' && key !== 'accepts');
+  if (unknownKeys.length) throw new Error(`Unknown messaging fields: ${unknownKeys.join(', ')}`);
+  const sends = parseRoutes(raw.sends, 'to', 'sends', selfId);
+  const accepts = parseRoutes(raw.accepts, 'from', 'accepts', selfId);
+  if (!sends.length && !accepts.length) return undefined;
+  return { sends, accepts };
+}
+
+/**
+ * Every keyed policy key a manifest declares. Native blocks any keyed call whose key is not
+ * in this list, so a package cannot even raise a prompt for a route it did not declare.
+ */
+export function declaredPolicyKeys(manifest: { id: string; messaging?: ManifestMessaging; identity?: { services: Array<{ service: string }> } }): string[] {
+  const keys = new Set<string>();
+  for (const route of manifest.messaging?.sends ?? []) keys.add(messagePolicyKey(manifest.id, route.to, route.topic));
+  for (const entry of manifest.identity?.services ?? []) keys.add(identityPolicyKey(entry.service));
+  return Array.from(keys).sort();
+}
+
+export function boundedMessagePayload(value: unknown, maxBytes: number): unknown {
+  if (value === undefined) return null;
+  let text: string;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    throw messagingError('MESSAGE_INVALID', 'Message payload must be plain JSON');
+  }
+  if (text === undefined) throw messagingError('MESSAGE_INVALID', 'Message payload must be plain JSON');
+  if (new TextEncoder().encode(text).byteLength > maxBytes) throw messagingError('MESSAGE_TOO_LARGE', `Message payload exceeds ${maxBytes} bytes`);
+  // Re-parse: the target receives a structural copy with no prototypes, getters or functions.
+  return JSON.parse(text);
+}
+
+export type MessageEnvelope = {
+  v: 1;
+  id: string;
+  from: string;
+  to: string;
+  topic: string;
+  payload: unknown;
+  expectsReply: boolean;
+  sentAt: string;
+};
+
+export type MessageReply = { id: string; from: string; topic: string; payload: unknown };
+
+/** A live target session, as the host resolves it. */
+export type MessageTarget = {
+  appId: string;
+  sessionId: string;
+  accepts: MessagingAccept[];
+  deliver: (envelope: MessageEnvelope) => void;
+};
+
+export type MessageSender = { appId: string; sessionId: string; sends: MessagingRoute[] };
+
+export type MessageAuditEvent = {
+  appId: string;
+  direction: 'delivered' | 'replied';
+  peer: string;
+  topic: string;
+  outcome: 'success' | 'error';
+  error?: string;
+};
+
+type Pending = {
+  id: string;
+  from: string;
+  to: string;
+  topic: string;
+  senderSessionId: string;
+  targetSessionId: string;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (reply: MessageReply) => void;
+  reject: (error: Error) => void;
+};
+
+export type MessageRouterOptions = {
+  /** Resolves a target only when it is installed, enabled, running and listening. */
+  resolveTarget: (appId: string) => Promise<MessageTarget | undefined> | MessageTarget | undefined;
+  limits?: Partial<MessagingLimits>;
+  now?: () => number;
+  randomId?: () => string;
+  audit?: (event: MessageAuditEvent) => void;
+};
+
+class WindowCounter {
+  private hits = new Map<string, number[]>();
+  constructor(private readonly windowMs: number, private readonly now: () => number) {}
+  take(key: string, limit: number): boolean {
+    const cutoff = this.now() - this.windowMs;
+    const list = (this.hits.get(key) ?? []).filter((at) => at > cutoff);
+    if (list.length >= limit) {
+      this.hits.set(key, list);
+      return false;
+    }
+    list.push(this.now());
+    this.hits.set(key, list);
+    return true;
+  }
+  forget(predicate: (key: string) => boolean): void {
+    for (const key of Array.from(this.hits.keys())) if (predicate(key)) this.hits.delete(key);
+  }
+}
+
+export function createMessageRouter(options: MessageRouterOptions) {
+  const limits: MessagingLimits = { ...MESSAGING_DEFAULTS, ...(options.limits ?? {}) };
+  const now = options.now ?? (() => Date.now());
+  const randomId = options.randomId ?? (() => crypto.randomUUID());
+  const pending = new Map<string, Pending>();
+  const routeCounter = new WindowCounter(60_000, now);
+  const inboundCounter = new WindowCounter(60_000, now);
+  const audit = (event: MessageAuditEvent) => {
+    try { options.audit?.(event); } catch { /* audit must never break delivery */ }
+  };
+  const unavailable = () => messagingError('MESSAGE_UNAVAILABLE', 'The target app is not available for this message');
+
+  async function send(sender: MessageSender, to: unknown, topic: unknown, payload: unknown, sendOptions: { expectReply: boolean; timeoutMs?: unknown }): Promise<MessageReply | { id: string; delivered: true }> {
+    if (!isMiniAppId(to)) throw messagingError('MESSAGE_INVALID', 'Message target must be a mini-app id');
+    if (!isMiniAppTopic(topic)) throw messagingError('MESSAGE_INVALID', 'Message topic must be a lowercase topic like "fees.dues"');
+    if (to === sender.appId) throw messagingError('MESSAGE_INVALID', 'An app cannot message itself through the broker');
+    if (!sender.sends.some((route) => route.to === to && route.topic === topic)) {
+      // The caller's own manifest: a clear developer error, no information about other apps.
+      throw messagingError('MESSAGE_NOT_DECLARED', `messaging.sends does not declare ${to} / ${topic}`);
+    }
+    const body = boundedMessagePayload(payload, limits.maxPayloadBytes);
+    if (!routeCounter.take(`${sender.appId}>${to}:${topic}`, limits.perRoutePerMinute)) throw messagingError('RATE_LIMITED', 'Too many messages on this route; try again shortly');
+    let timeoutMs = limits.requestTimeoutMs;
+    if (sendOptions.expectReply) {
+      if (sendOptions.timeoutMs !== undefined) {
+        const value = Number(sendOptions.timeoutMs);
+        if (!Number.isFinite(value)) throw messagingError('MESSAGE_INVALID', 'timeoutMs must be a number');
+        timeoutMs = Math.min(limits.maxRequestTimeoutMs, Math.max(1_000, Math.floor(value)));
+      }
+      let open = 0;
+      for (const entry of pending.values()) if (entry.senderSessionId === sender.sessionId) open += 1;
+      if (open >= limits.maxPendingPerSender) throw messagingError('RATE_LIMITED', 'Too many requests are waiting for replies');
+    }
+
+    const target = await options.resolveTarget(to);
+    if (!target || target.appId !== to || !target.accepts.some((entry) => entry.from === sender.appId && entry.topic === topic)) throw unavailable();
+    if (!inboundCounter.take(to, limits.perTargetInboundPerMinute)) throw messagingError('RATE_LIMITED', 'The target app is receiving too many messages; try again shortly');
+
+    const envelope: MessageEnvelope = {
+      v: 1,
+      id: randomId(),
+      from: sender.appId,
+      to,
+      topic,
+      payload: body,
+      expectsReply: sendOptions.expectReply,
+      sentAt: new Date(now()).toISOString(),
+    };
+
+    if (!sendOptions.expectReply) {
+      try {
+        target.deliver(envelope);
+      } catch {
+        audit({ appId: to, direction: 'delivered', peer: sender.appId, topic, outcome: 'error', error: 'delivery failed' });
+        throw unavailable();
+      }
+      audit({ appId: to, direction: 'delivered', peer: sender.appId, topic, outcome: 'success' });
+      return { id: envelope.id, delivered: true };
+    }
+
+    return new Promise<MessageReply>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (pending.delete(envelope.id)) reject(messagingError('MESSAGE_TIMEOUT', `${to} did not reply to ${topic} within ${timeoutMs} ms`));
+      }, timeoutMs);
+      pending.set(envelope.id, {
+        id: envelope.id, from: sender.appId, to, topic,
+        senderSessionId: sender.sessionId, targetSessionId: target.sessionId,
+        timer, resolve, reject,
+      });
+      try {
+        target.deliver(envelope);
+        audit({ appId: to, direction: 'delivered', peer: sender.appId, topic, outcome: 'success' });
+      } catch {
+        clearTimeout(timer);
+        pending.delete(envelope.id);
+        audit({ appId: to, direction: 'delivered', peer: sender.appId, topic, outcome: 'error', error: 'delivery failed' });
+        reject(unavailable());
+      }
+    });
+  }
+
+  /** The target answers a request. Only the session the request was delivered to may answer, once. */
+  function reply(replier: { appId: string; sessionId: string }, id: unknown, payload: unknown, replyOptions?: unknown): { delivered: true } {
+    const entry = typeof id === 'string' ? pending.get(id) : undefined;
+    if (!entry || entry.targetSessionId !== replier.sessionId || entry.to !== replier.appId) {
+      // Same answer for unknown, expired, already answered, and someone else's request.
+      throw messagingError('MESSAGE_UNKNOWN_REQUEST', 'No open request with that id is addressed to this app');
+    }
+    const opts = replyOptions && typeof replyOptions === 'object' && !Array.isArray(replyOptions) ? replyOptions as Record<string, unknown> : {};
+    const isError = opts.error === true;
+    let body: unknown;
+    try {
+      body = boundedMessagePayload(payload, limits.maxPayloadBytes);
+    } catch (error) {
+      // A bad reply payload does not consume the request; the target may retry.
+      throw error;
+    }
+    pending.delete(entry.id);
+    clearTimeout(entry.timer);
+    audit({ appId: entry.to, direction: 'replied', peer: entry.from, topic: entry.topic, outcome: isError ? 'error' : 'success' });
+    if (isError) {
+      const message = typeof body === 'string' ? body.slice(0, 300) : typeof (body as any)?.message === 'string' ? String((body as any).message).slice(0, 300) : 'The target app rejected the request';
+      entry.reject(Object.assign(messagingError('MESSAGE_REJECTED', message), { data: body }));
+    } else {
+      entry.resolve({ id: entry.id, from: entry.to, topic: entry.topic, payload: body });
+    }
+    return { delivered: true };
+  }
+
+  /** A session ended: its open requests fail and requests it was asked to answer fail too. */
+  function dropSession(sessionId: string): void {
+    for (const entry of Array.from(pending.values())) {
+      if (entry.senderSessionId !== sessionId && entry.targetSessionId !== sessionId) continue;
+      pending.delete(entry.id);
+      clearTimeout(entry.timer);
+      entry.reject(entry.targetSessionId === sessionId ? unavailable() : messagingError('MESSAGE_CANCELLED', 'The sending session ended'));
+    }
+  }
+
+  /** An app was disabled, removed, or lost its messaging permission. */
+  function dropApp(appId: string): void {
+    for (const entry of Array.from(pending.values())) {
+      if (entry.from !== appId && entry.to !== appId) continue;
+      pending.delete(entry.id);
+      clearTimeout(entry.timer);
+      entry.reject(entry.to === appId ? unavailable() : messagingError('MESSAGE_CANCELLED', 'The sending app lost access'));
+    }
+    routeCounter.forget((key) => key.startsWith(`${appId}>`));
+  }
+
+  return {
+    send,
+    reply,
+    dropSession,
+    dropApp,
+    pendingCount: () => pending.size,
+  };
+}
+
+export type MessageRouter = ReturnType<typeof createMessageRouter>;

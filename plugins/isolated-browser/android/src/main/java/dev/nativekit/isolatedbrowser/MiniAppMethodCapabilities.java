@@ -29,10 +29,15 @@ final class MiniAppMethodCapabilities {
         "miniUI",
         "floatingUI",
         "homeWidget",
+        "identity",
+        "messaging",
     };
 
     static final Map<String, String> METHODS;
     static final Map<String, String> SUBSCRIPTIONS;
+    /** Methods decided under an argument-derived key: method -> "identity" | "message". */
+    static final Map<String, String> KEYED;
+    static final java.util.Set<String> CONTROL;
 
     static {
         Map<String, String> methods = new HashMap<>();
@@ -45,6 +50,9 @@ final class MiniAppMethodCapabilities {
         methods.put("alarms.stop", "alarms");
         methods.put("app.info", "appInfo");
         methods.put("app.state", "appInfo");
+        methods.put("apps.reply", "messaging");
+        methods.put("apps.request", "messaging");
+        methods.put("apps.send", "messaging");
         methods.put("background.checkPermissions", "background");
         methods.put("background.dispatch", "background");
         methods.put("background.requestPermissions", "background");
@@ -83,6 +91,9 @@ final class MiniAppMethodCapabilities {
         methods.put("http.get", "http");
         methods.put("http.post", "http");
         methods.put("http.request", "http");
+        methods.put("identity.getToken", "identity");
+        methods.put("identity.request", "identity");
+        methods.put("identity.status", "identity");
         methods.put("location.current", "location");
         methods.put("miniUI.get", "miniUI");
         methods.put("miniUI.list", "miniUI");
@@ -120,6 +131,7 @@ final class MiniAppMethodCapabilities {
         Map<String, String> subscriptions = new HashMap<>();
         subscriptions.put("alarms.fired", "alarms");
         subscriptions.put("app.stateChange", "appInfo");
+        subscriptions.put("apps.message", "messaging");
         subscriptions.put("backgroundLocation.location", "backgroundLocation");
         subscriptions.put("http.stream", "http");
         subscriptions.put("location.watch", "location");
@@ -129,6 +141,17 @@ final class MiniAppMethodCapabilities {
         subscriptions.put("push.action", "pushNotifications");
         subscriptions.put("push.received", "pushNotifications");
         SUBSCRIPTIONS = Collections.unmodifiableMap(subscriptions);
+        Map<String, String> keyed = new HashMap<>();
+        keyed.put("apps.request", "message");
+        keyed.put("apps.send", "message");
+        keyed.put("identity.getToken", "identity");
+        keyed.put("identity.request", "identity");
+        KEYED = Collections.unmodifiableMap(keyed);
+        java.util.Set<String> control = new java.util.HashSet<>();
+        control.add("@capabilities");
+        control.add("@unsubscribe");
+        control.add("apps.reply");
+        CONTROL = Collections.unmodifiableSet(control);
     }
 
     private MiniAppMethodCapabilities() {}

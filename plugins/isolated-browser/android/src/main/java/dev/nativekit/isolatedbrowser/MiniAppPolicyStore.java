@@ -48,6 +48,7 @@ final class MiniAppPolicyStore {
     private static final int GCM_TAG_BITS = 128;
     private static final int GCM_IV_BYTES = 12;
     private static final int MAX_METHOD_OVERRIDES = 512;
+    private static final int MAX_DECLARED_KEYS = 64;
 
     private MiniAppPolicyStore() {}
 
@@ -86,6 +87,24 @@ final class MiniAppPolicyStore {
      * A legacy (pre-native) JS policy is imported only for its restrictive parts.
      */
     static synchronized JSONObject register(Context context, String appId, String integrity, List<String> requested, JSONObject legacy) throws Exception {
+        return register(context, appId, integrity, requested, new ArrayList<>(), legacy);
+    }
+
+    /**
+     * declaredKeys are the keyed policy keys (identity:&lt;service&gt;, msg:&lt;from&gt;&gt;&lt;to&gt;:&lt;topic&gt;) the
+     * package manifest declares. A keyed call whose key is not declared is always blocked,
+     * so a package cannot even raise a prompt for a service or route it never declared.
+     * Message keys must name this app as the sender.
+     */
+    static synchronized JSONObject register(Context context, String appId, String integrity, List<String> requested, List<String> declaredKeys, JSONObject legacy) throws Exception {
+        List<String> declared = new ArrayList<>();
+        for (String key : declaredKeys) {
+            if (declared.size() >= MAX_DECLARED_KEYS) break;
+            if (!MiniAppPolicyKeys.isKeyed(key) || declared.contains(key)) continue;
+            if (key.startsWith("msg:") && !key.startsWith("msg:" + appId + ">")) continue;
+            declared.add(key);
+        }
+        java.util.Collections.sort(declared);
         Set<String> requestedSet = new HashSet<>();
         for (String capability : requested) if (isKnownCapability(capability)) requestedSet.add(capability);
         JSONObject record = get(context, appId);
@@ -126,6 +145,17 @@ final class MiniAppPolicyStore {
         JSONArray requestedJson = new JSONArray();
         for (String capability : MiniAppMethodCapabilities.CAPABILITIES) if (requestedSet.contains(capability)) requestedJson.put(capability);
         record.put("requested", requestedJson);
+        JSONObject methodDecisions = record.optJSONObject("methodDecisions");
+        if (methodDecisions != null) {
+            // A decision for a service or route the package no longer declares is meaningless; drop it.
+            List<String> stale = new ArrayList<>();
+            Iterator<String> keyIterator = methodDecisions.keys();
+            while (keyIterator.hasNext()) { String key = keyIterator.next(); if (MiniAppPolicyKeys.isKeyed(key) && !declared.contains(key)) stale.add(key); }
+            for (String key : stale) methodDecisions.remove(key);
+        }
+        JSONArray declaredJson = new JSONArray();
+        for (String key : declared) declaredJson.put(key);
+        record.put("declared", declaredJson);
         save(context, appId, record);
         return record;
     }
@@ -137,6 +167,10 @@ final class MiniAppPolicyStore {
     }
 
     static String effectiveIgnoringEnabled(JSONObject record, String method, String capability) {
+        if (method != null && MiniAppPolicyKeys.isKeyed(method)) {
+            if (!stringSet(record.optJSONArray("declared")).contains(method)) return BLOCK;
+            if (!capability.equals(MiniAppPolicyKeys.capabilityFor(method))) return BLOCK;
+        }
         JSONObject methods = record.optJSONObject("methodDecisions");
         if (method != null && methods != null) {
             String override = methods.optString(method, "");
@@ -169,7 +203,7 @@ final class MiniAppPolicyStore {
         JSONObject record = get(context, appId);
         if (record == null) throw new IllegalStateException("No native policy exists for this app");
         if (method != null) {
-            if (method.isEmpty() || method.length() > 200) throw new IllegalArgumentException("Invalid method");
+            if (method.isEmpty() || method.length() > MiniAppPolicyKeys.MAX_POLICY_KEY_LENGTH || (method.length() > 200 && !MiniAppPolicyKeys.isKeyed(method))) throw new IllegalArgumentException("Invalid method");
             if (capabilityForPolicyMethod(method) == null) throw new IllegalArgumentException("Unknown method");
             JSONObject methods = record.optJSONObject("methodDecisions");
             if (methods == null) { methods = new JSONObject(); record.put("methodDecisions", methods); }
@@ -204,6 +238,9 @@ final class MiniAppPolicyStore {
 
     /** Capability for a policy key: a broker method, location.watch / http.stream, or events.&lt;name&gt;. */
     static String capabilityForPolicyMethod(String method) {
+        if (method == null) return null;
+        String keyed = MiniAppPolicyKeys.capabilityFor(method);
+        if (keyed != null) return keyed;
         String capability = MiniAppMethodCapabilities.METHODS.get(method);
         if (capability != null) return capability;
         if (method.startsWith("events.")) return MiniAppMethodCapabilities.SUBSCRIPTIONS.get(method.substring(7));
@@ -219,6 +256,7 @@ final class MiniAppPolicyStore {
         view.put("capabilityDecisions", new JSONObject(record.optJSONObject("capabilityDecisions") == null ? "{}" : record.optJSONObject("capabilityDecisions").toString()));
         view.put("methodDecisions", new JSONObject(record.optJSONObject("methodDecisions") == null ? "{}" : record.optJSONObject("methodDecisions").toString()));
         view.put("requested", new JSONArray(record.optJSONArray("requested") == null ? "[]" : record.optJSONArray("requested").toString()));
+        view.put("declared", new JSONArray(record.optJSONArray("declared") == null ? "[]" : record.optJSONArray("declared").toString()));
         view.put("failClosed", record.optBoolean("failClosed", false));
         view.put("source", "native");
         return view;

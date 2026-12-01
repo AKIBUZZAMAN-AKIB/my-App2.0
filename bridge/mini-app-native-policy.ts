@@ -20,7 +20,7 @@
 export const MINI_APP_POLICY_CAPABILITIES: readonly string[] = Object.freeze([
   'permissions', 'http', 'camera', 'location', 'backgroundLocation', 'haptics', 'notifications', 'alarms',
   'background', 'preferences', 'secureStorage', 'sqlite', 'filesystem', 'fileTransfer', 'browser', 'sharing',
-  'networkStatus', 'appInfo', 'pushNotifications', 'miniUI', 'floatingUI', 'homeWidget',
+  'networkStatus', 'appInfo', 'pushNotifications', 'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging',
 ]);
 
 /** Broker method -> capability. Every method the in-app NativeKit object exposes is listed. */
@@ -105,6 +105,12 @@ export const MINI_APP_METHOD_CAPABILITIES: Readonly<Record<string, string>> = Ob
   'homeWidget.remove': 'homeWidget',
   'homeWidget.activate': 'homeWidget',
   'homeWidget.requestPin': 'homeWidget',
+  'identity.status': 'identity',
+  'identity.getToken': 'identity',
+  'identity.request': 'identity',
+  'apps.send': 'messaging',
+  'apps.request': 'messaging',
+  'apps.reply': 'messaging',
 });
 
 /** `@subscribe` event name -> capability. */
@@ -119,11 +125,117 @@ export const MINI_APP_SUBSCRIPTION_CAPABILITIES: Readonly<Record<string, string>
   'notifications.action': 'notifications',
   'push.received': 'pushNotifications',
   'push.action': 'pushNotifications',
+  'apps.message': 'messaging',
 });
 
 /** The policy key a subscription is decided under (matches the audited method name). */
 export function miniAppSubscriptionPolicyMethod(eventName: string): string {
   return eventName === 'location.watch' || eventName === 'http.stream' ? eventName : `events.${eventName}`;
+}
+
+/**
+ * Broker methods answered without a policy decision. `@capabilities` and `@unsubscribe`
+ * only touch the caller's own state; `apps.reply` can only answer a request that the
+ * broker itself routed to this exact session, and that request was already decided
+ * under the sender's `msg:` key (see bridge/mini-app-messaging.ts).
+ */
+export const MINI_APP_CONTROL_METHODS: readonly string[] = Object.freeze(['@capabilities', '@unsubscribe', 'apps.reply']);
+
+/**
+ * Methods decided under a key built from their arguments rather than the method name, so
+ * the user can allow one service or one sender -> target -> topic route without allowing
+ * every other one in the same capability.
+ *
+ *   identity: identity:<service>              (identity.getToken / identity.request)
+ *   message:  msg:<fromApp>><toApp>:<topic>   (apps.send / apps.request)
+ *
+ * The same rules are implemented natively in MiniAppPolicyKeys.java / .swift; the parity
+ * test runs both against the vectors in tests/mini-app-native-policy.test.ts.
+ */
+export const MINI_APP_KEYED_METHODS: Readonly<Record<string, 'identity' | 'message'>> = Object.freeze({
+  'identity.getToken': 'identity',
+  'identity.request': 'identity',
+  'apps.send': 'message',
+  'apps.request': 'message',
+});
+
+export const MINI_APP_ID_RE = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
+export const MINI_APP_TOPIC_RE = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+export const MINI_APP_SERVICE_RE = /^[a-z][a-z0-9-]{0,39}$/;
+export const MINI_APP_MAX_ID_LENGTH = 120;
+export const MINI_APP_MAX_TOPIC_LENGTH = 64;
+/** Longest policy key: msg: + id + > + id + : + topic. Stores reject longer keys. */
+export const MINI_APP_MAX_POLICY_KEY_LENGTH = 320;
+
+export function isMiniAppId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MINI_APP_MAX_ID_LENGTH && MINI_APP_ID_RE.test(value);
+}
+export function isMiniAppTopic(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MINI_APP_MAX_TOPIC_LENGTH && MINI_APP_TOPIC_RE.test(value);
+}
+export function isMiniAppService(value: unknown): value is string {
+  return typeof value === 'string' && MINI_APP_SERVICE_RE.test(value);
+}
+
+export function identityPolicyKey(service: string): string {
+  if (!isMiniAppService(service)) throw new Error('Invalid identity service id');
+  return `identity:${service}`;
+}
+export function messagePolicyKey(fromApp: string, toApp: string, topic: string): string {
+  if (!isMiniAppId(fromApp) || !isMiniAppId(toApp) || !isMiniAppTopic(topic)) throw new Error('Invalid message route');
+  return `msg:${fromApp}>${toApp}:${topic}`;
+}
+
+export type ParsedMiniAppPolicyKey =
+  | { kind: 'identity'; capability: 'identity'; service: string }
+  | { kind: 'message'; capability: 'messaging'; from: string; to: string; topic: string };
+
+/** Parses a keyed policy key; undefined when the key is not a well-formed keyed key. */
+export function parseMiniAppPolicyKey(key: unknown): ParsedMiniAppPolicyKey | undefined {
+  if (typeof key !== 'string' || key.length > MINI_APP_MAX_POLICY_KEY_LENGTH) return undefined;
+  if (key.startsWith('identity:')) {
+    const service = key.slice(9);
+    return isMiniAppService(service) ? { kind: 'identity', capability: 'identity', service } : undefined;
+  }
+  if (key.startsWith('msg:')) {
+    const body = key.slice(4);
+    const arrow = body.indexOf('>');
+    const colon = body.indexOf(':', arrow + 1);
+    if (arrow <= 0 || colon <= arrow + 1) return undefined;
+    const from = body.slice(0, arrow);
+    const to = body.slice(arrow + 1, colon);
+    const topic = body.slice(colon + 1);
+    if (!isMiniAppId(from) || !isMiniAppId(to) || !isMiniAppTopic(topic)) return undefined;
+    return { kind: 'message', capability: 'messaging', from, to, topic };
+  }
+  return undefined;
+}
+
+/**
+ * The policy key a broker call is decided and audited under. Plain methods use their own
+ * name; keyed methods derive the key from their arguments and the calling app's id (the
+ * caller never names its own sender id). Returns undefined for malformed keyed arguments,
+ * which callers must deny.
+ */
+export function miniAppPolicyKey(appId: string, method: string, args: unknown): string | undefined {
+  const kind = MINI_APP_KEYED_METHODS[method];
+  if (!kind) return method;
+  const list = Array.isArray(args) ? args : [];
+  try {
+    if (kind === 'identity') return identityPolicyKey(list[0] as string);
+    return messagePolicyKey(appId, list[0] as string, list[1] as string);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Capability for any policy key: a method, a subscription key, or a keyed key. */
+export function capabilityForMiniAppPolicyKey(key: string): string | undefined {
+  const parsed = parseMiniAppPolicyKey(key);
+  if (parsed) return parsed.capability;
+  if (MINI_APP_METHOD_CAPABILITIES[key]) return MINI_APP_METHOD_CAPABILITIES[key];
+  if (key.startsWith('events.')) return MINI_APP_SUBSCRIPTION_CAPABILITIES[key.slice(7)];
+  return MINI_APP_SUBSCRIPTION_CAPABILITIES[key];
 }
 
 const HEADER = 'GENERATED from bridge/mini-app-native-policy.ts by scripts/gen-mini-app-policy-tables.mts. Do not edit by hand.';
@@ -141,7 +253,10 @@ export function renderJavaMiniAppPolicyTables(): string {
   for (const capability of MINI_APP_POLICY_CAPABILITIES) lines.push(`        "${capability}",`);
   lines.push('    };', '');
   lines.push('    static final Map<String, String> METHODS;');
-  lines.push('    static final Map<String, String> SUBSCRIPTIONS;', '');
+  lines.push('    static final Map<String, String> SUBSCRIPTIONS;');
+  lines.push('    /** Methods decided under an argument-derived key: method -> "identity" | "message". */');
+  lines.push('    static final Map<String, String> KEYED;');
+  lines.push('    static final java.util.Set<String> CONTROL;', '');
   lines.push('    static {');
   lines.push('        Map<String, String> methods = new HashMap<>();');
   for (const [method, capability] of sortedEntries(MINI_APP_METHOD_CAPABILITIES)) lines.push(`        methods.put("${method}", "${capability}");`);
@@ -149,6 +264,12 @@ export function renderJavaMiniAppPolicyTables(): string {
   lines.push('        Map<String, String> subscriptions = new HashMap<>();');
   for (const [event, capability] of sortedEntries(MINI_APP_SUBSCRIPTION_CAPABILITIES)) lines.push(`        subscriptions.put("${event}", "${capability}");`);
   lines.push('        SUBSCRIPTIONS = Collections.unmodifiableMap(subscriptions);');
+  lines.push('        Map<String, String> keyed = new HashMap<>();');
+  for (const [method, kind] of sortedEntries(MINI_APP_KEYED_METHODS)) lines.push(`        keyed.put("${method}", "${kind}");`);
+  lines.push('        KEYED = Collections.unmodifiableMap(keyed);');
+  lines.push('        java.util.Set<String> control = new java.util.HashSet<>();');
+  for (const method of MINI_APP_CONTROL_METHODS) lines.push(`        control.add("${method}");`);
+  lines.push('        CONTROL = Collections.unmodifiableSet(control);');
   lines.push('    }', '');
   lines.push('    private MiniAppMethodCapabilities() {}', '}', '');
   return lines.join('\n');
@@ -167,6 +288,13 @@ export function renderSwiftMiniAppPolicyTables(): string {
   lines.push('    ]', '');
   lines.push('    static let subscriptions: [String: String] = [');
   for (const [event, capability] of sortedEntries(MINI_APP_SUBSCRIPTION_CAPABILITIES)) lines.push(`        "${event}": "${capability}",`);
+  lines.push('    ]', '');
+  lines.push('    /// Methods decided under an argument-derived key: method -> "identity" | "message".');
+  lines.push('    static let keyed: [String: String] = [');
+  for (const [method, kind] of sortedEntries(MINI_APP_KEYED_METHODS)) lines.push(`        "${method}": "${kind}",`);
+  lines.push('    ]', '');
+  lines.push('    static let control: Set<String> = [');
+  for (const method of MINI_APP_CONTROL_METHODS) lines.push(`        "${method}",`);
   lines.push('    ]', '}', '');
   return lines.join('\n');
 }
