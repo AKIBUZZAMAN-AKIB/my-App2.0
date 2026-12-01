@@ -10,7 +10,8 @@ export const PERMISSION_LABELS = (access: PermissionAsk['access']): Record<Permi
   deny: 'Don\'t allow',
 });
 
-export function permissionTitle(request: Pick<PermissionAsk, 'access' | 'appName'>): string {
+export function permissionTitle(request: Pick<PermissionAsk, 'access' | 'appName'> & { title?: string }): string {
+  if (typeof request.title === 'string' && request.title.trim()) return request.title.trim();
   if (request.access === 'read') return `Let the assistant read from ${request.appName}?`;
   if (request.access === 'undo') return `Let the assistant undo a change in ${request.appName}?`;
   return `Let the assistant change data in ${request.appName}?`;

@@ -697,6 +697,8 @@ export type PermissionAsk = {
   /** Short, human-readable summary of what will be read or changed. */
   summary: string;
   choices: PermissionChoice[];
+  /** Optional heading that replaces the default one (the Store's publish approval sets it). */
+  title?: string;
 };
 export type AuditEntry = {
   id: string;

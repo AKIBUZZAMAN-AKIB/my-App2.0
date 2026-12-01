@@ -1045,7 +1045,7 @@ const sel = (rec) => { const o = artOwner(rec); return { sourceType: o.sourceTyp
    6. Shell rendering
    ========================================================================== */
 const NAV = [
-  ['Store', [['apps', 'Apps', 'store'], ['publish', 'Publish', 'upload']]],
+  ['Store', [['catalog', 'All items', 'layout-grid'], ['apps', 'Apps', 'store'], ['publish', 'Install files', 'upload']]],
   ['Artifacts', [['widgets', 'Home widgets', 'layout-grid'], ['floating', 'Floating UI', 'picture-in-picture-2'], ['miniui', 'Mini UI', 'app-window']]],
   ['Security', [['permissions', 'Permissions', 'lock']]],
   ['System', [['activity', 'Activity', 'list'], ['reference', 'Reference', 'book-open']]],
@@ -1053,8 +1053,9 @@ const NAV = [
 const VIEW_META = {};
 NAV.forEach(([, items]) => items.forEach(([k, label]) => { VIEW_META[k] = label; }));
 const artsOf = (kind) => S.artifacts.filter((a) => a.kind === kind);
-const countFor = (v) => ({ apps: S.apps.length, widgets: artsOf('home-widget').length, floating: artsOf('floating-ui').length, miniui: artsOf('mini-ui').length, permissions: S.pending.length }[v] ?? null);
+const countFor = (v) => ({ catalog: S.catalog?.items?.length || 0, apps: S.apps.length, widgets: artsOf('home-widget').length, floating: artsOf('floating-ui').length, miniui: artsOf('mini-ui').length, permissions: S.pending.length }[v] ?? null);
 const PRIMARY = {
+  catalog: ['Publish', 'upload', () => openStorePublish()],
   apps: ['Install app', 'upload', () => showView('publish')],
   widgets: ['New widget', 'plus', () => openArtifactDialog('home-widget')],
   floating: ['New floating UI', 'plus', () => openArtifactDialog('floating-ui')],
@@ -1074,6 +1075,7 @@ function topbarSub() {
   if (!S.native) return 'NativeKit not found';
   const lim = API.limits();
   switch (S.view) {
+    case 'catalog': return S.catalog ? S.catalog.categories.map((c) => c.label + ' ' + c.count).join(' - ') : 'App home widgets, phone mini UI, phone widgets and mini apps';
     case 'apps': return plural(S.apps.length, 'app', 'apps') + ' installed - ' + S.apps.length + ' of ' + lim.maxApps + ' slots used';
     case 'publish': return 'Install from files, a ZIP or a single component';
     case 'widgets': return plural(artsOf('home-widget').length, 'artifact', 'artifacts') + ' - ' + S.activations.home.length + ' of ' + lim.maxActiveHomeWidgets + ' slots active';
@@ -1269,6 +1271,117 @@ PAGES.apps = {
     $('apList').innerHTML = n ? S.apps.map(appCard).join('') : emptyBox('store', S.loaded ? 'No apps installed yet. Use Install app to add one.' : 'Loading...');
   },
 };
+
+/* ---- Store catalogue: the four categories (bridge/store-publish.ts) ---- */
+const STORE_CATS = [
+  ['app-home-widget', 'App home widget', 'layout-grid', 'Shows on this app\'s Home screen.'],
+  ['phone-mini-ui', 'Phone mini UI', 'picture-in-picture-2', 'A floating overlay on the phone, or an in-app frame.'],
+  ['phone-widget', 'Phone widget', 'app-window', 'A widget on the Android home screen.'],
+  ['mini-app', 'Mini app', 'store', 'A full app in App Browser.'],
+];
+const SOURCE_LABEL = { store: 'Published in Store', host: 'App artifact', 'mini-app': 'From a mini app', builtin: 'Built into the app', native: 'Built into the app', home: 'Home widget' };
+const storeApi = () => { try { return AB().store || null; } catch { return null; } };
+const storeErr = (e) => { const d = Array.isArray(e?.details) ? e.details : []; return esc((e?.code ? e.code + ': ' : '') + (e?.message || e)) + (d.length ? '<ul>' + d.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : ''); };
+PAGES.catalog = {
+  build: () => `<section class="sec"><div class="box" id="ctSummary"></div></section><div id="ctList"></div>`,
+  update() {
+    const c = S.catalog;
+    if (!c) { $('ctSummary').innerHTML = S.catalogError ? `<div class="cap-row"><div class="cap-text"><b>The catalogue could not load</b><small>${esc(S.catalogError)}</small></div></div>` : '<div class="cap-row"><div class="cap-text"><b>Loading...</b></div></div>'; $('ctList').innerHTML = ''; return; }
+    $('ctSummary').innerHTML = STORE_CATS.map(([id, label, icon, hint]) => {
+      const n = c.items.filter((i) => i.category === id).length;
+      return `<div class="cap-row"><div class="cap-text"><b>${ic(icon)} ${esc(label)}: ${n}</b><small>${esc(hint)}</small></div>
+        <div class="cap-act"><button class="btn btn-outline btn-sm" data-cat-publish="${id}">${ic('upload')}Publish</button></div></div>`;
+    }).join('') + (c.problems?.length ? `<div class="cap-row"><div class="cap-text"><b>Some sources could not be read</b><small>${c.problems.map(esc).join('<br>')}</small></div></div>` : '');
+    $('ctList').innerHTML = STORE_CATS.map(([id, label]) => {
+      const items = c.items.filter((i) => i.category === id);
+      return `<section class="sec"><h3 class="sec-title">${esc(label)}</h3><div class="list">${items.length ? items.map((i) => `<div class="box"><div class="cap-row"><div class="cap-text">
+        <b>${esc(i.name)} <span class="is-mono">${esc(i.id)}</span>${i.version ? ' ' + esc(i.version) : ''}</b>
+        <small>${esc(SOURCE_LABEL[i.source] || i.source)}${i.surface ? ' - ' + esc(i.surface) : ''}${i.owner && i.source === 'mini-app' ? ' - ' + esc(i.owner) : ''} - ${esc(i.status)}${i.published ? ' - by ' + esc(i.published.by) + ' ' + esc(fmtClock(Date.parse(i.published.at))) : ''}</small></div>
+        ${i.removable ? `<div class="cap-act"><button class="btn btn-destructive-outline btn-sm" data-cat-remove="${esc(i.id)}" data-cat="${esc(i.category)}">${ic('trash')}Remove</button></div>` : ''}</div></div>`).join('') : emptyBox('layout-grid', 'Nothing here yet.')}</div></section>`;
+    }).join('');
+    hydrateIcons(PAGES.catalog.el);
+  },
+};
+async function loadCatalog() {
+  if (!storeApi()) { S.catalog = null; S.catalogError = 'This build has no Store publisher (App Browser is missing).'; return; }
+  try { S.catalog = await storeApi().catalog(); S.catalogError = ''; } catch (e) { S.catalogError = e?.message || String(e); }
+}
+function openStorePublish(category) {
+  const st = { category: category || 'app-home-widget', files: [], zip: null };
+  const cats = STORE_CATS.map(([id, label]) => [id, label]);
+  const d = openDialog({
+    title: 'Publish to the Store', size: 'lg',
+    desc: 'Pick the category, then the package: a ZIP, or its files. A widget or mini UI is nativekit.store.json plus one HTML file; a mini app has nativekit.manifest.json.',
+    body: `<div class="field"><span class="field-label">Category</span><div id="spCats"></div></div>
+      ${field('spFiles', 'Package', '<input class="input" type="file" id="spFiles" multiple accept=".zip,.html,.htm,.json,.js,.css,.png,.svg,.md,.jpg,.webp,.woff2">', 'A ZIP, or the files of the package.')}
+      <details class="field"><summary class="field-label">Only an HTML file? Fill these in instead of nativekit.store.json</summary>
+        ${field('spId', 'Id', '<input class="input is-mono" id="spId" maxlength="40" placeholder="battery-ring" autocomplete="off" spellcheck="false">')}
+        ${field('spName', 'Name', '<input class="input" id="spName" maxlength="60" autocomplete="off">')}
+        ${field('spVer', 'Version', '<input class="input is-mono" id="spVer" maxlength="40" value="1.0.0" autocomplete="off">')}
+        <div id="spExtra"></div></details>
+      <label class="field"><span><input type="checkbox" id="spReplace"> Take over an id that something else already uses</span></label>
+      <div id="spResult" class="field-hint" aria-live="polite"></div>`,
+    footer: `<button class="btn btn-outline" id="spCheck">${ic('check')}Check</button><button class="btn btn-default" id="spGo">${ic('upload')}Publish</button>`,
+    onOpen(dlg) {
+      const q = (id) => dlg.el.querySelector('#' + id);
+      const renderCats = () => {
+        q('spCats').innerHTML = seg('spcat', cats, st.category);
+        q('spExtra').innerHTML = st.category === 'app-home-widget' ? field('spSize', 'Size', '<select class="input" id="spSize"><option value="s">Small</option><option value="m" selected>Medium</option><option value="l">Large</option></select>')
+          : st.category === 'phone-mini-ui' ? field('spSurface', 'Shows as', '<select class="input" id="spSurface"><option value="floating">Floating overlay</option><option value="inline">In-app frame</option></select>')
+          : st.category === 'phone-widget' ? field('spW', 'Width px', '<input class="input" id="spW" type="number" min="64" max="1024" value="320">') + field('spH', 'Height px', '<input class="input" id="spH" type="number" min="64" max="1024" value="160">')
+          : '<small>A mini app needs its own nativekit.manifest.json in the package.</small>';
+        q('spResult').innerHTML = '';
+      };
+      renderCats();
+      q('spCats').addEventListener('click', (e) => { const b = e.target.closest('[data-seg="spcat"]'); if (!b) return; st.category = b.dataset.value; renderCats(); });
+      q('spFiles').addEventListener('change', async (e) => {
+        const list = [...e.target.files];
+        st.zip = null; st.files = [];
+        if (list.length === 1 && /\.zip$/i.test(list[0].name)) st.zip = new Uint8Array(await list[0].arrayBuffer());
+        else for (const f of list) st.files.push({ path: f.webkitRelativePath || f.name, data: new Uint8Array(await f.arrayBuffer()) });
+        q('spResult').innerHTML = '';
+      });
+      const input = () => {
+        const manifest = {};
+        const id = q('spId').value.trim();
+        if (id) {
+          Object.assign(manifest, { category: st.category, id, name: q('spName').value.trim() || id, version: q('spVer').value.trim() });
+          if (q('spSize')) manifest.size = q('spSize').value;
+          if (q('spSurface')) manifest.surface = q('spSurface').value;
+          if (q('spW')) { manifest.widthPx = Number(q('spW').value); manifest.heightPx = Number(q('spH').value); }
+        }
+        return { category: st.category, files: st.files, zip: st.zip || undefined, manifest: id ? manifest : undefined, replaceExisting: q('spReplace').checked };
+      };
+      const planText = (r) => `<b>${esc(r.action === 'create' ? 'New' : r.action === 'update' ? 'Update ' + (r.previousVersion || '') + ' -> ' + r.version : 'Already published, nothing to change')}</b>: ${esc(r.name)} (${esc(r.id)}) ${esc(r.version)} goes to ${esc(r.target)}.${r.takesOver ? ' It replaces ' + esc(r.takesOver) + '.' : ''}${(r.warnings || []).map((w) => '<br>' + esc(w)).join('')}`;
+      q('spCheck').addEventListener('click', async () => {
+        if (!st.files.length && !st.zip) { q('spResult').textContent = 'Choose the package first.'; return; }
+        try { q('spResult').innerHTML = planText(await storeApi().check(input())); } catch (e) { q('spResult').innerHTML = storeErr(e); }
+      });
+      q('spGo').addEventListener('click', async () => {
+        if (!st.files.length && !st.zip) { q('spResult').textContent = 'Choose the package first.'; return; }
+        q('spGo').disabled = true;
+        try {
+          const r = await storeApi().publish(input());
+          q('spResult').innerHTML = planText(r) + '<br><b>' + esc(r.placement?.status || 'done') + '</b>' + (r.placement?.hint ? ': ' + esc(r.placement.hint) : '');
+          logLine('Store: published ' + r.id + ' ' + r.version + ' (' + r.category + ')', 'ok');
+          toast('Published ' + r.name + ' ' + r.version, 'ok');
+          refreshSoon();
+        } catch (e) { q('spResult').innerHTML = storeErr(e); }
+        finally { q('spGo').disabled = false; }
+      });
+    },
+  });
+  return d;
+}
+document.addEventListener('click', async (e) => {
+  const pub = e.target.closest('[data-cat-publish]');
+  if (pub) { openStorePublish(pub.dataset.catPublish); return; }
+  const rm = e.target.closest('[data-cat-remove]');
+  if (!rm) return;
+  const id = rm.dataset.catRemove;
+  if (!(await confirmDialog({ title: 'Remove ' + id + '?', desc: 'It is removed from where it was published. A mini app\'s data on this device is deleted too.', ok: 'Remove' }))) return;
+  try { await storeApi().remove({ id, category: rm.dataset.cat }); toast('Removed ' + id, 'ok'); refreshSoon(); } catch (err) { toast((err?.code ? err.code + ': ' : '') + (err?.message || err), 'err'); }
+});
 
 /* ---- Publish ---- */
 const P = { files: [{ path: 'index.html', data: '' }], zip: null };
@@ -1755,6 +1868,7 @@ async function refreshAll(silent) {
       API.sessions().catch(() => S.sessions),
       API.isFloatingVisible(),
     ]);
+    await loadCatalog();
     let pending = []; try { pending = API.listPending(); } catch {}
     Object.assign(S, { apps, artifacts: arts, activations: act, floatPerm: fp, widgetConfigs: cfg || {}, pending, audit, sessions, floatVisible: vis?.visible === true, loaded: true, lastRefresh: Date.now() });
     if (!silent) logLine('Refreshed - ' + plural(apps.length, 'app', 'apps') + ', ' + plural(arts.length, 'artifact', 'artifacts'), 'ok');

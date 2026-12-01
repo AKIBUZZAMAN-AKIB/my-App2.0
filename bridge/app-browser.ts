@@ -23,7 +23,10 @@ import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STOR
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
 import { ensureBundledMiniApps } from './bundled-mini-apps';
-import { browserHiddenFrame, browserTransport, createBuiltinPageTools, withBuiltinPages } from './builtin-page-tools';
+import { BUILTIN_PAGE_PROVIDERS, browserHiddenFrame, browserTransport, createBuiltinPageTools, withBuiltinPages } from './builtin-page-tools';
+import { createStorePublisher, storeErrorResult, STORE_REGISTRY_KEY, type StorePublisher } from './store-publish';
+import { registerStoreTools } from './store-agent-tools';
+import { localHomeStore } from './home-layout';
 import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
 import { showPermissionDialog } from './mini-app-permission-dialog';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
@@ -3484,8 +3487,12 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       let owners: NativeArtifactOwner[];
       if (filter.sourceType || filter.appId) owners = [await resolveArtifactOwner(filter.sourceType ?? 'mini-app', filter.appId)];
       else owners = [hostArtifactOwner(), ...(await idbGetAll<StoredInstalledApp>('apps')).map(artifactOwner)];
-      const nested = await Promise.all(owners.map((owner) => artifactManager.list(owner, filter.kind)));
-      return nested.flat();
+      // One owner at a time: an unreadable owner (or artifact) used to reject the whole list, so
+      // the Store showed nothing at all. The failures are logged and the rest is returned.
+      const nested = await Promise.allSettled(owners.map((owner) => artifactManager.list(owner, filter.kind)));
+      nested.forEach((result, index) => { if (result.status === 'rejected') console.warn(`[app-browser] artifacts of ${owners[index].id}:`, serializeError(result.reason).message); });
+      if (owners.length === 1 && nested[0].status === 'rejected') throw nested[0].reason;
+      return nested.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
     },
     read: async (input: { sourceType?: 'mini-app' | 'host'; appId?: string; kind: NativeArtifactKind; artifactId: string }) => artifactManager.read(await resolveArtifactOwner(input.sourceType ?? (input.appId ? 'mini-app' : 'host'), input.appId), input.kind, input.artifactId),
     remove: async (input: { sourceType?: 'mini-app' | 'host'; appId?: string; kind: NativeArtifactKind; artifactId: string }) => artifactManager.remove(await resolveArtifactOwner(input.sourceType ?? (input.appId ? 'mini-app' : 'host'), input.appId), input.kind, input.artifactId),
@@ -3506,8 +3513,42 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     activations: () => artifactManager.listActivations(),
   });
 
+  // The Store's catalogue and publish path for its four categories (bridge/store-publish.ts).
+  let storePublisher: StorePublisher | undefined;
+  const builtinProviders = () => (((config as any).builtinPageProviders ?? BUILTIN_PAGE_PROVIDERS) as Array<{ appId: string; name: string; page: string }>);
+  const getStorePublisher = (): StorePublisher => storePublisher ??= createStorePublisher({
+    appBrowser: { list: () => hostSurface.list(), install: (pkg) => hostSurface.install(pkg), remove: (appId) => hostSurface.remove(appId), artifacts: artifactHostSurface as any },
+    home: localHomeStore(),
+    registry: {
+      get: () => { try { return window.localStorage.getItem(STORE_REGISTRY_KEY); } catch { return null; } },
+      set: (json) => window.localStorage.setItem(STORE_REGISTRY_KEY, json),
+    },
+    platform: () => nativeKit.platform,
+    widgetEnabled: () => nativeKit.config?.features?.widget === true,
+    widgetConfigs: async () => (await nativeKit.widget.listConfigs()) ?? {},
+    checkFloatingPermission: () => nativeKit.widget.checkFloatingPermission(),
+    builtinPages: () => builtinProviders().map((page) => ({ appId: page.appId, name: page.name, page: page.page })),
+    capabilities: APP_BROWSER_CAPABILITIES,
+    reservedAppIds: [String(nativeKit.config?.app?.id ?? "dev.nativekit.shell"), ...builtinProviders().map((page) => page.appId)],
+    slotPrefix: MINI_APP_HOME_WIDGET_SLOT_PREFIX,
+    // Agent publishes and removals: the same trusted host sheet as mini-app agent writes, every time.
+    approve: async ({ title, summary }) => (await hostPermissionDialog({ appId: 'store', appName: 'Store', tool: 'store_publish', description: title, access: 'write', summary, choices: ['allow_once', 'deny'], title })) !== 'deny',
+  });
+  const storeSurface = Object.freeze({
+    categories: () => getStorePublisher().categories,
+    catalog: () => getStorePublisher().catalog(),
+    check: (input: Parameters<StorePublisher['check']>[0]) => getStorePublisher().check(input),
+    /** From the Store page: by is always "user" here (the agent goes through store_publish). */
+    publish: (input: Parameters<StorePublisher['publish']>[0]) => getStorePublisher().publish({ ...input, by: 'user' }),
+    remove: (input: { category?: string; id: string }) => getStorePublisher().remove({ ...input, by: 'user' }),
+    registry: () => getStorePublisher().registry(),
+    errorResult: storeErrorResult,
+  });
+  let unregisterStoreTools: (() => Promise<void>) | undefined;
+
   const hostSurface = Object.freeze({
     capabilities: APP_BROWSER_CAPABILITIES,
+    store: storeSurface,
     /**
      * Mini-app agent tools. registerWithAgent() publishes miniapp_tools / miniapp_skill /
      * miniapp_call to the native agent (NativeKit.agent.registerUiTool); the rest is for host UI
@@ -3539,11 +3580,15 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             .finally(() => { registeringAgentTools = undefined; });
         }
         await registeringAgentTools;
+        if (!unregisterStoreTools) {
+          unregisterStoreTools = await registerStoreTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, getStorePublisher())
+            .catch((error) => { console.warn('[app-browser] store tools:', serializeError(error).message); return undefined; });
+        }
         return { registered: true };
       },
       isRegisteredWithAgent: () => !!unregisterAgentTools,
       ensureBundledApps: () => ensureBundledApps(),
-      unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); return { registered: false }; },
+      unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); const offStore = unregisterStoreTools; unregisterStoreTools = undefined; if (offStore) await offStore(); return { registered: false }; },
     }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),
     /**
