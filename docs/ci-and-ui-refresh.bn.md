@@ -168,4 +168,6 @@ Checkout → Node → Xcode 26 → npm ci → npm run check → ci:ios → SPM r
 
 **আপডেট (18 নভেম্বর 2026):** audit step এখন `node scripts/audit-check.mjs --audit-level=moderate` চালায়। এটা একই `npm audit` gate, শুধু একটা ছাড়: [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf), শুধু `picomatch` package-এ। picomatch-এর কোনো fixed version নেই (npm-এ সর্বশেষ 4.0.7, advisory-টা `<=4.0.7` ধরে), আর এটা শুধু dev tooling (vitest/vite) দিয়ে আসে। অন্য যেকোনো advisory আগের মতোই build fail করায়। picomatch fix ship করলে `scripts/audit-check.mjs` থেকে entry-টা মুছে দিন।
 
+**আপডেট (1 ডিসেম্বর 2026):** GitHub GHSA-fc5q-39xc-vjpf advisory-টা withdraw করেছে (security issue না), তাই allowlist এখন খালি। একই দিনে নতুন critical advisory [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) (`cross-spawn` 7.0.0–7.0.6, Windows-এ batch file চালালে command injection) প্রকাশ হয়, যেটা `@capacitor/cli` → `@ionic/utils-subprocess` দিয়ে আসে। `package-lock.json`-এ `cross-spawn` 7.1.2-এ তোলা হয়েছে (`^7.0.3` range-এর ভেতরে, dependency একই), allowlist-এ কিছু যোগ করা হয়নি।
+
 UI-র compact mobile spacing, scroll bounds ও event-log restore redaction-সহ local patch-টি remote-এ push করার পরই নতুন Actions ফল পাওয়া যাবে।
