@@ -15,7 +15,7 @@
 | Least-privilege / per-tool permission resolution | `appBrowser.defaultCapabilities` + per-টোকেন RPC façade (মিনি-অ্যাপ পুরো ব্রিজ পায় না) |
 | Human-in-the-loop gates | `permissionPrompts: { requestedCapabilityDefault / unrequestedCapabilityDefault: ask\|allow\|block }` — এটা agent-কনসেন্ট UI-এর জন্য রেডি হুক |
 | Immutable audit trail | `auditLogLimit`-সহ appBrowser audit log |
-| Budget/rate control | `maxRequestsPerMinute`, `maxApps`, `maxPackageBytes`, `maxFiles` |
+| Budget/rate control | tiered `rateLimits` (light/medium/userVisible/subscription token bucket), Android slot resource watchdog (memory/CPU budget), `maxApps`, `maxPackageBytes`, `maxFiles` |
 | Zero-trust network egress | `allowDirectWebNetwork: false` + `urlMode.allowedHosts` allowlist — হুবহু "egress filtering" প্যাটার্ন |
 | Delegation নিয়ন্ত্রণ | টোকেন-বাউন্ড RPC — প্রতিটি মিনি-অ্যাপ নিজস্ব ক্ষমতা পায়, হোস্ট-কন্ট্রোল্ড |
 

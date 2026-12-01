@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "NativeKitIsolatedBrowser")
-public final class NativeKitIsolatedBrowserPlugin extends Plugin implements IsolatedBrowserBrokerService.Listener, TrustedUiRegistry.PanelBridge {
+public final class NativeKitIsolatedBrowserPlugin extends Plugin implements IsolatedBrowserBrokerService.Listener, TrustedUiRegistry.PanelBridge, MiniAppResourceWatchdog.Listener {
     private static final long PANEL_REQUEST_TIMEOUT_MS = 15_000L;
 
     private volatile String activeSessionId;
@@ -266,6 +266,9 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(PageAgentHost.EXTRA_ENABLED, !Boolean.FALSE.equals(call.getBoolean("pageAgent", Boolean.TRUE)));
             intent.putExtra(PageAgentHost.EXTRA_LANGUAGE, call.getString("pageAgentLanguage", "en-US"));
             getContext().startActivity(intent);
+            // Host-side memory/CPU budgets for the slot processes (app.config.json
+            // appBrowser.isolated.resourceWatchdog). Sampling runs only while needed.
+            MiniAppResourceWatchdog.start(getContext(), this, watchdogBudgets(call.getObject("resourceWatchdog")));
             // Kill-protect the host process while the mini app is in front —
             // without this, low-RAM devices cold-restart the agent app on close.
             IsolatedSessionKeepAliveService.start(getContext());
@@ -566,6 +569,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             // Crash recovery: the slot's process is gone; no consent UI may outlive it.
             endTrustedUi(sessionId, "The mini-app process exited");
             MiniAppProcessSlots.forget(IsolatedBrowserBrokerService.slotOf(sessionId), appId);
+            MiniAppResourceWatchdog.resetSlot(IsolatedBrowserBrokerService.slotOf(sessionId));
         }
         if ("closed".equals(state)) {
             IsolatedBrowserBrokerService.unregisterSession(sessionId, false);
@@ -581,7 +585,66 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         IsolatedBrowserWarmupService.warm(getContext());
     }
 
+    /** MiniAppResourceWatchdog.Listener: first warning of an over-budget streak. */
+    @Override public void onSlotResourceWarning(int slot, String owner, String reason) {
+        String sessionId = IsolatedBrowserBrokerService.sessionInSlot(slot);
+        if (sessionId == null) return;
+        JSObject event = new JSObject();
+        event.put("sessionId", sessionId);
+        event.put("appId", IsolatedBrowserBrokerService.appIdOf(sessionId));
+        event.put("state", "resourceWarning");
+        event.put("reason", reason);
+        notifyListeners("isolatedBrowserStatus", event, true);
+    }
+
+    /**
+     * MiniAppResourceWatchdog.Listener: the slot stayed over budget. Same fail-closed
+     * cleanup as a policy violation: end the session, close its host consent UI and
+     * panel, kill the slot process and report processGone so the JS bridge cleans up.
+     */
+    @Override public void onSlotOverBudget(int slot, String owner, String reason) {
+        String sessionId = IsolatedBrowserBrokerService.sessionInSlot(slot);
+        if (sessionId == null) {
+            // A leftover process with no session (e.g. kept alive after close): just reclaim it.
+            MiniAppProcessSlots.kill(getContext(), slot);
+            MiniAppResourceWatchdog.resetSlot(slot);
+            return;
+        }
+        String appId = IsolatedBrowserBrokerService.appIdOf(sessionId);
+        IsolatedBrowserBrokerService.unregisterSession(sessionId, false);
+        endTrustedUi(sessionId, "The mini app was stopped for using too much memory or CPU");
+        MiniAppProcessSlots.kill(getContext(), slot);
+        MiniAppResourceWatchdog.resetSlot(slot);
+        JSObject event = new JSObject();
+        event.put("sessionId", sessionId);
+        event.put("appId", appId);
+        event.put("state", "processGone");
+        event.put("reason", "resource budget exceeded: " + reason);
+        notifyListeners("isolatedBrowserStatus", event, true);
+        if (sessionId.equals(activeSessionId)) clearActiveSession();
+        endSessionHousekeeping();
+    }
+
+    @Override public boolean hasActiveSession() {
+        return activeSessionId != null || activeRemoteSessionId != null;
+    }
+
+    private static MiniAppResourcePolicy.Budgets watchdogBudgets(JSObject config) {
+        MiniAppResourcePolicy.Budgets budgets = new MiniAppResourcePolicy.Budgets();
+        if (config == null) return budgets.normalized();
+        budgets.enabled = config.optBoolean("enabled", budgets.enabled);
+        budgets.sampleIntervalMs = config.optLong("sampleIntervalMs", budgets.sampleIntervalMs);
+        budgets.foregroundMemoryBudgetMb = config.optInt("foregroundMemoryBudgetMb", budgets.foregroundMemoryBudgetMb);
+        budgets.backgroundMemoryBudgetMb = config.optInt("backgroundMemoryBudgetMb", budgets.backgroundMemoryBudgetMb);
+        budgets.foregroundCpuBudgetPercent = config.optInt("foregroundCpuBudgetPercent", budgets.foregroundCpuBudgetPercent);
+        budgets.backgroundCpuBudgetPercent = config.optInt("backgroundCpuBudgetPercent", budgets.backgroundCpuBudgetPercent);
+        budgets.warnAfterSamples = config.optInt("warnAfterSamples", budgets.warnAfterSamples);
+        budgets.killAfterSamples = config.optInt("killAfterSamples", budgets.killAfterSamples);
+        return budgets.normalized();
+    }
+
     @Override protected void handleOnDestroy() {
+        MiniAppResourceWatchdog.stop();
         IsolatedBrowserBrokerService.setListener(null);
         TrustedUiRegistry.setPanelBridge(null);
         super.handleOnDestroy();

@@ -15,6 +15,10 @@ import {
   type NativeObjectKit,
 } from './native-object-store';
 import { createMiniAppArtifactManager, MINI_APP_HOME_WIDGET_SLOT_PREFIX } from './mini-app-artifacts';
+import { MiniAppRateLimiter, resolveRateLimits, type RateLimitConfig, type RateLimitTier } from './mini-app-rate-limit';
+
+export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
+export type { RateLimitConfig, RateLimitTier, RateLimitTierConfig } from './mini-app-rate-limit';
 
 export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'permissions', 'http', 'camera', 'location', 'backgroundLocation', 'haptics',
@@ -34,7 +38,13 @@ type AppBrowserConfig = {
   maxPackageBytes: number;
   maxFiles: number;
   auditLogLimit: number;
-  maxRequestsPerMinute: number;
+  /** Deprecated flat limit. Used only as a fallback when `rateLimits` is absent (see resolveRateLimits). */
+  maxRequestsPerMinute?: number;
+  /** Tiered token-bucket limits per running session. Missing values use DEFAULT_RATE_LIMITS. */
+  rateLimits?: {
+    defaultTier?: RateLimitTier;
+    tiers?: Partial<Record<RateLimitTier, Partial<{ perMinute: number; burst: number }>>>;
+  };
   maxActiveHomeWidgets: number;
   defaultCapabilities: AppBrowserCapability[];
   allowDirectWebNetwork: boolean;
@@ -52,7 +62,20 @@ type AppBrowserConfig = {
     stageChunkBytes: number;
     androidMinApi: number;
     hangTerminationDelayMs: number;
+    /** Android host watchdog for the per-app process slots. Missing values use the native defaults. */
+    resourceWatchdog?: AppBrowserResourceWatchdogConfig;
   };
+};
+
+export type AppBrowserResourceWatchdogConfig = {
+  enabled?: boolean;
+  sampleIntervalMs?: number;
+  foregroundMemoryBudgetMb?: number;
+  backgroundMemoryBudgetMb?: number;
+  foregroundCpuBudgetPercent?: number;
+  backgroundCpuBudgetPercent?: number;
+  warnAfterSamples?: number;
+  killAfterSamples?: number;
 };
 
 type PackageFile = { path: string; bytes: Uint8Array; type: string };
@@ -140,7 +163,7 @@ type RpcSession = {
   renderer: 'iframe' | 'isolated';
   nativeOrigin?: string;
   token: string;
-  requests: number[];
+  rateLimiter: MiniAppRateLimiter;
   subscriptions: Map<string, RpcSubscription>;
   loadCount: number;
 };
@@ -1594,9 +1617,8 @@ function isMissingResourceError(error: unknown): boolean {
   return /not[ -]?found|not exist|does not exist|OS-PLUG-FILE-0008/i.test(`${value.code ?? ''} ${value.message}`);
 }
 
-function bootstrapSource(token: string, app: InstalledApp): string {
-  const scriptJson = (value: unknown): string => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
-  const methods = [
+/** Every broker method the in-app `NativeKit` object exposes (each one has a rate-limit tier). */
+export const APP_BROWSER_BOOTSTRAP_METHODS: readonly string[] = Object.freeze([
     'permissions.check', 'permissions.requestCamera', 'permissions.requestLocation', 'permissions.requestNotifications', 'permissions.openAppSettings',
     'http.request', 'http.get', 'http.post', 'camera.getPhoto', 'camera.pickImages', 'location.current',
     'backgroundLocation.start', 'backgroundLocation.stop', 'backgroundLocation.status',
@@ -1611,7 +1633,11 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     'floatingUI.publish', 'floatingUI.list', 'floatingUI.get', 'floatingUI.remove',
     'floatingUI.checkPermission', 'floatingUI.requestPermission', 'floatingUI.show', 'floatingUI.hide',
     'homeWidget.publish', 'homeWidget.list', 'homeWidget.get', 'homeWidget.remove', 'homeWidget.activate', 'homeWidget.requestPin',
-  ];
+]);
+
+function bootstrapSource(token: string, app: InstalledApp): string {
+  const scriptJson = (value: unknown): string => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+  const methods = APP_BROWSER_BOOTSTRAP_METHODS;
   return `(() => {
     'use strict';
     const CHANNEL=${scriptJson(RPC_CHANNEL)}, TOKEN=${scriptJson(token)}, APP=${scriptJson({ id: app.id, name: app.manifest.name, version: app.manifest.version })};
@@ -1737,6 +1763,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   const artifactStore = createNativeArtifactStore(nativeKit as NativeObjectKit);
   const artifactManager = createMiniAppArtifactManager(nativeKit, artifactStore, config);
   const methods = createAppBrowserMethodTable(nativeKit, configuredDatabases);
+  // Resolved once per browser instance; every session gets its own buckets from it.
+  const rateLimits: RateLimitConfig = resolveRateLimits(config);
   const stoppingSessions = new Set<string>();
   const pendingPermissions = new Map<string, PendingPermissionInternal>();
   const permissionQueue: string[] = [];
@@ -2144,10 +2172,13 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (overflow > 0) for (const row of rows.sort((a, b) => (a.id ?? 0) - (b.id ?? 0)).slice(0, overflow)) if (row.id != null) await idbDelete('audit', row.id);
     if (notify) window.dispatchEvent(new CustomEvent('nativekitappbrowseraudit', { detail: record }));
   }
-  function withinRateLimit(session: RpcSession): boolean {
-    const now = Date.now(); session.requests = session.requests.filter((value) => value > now - 60_000);
-    if (session.requests.length >= config.maxRequestsPerMinute) return false;
-    session.requests.push(now); return true;
+  /**
+   * Tiered token bucket per session (see bridge/mini-app-rate-limit.ts). Only the
+   * broker call itself is charged: `@subscribe` costs one subscription token, the
+   * events it later delivers cost nothing.
+   */
+  function withinRateLimit(session: RpcSession, method: string): boolean {
+    return session.rateLimiter.take(method).allowed;
   }
   function post(session: RpcSession, message: Record<string, any>): void {
     const payload = boundedRpcPayload({ channel: RPC_CHANNEL, token: session.token, ...message });
@@ -2179,7 +2210,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         async () => {
           auditInitialized = true;
           args = boundedJson(Array.isArray(args) ? args : [], 2_097_152, 'RPC arguments') as any[];
-          if (!withinRateLimit(session)) { outcome = 'rate_limited'; throw permissionFailure('RATE_LIMITED', 'Third-party native API rate limit exceeded'); }
+          if (!withinRateLimit(session, method)) { outcome = 'rate_limited'; throw permissionFailure('RATE_LIMITED', 'Third-party native API rate limit exceeded'); }
           let policy = await getPolicy(session.app);
           if (method === '@capabilities') {
             auditRecord.authorization = 'control';
@@ -2375,8 +2406,12 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       // only the user's explicit blocks, and drop every method-level allow.
       const defaults = defaultCapabilityDecisions(app);
       const capabilityDecisions = { ...defaults };
+      // A block counts as the user's own only when the OLD package requested that
+      // capability; a block on an unrequested capability was just the default and
+      // must not turn a newly requested capability into a silent block.
+      const previouslyRequested: string[] = existing?.manifest?.requestedCapabilities ?? [];
       for (const capability of APP_BROWSER_CAPABILITIES) {
-        if (policy.capabilityDecisions[capability] === 'block' && manifest.requestedCapabilities.includes(capability)) capabilityDecisions[capability] = 'block';
+        if (policy.capabilityDecisions[capability] === 'block' && previouslyRequested.includes(capability) && manifest.requestedCapabilities.includes(capability)) capabilityDecisions[capability] = 'block';
       }
       const methodDecisions = Object.fromEntries(Object.entries(policy.methodDecisions).filter(([, decision]) => decision === 'block'));
       policy = normalizePolicy({ ...policy, capabilityDecisions, methodDecisions, grants: {}, methodOverrides: {} });
@@ -2901,7 +2936,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           for (const remote of Array.from(remoteUrlSessions.keys())) await stopRemoteUrl(remote);
           for (const active of Array.from(sessions.values()).filter((item) => item.renderer === 'isolated')) await stop(active.id);
           const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
-          const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, requests: [], subscriptions: new Map(), loadCount: 0 };
+          const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0 };
           sessions.set(sessionId, session);
           try {
             const opened = await NativeKitIsolatedBrowser.open({
@@ -2918,6 +2953,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               mediaAutoplay: policy.mediaAutoplay === true,
               colorScheme: policy.colorScheme ?? 'dark',
               hangTerminationDelayMs: config.isolated.hangTerminationDelayMs,
+              // Android host watchdog budgets for the app's process slot (ignored on iOS).
+              resourceWatchdog: config.isolated.resourceWatchdog ?? {},
             });
             if (session.nativeOrigin && session.nativeOrigin !== opened.origin) throw new Error('Isolated renderer origin changed during launch');
             session.nativeOrigin = opened.origin;
@@ -2940,7 +2977,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
       const frame = document.createElement('iframe'); frame.className = options.className ?? 'nativekit-app-browser-frame'; frame.title = app.manifest.name;
       frame.setAttribute('sandbox', 'allow-scripts'); frame.referrerPolicy = 'no-referrer'; frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'");
-      const session: RpcSession = { id: sessionId, app, renderer: 'iframe', frame, token, requests: [], subscriptions: new Map(), loadCount: 0 }; sessions.set(sessionId, session);
+      const session: RpcSession = { id: sessionId, app, renderer: 'iframe', frame, token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0 }; sessions.set(sessionId, session);
       frame.addEventListener('load', () => { session.loadCount += 1; if (session.loadCount > 1) void stop(sessionId).catch(() => undefined); });
       frame.srcdoc = buildDocument(app, config, token, policy);
       if (options.replace !== false) target.replaceChildren(frame); else target.append(frame);

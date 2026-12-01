@@ -463,7 +463,14 @@ interface NativeKitAppBrowserConfig {
   maxPackageBytes: number;
   maxFiles: number;
   auditLogLimit: number;
-  maxRequestsPerMinute: number;
+  /** @deprecated Flat per-session limit; used only when `rateLimits` is absent. */
+  maxRequestsPerMinute?: number;
+  /** Tiered token-bucket limits per running mini-app session. */
+  rateLimits?: {
+    /** Tier for broker methods without an explicit classification. Default 'medium'. */
+    defaultTier?: NativeKitRateLimitTier;
+    tiers?: Partial<Record<NativeKitRateLimitTier, { perMinute?: number; burst?: number }>>;
+  };
   maxActiveHomeWidgets: number;
   defaultCapabilities: NativeKitAppBrowserCapability[];
   permissionPrompts?: {
@@ -481,8 +488,32 @@ interface NativeKitAppBrowserConfig {
     stageChunkBytes: number;
     androidMinApi: number;
     hangTerminationDelayMs: number;
+    /** Android host watchdog for the per-app process slots (ignored on iOS, where jetsam enforces memory). */
+    resourceWatchdog?: {
+      enabled?: boolean;
+      sampleIntervalMs?: number;
+      foregroundMemoryBudgetMb?: number;
+      backgroundMemoryBudgetMb?: number;
+      /** Percent of one CPU core, averaged over one sample interval. */
+      foregroundCpuBudgetPercent?: number;
+      backgroundCpuBudgetPercent?: number;
+      /** Consecutive over-budget samples before a 'resourceWarning' status. */
+      warnAfterSamples?: number;
+      /** Consecutive over-budget samples before the slot process is killed ('processGone'). */
+      killAfterSamples?: number;
+    };
   };
 }
+
+/**
+ * Rate-limit tiers for mini-app broker calls.
+ * - light: preferences, secureStorage, sqlite, filesystem reads, app/network info, artifact list/get.
+ * - medium: http, transfer, filesystem writes, location, artifact publish/remove (and unclassified methods).
+ * - userVisible: notifications.schedule/request, haptics, share.show, browser.open, OS permission prompts, camera, alarms.schedule.
+ * - subscription: `subscribe()` calls only; delivered events are never counted.
+ * A call over its tier's budget rejects with code `RATE_LIMITED`.
+ */
+type NativeKitRateLimitTier = 'light' | 'medium' | 'userVisible' | 'subscription';
 
 interface NativeKitHttpOptions {
   url: string;

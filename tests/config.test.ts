@@ -29,7 +29,14 @@ describe('central app configuration', () => {
     expect(config.appBrowser.defaultCapabilities).toEqual([]);
     expect(config.appBrowser.allowDirectWebNetwork).toBe(false);
     expect(config.appBrowser.maxPackageBytes).toBeLessThanOrEqual(100 * 1024 * 1024);
-    expect(config.appBrowser.maxRequestsPerMinute).toBeGreaterThanOrEqual(10);
+    const tiers = (config.appBrowser as any).rateLimits?.tiers;
+    if (tiers) {
+      expect(tiers.light.perMinute).toBeGreaterThanOrEqual(tiers.medium.perMinute);
+      expect(tiers.medium.perMinute).toBeGreaterThan(tiers.userVisible.perMinute);
+      expect(tiers.userVisible.perMinute).toBeLessThanOrEqual(10);
+    } else {
+      expect((config.appBrowser as any).maxRequestsPerMinute).toBeGreaterThanOrEqual(10);
+    }
   });
 
   it('does not silently enable policy-sensitive capabilities', () => {

@@ -143,6 +143,18 @@ public final class IsolatedBrowserBrokerService extends Service {
         return record == null ? -1 : record.slot;
     }
 
+    /** The open session running in {@code slot}, or null (host-side lookup for the resource watchdog). */
+    static String sessionInSlot(int slot) {
+        for (SessionRecord record : sessions.values()) if (record.slot == slot) return record.sessionId;
+        return null;
+    }
+
+    /** The app id bound to an open session, or null. */
+    static String appIdOf(String sessionId) {
+        SessionRecord record = sessions.get(sessionId);
+        return record == null ? null : record.appId;
+    }
+
     static boolean requestEval(String sessionId, String evalId, String script, EvalCallback callback) {
         SessionRecord record = sessions.get(sessionId);
         if (record == null || evalId.length() > 100 || script.length() > 200_000) return false;

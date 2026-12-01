@@ -645,10 +645,16 @@ public class IsolatedBrowserActivity extends Activity {
 
         @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             boolean crash = detail.didCrash();
-            sendStatus("rendererGone", crash ? "renderer crashed" : "renderer was terminated after becoming unresponsive");
+            // Not a crash = the renderer was killed: by our unresponsive-renderer
+            // watchdog, or by the system's low-memory killer while its priority was
+            // waived (background). Returning true keeps THIS slot process alive; the
+            // dead WebView is destroyed and never reused, and the host bridge runs the
+            // rendererGone cleanup (subscriptions, native resources, pending prompts).
+            String reason = crash ? "renderer crashed" : rendererKilledReason(detail);
+            sendStatus("rendererGone", reason);
             if (view == webView) {
                 destroyWebView(true);
-                showFailure(crash ? "The isolated renderer crashed." : "The isolated renderer stopped responding and was terminated.", true);
+                showFailure(crash ? "The isolated renderer crashed." : "The isolated renderer was stopped (" + reason + ").", true);
             }
             return true;
         }
@@ -989,6 +995,52 @@ public class IsolatedBrowserActivity extends Activity {
         Message output = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PANEL_OPEN);
         output.setData(sessionBundle());
         sendMessage(output);
+    }
+
+    private static String rendererKilledReason(RenderProcessGoneDetail detail) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            int priority = detail.rendererPriorityAtExit();
+            if (priority == WebView.RENDERER_PRIORITY_WAIVED || priority == WebView.RENDERER_PRIORITY_BOUND) {
+                return "renderer was killed by the system to free memory";
+            }
+        }
+        return "renderer was terminated (unresponsive or out of memory)";
+    }
+
+    /**
+     * Foreground: normal UI-thread priority and an IMPORTANT renderer. Background:
+     * lower this slot's UI thread to THREAD_PRIORITY_BACKGROUND, waive the renderer's
+     * priority so the system reclaims it first, and pause what WebView can pause
+     * safely (animations, geolocation; JavaScript keeps running). Each slot process
+     * holds exactly one app, so this only ever affects the app that left the screen.
+     * The host-side MiniAppResourceWatchdog applies the stricter background budget.
+     */
+    @Override protected void onStart() {
+        super.onStart();
+        applyForegroundPriority(true);
+    }
+
+    @Override protected void onStop() {
+        applyForegroundPriority(false);
+        super.onStop();
+    }
+
+    private void applyForegroundPriority(boolean foreground) {
+        try {
+            android.os.Process.setThreadPriority(foreground ? android.os.Process.THREAD_PRIORITY_DEFAULT : android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        } catch (Throwable ignored) {}
+        WebView view = webView;
+        if (view == null) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                if (foreground) view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+                else view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, false);
+            } catch (Throwable ignored) {}
+        }
+        try {
+            if (foreground) view.onResume();
+            else view.onPause();
+        } catch (Throwable ignored) {}
     }
 
     @Override protected void onDestroy() {

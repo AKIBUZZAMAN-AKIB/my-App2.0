@@ -93,7 +93,15 @@
     "maxPackageBytes": 15728640,
     "maxFiles": 500,
     "auditLogLimit": 2000,
-    "maxRequestsPerMinute": 120,
+    "rateLimits": {
+      "defaultTier": "medium",
+      "tiers": {
+        "light": { "perMinute": 3000, "burst": 200 },
+        "medium": { "perMinute": 600, "burst": 60 },
+        "userVisible": { "perMinute": 10, "burst": 3 },
+        "subscription": { "perMinute": 60, "burst": 20 }
+      }
+    },
     "maxActiveHomeWidgets": 8,
     "defaultCapabilities": [],
     "permissionPrompts": {
@@ -113,7 +121,17 @@
       "fallbackToIframe": true,
       "stageChunkBytes": 262144,
       "androidMinApi": 28,
-      "hangTerminationDelayMs": 4000
+      "hangTerminationDelayMs": 4000,
+      "resourceWatchdog": {
+        "enabled": true,
+        "sampleIntervalMs": 5000,
+        "foregroundMemoryBudgetMb": 512,
+        "backgroundMemoryBudgetMb": 192,
+        "foregroundCpuBudgetPercent": 90,
+        "backgroundCpuBudgetPercent": 25,
+        "warnAfterSamples": 3,
+        "killAfterSamples": 6
+      }
     }
   },
   "backgroundRunner": {

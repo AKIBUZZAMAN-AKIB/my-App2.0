@@ -194,6 +194,14 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         // per-app WKWebsiteDataStore below gives it its own storage. Permission prompts and
         // the control panel are UIKit in the host app process; script messages from this
         // page can only carry authenticated RPC requests, never a grant.
+        //
+        // Resource limits: there is no iOS equivalent of the Android host watchdog
+        // (MiniAppResourceWatchdog). iOS gives an app no API to read another process's
+        // memory/CPU or to kill it; the system's jetsam enforces each WebContent
+        // process's memory limit itself. When it kills this app's WebContent process,
+        // webViewWebContentProcessDidTerminate and the heartbeat path replace the
+        // WebView, and only this app is affected because it has its own process pool.
+        // The tiered broker rate limits (bridge/mini-app-rate-limit.ts) apply on iOS too.
         configuration.processPool = WKProcessPool()
         if #available(iOS 17.0, *) {
             configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: IsolatedAppStore.profileIdentifier(appId))

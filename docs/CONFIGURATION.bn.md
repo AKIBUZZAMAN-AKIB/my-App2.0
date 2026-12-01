@@ -124,7 +124,10 @@ Safe defaults policy-sensitive `advancedAlarms` ও `backgroundLocation` off র
 | `maxPackageBytes` | package expanded/installed byte limit |
 | `maxFiles` | package file-count limit |
 | `auditLogLimit` | device-local bounded API audit record |
-| `maxRequestsPerMinute` | প্রতি running app session-এর broker RPC rate limit |
+| `rateLimits.defaultTier` | classify না করা broker method কোন tier-এ গোনা হবে; default `medium` |
+| `rateLimits.tiers.<tier>.perMinute` | ওই tier-এর token bucket প্রতি মিনিটে কত token refill পায় (প্রতি running session-এ আলাদা); 1–100000 |
+| `rateLimits.tiers.<tier>.burst` | bucket-এ একসাথে সর্বোচ্চ কত token জমা থাকে, অর্থাৎ বিরতির পরে একটানা কত call; 1–10000 |
+| `maxRequestsPerMinute` | **Deprecated।** শুধু `rateLimits` না থাকলে মানা হয়: তখন এই সংখ্যা default (`medium`) tier-এর perMinute হয়, `userVisible`/`subscription` এর চেয়ে বেশি হতে পারে না, আর `light` tier নিজের default রাখে। `rateLimits` থাকলে এটা উপেক্ষা হয় |
 | `defaultCapabilities` | manifest-requested capability-র মধ্যে initial `allow`; zero-trust default `[]` |
 | `permissionPrompts.enabled` | `ask` decision-এ trusted call-time consent UI চালু; false হলে `ask` call fail-closed |
 | `permissionPrompts.requestTimeoutMs` | pending consent-এর 5000–110000 ms deadline; default 90000 |
@@ -139,10 +142,50 @@ Safe defaults policy-sensitive `advancedAlarms` ও `backgroundLocation` off র
 | `isolated.stageChunkBytes` | IndexedDB package থেকে private native store-এ প্রতি base64 staging chunk-এর raw byte size; 65536–524288 |
 | `isolated.androidMinApi` | Android separate-process data-directory path-এর minimum API; বর্তমানে নিরাপদ floor 28–36 |
 | `isolated.hangTerminationDelayMs` | renderer unresponsive হওয়ার পরে Android termination/iOS heartbeat replacement delay; 1000–30000 ms |
+| `isolated.resourceWatchdog.enabled` | Android host-এর slot watchdog চালু (default true) |
+| `isolated.resourceWatchdog.sampleIntervalMs` | কত পরপর প্রতিটা slot process-এর memory/CPU মাপা হয়; 1000–60000, default 5000 |
+| `isolated.resourceWatchdog.foregroundMemoryBudgetMb` / `backgroundMemoryBudgetMb` | slot process-এর PSS সীমা, screen-এ থাকলে / না থাকলে; default 512 / 192 MB |
+| `isolated.resourceWatchdog.foregroundCpuBudgetPercent` / `backgroundCpuBudgetPercent` | এক interval-এ গড় CPU, একটা core-এর শতাংশে (200 = দুই core); default 90 / 25 |
+| `isolated.resourceWatchdog.warnAfterSamples` / `killAfterSamples` | টানা কতবার সীমার উপরে থাকলে warning (`resourceWarning` status), আর কতবার থাকলে process kill (`processGone`); default 3 / 6 |
 
 `renderer="isolated"` হলে `isolated.enabled=true`, `androidMinApi>=28`, এবং native target-এ staging/open plugin প্রয়োজন। Browser web target, পুরোনো Android, unsupported System WebView বা native launch failure-এ fallback কেবল `fallbackToIframe=true` হলে চলে; manager/session status-এ renderer identity দেখা যায়। সবচেয়ে কঠোর deployment-এ fallback false রাখুন।
 
 Android native path fixed `:nativekit_isolated` app process, authenticated/chunked Messenger IPC, WebView renderer watchdog এবং recovery UI ব্যবহার করে। System WebView multi-profile feature থাকলে প্রতি app-এ আলাদা persistent profile; না থাকলে আলাদা registrable virtual site, disabled third-party cookies এবং site-scoped cleanup path ব্যবহার হয়। iOS-এ JavaScript/Web content WebKit process-এ থাকে; heartbeat ব্যর্থ হলে WebView fresh process pool-সহ বদলানো হয়। iOS 17+ stable per-app `WKWebsiteDataStore`; iOS 15–16 isolation অক্ষুণ্ণ রাখতে nonpersistent store ব্যবহার করে।
+
+### Mini-app rate limit (tiered token bucket)
+
+প্রতি running session-এ প্রতিটা tier-এর নিজের token bucket আছে। Bucket ভরা থাকে `burst` token দিয়ে, আর প্রতি সেকেন্ডে `perMinute / 60` token করে refill হয়। প্রতিটা broker call নিজের tier থেকে একটা token নেয়; token না থাকলে call `RATE_LIMITED` error-এ fail করে, audit-এ outcome `rate-limited` লেখা হয়, আর fail হওয়া call কোনো token খরচ করে না। Tier গুলো আলাদা, তাই storage loop কখনো network বা notification-এর budget খায় না। Classification আছে `bridge/mini-app-rate-limit.ts`-এ।
+
+| Tier | Default | কোন method |
+|---|---|---|
+| `light` | 3000/min, burst 200 | `preferences.*`, `secureStorage.*`, `sqlite.open/execute/run/query/close`, `filesystem.readFile/readdir/stat`, `network.status`, `app.info`, `app.state`, `permissions.check`, `notifications.check`, `alarms.capabilities/list`, `background.checkPermissions`, `backgroundLocation.status`, `share.canShare`, `miniUI/floatingUI/homeWidget` এর `list`/`get`, `floatingUI.checkPermission`, `@capabilities`, `@unsubscribe` |
+| `medium` | 600/min, burst 60 | `http.request/get/post`, `transfer.download/upload`, `filesystem.writeFile/appendFile/deleteFile/mkdir/rmdir`, `sqlite.delete`, `location.current`, `backgroundLocation.start/stop`, `notifications.cancel`, `alarms.cancel/stop`, `background.dispatch/runSyncNow`, `miniUI/floatingUI/homeWidget` এর `publish`/`remove`, `floatingUI.hide`, `homeWidget.activate`; আর classify না করা যেকোনো নতুন method (`defaultTier`) |
+| `userVisible` | 10/min, burst 3 | `notifications.request/schedule`, `haptics.impact/notification/vibrate`, `share.show`, `browser.open`, `permissions.requestCamera/requestLocation/requestNotifications/openAppSettings`, `camera.getPhoto/pickImages`, `alarms.schedule/requestExactAccess/requestFullScreenAccess`, `background.requestPermissions`, `floatingUI.requestPermission/show`, `homeWidget.requestPin` |
+| `subscription` | 60/min, burst 20 | শুধু `@subscribe` call; subscription খোলা থাকলে যত event আসে, কোনোটা গোনা হয় না |
+
+Example:
+
+```json
+"rateLimits": {
+  "defaultTier": "medium",
+  "tiers": {
+    "light": { "perMinute": 3000, "burst": 200 },
+    "medium": { "perMinute": 600, "burst": 60 },
+    "userVisible": { "perMinute": 10, "burst": 3 },
+    "subscription": { "perMinute": 60, "burst": 20 }
+  }
+}
+```
+
+যে value দেওয়া নেই সেটা উপরের default নেয়।
+
+### Resource watchdog (Android)
+
+Host process প্রতি `sampleIntervalMs` পরপর প্রতিটা slot process (`:nativekit_app0..3`) system-এর process table থেকে খুঁজে নেয় (slot নিজে কী বলে তা কখনো না) এবং মাপে: memory `ActivityManager.getProcessMemoryInfo()` এর total PSS দিয়ে (না পেলে `/proc/<pid>/status` এর VmRSS), CPU `/proc/<pid>/stat` এর utime+stime দিয়ে। Process টা system-এর হিসেবে visible হলে foreground budget, না হলে background budget খাটে। টানা `warnAfterSamples` বার সীমার উপরে থাকলে host bridge `resourceWarning` status পায়; টানা `killAfterSamples` বার থাকলে host session বন্ধ করে, ওই app-এর host consent prompt/panel বন্ধ করে, slot process kill করে এবং `processGone` পাঠায়, ঠিক crash বা policy-violation path-এর মতো। একবার সীমার নিচে নামলেই গণনা শূন্য হয়, তাই page load বা GC এর মতো ছোট spike-এ app মরে না। Session ছাড়া পড়ে থাকা slot process সীমা ছাড়ালে শুধু kill হয়।
+
+Background-এ গেলে slot activity নিজের UI thread `THREAD_PRIORITY_BACKGROUND` করে, WebView renderer-এর priority `RENDERER_PRIORITY_WAIVED` করে (system আগে এটাকেই reclaim করে) এবং `WebView.onPause()` ডাকে (animation/geolocation থামে, JavaScript চলে)। Foreground-এ ফিরলে সব আগের মতো হয়। Renderer মরে গেলে (`onRenderProcessGone`) dead WebView ফেলে দেওয়া হয়, কারণ (crash, system memory kill, বা unresponsive) সহ `rendererGone` যায়, আর bridge subscription ও native resource cleanup চালায়।
+
+সীমা: Android app-কে অন্য process-এর জন্য কোনো hard memory/CPU cap (cgroup) দিতে দেয় না, তাই এটা sampling করে enforce করা, hard limit না। Android 10+ এ `getProcessMemoryInfo()` কাছাকাছি সময়ের call-এ cached মান দিতে পারে, তাই kill একটু দেরিতে হতে পারে। iOS-এ এই watchdog নেই: WebKit-এর web content process-এর memory সীমা system নিজে (jetsam) enforce করে, আর app অন্য process-এর memory/CPU মাপতে বা kill করতে পারে না; সেখানে process মরলে আগের মতোই heartbeat/`webViewWebContentProcessDidTerminate` path WebView বদলায়।
 
 Capability enum: `permissions`, `http`, `camera`, `location`, `backgroundLocation`, `haptics`, `notifications`, `alarms`, `background`, `preferences`, `secureStorage`, `sqlite`, `filesystem`, `fileTransfer`, `sharing`, `networkStatus`, `appInfo`, `pushNotifications`, `browser`। Installed app-এর `browser.open` brokered native method; এটি `appBrowser.openUrl()` remote browsing tier-এর সমার্থক নয়। Global feature বন্ধ থাকলে default grant validation fail করে বা runtime global gate deny করে।
 

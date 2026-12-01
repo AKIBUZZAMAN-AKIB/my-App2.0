@@ -179,6 +179,13 @@ Use `connectedCallback()` for your async work — that's when `window.NativeKit`
   written atomically so a crash cannot launch new code under an old enabled policy.
 - **Launch/stop:** `launch(appId, host)` and the returned session's `stop()`. Stopping cleans subscriptions & owned
   native state. A hang (isolated) terminates after `hangTerminationDelayMs`.
+- **Rate limits:** broker calls are charged per session to one of four token-bucket tiers: `light` (local storage,
+  SQL, file reads, info; 3000/min, burst 200), `medium` (network, file writes, transfers; 600/min, burst 60),
+  `userVisible` (notifications, haptics, share, openUrl, OS prompts, camera; 10/min, burst 3) and `subscription`
+  (`subscribe()` only, never delivered events; 60/min, burst 20). An empty bucket rejects with `RATE_LIMITED`.
+- **Resource budgets (Android):** the host samples each slot process's memory (PSS) and CPU; a slot that stays over
+  budget gets a `resourceWarning` status and is then killed (`processGone`). Background slots get a stricter budget
+  and lower thread/renderer priority. On iOS the system (jetsam) enforces WebKit process memory instead.
 - **usage / cleanup:** `usage(appId)` reports resource snapshot (storage, DBs, scheduled, active sessions,
   subscriptions, background location). `cleanup(appId)` removes the app's data/state **without** uninstalling the
   package; if any step fails it reports an error (not fake success) and leaves a retryable state. `remove(appId)`

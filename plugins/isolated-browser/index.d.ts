@@ -43,6 +43,21 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     /** Status/navigation bar icon contrast for the isolated window. Default 'dark' = dark bars with light icons. */
     colorScheme?: 'dark' | 'light';
     hangTerminationDelayMs: number;
+    /**
+     * Android host watchdog budgets for the app's process slot. A slot over budget for
+     * `warnAfterSamples` consecutive samples gets a 'resourceWarning' status; after
+     * `killAfterSamples` it is killed and reported as 'processGone'. Ignored on iOS.
+     */
+    resourceWatchdog?: {
+      enabled?: boolean;
+      sampleIntervalMs?: number;
+      foregroundMemoryBudgetMb?: number;
+      backgroundMemoryBudgetMb?: number;
+      foregroundCpuBudgetPercent?: number;
+      backgroundCpuBudgetPercent?: number;
+      warnAfterSamples?: number;
+      killAfterSamples?: number;
+    };
   }): Promise<{ origin: string }>;
   openUrl(options: {
     sessionId: string;
