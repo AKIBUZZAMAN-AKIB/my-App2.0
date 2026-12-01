@@ -2606,11 +2606,18 @@ async function openRemoteHtml(url, title) {
 
 const epubReaderState = { book: null, rendition: null, url: "", sourceUrl: "", title: "EPUB Reader", localObjectUrl: "", progressKey: "", fontSize: 100, dark: false };
 let epubJsPromise = null;
+// Subresource Integrity for the pinned CDN libraries: a tampered or swapped file is refused
+// before it runs in the host page (which has NativeKit).
+const CDN_INTEGRITY = Object.freeze({
+  "https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js": "sha384-ZqmkDa/1AGF4SKdSmXgEG+3G+Gsb6yNqUSq2Mqp0jDf1GWk+UY5eNbEd7hgwiywI",
+  "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js": "sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG",
+  "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js": "sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI",
+});
 
 function loadEpubJs() {
   if (window.ePub && window.JSZip) return Promise.resolve(window.ePub);
   if (!epubJsPromise) epubJsPromise = new Promise((resolve, reject) => {
-    const loadScript = (src, done) => { const script = document.createElement("script"); script.src = src; script.onload = done; script.onerror = () => reject(new Error(`${src} could not be loaded`)); document.head.appendChild(script); };
+    const loadScript = (src, done) => { const script = document.createElement("script"); script.src = src; script.crossOrigin = "anonymous"; if (CDN_INTEGRITY[src]) script.integrity = CDN_INTEGRITY[src]; script.onload = done; script.onerror = () => reject(new Error(`${src} could not be loaded`)); document.head.appendChild(script); };
     const loadEpub = () => loadScript("https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js", () => window.ePub ? resolve(window.ePub) : reject(new Error("EPUB.js did not load")));
     if (window.JSZip) loadEpub(); else loadScript("https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js", loadEpub);
   });
@@ -2907,6 +2914,8 @@ function loadPdfLib() {
   if (!pdfLibPromise) pdfLibPromise = new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js";
+    script.crossOrigin = "anonymous";
+    script.integrity = CDN_INTEGRITY[script.src];
     script.onload = () => window.PDFLib ? resolve(window.PDFLib) : reject(new Error("pdf-lib did not expose PDFLib"));
     script.onerror = () => reject(new Error("pdf-lib CDN could not be loaded"));
     document.head.appendChild(script);

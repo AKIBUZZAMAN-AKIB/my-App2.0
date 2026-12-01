@@ -14,7 +14,7 @@ function config() {
     maxRequestsPerMinute: 100, maxActiveHomeWidgets: 2, defaultCapabilities: [], allowDirectWebNetwork: false,
     urlMode: { enabled: false, allowedHosts: [] }, renderer: 'iframe',
     permissionPrompts: { enabled: true, requestTimeoutMs: 90_000, requestedCapabilityDefault: 'ask', unrequestedCapabilityDefault: 'block' },
-    isolated: { enabled: false, fallbackToIframe: true, stageChunkBytes: 1000, androidMinApi: 28, hangTerminationDelayMs: 1000 },
+    isolated: { enabled: false, stageChunkBytes: 1000, androidMinApi: 28, hangTerminationDelayMs: 1000 },
   } as any;
 }
 

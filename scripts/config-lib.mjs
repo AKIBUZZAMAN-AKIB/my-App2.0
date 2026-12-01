@@ -88,8 +88,8 @@ export async function validateConfig({ throwOnError = true } = {}) {
     if (appBrowser.renderer === 'isolated' && appBrowser.isolated.androidMinApi < 28) {
       errors.push('/appBrowser/isolated/androidMinApi: Android multi-process WebView data directory isolation-এর জন্য কমপক্ষে 28 হতে হবে');
     }
-    if (appBrowser.renderer === 'isolated' && appBrowser.isolated.fallbackToIframe) {
-      warnings.push('Android API 28-এর নিচে বা native transport unavailable হলে opaque iframe fallback ব্যবহৃত হবে। কঠোর deployment-এ fallbackToIframe=false করুন।');
+    if (appBrowser.isolated && Object.prototype.hasOwnProperty.call(appBrowser.isolated, 'fallbackToIframe')) {
+      errors.push('/appBrowser/isolated/fallbackToIframe: removed — mini apps never fall back to an in-host iframe; delete this key');
     }
     const wc = widget ?? { enabled: false, homeScreen: { enabled: false }, floating: { enabled: false } };
     if (wc.enabled && !features.widget) {

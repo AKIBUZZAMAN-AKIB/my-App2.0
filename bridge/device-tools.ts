@@ -2750,10 +2750,9 @@ const TOOL_SPECS: DeviceToolSpec[] = [
             `'${installedId}' in the main app's App Browser page first.`,
             );
         }
-        // The launch host MUST be attached to the document: when the isolated
-        // renderer is unavailable the app browser falls back to an iframe that
-        // renders INSIDE this element. A detached host made fallback launches
-        // invisible even though the tool reported success.
+        // The launch host MUST be attached to the document: a build configured with
+        // renderer 'iframe' (web/dev) renders INSIDE this element, and a detached
+        // host would make that launch invisible. Isolated launches never use it.
         let host: HTMLElement | undefined;
         const removeHost = () => { try { host?.remove(); } catch { /* already detached */ } };
         if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
@@ -2773,7 +2772,7 @@ const TOOL_SPECS: DeviceToolSpec[] = [
             | undefined;
           const renderer = String(launched?.renderer ?? 'isolated');
           if (renderer === 'iframe' && host) {
-            // The fallback iframe renders inside `host`: fill the remaining space
+            // An iframe-renderer build (web/dev config) renders inside `host`: fill the remaining space
             // and add a close bar so the overlay can be dismissed on the page.
             const frame = launched?.frame;
             if (frame?.style) { frame.style.flex = '1 1 auto'; frame.style.width = '100%'; frame.style.height = '100%'; frame.style.border = '0'; }
@@ -2789,13 +2788,19 @@ const TOOL_SPECS: DeviceToolSpec[] = [
             removeHost();
           }
           return textResult(
-            `Mini-app '${name}' installed and launched${renderer === 'iframe' ? ' in the in-app fallback frame' : ' in the isolated app browser'}.` +
+            `Mini-app '${name}' installed and launched${renderer === 'iframe' ? ' in the in-app frame (web build)' : ' in the isolated app browser'}.` +
               (capabilities.length ? ` Requested capabilities: ${capabilities.join(', ')} — each use still asks the user unless granted.` : ' No device capabilities were requested, so window.NativeKit calls inside the app will be blocked; restage with capabilities[] to enable them.') +
               " The user can manage or remove it in the main app's App Browser page.",
             { appId: installedId, renderer, files: pkgFiles.length, entry, capabilities },
           );
         } catch (error) {
           removeHost();
+          // A MiniAppLaunchError has a user-facing message plus the technical cause; the
+          // agent gets both so it can explain the problem and still debug it.
+          const launchError = error as { name?: string; message?: string; detail?: string } | null;
+          if (launchError?.name === 'MiniAppLaunchError' && launchError.detail) {
+            throw new Error(`${launchError.message} (technical detail: ${launchError.detail})`);
+          }
           throw error;
         }
       } catch (error) {

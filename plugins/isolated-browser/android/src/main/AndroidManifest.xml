@@ -3,6 +3,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Lets the trusted mini-app consent UI hide non-system overlays (Android 12+, normal permission). -->
+  <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
   <application>
     <service
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserBrokerService"
@@ -26,6 +28,7 @@
         android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
         android:value="keeps the agent host process alive while an isolated mini app session is in front" />
     </service>
+    <!-- Remote browser data and mini-app profiles created before per-app processes. -->
     <service
       android:name="dev.nativekit.isolatedbrowser.IsolatedStorageCleanupService"
       android:process=":nativekit_isolated"
@@ -69,14 +72,77 @@
         <category android:name="android.intent.category.DEFAULT" />
       </intent-filter>
     </activity>
+    <!-- Per-app mini-app processes. Android only creates processes declared here, so
+         mini apps run in a fixed pool of six WebView process slots. The host assigns
+         slots dynamically (MiniAppProcessSlots: the app's own slot, else a free one,
+         else the least-recently-used slot that is not on screen or protected) and
+         kills and reaps a slot's process before a different app id may use it, so a
+         process only ever holds one app. Each slot has its own Chromium renderer;
+         WebView data lives in a per-app data directory (MiniAppDataDirectories) that
+         the process selects from its app id, never in a per-slot one. -->
     <activity
-      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity"
-      android:process=":nativekit_isolated"
+      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot0"
+      android:process=":nativekit_app0"
       android:exported="false"
       android:excludeFromRecents="true"
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
-      android:theme="@style/NativeKitIsolatedBrowserTheme" />
+      android:theme="@style/NativeKitIsolatedAppTheme" />
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot1"
+      android:process=":nativekit_app1"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTask"
+      android:windowSoftInputMode="adjustResize"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitIsolatedAppTheme" />
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot2"
+      android:process=":nativekit_app2"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTask"
+      android:windowSoftInputMode="adjustResize"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitIsolatedAppTheme" />
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot3"
+      android:process=":nativekit_app3"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTask"
+      android:windowSoftInputMode="adjustResize"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitIsolatedAppTheme" />
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot4"
+      android:process=":nativekit_app4"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTask"
+      android:windowSoftInputMode="adjustResize"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitIsolatedAppTheme" />
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot5"
+      android:process=":nativekit_app5"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTask"
+      android:windowSoftInputMode="adjustResize"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitIsolatedAppTheme" />
+    <!-- Trusted consent UI: permission prompts and the mini-app control panel. No
+         android:process, so it runs in the HOST process with the broker, never in a
+         mini-app process. Opened only by the host with a one-time in-memory nonce. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppTrustedUiActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
   </application>
 </manifest>

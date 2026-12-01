@@ -2,7 +2,6 @@ package dev.nativekit.isolatedbrowser;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -71,7 +70,54 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-public final class IsolatedBrowserActivity extends Activity {
+/**
+ * Mini-app shell. Runs in ONE per-app process slot (:nativekit_app0..3, see
+ * MiniAppProcessSlots); each slot is its own manifest-declared subclass below so it
+ * gets its own Linux process, its own WebView data directory and its own Chromium
+ * renderer. It holds no trusted UI: permission prompts and the control panel are
+ * drawn by MiniAppTrustedUiActivity in the host process. The only channel to the
+ * host is the per-session Messenger the host put into this launch intent, and that
+ * channel has no message that grants, revokes or answers a permission.
+ */
+public class IsolatedBrowserActivity extends Activity {
+    public static final class Slot0 extends IsolatedBrowserActivity { @Override int processSlot() { return 0; } }
+    public static final class Slot1 extends IsolatedBrowserActivity { @Override int processSlot() { return 1; } }
+    public static final class Slot2 extends IsolatedBrowserActivity { @Override int processSlot() { return 2; } }
+    public static final class Slot3 extends IsolatedBrowserActivity { @Override int processSlot() { return 3; } }
+    public static final class Slot4 extends IsolatedBrowserActivity { @Override int processSlot() { return 4; } }
+    public static final class Slot5 extends IsolatedBrowserActivity { @Override int processSlot() { return 5; } }
+
+    /** The process slot this class is declared in. The base class is not declared and never launches. */
+    int processSlot() { return -1; }
+
+    /**
+     * The one app id this slot process belongs to, fixed by the first launch. Its
+     * WebView data directory suffix is derived from it, and WebView allows the suffix
+     * to be set only once per process, so a launch for any other app id is refused
+     * (the host always kills and reaps the process before giving the slot to another app).
+     */
+    private static String processAppId;
+
+    /** Binds this process to appId before WebView starts; false when it already belongs to another app. */
+    static synchronized boolean bindProcessToApp(String appId) {
+        if (appId == null || appId.isEmpty()) return false;
+        if (processAppId != null) return processAppId.equals(appId);
+        try { WebView.setDataDirectorySuffix(MiniAppDataDirectories.suffixFor(appId)); }
+        catch (IllegalStateException alreadyStarted) {
+            // WebView already started in this process without a binding: its data
+            // directory is unknown, so fail closed.
+            return false;
+        }
+        processAppId = appId;
+        return true;
+    }
+
+    static synchronized boolean processBelongsTo(String appId) {
+        return processAppId != null && processAppId.equals(appId);
+    }
+
+    static final String EXTRA_CHANNEL = "dev.nativekit.isolatedbrowser.channel";
+    static final String EXTRA_SLOT = "dev.nativekit.isolatedbrowser.slot";
     static final String EXTRA_SESSION_ID = "sessionId";
     static final String EXTRA_TOKEN = "token";
     static final String EXTRA_RENDERER_TOKEN = "rendererToken";
@@ -81,6 +127,7 @@ public final class IsolatedBrowserActivity extends Activity {
     static final String EXTRA_ENTRY = "entry";
     static final String EXTRA_BOOTSTRAP = "bootstrap";
     static final String EXTRA_ALLOWED_HOSTS = "allowedHosts";
+    static final String EXTRA_BLOCKED_HOSTS = "blockedHosts";
     static final String EXTRA_ALLOW_DIRECT_NETWORK = "allowDirectNetwork";
     static final String EXTRA_HANG_DELAY = "hangTerminationDelayMs";
     static final String EXTRA_NETWORK_MODE = "networkMode";
@@ -105,6 +152,7 @@ public final class IsolatedBrowserActivity extends Activity {
         30_000L
     );
     private Messenger broker;
+    private Messenger channel;
     private Messenger incoming;
     private boolean bound;
     private WebView webView;
@@ -118,6 +166,13 @@ public final class IsolatedBrowserActivity extends Activity {
     private FrameLayout cover;
     private TextView shellTitle;
     private boolean shellBuilt;
+    // System theme (light/dark + Material You on Android 12+) for the shell chrome.
+    private BrowserTheme theme;
+    private LinearLayout shellRoot;
+    private LinearLayout shellToolbar;
+    private View shellDivider;
+    private android.widget.ImageButton infoButton;
+    private TextView closeButton;
     private boolean revealed;
     private JavaScriptReplyProxy replyProxy;
     private String sessionId;
@@ -130,6 +185,8 @@ public final class IsolatedBrowserActivity extends Activity {
     private String entry;
     private File packageRoot;
     private Set<String> allowedHosts = Collections.emptySet();
+    /** Sites the user blocked for this app: refused in every network mode (subdomains too). */
+    private Set<String> blockedHosts = Collections.emptySet();
     private boolean allowDirectNetwork;
     private String networkMode = MODE_SANDBOXED;
     private boolean mediaAutoplay;
@@ -137,14 +194,14 @@ public final class IsolatedBrowserActivity extends Activity {
     private int networkRequests;
     private final Map<String, Integer> networkHosts = new HashMap<>();
     private Runnable pendingTermination;
-    private AlertDialog permissionDialog;
-    private Runnable permissionTimeout;
-    private String permissionRequestId;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
-            broker = new Messenger(service);
-            bound = true;
+            // The service binder is liveness-only; traffic goes over the per-session
+            // channel the host bound to this app id and put into the launch intent.
+            broker = channel;
+            bound = broker != null;
+            if (!bound) { showFailure(LOST_HOST_MESSAGE, "Host broker channel is missing", false); return; }
             sendRegistration();
             for (Message pending : new ArrayList<>(pendingMessages)) sendMessage(pending);
             pendingMessages.clear();
@@ -154,7 +211,7 @@ public final class IsolatedBrowserActivity extends Activity {
         @Override public void onServiceDisconnected(ComponentName name) {
             bound = false;
             broker = null;
-            showFailure("Host broker connection was lost", false);
+            showFailure(LOST_HOST_MESSAGE, "Host broker connection was lost", false);
         }
     };
 
@@ -164,11 +221,21 @@ public final class IsolatedBrowserActivity extends Activity {
             finish();
             return;
         }
-        try { WebView.setDataDirectorySuffix("nativekit-isolated-v1"); }
-        catch (IllegalStateException ignored) { /* This process already initialized WebView with the same fixed suffix. */ }
-        // A real session is taking over this process: hand the warm-up WebView's
-        // memory back immediately (the expensive provider init already happened).
-        IsolatedBrowserWarmupService.releaseForSession();
+        int slot = processSlot();
+        if (slot < 0 || slot >= MiniAppProcessSlots.SLOT_COUNT) {
+            finish();
+            return;
+        }
+        // One WebView data directory per app id, set before WebView starts in this
+        // process: cookies, storage, IndexedDB, cache and service workers of this app
+        // live only there, whatever slot the host picked, and the next app in this slot
+        // (a new process) never opens them. A process bound to another app id refuses.
+        if (!bindProcessToApp(getIntent() == null ? null : getIntent().getStringExtra(EXTRA_APP_ID))) {
+            finish();
+            return;
+        }
+        theme = BrowserTheme.system(this);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
         incoming = new Messenger(new Handler(Looper.getMainLooper(), message -> {
             Bundle data = message.getData();
             String target = data.getString("sessionId", "");
@@ -178,12 +245,8 @@ public final class IsolatedBrowserActivity extends Activity {
                 acceptResponseChunk(data);
             } else if (message.what == IsolatedBrowserBrokerService.MSG_EVAL_REQUEST) {
                 handleEvalRequest(data);
-            } else if (message.what == IsolatedBrowserBrokerService.MSG_PERMISSION_PROMPT) {
-                showPermissionPrompt(data);
-            } else if (message.what == IsolatedBrowserBrokerService.MSG_PERMISSION_DISMISS) {
-                dismissPermissionPrompt(data.getString("requestId", ""));
             } else if (message.what == IsolatedBrowserBrokerService.MSG_CLOSE) {
-                finish();
+                closeMiniApp();
             }
             return true;
         }));
@@ -199,6 +262,7 @@ public final class IsolatedBrowserActivity extends Activity {
         if (bound) unbindService(connection);
         bound = false;
         broker = null;
+        channel = null;
         initializeFromIntent(intent);
     }
 
@@ -263,72 +327,11 @@ public final class IsolatedBrowserActivity extends Activity {
         window.setNavigationBarColor(Color.TRANSPARENT);
         WindowInsetsControllerCompat ic = new WindowInsetsControllerCompat(window, window.getDecorView());
         boolean lightPage = "light".equals(scheme);
-        ic.setAppearanceLightStatusBars(lightPage);
+        // The status bar sits over the system-themed toolbar, so its icons follow
+        // the system theme; the navigation bar sits over the page, so it follows
+        // the app's declared colorScheme.
+        ic.setAppearanceLightStatusBars(theme == null ? lightPage : !theme.dark);
         ic.setAppearanceLightNavigationBars(lightPage);
-    }
-
-    private void showPermissionPrompt(Bundle data) {
-        String requestId = data.getString("requestId", "");
-        String appName = data.getString("appName", "Installed app");
-        String capability = data.getString("capability", "native API");
-        String method = data.getString("method", "unknown");
-        String argumentSummary = data.getString("argumentSummary", "");
-        long timeoutMs = Math.max(1_000L, Math.min(120_000L, data.getLong("timeoutMs", 90_000L)));
-        if (requestId.isEmpty() || requestId.length() > 100 || permissionDialog != null) {
-            if (!requestId.isEmpty()) sendPermissionResult(requestId, "block_once");
-            return;
-        }
-        permissionRequestId = requestId;
-        String title = appName + " requests native access";
-        String message = "Capability: " + capability + "\nMethod: " + method + (argumentSummary.isEmpty() ? "" : "\nArguments: " + argumentSummary) + "\n\nOnly approve if you trust this installed app and expect this action.";
-        String[] actions = new String[] { "Allow once", "Always allow this method", "Block once", "Always block this method" };
-        permissionDialog = new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setItems(actions, (dialog, which) -> {
-                String action = which == 0 ? "allow_once" : which == 1 ? "allow_always" : which == 2 ? "block_once" : "block_always";
-                completePermissionPrompt(requestId, action);
-            })
-            .setCancelable(false)
-            .create();
-        permissionDialog.setOnDismissListener(dialog -> {
-            if (requestId.equals(permissionRequestId)) completePermissionPrompt(requestId, "block_once");
-        });
-        permissionTimeout = () -> {
-            if (requestId.equals(permissionRequestId)) completePermissionPrompt(requestId, "block_once");
-        };
-        handler.postDelayed(permissionTimeout, timeoutMs);
-        permissionDialog.show();
-    }
-
-    private void completePermissionPrompt(String requestId, String action) {
-        if (!requestId.equals(permissionRequestId)) return;
-        permissionRequestId = null;
-        if (permissionTimeout != null) handler.removeCallbacks(permissionTimeout);
-        permissionTimeout = null;
-        AlertDialog dialog = permissionDialog;
-        permissionDialog = null;
-        if (dialog != null && dialog.isShowing()) dialog.dismiss();
-        sendPermissionResult(requestId, action);
-    }
-
-    private void dismissPermissionPrompt(String requestId) {
-        if (!requestId.equals(permissionRequestId)) return;
-        permissionRequestId = null;
-        if (permissionTimeout != null) handler.removeCallbacks(permissionTimeout);
-        permissionTimeout = null;
-        AlertDialog dialog = permissionDialog;
-        permissionDialog = null;
-        if (dialog != null && dialog.isShowing()) dialog.dismiss();
-    }
-
-    private void sendPermissionResult(String requestId, String action) {
-        Message result = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PERMISSION_RESULT);
-        Bundle data = sessionBundle();
-        data.putString("requestId", requestId);
-        data.putString("action", action);
-        result.setData(data);
-        sendMessage(result);
     }
 
     private void initializeFromIntent(Intent intent) {
@@ -339,6 +342,13 @@ public final class IsolatedBrowserActivity extends Activity {
             token = required(intent, EXTRA_TOKEN);
             rendererToken = required(intent, EXTRA_RENDERER_TOKEN);
             appId = required(intent, EXTRA_APP_ID);
+            // The host chose this slot for this app id; a launch meant for another
+            // slot class, another app's process, or without the host's channel is refused.
+            if (intent.getIntExtra(EXTRA_SLOT, -1) != processSlot()) throw new IllegalStateException("Mini-app launched in the wrong process slot");
+            // One app id per process for the process's whole life (its data directory).
+            if (!processBelongsTo(appId)) throw new IllegalStateException("Mini-app launched in a process that belongs to another app");
+            channel = intent.getParcelableExtra(EXTRA_CHANNEL);
+            if (channel == null) throw new IllegalStateException("Host broker channel is missing");
             String title = required(intent, EXTRA_TITLE);
             String integrity = required(intent, EXTRA_INTEGRITY);
             entry = IsolatedAppStore.validatePath(required(intent, EXTRA_ENTRY));
@@ -363,6 +373,18 @@ public final class IsolatedBrowserActivity extends Activity {
                 for (String host : hosts) parsedHosts.add(validateAllowedHost(host));
             }
             allowedHosts = Collections.unmodifiableSet(parsedHosts);
+            String[] blocked = intent.getStringArrayExtra(EXTRA_BLOCKED_HOSTS);
+            Set<String> parsedBlocked = new HashSet<>();
+            if (blocked != null) {
+                for (String host : blocked) {
+                    String rule = validateAllowedHost(host);
+                    int colon = rule.lastIndexOf(':');
+                    if (colon > 0) rule = rule.substring(0, colon);
+                    if (rule.startsWith("*.")) rule = rule.substring(2);
+                    parsedBlocked.add(rule);
+                }
+            }
+            blockedHosts = Collections.unmodifiableSet(parsedBlocked);
             buildShell(title);
             // Create + start loading the WebView immediately instead of waiting for
             // the broker bind round-trip: status messages queue in pendingMessages
@@ -372,8 +394,8 @@ public final class IsolatedBrowserActivity extends Activity {
             Intent brokerIntent = new Intent(this, IsolatedBrowserBrokerService.class);
             if (!bindService(brokerIntent, connection, Context.BIND_AUTO_CREATE)) throw new IllegalStateException("Could not bind isolated browser broker");
         } catch (Exception error) {
-            buildShell("Isolated app");
-            showFailure(error.getMessage() == null ? "Invalid isolated app launch" : error.getMessage(), false);
+            buildShell("Mini app");
+            showFailure("This app couldn't be opened. Close it and try again; reinstall it if this keeps happening.", error.getMessage() == null ? "Invalid isolated app launch" : error.getMessage(), false);
         }
     }
 
@@ -391,33 +413,51 @@ public final class IsolatedBrowserActivity extends Activity {
             if (shellTitle != null) shellTitle.setText(title);
             return;
         }
+        if (theme == null) theme = BrowserTheme.system(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(7, 17, 31));
+        shellRoot = root;
 
+        // Material 3 top app bar (64dp): title, app-info icon button, tonal Close.
+        // Every control has an explicit shape+ripple background; the old plain
+        // android.widget.Button fell back to the theme's default inset/shadowed
+        // drawable, which on the hard-coded #07111F bar read as a black border.
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), dp(8), dp(8), dp(8));
+        toolbar.setPadding(dp(16), 0, dp(12), 0);
+        shellToolbar = toolbar;
         TextView heading = new TextView(this);
         heading.setText(title);
-        heading.setTextColor(Color.WHITE);
-        heading.setTextSize(16);
+        heading.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);
+        heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         heading.setSingleLine(true);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         shellTitle = heading;
-        toolbar.addView(heading, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button close = new Button(this);
-        close.setText("Close");
-        close.setOnClickListener(view -> finish());
-        toolbar.addView(close, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
-        root.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+        toolbar.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        infoButton = MiniAppUi.iconButton(this, theme, R.drawable.nk_ic_info, "App info and permissions");
+        infoButton.setOnClickListener(view -> requestTrustedPanel());
+        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        infoParams.rightMargin = dp(4);
+        toolbar.addView(infoButton, infoParams);
+        closeButton = MiniAppUi.tonalButton(this, theme, "Close");
+        closeButton.setContentDescription("Close mini app");
+        closeButton.setOnClickListener(view -> closeMiniApp());
+        // 40dp visual height inside a 48dp touch target (toolbar row is 64dp).
+        toolbar.addView(closeButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+        root.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+        shellDivider = new View(this);
+        shellDivider.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(shellDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2)));
 
         content = new FrameLayout(this);
-        // Dark shell ground (matches the theme windowBackground): every state the
-        // user can see before the first paint is this color, never white.
-        content.setBackgroundColor(Color.rgb(7, 17, 31));
+        // Shell ground (matches the window background): every state the user can
+        // see before the first paint is the system surface colour, never a flash.
         root.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
         shellBuilt = true;
+        applyShellTheme();
         ImeInsetsHelper.apply(root);
     }
 
@@ -426,14 +466,16 @@ public final class IsolatedBrowserActivity extends Activity {
     // pre-paint white surface can never reach the screen.
     private void installCover() {
         FrameLayout layout = new FrameLayout(this);
-        layout.setBackgroundColor(Color.rgb(7, 17, 31));
+        layout.setBackgroundColor(theme == null ? Color.rgb(18, 20, 24) : theme.ground);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.addView(new ProgressBar(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ProgressBar spinner = new ProgressBar(this);
+        if (theme != null) spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(theme.accent));
+        box.addView(spinner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView label = new TextView(this);
-        label.setText("Loading isolated app…");
-        label.setTextColor(Color.rgb(148, 163, 184));
+        label.setText("Loading app…");
+        label.setTextColor(theme == null ? Color.rgb(148, 163, 184) : theme.muted);
         label.setTextSize(14);
         label.setPadding(0, dp(14), 0, 0);
         box.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -477,7 +519,7 @@ public final class IsolatedBrowserActivity extends Activity {
         revealed = false;
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             sendStatus("unsupported", "Android System WebView lacks document-start messaging support");
-            showFailure("Android System WebView must be updated before this isolated app can run.", false);
+            showFailure("This app needs a newer Android System WebView. Update it from the Play Store, then open the app again.", "WebView lacks WEB_MESSAGE_LISTENER / DOCUMENT_START_SCRIPT", false);
             return;
         }
         webView = new WebView(this);
@@ -500,7 +542,7 @@ public final class IsolatedBrowserActivity extends Activity {
         // Pre-paint surface color: the WebView stays INVISIBLE under the loading
         // cover until its first committed frame, and this dark ground prevents
         // any sub-frame white from ever escaping during the swap.
-        webView.setBackgroundColor(Color.rgb(7, 17, 31));
+        webView.setBackgroundColor(theme == null ? Color.rgb(18, 20, 24) : theme.ground);
         webView.setVisibility(View.INVISIBLE);
         webView.setAlpha(0f);
         // IMPORTANT while this activity is visible, waived as soon as it is not:
@@ -532,6 +574,12 @@ public final class IsolatedBrowserActivity extends Activity {
         Set<String> origins = Collections.singleton(origin);
         WebViewCompat.addWebMessageListener(webView, "NativeKitIsolatedTransport", origins, this::onPageMessage);
         WebViewCompat.addDocumentStartJavaScript(webView, required(getIntent(), EXTRA_BOOTSTRAP), origins);
+        // WebRTC (ICE/STUN/TURN) leaves the WebView without passing shouldInterceptRequest or the
+        // CSP, so a sandboxed / hosts-only app could still reach any server through it. Remove
+        // the WebRTC constructors in every frame of those apps (data:/blob: frames included).
+        if (!MODE_FULL.equals(networkMode)) WebViewCompat.addDocumentStartJavaScript(webView, WEBRTC_LOCKDOWN, Collections.singleton("*"));
+        // WebSockets do not pass shouldInterceptRequest either: refuse the user's blocked sites there.
+        if (!blockedHosts.isEmpty()) WebViewCompat.addDocumentStartJavaScript(webView, websocketBlockScript(), Collections.singleton("*"));
         installRendererWatchdog();
         sendStatus("partitionReady", profilePartition ? "per-app Android WebView profile" : "per-app virtual origin; third-party cookies disabled");
         sendStatus("loading", startUrl);
@@ -630,6 +678,7 @@ public final class IsolatedBrowserActivity extends Activity {
             Uri url = request.getUrl();
             if (isLocal(url)) return serveLocal(url, request.isForMainFrame());
             String scheme = url.getScheme();
+            if (hostBlocked(url)) return blockedResponse();
             if (MODE_FULL.equals(networkMode) && ("https".equalsIgnoreCase(scheme) || "wss".equalsIgnoreCase(scheme))) { trackNetwork(url); return null; }
             if (MODE_HOSTS.equals(networkMode) && "https".equalsIgnoreCase(scheme) && hostAllowed(url)) { trackNetwork(url); return null; }
             if ("data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) return null;
@@ -651,10 +700,16 @@ public final class IsolatedBrowserActivity extends Activity {
 
         @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             boolean crash = detail.didCrash();
-            sendStatus("rendererGone", crash ? "renderer crashed" : "renderer was terminated after becoming unresponsive");
+            // Not a crash = the renderer was killed: by our unresponsive-renderer
+            // watchdog, or by the system's low-memory killer while its priority was
+            // waived (background). Returning true keeps THIS slot process alive; the
+            // dead WebView is destroyed and never reused, and the host bridge runs the
+            // rendererGone cleanup (subscriptions, native resources, pending prompts).
+            String reason = crash ? "renderer crashed" : rendererKilledReason(detail);
+            sendStatus("rendererGone", reason);
             if (view == webView) {
                 destroyWebView(true);
-                showFailure(crash ? "The isolated renderer crashed." : "The isolated renderer stopped responding and was terminated.", true);
+                showFailure(crash ? "This app stopped unexpectedly." : "This app was paused to free up memory.", reason, true);
             }
             return true;
         }
@@ -770,7 +825,7 @@ public final class IsolatedBrowserActivity extends Activity {
 
     private void startDownload(String rawUrl) {
         Uri uri = Uri.parse(rawUrl);
-        boolean permitted = "https".equalsIgnoreCase(uri.getScheme())
+        boolean permitted = "https".equalsIgnoreCase(uri.getScheme()) && !hostBlocked(uri)
             && (MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && hostAllowed(uri)));
         if (!permitted) { sendStatus("blocked", "web download blocked by network mode; use NativeKit fileTransfer"); return; }
         new Thread(() -> {
@@ -808,6 +863,16 @@ public final class IsolatedBrowserActivity extends Activity {
 
     private boolean isLocal(Uri url) {
         return "https".equalsIgnoreCase(url.getScheme()) && originHost.equalsIgnoreCase(url.getHost()) && (url.getPort() == -1 || url.getPort() == 443);
+    }
+
+    /** A blocked site covers its subdomains and every port. */
+    private boolean hostBlocked(Uri url) {
+        if (blockedHosts.isEmpty()) return false;
+        String host = url.getHost();
+        if (host == null) return false;
+        host = host.toLowerCase();
+        for (String rule : blockedHosts) if (host.equals(rule) || host.endsWith("." + rule)) return true;
+        return false;
     }
 
     private boolean hostAllowed(Uri url) {
@@ -860,7 +925,7 @@ public final class IsolatedBrowserActivity extends Activity {
             return;
         }
         try { broker.send(message); }
-        catch (RemoteException error) { showFailure("Could not reach the host NativeKit broker", false); }
+        catch (RemoteException error) { showFailure(LOST_HOST_MESSAGE, "Could not reach the host NativeKit broker: " + error, false); }
     }
 
     private void handleEvalRequest(Bundle data) {
@@ -909,7 +974,25 @@ public final class IsolatedBrowserActivity extends Activity {
         catch (Exception error) { sendStatus("transportError", "page response channel is unavailable"); }
     }
 
-    private void showFailure(String message, boolean canReload) {
+    static final String WEBRTC_LOCKDOWN = "(function(){var w=window;['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver','RTCIceCandidate','RTCSessionDescription','RTCDtlsTransport','RTCIceTransport','RTCSctpTransport'].forEach(function(n){try{Object.defineProperty(w,n,{value:undefined,writable:false,configurable:false,enumerable:false});}catch(e){}});})();";
+
+    private String websocketBlockScript() {
+        String rules = new org.json.JSONArray(blockedHosts).toString();
+        return "(function(b){var W=window.WebSocket;if(!W)return;function blocked(u){try{var h=new URL(String(u),location.href).hostname.toLowerCase();"
+            + "return b.some(function(r){return h===r||h.slice(-r.length-1)==='.'+r;});}catch(e){return false;}}"
+            + "function G(u,p){if(blocked(u))throw new DOMException('This site is blocked for this app','SecurityError');return p===undefined?new W(u):new W(u,p);}"
+            + "G.prototype=W.prototype;['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){G[k]=W[k];});"
+            + "try{Object.defineProperty(window,'WebSocket',{value:G,writable:false,configurable:false,enumerable:false});}catch(e){}})(" + rules + ");";
+    }
+
+    private static final String LOST_HOST_MESSAGE = "This app lost its connection to the main app. Close it and open it again.";
+
+    /**
+     * Shows the user a plain-language message. The technical cause goes to logcat only, so
+     * the user never sees internal errors.
+     */
+    private void showFailure(String message, String detail, boolean canReload) {
+        if (detail != null && !detail.isEmpty()) android.util.Log.w("NativeKitMiniApp", (appId == null ? "mini app" : appId) + ": " + detail);
         if (content == null) return;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -917,15 +1000,15 @@ public final class IsolatedBrowserActivity extends Activity {
         panel.setPadding(dp(24), dp(24), dp(24), dp(24));
         TextView text = new TextView(this);
         text.setText(message);
-        text.setTextColor(Color.rgb(30, 41, 59));
+        // Was a hard-coded slate (#1E293B) on the dark shell: unreadable.
+        text.setTextColor(theme == null ? Color.WHITE : theme.text);
         text.setTextSize(17);
         text.setGravity(Gravity.CENTER);
         panel.addView(text, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         if (canReload) {
-            Button reload = new Button(this);
-            reload.setText("Reload isolated app");
+            TextView reload = MiniAppUi.filledButton(this, theme == null ? BrowserTheme.system(this) : theme, "Reload app");
             reload.setOnClickListener(view -> createWebView());
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
             params.topMargin = dp(18);
             panel.addView(reload, params);
         }
@@ -951,8 +1034,99 @@ public final class IsolatedBrowserActivity extends Activity {
         }
     }
 
+    /** Re-themes the shell when the system light/dark mode or wallpaper palette changes (uiMode is in configChanges, so the activity is not recreated). */
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        BrowserTheme next = BrowserTheme.system(this);
+        if (theme != null && next.dark == theme.dark && next.accent == theme.accent) return;
+        theme = next;
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
+        if (shellBuilt) applyShellTheme();
+        applySystemBars(getIntent().getStringExtra(EXTRA_COLOR_SCHEME));
+    }
+
+    private void applyShellTheme() {
+        if (theme == null) return;
+        if (shellRoot != null) shellRoot.setBackgroundColor(theme.chrome);
+        if (shellToolbar != null) shellToolbar.setBackgroundColor(theme.chrome);
+        if (shellDivider != null) shellDivider.setBackgroundColor(theme.border);
+        if (shellTitle != null) shellTitle.setTextColor(theme.text);
+        if (content != null) content.setBackgroundColor(theme.ground);
+        if (cover != null) cover.setBackgroundColor(theme.ground);
+        if (infoButton != null) {
+            infoButton.setImageTintList(android.content.res.ColorStateList.valueOf(theme.muted));
+            infoButton.setBackground(MiniAppUi.ripple(theme, MiniAppUi.shape(0x00000000, dp(24), 0, 0), dp(24)));
+        }
+        if (closeButton != null) {
+            closeButton.setTextColor(theme.onSecondaryContainer);
+            closeButton.setBackground(MiniAppUi.ripple(theme, MiniAppUi.shape(theme.secondaryContainer, dp(20), 0, 0), dp(20)));
+        }
+    }
+
+    /** Single close path for the toolbar and the host's MSG_CLOSE (also sent by the host's trusted panel). */
+    private void closeMiniApp() {
+        if (!isFinishing()) finish();
+    }
+
+    /**
+     * The info button only ASKS the host to open its own trusted panel. The message has
+     * no payload: the host takes the app id from this channel's session record and
+     * draws the panel in its own process, where nothing in this process can reach it.
+     */
+    private void requestTrustedPanel() {
+        if (sessionId == null || isFinishing()) return;
+        Message output = Message.obtain(null, IsolatedBrowserBrokerService.MSG_PANEL_OPEN);
+        output.setData(sessionBundle());
+        sendMessage(output);
+    }
+
+    private static String rendererKilledReason(RenderProcessGoneDetail detail) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            int priority = detail.rendererPriorityAtExit();
+            if (priority == WebView.RENDERER_PRIORITY_WAIVED || priority == WebView.RENDERER_PRIORITY_BOUND) {
+                return "renderer was killed by the system to free memory";
+            }
+        }
+        return "renderer was terminated (unresponsive or out of memory)";
+    }
+
+    /**
+     * Foreground: normal UI-thread priority and an IMPORTANT renderer. Background:
+     * lower this slot's UI thread to THREAD_PRIORITY_BACKGROUND, waive the renderer's
+     * priority so the system reclaims it first, and pause what WebView can pause
+     * safely (animations, geolocation; JavaScript keeps running). Each slot process
+     * holds exactly one app, so this only ever affects the app that left the screen.
+     * The host-side MiniAppResourceWatchdog applies the stricter background budget.
+     */
+    @Override protected void onStart() {
+        super.onStart();
+        applyForegroundPriority(true);
+    }
+
+    @Override protected void onStop() {
+        applyForegroundPriority(false);
+        super.onStop();
+    }
+
+    private void applyForegroundPriority(boolean foreground) {
+        try {
+            android.os.Process.setThreadPriority(foreground ? android.os.Process.THREAD_PRIORITY_DEFAULT : android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        } catch (Throwable ignored) {}
+        WebView view = webView;
+        if (view == null) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                if (foreground) view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+                else view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, false);
+            } catch (Throwable ignored) {}
+        }
+        try {
+            if (foreground) view.onResume();
+            else view.onPause();
+        } catch (Throwable ignored) {}
+    }
+
     @Override protected void onDestroy() {
-        if (permissionRequestId != null) completePermissionPrompt(permissionRequestId, "block_once");
         flushNetworkStats();
         if (!isChangingConfigurations()) sendStatus("closed", "isolated activity closed");
         destroyWebView(false);

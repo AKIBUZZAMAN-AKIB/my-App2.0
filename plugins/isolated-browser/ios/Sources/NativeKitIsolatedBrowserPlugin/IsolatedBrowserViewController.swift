@@ -122,11 +122,18 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
     var onRequest: ((String, String) -> Void)?
     var onStatus: ((String, String) -> Void)?
     var onClose: (() -> Void)?
+    /// Control-panel request to the host bridge (wired by the plugin to isolatedBrowserPanelRequest / panelResponse).
+    var onPanelRequest: ((_ action: String, _ payload: [String: Any], _ completion: @escaping ([String: Any]?, String?) -> Void) -> Void)?
 
     private let packageRoot: URL
     private let entry: String
     private let bootstrap: String
     private let allowedHosts: [String]
+    /// Sites the user blocked: refused in every network mode through a WKContentRuleList.
+    private let blockedHosts: [String]
+    private var blockRules: WKContentRuleList?
+    /// True when this session was launched with no internet access at all.
+    var isSandboxed: Bool { networkMode == "sandboxed" }
     private let allowDirectNetwork: Bool
     private let networkMode: String
     private let mediaAutoplay: Bool
@@ -140,7 +147,7 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
     private var heartbeatGeneration = 0
     private var recoveryView: UIView?
 
-    init(sessionId: String, appId: String, token: String, title: String, packageRoot: URL, entry: String, bootstrap: String, allowedHosts: [String], allowDirectNetwork: Bool, networkMode: String, mediaAutoplay: Bool, hangTerminationDelayMs: Int) {
+    init(sessionId: String, appId: String, token: String, title: String, packageRoot: URL, entry: String, bootstrap: String, allowedHosts: [String], blockedHosts: [String] = [], allowDirectNetwork: Bool, networkMode: String, mediaAutoplay: Bool, hangTerminationDelayMs: Int) {
         self.sessionId = sessionId
         self.appId = appId
         self.token = token
@@ -148,6 +155,12 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         self.entry = entry
         self.bootstrap = bootstrap
         self.allowedHosts = allowedHosts
+        self.blockedHosts = blockedHosts.map { rule -> String in
+            var host = rule.lowercased()
+            if let colon = host.lastIndex(of: ":") { host = String(host[..<colon]) }
+            if host.hasPrefix("*.") { host.removeFirst(2) }
+            return host
+        }.filter { !$0.isEmpty }
         self.allowDirectNetwork = allowDirectNetwork
         self.networkMode = ["sandboxed", "hosts", "full"].contains(networkMode) ? networkMode : (allowDirectNetwork ? "hosts" : "sandboxed")
         self.mediaAutoplay = mediaAutoplay
@@ -163,7 +176,12 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
+        // System-styled bar (follows light/dark): Close plus an app-info button that opens the control panel.
+        let closeItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
+        closeItem.accessibilityLabel = "Close mini app"
+        let infoItem = UIBarButtonItem(image: UIImage(systemName: "info.circle"), style: .plain, target: self, action: #selector(infoTapped))
+        infoItem.accessibilityLabel = "App info and permissions"
+        navigationItem.rightBarButtonItems = [closeItem, infoItem]
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applicationWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         createWebView()
@@ -182,6 +200,19 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         }
 
         let configuration = WKWebViewConfiguration()
+        // Per-app process: a fresh WKProcessPool per mini-app controller gives this app its own
+        // WebContent process (never shared with another mini app or the host UI), and the
+        // per-app WKWebsiteDataStore below gives it its own storage. Permission prompts and
+        // the control panel are UIKit in the host app process; script messages from this
+        // page can only carry authenticated RPC requests, never a grant.
+        //
+        // Resource limits: there is no iOS equivalent of the Android host watchdog
+        // (MiniAppResourceWatchdog). iOS gives an app no API to read another process's
+        // memory/CPU or to kill it; the system's jetsam enforces each WebContent
+        // process's memory limit itself. When it kills this app's WebContent process,
+        // webViewWebContentProcessDidTerminate and the heartbeat path replace the
+        // WebView, and only this app is affected because it has its own process pool.
+        // The tiered broker rate limits (bridge/mini-app-rate-limit.ts) apply on iOS too.
         configuration.processPool = WKProcessPool()
         if #available(iOS 17.0, *) {
             configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: IsolatedAppStore.profileIdentifier(appId))
@@ -205,6 +236,12 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         (()=>{if(location.protocol!=='nativekit-app:')return;const key='__nativekit_cookie_jar_v1';const read=()=>{try{return JSON.parse(localStorage.getItem(key)||'{}')}catch{return {}}};try{Object.defineProperty(Document.prototype,'cookie',{configurable:true,get(){const now=Date.now(),jar=read(),out=[];for(const [name,item] of Object.entries(jar)){if(item.expires&&item.expires<=now){delete jar[name];continue}out.push(name+'='+item.value)}localStorage.setItem(key,JSON.stringify(jar));return out.join('; ')},set(input){const parts=String(input).split(';').map(v=>v.trim()),pair=parts.shift()||'',at=pair.indexOf('=');if(at<1)return;const name=pair.slice(0,at),value=pair.slice(at+1),jar=read(),item={value};for(const part of parts){const [k,...rest]=part.split('='),v=rest.join('=');if(k.toLowerCase()==='max-age')item.expires=Date.now()+Number(v)*1000;if(k.toLowerCase()==='expires')item.expires=Date.parse(v)}if(item.expires&&item.expires<=Date.now())delete jar[name];else jar[name]=item;localStorage.setItem(key,JSON.stringify(jar))}})}catch{}})();
         """
         content.addUserScript(WKUserScript(source: adapter + cookieShim + bootstrap, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // WebRTC (ICE/STUN/TURN) is not covered by the CSP or the scheme handler, so a sandboxed
+        // or hosts-only app could still reach any server through it. Remove it in every frame.
+        if networkMode != "full" {
+            content.addUserScript(WKUserScript(source: Self.webRTCLockdown, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
+        if let rules = blockRules { content.add(rules) }
         configuration.userContentController = content
 
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -221,8 +258,40 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         ])
         guard let url = URL(string: "nativekit-app://\(originHost)/\(entry)") else { return }
         onStatus?("loading", url.absoluteString)
-        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-        startWatchdog()
+        if blockedHosts.isEmpty || blockRules != nil {
+            webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            startWatchdog()
+            return
+        }
+        // Compile the user's blocked sites first, so not even the first page load can reach them.
+        let pending = webView
+        compileBlockRules { [weak self] rules in
+            guard let self = self, let pending = pending, self.webView === pending else { return }
+            if let rules = rules { pending.configuration.userContentController.add(rules) }
+            pending.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            self.startWatchdog()
+        }
+    }
+
+    static let webRTCLockdown = "(function(){var w=window;['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver','RTCIceCandidate','RTCSessionDescription','RTCDtlsTransport','RTCIceTransport','RTCSctpTransport'].forEach(function(n){try{Object.defineProperty(w,n,{value:undefined,writable:false,configurable:false,enumerable:false});}catch(e){}});})();"
+
+    private func compileBlockRules(_ done: @escaping (WKContentRuleList?) -> Void) {
+        // Content-blocker regexes have no alternation: one rule for the host, one for subdomains.
+        let rules: [[String: Any]] = blockedHosts.flatMap { host -> [[String: Any]] in
+            let escaped = NSRegularExpression.escapedPattern(for: host)
+            return ["^[a-z]+://\(escaped)[:/]", "^[a-z]+://[^/]*\\.\(escaped)[:/]"].map { filter in
+                ["trigger": ["url-filter": filter], "action": ["type": "block"]]
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: rules), let json = String(data: data, encoding: .utf8),
+              let store = WKContentRuleListStore.default() else { done(nil); return }
+        store.compileContentRuleList(forIdentifier: "nativekit-block-\(appId)", encodedContentRuleList: json) { [weak self] list, error in
+            DispatchQueue.main.async {
+                if let error = error { NSLog("NativeKitMiniApp %@: blocked-site rules failed: %@", self?.appId ?? "", error.localizedDescription) }
+                self?.blockRules = list
+                done(list)
+            }
+        }
     }
 
     private func startWatchdog() {
@@ -318,6 +387,20 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
 
     @objc private func closeTapped() { close() }
 
+    @objc private func infoTapped() {
+        guard presentedViewController == nil else { return }
+        let panel = MiniAppControlPanelViewController(title: title ?? "Mini app", request: { [weak self] action, payload, completion in
+            guard let request = self?.onPanelRequest else { completion(nil, "The host app is unavailable"); return }
+            request(action, payload, completion)
+        }, onCloseApp: { [weak self] in self?.close() })
+        let navigation = UINavigationController(rootViewController: panel)
+        if #available(iOS 15.0, *), let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(navigation, animated: true)
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || navigationController?.isBeingDismissed == true {
@@ -369,11 +452,11 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         panel.spacing = 18
         panel.translatesAutoresizingMaskIntoConstraints = false
         let label = UILabel()
-        label.text = "The isolated web renderer stopped. You can retry without restarting the host app."
+        label.text = "This app stopped unexpectedly. You can reload it without restarting the main app."
         label.numberOfLines = 0
         label.textAlignment = .center
         let retry = UIButton(type: .system)
-        retry.setTitle("Reload isolated app", for: .normal)
+        retry.setTitle("Reload app", for: .normal)
         retry.addTarget(self, action: #selector(retryRenderer), for: .touchUpInside)
         panel.addArrangedSubview(label)
         panel.addArrangedSubview(retry)

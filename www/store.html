@@ -1031,8 +1031,11 @@ async function run(label, fn) {
   try { return { ok: true, v: await fn() }; }
   catch (e) {
     const msg = e?.message || String(e);
-    logLine(label + ' failed: ' + msg, 'err');
-    toast(label + ' failed: ' + msg, 'err', { ms: 5000 });
+    // A mini app that could not start explains itself in plain words (MiniAppLaunchError);
+    // the technical cause stays in the activity log only.
+    const friendly = e?.name === 'MiniAppLaunchError';
+    logLine(label + ' failed: ' + (friendly && e.detail ? e.detail : msg), 'err');
+    toast(friendly ? msg : label + ' failed: ' + msg, 'err', { ms: 5000 });
     return { ok: false };
   }
 }
@@ -1789,27 +1792,44 @@ function openSettings() {
    12. Dialogs: open app, mount mini UI, preview, usage, publish artifact
    ========================================================================== */
 let session = null;   // the one live launch/mount session shown in a dialog
+let hostDlg = null;   // the web dialog hosting an iframe session (never used for the native renderer)
 async function stopSession() {
   const s = session; session = null;
   try { await s?.stop?.(); } catch {}
 }
 function hostDialog(title, desc, note) {
-  return openDialog({
+  const d = openDialog({
     title, desc, size: 'lg',
     body: `<div class="previewbox" id="hostBox"></div><p class="field-hint" style="margin-top:.5rem">${esc(note)}</p>`,
-    footer: '<button class="btn btn-outline" data-r="close">Close</button>',
+    footer: '<button class="btn btn-outline" data-r="close" aria-label="Close app">Close</button>',
     onOpen(d) { d.el.querySelector('[data-r="close"]').addEventListener('click', () => d.close()); },
-    onClose() { stopSession(); refreshSoon(); },
+    onClose() { if (hostDlg === d) hostDlg = null; stopSession(); refreshSoon(); },
   });
+  hostDlg = d;
+  return d;
 }
+// The isolated renderer is a full-screen native activity with its own toolbar
+// and Close. Opening this web dialog before launch (the old flow) stacked two
+// shells, so closing the native app left an empty dialog with only a Close
+// button. Launch into a detached holder first and open the dialog only for an
+// iframe session.
 async function openApp(id) {
   await stopSession();
-  const d = hostDialog(appName(id), id, 'Running through the broker with the permissions the app has been granted.');
-  const r = await run('Open', () => API.launch(id, d.el.querySelector('#hostBox')));
-  if (!r.ok) { d.close(); return; }
-  if (d.closed) { try { await r.v?.stop?.(); } catch {} return; }
+  const holder = document.createElement('div');
+  const r = await run('Open', () => API.launch(id, holder));
+  if (!r.ok) return;
   session = r.v; logLine('Opened ' + id, 'ok'); refreshSoon();
+  if (r.v?.renderer === 'isolated') return;
+  const d = hostDialog(appName(id), id, 'Running through the broker with the permissions the app has been granted.');
+  // First insertion of the (still unloaded) iframe, so it loads exactly once.
+  d.el.querySelector('#hostBox').replaceChildren(...holder.childNodes);
 }
+window.addEventListener('nativekitappbrowserstatus', (ev) => {
+  const d = ev.detail || {};
+  if (!session || d.sessionId !== session.id || !['closed', 'processGone', 'rendererGone'].includes(d.state)) return;
+  session = null;
+  if (hostDlg && !hostDlg.closed) hostDlg.close();
+});
 async function mountMini(rec) {
   await stopSession();
   const d = hostDialog(rec.title || rec.id, 'Mini UI - ' + rec.id, 'Sandboxed iframe, scripts only, no network.');

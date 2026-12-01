@@ -19,9 +19,20 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Runs in the fixed isolated WebView process so data is removed from the correct process partition. */
+/**
+ * Runs in the WebView process that owns the data, so it is removed from the correct
+ * data directory. It runs in :nativekit_isolated (the remote browser, and mini-app
+ * profiles created before per-app processes). Mini-app data in the per-app data
+ * directories (MiniAppDataDirectories) is not cleaned here: the host kills and reaps
+ * the app's slot process and deletes those directories itself, then confirms they
+ * are gone (MiniAppProcessSlots.deleteAppData).
+ */
 @SuppressWarnings("deprecation")
-public final class IsolatedStorageCleanupService extends IntentService {
+public class IsolatedStorageCleanupService extends IntentService {
+
+    static final String LEGACY_DATA_DIRECTORY_SUFFIX = "nativekit-isolated-v1";
+
+
     static final String EXTRA_APP_ID = "appId";
     static final String EXTRA_RESULT = "result";
     static final String EXTRA_MODE = "mode";
@@ -36,8 +47,8 @@ public final class IsolatedStorageCleanupService extends IntentService {
         ResultReceiver receiver = intent == null ? null : intent.getParcelableExtra(EXTRA_RESULT);
         try {
             if (Build.VERSION.SDK_INT < 28 || intent == null) throw new IllegalStateException("Isolated data cleanup requires Android API 28 or newer");
-            try { WebView.setDataDirectorySuffix("nativekit-isolated-v1"); }
-            catch (IllegalStateException ignored) { /* The isolated process has already initialized this same suffix. */ }
+            try { WebView.setDataDirectorySuffix(LEGACY_DATA_DIRECTORY_SUFFIX); }
+            catch (IllegalStateException ignored) { /* This process has already initialized this same suffix. */ }
             if ("all".equals(intent.getStringExtra(EXTRA_MODE))) {
                 clearEverything(intent.getBooleanExtra("history", true), intent.getBooleanExtra("siteData", true), intent.getBooleanExtra("cache", true));
                 if (receiver != null) receiver.send(RESULT_OK, Bundle.EMPTY);

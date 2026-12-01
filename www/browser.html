@@ -1874,7 +1874,14 @@ refreshCapability();
     ++seq; progress('start');
     body.innerHTML = `<div class="wv-note"><span>Some sites block framing.</span><a href="${E(c.url)}" target="_blank" rel="noopener noreferrer">Open externally ↗</a></div>`;
     const f = document.createElement('iframe');
-    f.title = c.url; f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
+    // XSS hardening: only http(s) pages are framed, and a page on this app's own origin never
+    // gets allow-same-origin — with it, framed content could reach window.parent.NativeKit.
+    let framed = null;
+    try { framed = new URL(c.url, location.href); } catch { framed = null; }
+    if (!framed || !/^https?:$/.test(framed.protocol)) { progress('end'); body.innerHTML = '<div class="res-empty"><strong>This address can’t be opened here</strong>Only web pages (https) open in the browser.</div>'; return; }
+    const sameOrigin = framed.origin === location.origin;
+    f.title = c.url; f.setAttribute('sandbox', sameOrigin ? 'allow-scripts allow-forms allow-popups' : 'allow-scripts allow-same-origin allow-forms allow-popups');
+    f.referrerPolicy = 'no-referrer';
     f.style.top = '2.5rem'; f.style.height = 'calc(100% - 2.5rem)';
     f.addEventListener('load', () => progress('end'));
     f.src = c.url; body.append(f);

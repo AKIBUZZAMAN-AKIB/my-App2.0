@@ -47,13 +47,26 @@ interface NativeKitBuildConfig {
     maxPackageBytes: number;
     maxFiles: number;
     auditLogLimit: number;
-    maxRequestsPerMinute: number;
+    /** Deprecated: fallback only when rateLimits is absent. */
+    maxRequestsPerMinute?: number;
+    rateLimits?: {
+      defaultTier?: 'light' | 'medium' | 'userVisible' | 'subscription';
+      tiers?: Partial<Record<'light' | 'medium' | 'userVisible' | 'subscription', { perMinute?: number; burst?: number }>>;
+    };
     defaultCapabilities: Array<'permissions' | 'http' | 'camera' | 'location' | 'backgroundLocation' | 'haptics' | 'notifications' | 'alarms' | 'background' | 'preferences' | 'secureStorage' | 'sqlite' | 'filesystem' | 'fileTransfer' | 'sharing' | 'networkStatus' | 'appInfo' | 'pushNotifications' | 'browser'>;
     permissionPrompts: { enabled: boolean; requestTimeoutMs: number; requestedCapabilityDefault: 'ask' | 'allow' | 'block'; unrequestedCapabilityDefault: 'ask' | 'allow' | 'block' };
     allowDirectWebNetwork: boolean;
     urlMode: { enabled: boolean; allowedHosts: string[] };
     renderer: 'iframe' | 'isolated';
-    isolated: { enabled: boolean; fallbackToIframe: boolean; stageChunkBytes: number; androidMinApi: number; hangTerminationDelayMs: number };
+    isolated: {
+      enabled: boolean; stageChunkBytes: number; androidMinApi: number; hangTerminationDelayMs: number;
+      resourceWatchdog?: {
+        enabled?: boolean; sampleIntervalMs?: number;
+        foregroundMemoryBudgetMb?: number; backgroundMemoryBudgetMb?: number;
+        foregroundCpuBudgetPercent?: number; backgroundCpuBudgetPercent?: number;
+        warnAfterSamples?: number; killAfterSamples?: number;
+      };
+    };
   };
   backgroundRunner: { label: string; event: string; defaultSyncUrl: string };
   agent: {

@@ -91,7 +91,7 @@ const packageHtmlJson = JSON.stringify(indexHtml).replaceAll('</script', '<\\/sc
 const parentHtml = `<!doctype html><html><head><meta charset="utf-8"><title>NativeKit CSP browser test</title><script src="/app-browser.js"></script></head><body><main id="target"></main><script>
 (async()=>{
   document.documentElement.dataset.stage='started';
-  const config={enabled:true,maxApps:4,maxPackageBytes:1048576,maxFiles:32,auditLogLimit:100,maxRequestsPerMinute:100,defaultCapabilities:[],permissionPrompts:{enabled:true,requestTimeoutMs:10000,requestedCapabilityDefault:'ask',unrequestedCapabilityDefault:'block'},allowDirectWebNetwork:true,urlMode:{enabled:true,allowedHosts:['127.0.0.1:9443']},renderer:'iframe',isolated:{enabled:false,fallbackToIframe:true,stageChunkBytes:65536,androidMinApi:28,hangTerminationDelayMs:4000}};
+  const config={enabled:true,maxApps:4,maxPackageBytes:1048576,maxFiles:32,auditLogLimit:100,maxRequestsPerMinute:100,defaultCapabilities:[],permissionPrompts:{enabled:true,requestTimeoutMs:10000,requestedCapabilityDefault:'ask',unrequestedCapabilityDefault:'block'},allowDirectWebNetwork:true,urlMode:{enabled:true,allowedHosts:['127.0.0.1:9443']},renderer:'iframe',isolated:{enabled:false,stageChunkBytes:65536,androidMinApi:28,hangTerminationDelayMs:4000}};
   const nativeCalls=[];
   const nativeKit={isNative:false,config:{features:{haptics:true}},haptics:{impact:async style=>{nativeCalls.push(['impact',style]);return{style}},notification:async type=>{nativeCalls.push(['notification',type]);return{type}},vibrate:async duration=>{nativeCalls.push(['vibrate',duration]);return{duration}}}};
   const browser=NativeKitAppBrowserModule.createAppBrowser(nativeKit,config);

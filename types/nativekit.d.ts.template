@@ -463,7 +463,14 @@ interface NativeKitAppBrowserConfig {
   maxPackageBytes: number;
   maxFiles: number;
   auditLogLimit: number;
-  maxRequestsPerMinute: number;
+  /** @deprecated Flat per-session limit; used only when `rateLimits` is absent. */
+  maxRequestsPerMinute?: number;
+  /** Tiered token-bucket limits per running mini-app session. */
+  rateLimits?: {
+    /** Tier for broker methods without an explicit classification. Default 'medium'. */
+    defaultTier?: NativeKitRateLimitTier;
+    tiers?: Partial<Record<NativeKitRateLimitTier, { perMinute?: number; burst?: number }>>;
+  };
   maxActiveHomeWidgets: number;
   defaultCapabilities: NativeKitAppBrowserCapability[];
   permissionPrompts?: {
@@ -477,12 +484,35 @@ interface NativeKitAppBrowserConfig {
   renderer: 'iframe' | 'isolated';
   isolated: {
     enabled: boolean;
-    fallbackToIframe: boolean;
     stageChunkBytes: number;
     androidMinApi: number;
     hangTerminationDelayMs: number;
+    /** Android host watchdog for the per-app process slots (ignored on iOS, where jetsam enforces memory). */
+    resourceWatchdog?: {
+      enabled?: boolean;
+      sampleIntervalMs?: number;
+      foregroundMemoryBudgetMb?: number;
+      backgroundMemoryBudgetMb?: number;
+      /** Percent of one CPU core, averaged over one sample interval. */
+      foregroundCpuBudgetPercent?: number;
+      backgroundCpuBudgetPercent?: number;
+      /** Consecutive over-budget samples before a 'resourceWarning' status. */
+      warnAfterSamples?: number;
+      /** Consecutive over-budget samples before the slot process is killed ('processGone'). */
+      killAfterSamples?: number;
+    };
   };
 }
+
+/**
+ * Rate-limit tiers for mini-app broker calls.
+ * - light: preferences, secureStorage, sqlite, filesystem reads, app/network info, artifact list/get.
+ * - medium: http, transfer, filesystem writes, location, artifact publish/remove (and unclassified methods).
+ * - userVisible: notifications.schedule/request, haptics, share.show, browser.open, OS permission prompts, camera, alarms.schedule.
+ * - subscription: `subscribe()` calls only; delivered events are never counted.
+ * A call over its tier's budget rejects with code `RATE_LIMITED`.
+ */
+type NativeKitRateLimitTier = 'light' | 'medium' | 'userVisible' | 'subscription';
 
 interface NativeKitHttpOptions {
   url: string;
@@ -717,6 +747,12 @@ interface NativeKitAppPolicy {
   capabilityDecisions: Record<string, NativeKitPermissionDecision>;
   methodDecisions: Record<string, NativeKitPermissionDecision>;
   allowedHosts: string[];
+  /** True once the user edited allowedHosts in the panel. */
+  customHosts?: boolean;
+  /** Sites the user blocked; refused in every network mode. */
+  blockedHosts?: string[];
+  /** Default "full": any http(s) site, like a normal browser. */
+  networkMode?: 'sandboxed' | 'hosts' | 'full';
   updatedAt: string;
 }
 interface NativeKitAppSession {
@@ -896,7 +932,11 @@ interface NativeKitAppBrowserHostAPI {
   setCapability(appId: string, capability: NativeKitAppBrowserCapability, enabled: boolean): Promise<NativeKitAppPolicy>;
   setMethodDecision(appId: string, method: string, decision: NativeKitPermissionDecision | 'inherit'): Promise<NativeKitAppPolicy>;
   setMethodPermission(appId: string, method: string, enabled: boolean | null): Promise<NativeKitAppPolicy>;
-  setAllowedHosts(appId: string, hosts: string[]): Promise<NativeKitAppPolicy>;
+  /** User-set "only allow" list (any host; used when the network mode is 'hosts'). URLs are reduced to hosts. */
+  setAllowedHosts(appId: string, hosts: string[] | string): Promise<NativeKitAppPolicy>;
+  /** User-set blocked sites (subdomains included), refused in every network mode. */
+  setBlockedHosts(appId: string, hosts: string[] | string): Promise<NativeKitAppPolicy>;
+  setNetworkMode(appId: string, mode: 'sandboxed' | 'hosts' | 'full'): Promise<NativeKitAppPolicy>;
   audit: {
     list(filter?: { appId?: string; capability?: string; outcome?: NativeKitAuditOutcome; limit?: number }): Promise<NativeKitAuditRecord[]>;
     summary(appId?: string): Promise<NativeKitAuditSummary[]>;

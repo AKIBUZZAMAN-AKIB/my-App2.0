@@ -703,7 +703,16 @@ App disable/capability revoke-এ active sessions এবং owned native resourc
 
 ### Rate limit
 
-বর্তমান default প্রতি active session **120 broker requests/minute**। `@capabilities`, subscribe/unsubscribe ও normal native call সব broker rate-limit-এর মধ্যে পড়ে। Limit হলে error code `RATE_LIMITED`।
+প্রতি active session-এ method এর ধরন অনুযায়ী আলাদা token bucket (burst + refill) আছে। Default:
+
+| Tier | Default | কোন method |
+|---|---|---|
+| `light` | 3000/min, burst 200 | `preferences.*`, `secureStorage.*`, `sqlite.open/execute/run/query/close`, `filesystem.readFile/readdir/stat`, `network.status`, `app.info`, `app.state`, `permissions.check`, `notifications.check`, `alarms.capabilities/list`, `background.checkPermissions`, `backgroundLocation.status`, `share.canShare`, `miniUI/floatingUI/homeWidget` এর `list`/`get`, `floatingUI.checkPermission`, `@capabilities`, `@unsubscribe` |
+| `medium` | 600/min, burst 60 | `http.request/get/post`, `transfer.download/upload`, `filesystem.writeFile/appendFile/deleteFile/mkdir/rmdir`, `sqlite.delete`, `location.current`, `backgroundLocation.start/stop`, `notifications.cancel`, `alarms.cancel/stop`, `background.dispatch/runSyncNow`, `miniUI/floatingUI/homeWidget` এর `publish`/`remove`, `floatingUI.hide`, `homeWidget.activate`; আর classify না করা যেকোনো নতুন method (`defaultTier`) |
+| `userVisible` | 10/min, burst 3 | `notifications.request/schedule`, `haptics.impact/notification/vibrate`, `share.show`, `browser.open`, `permissions.requestCamera/requestLocation/requestNotifications/openAppSettings`, `camera.getPhoto/pickImages`, `alarms.schedule/requestExactAccess/requestFullScreenAccess`, `background.requestPermissions`, `floatingUI.requestPermission/show`, `homeWidget.requestPin` |
+| `subscription` | 60/min, burst 20 | শুধু `@subscribe` call; subscription খোলা থাকলে যত event আসে, কোনোটা গোনা হয় না |
+
+একটা tier-এর budget শেষ হলে শুধু সেই tier-এর call `RATE_LIMITED` error পায়; অন্য tier চলতে থাকে। Burst শেষ হলে token ধীরে ধীরে ফেরে (যেমন `light` এ প্রতি সেকেন্ডে 50টা, `userVisible` এ প্রতি 6 সেকেন্ডে 1টা), তাই `RATE_LIMITED` পেলে একটু অপেক্ষা করে আবার চেষ্টা করুন। Event subscription-এ শুধু `subscribe()` call গোনা হয়, আসা event গুলো না। Host owner `app.config.json`-এর `appBrowser.rateLimits` দিয়ে সংখ্যা বদলাতে পারেন।
 
 ### Audit
 

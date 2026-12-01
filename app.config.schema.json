@@ -18,6 +18,171 @@
     "security"
   ],
   "properties": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Mini-app identity (Architecture Paper section 8). The user signs in once in the host with OAuth 2.0 authorization code + PKCE; mini apps get short-lived, audience-restricted tokens per declared service, never the host session. Any invalid field disables identity (fail closed). See docs/MINI-APP-IDENTITY-AND-MESSAGING.md.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "issuer": {
+          "type": "string",
+          "format": "uri"
+        },
+        "authorizationEndpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "tokenEndpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "revocationEndpoint": {
+          "type": "string",
+          "format": "uri"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "redirectUri": {
+          "type": "string",
+          "description": "https or private-use scheme redirect URI (RFC 8252)."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$"
+          },
+          "default": [
+            "openid",
+            "offline_access"
+          ]
+        },
+        "exchange": {
+          "enum": [
+            "token-exchange",
+            "refresh-resource"
+          ],
+          "default": "token-exchange",
+          "description": "token-exchange: RFC 8693 using the host access token as subject. refresh-resource: refresh grant with an RFC 8707 resource indicator."
+        },
+        "appIdParameter": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "default": "mini_app_id",
+          "description": "Token-request parameter that tells the IdP which mini app the token is for, so it can put it in a claim."
+        },
+        "maxTokenLifetimeSeconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600,
+          "default": 600
+        },
+        "services": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]{0,39}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "audience",
+              "apiHosts"
+            ],
+            "properties": {
+              "audience": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "resource": {
+                "type": "string",
+                "format": "uri"
+              },
+              "apiHosts": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Exact hostnames identity.request may call with the token. No wildcards."
+              },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$"
+                }
+              },
+              "apps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "When set, only these mini-app ids may use the service."
+              },
+              "tokenDelivery": {
+                "enum": [
+                  "broker",
+                  "app"
+                ],
+                "default": "broker",
+                "description": "broker: the token never leaves the broker (identity.request). app: identity.getToken may return it to the mini app."
+              }
+            }
+          }
+        }
+      }
+    },
+    "messaging": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Limits for inter-mini-app messaging through the broker (Architecture Paper section 9).",
+      "properties": {
+        "maxPayloadBytes": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 1048576,
+          "default": 65536
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 110000,
+          "default": 30000
+        },
+        "maxRequestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 110000,
+          "default": 110000
+        },
+        "perRoutePerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6000,
+          "default": 60
+        },
+        "perTargetInboundPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12000,
+          "default": 120
+        },
+        "maxPendingPerSender": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256,
+          "default": 16
+        }
+      }
+    },
     "$schema": {
       "type": "string"
     },
@@ -428,7 +593,6 @@
         "maxPackageBytes",
         "maxFiles",
         "auditLogLimit",
-        "maxRequestsPerMinute",
         "maxActiveHomeWidgets",
         "defaultCapabilities",
         "permissionPrompts",
@@ -464,7 +628,55 @@
         "maxRequestsPerMinute": {
           "type": "integer",
           "minimum": 10,
-          "maximum": 10000
+          "maximum": 10000,
+          "deprecated": true,
+          "description": "Deprecated flat per-session limit. Used only when rateLimits is absent: it then sets the default (medium) tier and caps the stricter tiers; light calls keep their own tier."
+        },
+        "rateLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Tiered token-bucket limits per running mini-app session. Values left out use the shipped defaults (light 3000/min burst 200, medium 600/min burst 60, userVisible 10/min burst 3, subscription 60/min burst 20).",
+          "properties": {
+            "defaultTier": { "enum": ["light", "medium", "userVisible", "subscription"] },
+            "tiers": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "light": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "perMinute": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "burst": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                  }
+                },
+                "medium": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "perMinute": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "burst": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                  }
+                },
+                "userVisible": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "perMinute": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "burst": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                  }
+                },
+                "subscription": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "perMinute": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "burst": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                  }
+                }
+              }
+            }
+          }
         },
         "maxActiveHomeWidgets": {
           "type": "integer",
@@ -516,16 +728,12 @@
           "additionalProperties": false,
           "required": [
             "enabled",
-            "fallbackToIframe",
             "stageChunkBytes",
             "androidMinApi",
             "hangTerminationDelayMs"
           ],
           "properties": {
             "enabled": {
-              "type": "boolean"
-            },
-            "fallbackToIframe": {
               "type": "boolean"
             },
             "stageChunkBytes": {
@@ -542,6 +750,21 @@
               "type": "integer",
               "minimum": 1000,
               "maximum": 30000
+            },
+            "resourceWatchdog": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Android host watchdog for the per-app process slots: samples memory and CPU, warns, then kills a slot that stays over budget. Ignored on iOS (the system's jetsam enforces memory there).",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "sampleIntervalMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
+                "foregroundMemoryBudgetMb": { "type": "integer", "minimum": 64, "maximum": 4096 },
+                "backgroundMemoryBudgetMb": { "type": "integer", "minimum": 32, "maximum": 4096 },
+                "foregroundCpuBudgetPercent": { "type": "integer", "minimum": 10, "maximum": 800 },
+                "backgroundCpuBudgetPercent": { "type": "integer", "minimum": 1, "maximum": 800 },
+                "warnAfterSamples": { "type": "integer", "minimum": 1, "maximum": 60 },
+                "killAfterSamples": { "type": "integer", "minimum": 1, "maximum": 120 }
+              }
             }
           }
         },

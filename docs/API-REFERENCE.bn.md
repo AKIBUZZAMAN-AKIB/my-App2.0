@@ -82,7 +82,7 @@ Installed broker error page-এ `Error` হিসেবে reconstruct হয়; `
 | `PERMISSION_TIMEOUT` | configured সময়ের মধ্যে consent হয়নি |
 | `PERMISSION_CANCELLED` | session/package/policy বদল, close, revoke বা renderer failure |
 | `PERMISSION_UI_FAILED` | trusted native consent UI settle করতে পারেনি |
-| `RATE_LIMITED` | per-session request/minute limit শেষ |
+| `RATE_LIMITED` | call-টার tier-এর (light/medium/userVisible/subscription) per-session token bucket খালি |
 
 সব platform/plugin error-এর code একই হবে—এমন নিশ্চয়তা নেই। `message`-ও business logic-এর একমাত্র discriminator করবেন না।
 
@@ -873,7 +873,7 @@ Close, disable, update, remove, capability/method revoke, renderer failure ব�
 | Resource | Hard bound |
 |---|---|
 | Host broker RPC argument/result/event JSON | 2,097,152 UTF-8 bytes; native renderer transport-এর 2,800,000 character/byte ceiling-ও আলাদা hard ceiling |
-| RPC rate | config `maxRequestsPerMinute`, per running session |
+| RPC rate | tiered token bucket, per running session: light 3000/min (burst 200), medium 600/min (burst 60), userVisible 10/min (burst 3), subscription 60/min (burst 20; শুধু subscribe call); config `appBrowser.rateLimits` (পুরনো `maxRequestsPerMinute` শুধু fallback) |
 | Preferences | 64 keys/app; value ≤1 MiB |
 | Secure storage | 64 keys/app; value ≤64 KiB |
 | SQLite | 8 DB/app; 64 MiB/DB |
@@ -1124,7 +1124,7 @@ Native maximum-isolation path:
 - Android WebView profile supported হলে per-app profile; fallback virtual site weaker cookie/cache partition;
 - iOS 17+ stable named data store; iOS 15–16 nonpersistent installed-app store।
 
-Iframe fallback (`sandbox="allow-scripts"`) opaque origin ও exact `event.source`/token check ব্যবহার করে, কিন্তু host UI thread/process resource ভাগ করতে পারে। Infinite loop host freeze করতে পারে। Maximum isolation বাধ্যতামূলক deployment-এ `fallbackToIframe:false`।
+Iframe fallback সরানো হয়েছে: `renderer="isolated"` হলে mini app কেবল নিজের isolated process-এ চলে; process চালু না হলে user-কে সহজ ভাষায় error দেখানো হয় (`MiniAppLaunchError`)। `renderer="iframe"` কেবল web/dev build-এর জন্য।
 
 Renderer loss/close final session-এ pending calls reject, subscriptions remove এবং owned active state release চেষ্টা হয়। Dead WebView reuse করা হয় না। iOS public API arbitrary hung web-content process kill guarantee দেয় না; fresh WebView replacement best effort।
 
@@ -1165,7 +1165,15 @@ Feature toggle বন্ধ করলে corresponding cleanup façade unavailab
     "maxPackageBytes": 15728640,
     "maxFiles": 500,
     "auditLogLimit": 2000,
-    "maxRequestsPerMinute": 120,
+    "rateLimits": {
+      "defaultTier": "medium",
+      "tiers": {
+        "light": { "perMinute": 3000, "burst": 200 },
+        "medium": { "perMinute": 600, "burst": 60 },
+        "userVisible": { "perMinute": 10, "burst": 3 },
+        "subscription": { "perMinute": 60, "burst": 20 }
+      }
+    },
     "defaultCapabilities": [],
     "permissionPrompts": {
       "enabled": true,
@@ -1178,10 +1186,19 @@ Feature toggle বন্ধ করলে corresponding cleanup façade unavailab
     "renderer": "isolated",
     "isolated": {
       "enabled": true,
-      "fallbackToIframe": true,
       "stageChunkBytes": 262144,
       "androidMinApi": 28,
-      "hangTerminationDelayMs": 4000
+      "hangTerminationDelayMs": 4000,
+      "resourceWatchdog": {
+        "enabled": true,
+        "sampleIntervalMs": 5000,
+        "foregroundMemoryBudgetMb": 512,
+        "backgroundMemoryBudgetMb": 192,
+        "foregroundCpuBudgetPercent": 90,
+        "backgroundCpuBudgetPercent": 25,
+        "warnAfterSamples": 3,
+        "killAfterSamples": 6
+      }
     }
   }
 }

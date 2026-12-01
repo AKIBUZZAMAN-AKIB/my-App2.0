@@ -1,5 +1,8 @@
 import { unzipSync } from 'fflate';
+import { Capacitor } from '@capacitor/core';
 import { NativeKitIsolatedBrowser } from '@nativekit/isolated-browser';
+import { createNativePolicyAuthority, type NativeCallGrant } from './mini-app-native-policy-client';
+import { buildMiniAppPanelSnapshot, isHostPanelRequest, parseMiniAppPanelRequest } from './mini-app-panel';
 import {
   ARTIFACT_KINDS,
   NATIVE_ARTIFACT_LIMITS,
@@ -14,12 +17,23 @@ import {
   type NativeObjectKit,
 } from './native-object-store';
 import { createMiniAppArtifactManager, MINI_APP_HOME_WIDGET_SLOT_PREFIX } from './mini-app-artifacts';
+import { MiniAppRateLimiter, resolveRateLimits, type RateLimitConfig, type RateLimitTier } from './mini-app-rate-limit';
+import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messagePolicyKey } from './mini-app-native-policy';
+import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
+import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
+import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
+import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
+import { showPermissionDialog } from './mini-app-permission-dialog';
+import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
+
+export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
+export type { RateLimitConfig, RateLimitTier, RateLimitTierConfig } from './mini-app-rate-limit';
 
 export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'permissions', 'http', 'camera', 'location', 'backgroundLocation', 'haptics',
   'notifications', 'alarms', 'background', 'preferences', 'secureStorage', 'sqlite',
   'filesystem', 'fileTransfer', 'sharing', 'networkStatus', 'appInfo', 'pushNotifications', 'browser',
-  'miniUI', 'floatingUI', 'homeWidget',
+  'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging', 'dataSharing',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];
@@ -33,12 +47,22 @@ type AppBrowserConfig = {
   maxPackageBytes: number;
   maxFiles: number;
   auditLogLimit: number;
-  maxRequestsPerMinute: number;
+  /** Deprecated flat limit. Used only as a fallback when `rateLimits` is absent (see resolveRateLimits). */
+  maxRequestsPerMinute?: number;
+  /** Tiered token-bucket limits per running session. Missing values use DEFAULT_RATE_LIMITS. */
+  rateLimits?: {
+    defaultTier?: RateLimitTier;
+    tiers?: Partial<Record<RateLimitTier, Partial<{ perMinute: number; burst: number }>>>;
+  };
   maxActiveHomeWidgets: number;
   defaultCapabilities: AppBrowserCapability[];
   allowDirectWebNetwork: boolean;
   urlMode: { enabled: boolean; allowedHosts: string[] };
   renderer: 'iframe' | 'isolated';
+  /** Host identity provider and per-service token policy (bridge/mini-app-identity.ts). */
+  identity?: unknown;
+  /** Inter-app messaging limits (bridge/mini-app-messaging.ts). */
+  messaging?: Partial<MessagingLimits>;
   permissionPrompts?: {
     enabled: boolean;
     requestTimeoutMs: number;
@@ -47,11 +71,23 @@ type AppBrowserConfig = {
   };
   isolated: {
     enabled: boolean;
-    fallbackToIframe: boolean;
     stageChunkBytes: number;
     androidMinApi: number;
     hangTerminationDelayMs: number;
+    /** Android host watchdog for the per-app process slots. Missing values use the native defaults. */
+    resourceWatchdog?: AppBrowserResourceWatchdogConfig;
   };
+};
+
+export type AppBrowserResourceWatchdogConfig = {
+  enabled?: boolean;
+  sampleIntervalMs?: number;
+  foregroundMemoryBudgetMb?: number;
+  backgroundMemoryBudgetMb?: number;
+  foregroundCpuBudgetPercent?: number;
+  backgroundCpuBudgetPercent?: number;
+  warnAfterSamples?: number;
+  killAfterSamples?: number;
 };
 
 type PackageFile = { path: string; bytes: Uint8Array; type: string };
@@ -68,6 +104,12 @@ type AppManifest = {
   networkMode?: AppBrowserNetworkMode;
   colorScheme?: 'dark' | 'light';
   webComponent?: { tag: string; module: string; attributes?: Record<string, string> };
+  /** Inter-app routes this app may send / accept (bridge/mini-app-messaging.ts). */
+  messaging?: ManifestMessaging;
+  /** Identity services this app may obtain user tokens for (bridge/mini-app-identity.ts). */
+  identity?: ManifestIdentity;
+  /** Named JSON entries this app offers to / reads from other apps (bridge/mini-app-data-sharing.ts). */
+  sharing?: ManifestSharing;
 };
 type InstalledApp = {
   id: string;
@@ -92,6 +134,10 @@ type AppPolicy = {
   capabilityDecisions: Record<string, AppBrowserPermissionDecision>;
   methodDecisions: Record<string, AppBrowserPermissionDecision>;
   allowedHosts: string[];
+  /** True once the user edited allowedHosts themselves (kept across package updates). */
+  customHosts: boolean;
+  /** Hosts the user blocked for this app. Applies in every network mode. */
+  blockedHosts: string[];
   networkMode: AppBrowserNetworkMode;
   mediaAutoplay: boolean;
   colorScheme: 'dark' | 'light';
@@ -139,13 +185,14 @@ type RpcSession = {
   renderer: 'iframe' | 'isolated';
   nativeOrigin?: string;
   token: string;
-  requests: number[];
+  rateLimiter: MiniAppRateLimiter;
   subscriptions: Map<string, RpcSubscription>;
   loadCount: number;
 };
-type MethodContext = { app: InstalledApp; policy: AppPolicy };
+type MethodContext = { app: InstalledApp; policy: AppPolicy; session?: RpcSession; callId?: number };
 type MethodDefinition = { capability: AppBrowserCapability; run: (context: MethodContext, args: any[]) => Promise<any> | any };
 
+const MAILBOX_PREFERENCE_KEY = 'nativekit.appBrowser.mailbox.v1';
 const DB_NAME = 'nativekit-app-browser-v1';
 const DB_VERSION = 4;
 const RPC_CHANNEL = 'nativekit-app-browser-v1';
@@ -169,6 +216,36 @@ export function normalizeAppBrowserColorScheme(value: unknown): 'dark' | 'light'
   return value === 'light' ? 'light' : 'dark';
 }
 
+/**
+ * A mini app that could not start, said in words the user can act on. `message` is what the
+ * UI shows; `detail` keeps the technical cause for logs and for the agent.
+ */
+export class MiniAppLaunchError extends Error {
+  readonly code: string;
+  readonly detail: string;
+  constructor(code: string, message: string, detail: string) {
+    super(message);
+    this.name = 'MiniAppLaunchError';
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export function friendlyMiniAppLaunchError(error: unknown, appName: string): MiniAppLaunchError {
+  if (error instanceof MiniAppLaunchError) return error;
+  const detail = error instanceof AggregateError
+    ? [error.message, ...error.errors.map((item) => (item instanceof Error ? item.message : String(item)))].join('; ')
+    : error instanceof Error ? error.message : String(error);
+  const name = appName || 'This app';
+  const text = detail.toLowerCase();
+  if (text.includes('all mini-app slots are in use')) return new MiniAppLaunchError('TOO_MANY_APPS', 'Too many apps are open right now. Close one of them and try again.', detail);
+  if (text.includes('system webview') || text.includes('webview must be updated') || text.includes('webview is too old')) return new MiniAppLaunchError('WEBVIEW_OUTDATED', `${name} needs a newer Android System WebView. Update it from the Play Store, then open ${name} again.`, detail);
+  if (text.includes('unavailable on this platform') || text.includes('not implemented') || text.includes('plugin is not implemented')) return new MiniAppLaunchError('ISOLATION_UNAVAILABLE', `${name} can't run here. Mini apps open only in the installed Android or iOS app, in their own secure process.`, detail);
+  if (text.includes('quota') || text.includes('enospc') || text.includes('no space') || text.includes('storage full')) return new MiniAppLaunchError('NO_STORAGE', `${name} couldn't be prepared because the phone is low on storage. Free up some space and try again.`, detail);
+  if (text.includes('integrity') || text.includes('stag')) return new MiniAppLaunchError('PREPARE_FAILED', `${name} couldn't be prepared to run. Try again, and reinstall it if this keeps happening.`, detail);
+  return new MiniAppLaunchError('LAUNCH_FAILED', `${name} couldn't start. Please try again, and reinstall it if this keeps happening.`, detail);
+}
+
 export function normalizeAppBrowserNetworkMode(value: unknown): AppBrowserNetworkMode {
   if (value === 'hosts' || value === 'sandboxed' || value === 'full') return value;
   // OWNER RULE: apps default to the open internet ('full'). Absent/empty means
@@ -187,7 +264,7 @@ function normalizePolicy(policy: Partial<AppPolicy> & Pick<AppPolicy, 'appId' | 
   }
   const legacyMethods = policy.methodOverrides && typeof policy.methodOverrides === 'object' ? policy.methodOverrides : {};
   const methodDecisions: Record<string, AppBrowserPermissionDecision> = {};
-  for (const [method, value] of Object.entries(policy.methodDecisions ?? {})) if (METHOD_RE.test(method) && validPermissionDecision(value)) methodDecisions[method] = value;
+  for (const [method, value] of Object.entries(policy.methodDecisions ?? {})) if ((METHOD_RE.test(method) || parseMiniAppPolicyKey(method)) && validPermissionDecision(value)) methodDecisions[method] = value;
   for (const [method, value] of Object.entries(legacyMethods)) if (METHOD_RE.test(method) && !Object.hasOwn(methodDecisions, method)) methodDecisions[method] = value === true ? 'allow' : 'block';
   return {
     appId: policy.appId,
@@ -197,6 +274,8 @@ function normalizePolicy(policy: Partial<AppPolicy> & Pick<AppPolicy, 'appId' | 
     capabilityDecisions,
     methodDecisions,
     allowedHosts: Array.isArray(policy.allowedHosts) ? policy.allowedHosts : [],
+    customHosts: policy.customHosts === true,
+    blockedHosts: Array.isArray(policy.blockedHosts) ? policy.blockedHosts.filter((host): host is string => typeof host === 'string' && host.length > 0) : [],
     networkMode: normalizeAppBrowserNetworkMode(policy.networkMode),
     mediaAutoplay: policy.mediaAutoplay === true,
     colorScheme: normalizeAppBrowserColorScheme(policy.colorScheme),
@@ -362,7 +441,9 @@ async function registerStorageKey(appId: string, kind: 'preference' | 'secure', 
   const logicalId = String(logicalKey ?? '');
   const nativeKey = appKey(appId, logicalId);
   const resourceId = `${kind}:${appId}:${logicalId}`;
-  if (await idbGet<NativeResource>('resources', resourceId)) return { nativeKey, resourceId, created: false };
+  const existing = await idbGet<NativeResource>('resources', resourceId);
+  // Keep writing to the key this app already owns (pre-v2 records keep their legacy native key).
+  if (existing && (existing.kind === 'preference' || existing.kind === 'secure') && existing.appId === appId) return { nativeKey: existing.nativeKey, resourceId, created: false };
   const resources = await idbGetAll<NativeResource>('resources');
   if (resources.filter((item) => item.kind === kind && item.appId === appId).length >= 64) throw new Error(`At most 64 ${kind} keys are allowed per app`);
   const resource: NativeResource = kind === 'preference'
@@ -383,6 +464,20 @@ export async function writeOwnedStorage<T>(appId: string, kind: 'preference' | '
     }
     throw error;
   }
+}
+
+/**
+ * Resolves the native key for a read/remove only when the calling app owns the
+ * logical key in the ownership registry. Unregistered keys are never derived,
+ * so a crafted app id cannot address another app's native key.
+ */
+export async function ownedStorageKey(appId: string, kind: 'preference' | 'secure', logicalKey: unknown): Promise<{ nativeKey: string; resourceId: string } | null> {
+  const logicalId = String(logicalKey ?? '');
+  appKey(appId, logicalId);
+  const resourceId = `${kind}:${appId}:${logicalId}`;
+  const existing = await idbGet<NativeResource>('resources', resourceId);
+  if (!existing || existing.kind !== kind || existing.appId !== appId) return null;
+  return { nativeKey: existing.nativeKey, resourceId };
 }
 
 async function registerSandboxDatabase(appId: string, logicalName: unknown): Promise<string> {
@@ -577,6 +672,27 @@ function validateCapabilities(value: unknown): AppBrowserCapability[] {
   return Array.from(new Set(result)) as AppBrowserCapability[];
 }
 
+/**
+ * Turns what a user typed in the panel ("https://api.example.com/v1", " Example.com ",
+ * "*.cdn.net") into bare host rules for validateHosts. Blank lines are dropped.
+ */
+export function normalizeUserHostEntries(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,]+/) : [];
+  const out: string[] = [];
+  for (const item of items) {
+    let entry = String(item ?? '').trim().toLowerCase();
+    if (!entry) continue;
+    if (/^[a-z][a-z0-9+.-]*:\/\//.test(entry)) {
+      try { entry = new URL(entry).host; } catch { throw new Error(`Invalid site: ${String(item).slice(0, 100)}`); }
+    } else {
+      entry = entry.replace(/[/?#].*$/, '');
+    }
+    entry = entry.replace(/\.$/, '');
+    if (entry) out.push(entry);
+  }
+  return out;
+}
+
 function validateHosts(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return Array.from(new Set(value.map(String).map((host) => host.trim().toLowerCase()).filter((host) => {
@@ -635,7 +751,14 @@ function parseManifest(files: PackageFile[], options: Record<string, any>, integ
     networkMode: normalizeAppBrowserNetworkMode(raw.networkMode),
     colorScheme: normalizeAppBrowserColorScheme(raw.colorScheme),
     ...(webComponent ? { webComponent } : {}),
+    ...withOptional('messaging', parseManifestMessaging(raw.messaging, id)),
+    ...withOptional('identity', parseManifestIdentity(raw.identity)),
+    ...withOptional('sharing', parseManifestSharing(raw.sharing, id)),
   };
+}
+
+function withOptional<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
+  return value === undefined ? {} : { [key]: value } as Record<K, V>;
 }
 
 export function normalizePackagePath(value: string): string { return normalizePath(value); }
@@ -659,10 +782,21 @@ export function safeRelativeDataPath(appId: string, value: unknown): string {
   return raw === '' ? root : `${root}/${normalizePath(raw)}`;
 }
 
-function appKey(appId: string, value: unknown): string {
+const APP_KEY_PREFIX = 'nativekit.appBrowser.v2.';
+
+function base64UrlToken(input: string): string {
+  return bytesToBase64(textEncoder.encode(input)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
+/** Native key namespace for one app. The app id is base64url-encoded (no dots), so no id can be a prefix of another id's namespace. */
+export function appKeyPrefix(appId: string): string {
+  return `${APP_KEY_PREFIX}${base64UrlToken(appId)}.`;
+}
+
+export function appKey(appId: string, value: unknown): string {
   const key = String(value ?? '');
   if (!key || key.length > 200 || /[\0\r\n]/.test(key)) throw new Error('Storage key must be 1–200 safe characters');
-  return `nativekit.appBrowser.${appId}.${key}`;
+  return `${appKeyPrefix(appId)}${key}`;
 }
 
 function boundedString(value: unknown, maxBytes: number, label: string): string {
@@ -687,8 +821,7 @@ function boundedRpcPayload(value: unknown): unknown {
 export function appDatabase(appId: string, value: unknown): string {
   const name = String(value ?? 'main');
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) throw new Error('Database name must be 1–40 letters, numbers, dots, underscores, or hyphens');
-  const token = (input: string) => bytesToBase64(textEncoder.encode(input)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-  return `nk_${token(appId)}_${token(name)}`;
+  return `nk_${base64UrlToken(appId)}_${base64UrlToken(name)}`;
 }
 
 export function safeSql(value: unknown): string {
@@ -1085,15 +1218,44 @@ export async function absorbNativeNetStats(appId: string, add: number, hosts: Re
   if (Number.isFinite(add) && add > 0) await bumpNetworkUsage(appId, Math.min(10_000, Math.floor(add)), hosts);
 }
 
+export type AppNetworkDecision =
+  | { allowed: true; url: string; host: string }
+  | { allowed: false; code: 'NETWORK_INVALID_URL' | 'NETWORK_SANDBOXED' | 'NETWORK_HOST_NOT_ALLOWED' | 'NETWORK_HOST_BLOCKED'; message: string; host: string };
+
+/**
+ * The one network rule for every URL a mini app hands to the broker (http.*, http.stream,
+ * transfer.download / transfer.upload, browser.open):
+ *   - 'sandboxed': nothing remote, ever. allowedHosts are ignored in this mode.
+ *   - 'hosts':     only allowedHosts (manifest hosts, or the list the user set in the panel).
+ *   - 'full':      any http(s) URL, like a normal browser (the default).
+ * Hosts the user blocked in the panel are refused in every mode.
+ */
+export function appNetworkDecision(policy: Pick<AppPolicy, 'networkMode' | 'allowedHosts'> & { blockedHosts?: string[] }, input: unknown): AppNetworkDecision {
+  let url: URL;
+  try { url = new URL(String(input)); } catch { return { allowed: false, code: 'NETWORK_INVALID_URL', message: 'URL is invalid', host: '' }; }
+  const host = url.host.toLowerCase();
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return { allowed: false, code: 'NETWORK_INVALID_URL', message: `Only http(s) URLs can be used: ${url.protocol}`, host };
+  const networkMode = normalizeAppBrowserNetworkMode(policy.networkMode);
+  if (networkMode === 'sandboxed') return { allowed: false, code: 'NETWORK_SANDBOXED', message: `This app is sandboxed (no internet access): ${host}`, host };
+  if (Array.isArray(policy.blockedHosts) && policy.blockedHosts.length && isAllowedAppHost(url.toString(), policy.blockedHosts.flatMap((rule) => blockRulePatterns(rule)))) {
+    return { allowed: false, code: 'NETWORK_HOST_BLOCKED', message: `This site is blocked for this app: ${host}`, host };
+  }
+  if (networkMode === 'hosts' && !isAllowedAppHost(url.toString(), policy.allowedHosts)) return { allowed: false, code: 'NETWORK_HOST_NOT_ALLOWED', message: `This site is not in the app's allowed list: ${host}`, host };
+  return { allowed: true, url: url.toString(), host };
+}
+
+/** A blocked host covers its subdomains and every port ("ads.com" blocks "x.ads.com:8443"). */
+function blockRulePatterns(rule: string): string[] {
+  // A pattern without a port matches every port in isAllowedAppHost.
+  const host = rule.toLowerCase().replace(/:\d+$/, '').replace(/^\*\./, '');
+  return host ? [host, `*.${host}`] : [];
+}
+
 function checkAppUrl(context: MethodContext, input: unknown): string {
-  const raw = String(input);
-  const url = new URL(raw);
-  const networkMode = context.policy.networkMode ?? 'full';
-  // 'full' is an explicit owner-approved mode (policy card warns about data exfiltration);
-  // 'hosts' stays whitelisted; 'sandboxed' allows nothing remote.
-  if (networkMode !== 'full' && !isAllowedAppHost(raw, context.policy.allowedHosts)) throw new Error(`Host is not allowed for ${context.app.id}: ${url.host.toLowerCase()}`);
-  trackNetworkUsage(context.app.id, url.host);
-  return url.toString();
+  const decision = appNetworkDecision(context.policy, input);
+  if (!decision.allowed) throw Object.assign(new Error(decision.message), { name: 'NativeKitNetworkError', code: decision.code });
+  trackNetworkUsage(context.app.id, decision.host);
+  return decision.url;
 }
 
 export async function enforceSandboxDatabaseQuota(sqlite: any, name: string): Promise<void> {
@@ -1259,13 +1421,13 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
   table['http.get'] = { capability: 'http', run: async (ctx, [url, options]) => sanitizeHttpResponse(await nativeKit.http.request(httpOptions(ctx, { ...(options ?? {}), url }, 'GET'))) };
   table['http.post'] = { capability: 'http', run: async (ctx, [url, data, options]) => sanitizeHttpResponse(await nativeKit.http.request(httpOptions(ctx, { ...(options ?? {}), url, data }, 'POST'))) };
   table['preferences.set'] = { capability: 'preferences', run: (ctx, [key, value]) => serialStorage(async () => { await writeOwnedStorage(ctx.app.id, 'preference', key, (nativeKey) => nativeKit.preferences.set(nativeKey, boundedString(value, 1_048_576, 'Preferences value'))); }) };
-  table['preferences.get'] = { capability: 'preferences', run: async (ctx, [key]) => { const value = await nativeKit.preferences.get(appKey(ctx.app.id, key)); return value == null ? null : boundedString(value, 1_048_576, 'Preferences value'); } };
-  table['preferences.remove'] = { capability: 'preferences', run: (ctx, [key]) => serialStorage(async () => { await nativeKit.preferences.remove(appKey(ctx.app.id, key)); await idbDelete('resources', `preference:${ctx.app.id}:${String(key)}`); }) };
+  table['preferences.get'] = { capability: 'preferences', run: async (ctx, [key]) => { const owned = await ownedStorageKey(ctx.app.id, 'preference', key); if (!owned) return null; const value = await nativeKit.preferences.get(owned.nativeKey); return value == null ? null : boundedString(value, 1_048_576, 'Preferences value'); } };
+  table['preferences.remove'] = { capability: 'preferences', run: (ctx, [key]) => serialStorage(async () => { const owned = await ownedStorageKey(ctx.app.id, 'preference', key); if (!owned) return; await nativeKit.preferences.remove(owned.nativeKey); await idbDelete('resources', owned.resourceId); }) };
   table['preferences.setJSON'] = { capability: 'preferences', run: (ctx, [key, value]) => serialStorage(async () => { await writeOwnedStorage(ctx.app.id, 'preference', key, (nativeKey) => nativeKit.preferences.setJSON(nativeKey, boundedJson(value, 1_048_576))); }) };
-  table['preferences.getJSON'] = { capability: 'preferences', run: async (ctx, [key]) => boundedJson(await nativeKit.preferences.getJSON(appKey(ctx.app.id, key)), 1_048_576, 'Preferences JSON value') };
+  table['preferences.getJSON'] = { capability: 'preferences', run: async (ctx, [key]) => { const owned = await ownedStorageKey(ctx.app.id, 'preference', key); return owned ? boundedJson(await nativeKit.preferences.getJSON(owned.nativeKey), 1_048_576, 'Preferences JSON value') : null; } };
   table['secureStorage.set'] = { capability: 'secureStorage', run: (ctx, [key, value]) => serialStorage(async () => { await writeOwnedStorage(ctx.app.id, 'secure', key, (nativeKey) => nativeKit.secureStorage.set(nativeKey, boundedString(value, 65_536, 'Secure-storage value'))); }) };
-  table['secureStorage.get'] = { capability: 'secureStorage', run: async (ctx, [key]) => { const value = await nativeKit.secureStorage.get(appKey(ctx.app.id, key)); return value == null ? null : boundedString(value, 65_536, 'Secure-storage value'); } };
-  table['secureStorage.remove'] = { capability: 'secureStorage', run: (ctx, [key]) => serialStorage(async () => { await nativeKit.secureStorage.remove(appKey(ctx.app.id, key)); await idbDelete('resources', `secure:${ctx.app.id}:${String(key)}`); }) };
+  table['secureStorage.get'] = { capability: 'secureStorage', run: async (ctx, [key]) => { const owned = await ownedStorageKey(ctx.app.id, 'secure', key); if (!owned) return null; const value = await nativeKit.secureStorage.get(owned.nativeKey); return value == null ? null : boundedString(value, 65_536, 'Secure-storage value'); } };
+  table['secureStorage.remove'] = { capability: 'secureStorage', run: (ctx, [key]) => serialStorage(async () => { const owned = await ownedStorageKey(ctx.app.id, 'secure', key); if (!owned) return; await nativeKit.secureStorage.remove(owned.nativeKey); await idbDelete('resources', owned.resourceId); }) };
   table['sqlite.execute'] = {
     capability: 'sqlite',
     run: (ctx, [logicalName, statements, transaction]) => serialSqlite(async () => { const name = await registerSandboxDatabase(ctx.app.id, logicalName); await ensureSandboxDatabase(name); return sanitizeSqliteChanges(await nativeKit.sqlite.execute(name, safeSql(statements), transaction !== false)); }),
@@ -1358,6 +1520,8 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
   table['transfer.download'] = {
     capability: 'fileTransfer',
     run: (ctx, [options]) => serialFilesystem(async () => {
+      // Network policy first: a sandboxed/blocked download never touches the filesystem.
+      const url = checkAppUrl(ctx, options?.url);
       const directory = options?.directory === 'Cache' ? 'Cache' : 'Data';
       const path = safeRelativeDataPath(ctx.app.id, options?.path);
       const before = await sandboxFilesystemUsage(nativeKit, ctx.app.id);
@@ -1365,7 +1529,7 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
       if (!destination.exists && before.files >= 512) throw new Error('Sandbox filesystem file-count quota exceeded');
       const discardDownload = (cause: unknown): Promise<never> => discardSandboxDownload(nativeKit, directory, path, cause);
       try {
-        await nativeKit.transfer.download({ url: checkAppUrl(ctx, options?.url), directory, path, headers: sanitizeHeaders(options?.headers), onProgress: undefined, disableRedirects: true });
+        await nativeKit.transfer.download({ url, directory, path, headers: sanitizeHeaders(options?.headers), onProgress: undefined, disableRedirects: true });
       } catch (error) { return discardDownload(error); }
       let downloaded: { exists: boolean; size: number }; let after: { bytes: number; files: number };
       try { downloaded = await sandboxDestinationState(nativeKit, directory, path); after = await sandboxFilesystemUsage(nativeKit, ctx.app.id); }
@@ -1377,13 +1541,14 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
   table['transfer.upload'] = {
     capability: 'fileTransfer',
     run: (ctx, [options]) => serialFilesystem(async () => {
+      const url = checkAppUrl(ctx, options?.url);
       const directory = options?.directory === 'Cache' ? 'Cache' : 'Data';
       const path = safeRelativeDataPath(ctx.app.id, options?.path);
       const file = await sandboxDestinationState(nativeKit, directory, path);
       if (!file.exists || file.size > 32 * 1024 * 1024) throw new Error('Sandbox uploads are limited to 32 MiB files');
       const method = ['POST', 'PUT', 'PATCH'].includes(String(options?.method).toUpperCase()) ? String(options.method).toUpperCase() : 'POST';
       const mimeType = typeof options?.mimeType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(options.mimeType) ? options.mimeType : 'application/octet-stream';
-      return sanitizeTransferUploadResult(await nativeKit.transfer.upload({ url: checkAppUrl(ctx, options?.url), directory, path, headers: sanitizeHeaders(options?.headers), method, mimeType, onProgress: undefined, disableRedirects: true }));
+      return sanitizeTransferUploadResult(await nativeKit.transfer.upload({ url, directory, path, headers: sanitizeHeaders(options?.headers), method, mimeType, onProgress: undefined, disableRedirects: true }));
     }),
   };
   table['share.canShare'] = { capability: 'sharing', run: async () => ({ value: (await nativeKit.share.canShare())?.value === true }) };
@@ -1567,9 +1732,8 @@ function isMissingResourceError(error: unknown): boolean {
   return /not[ -]?found|not exist|does not exist|OS-PLUG-FILE-0008/i.test(`${value.code ?? ''} ${value.message}`);
 }
 
-function bootstrapSource(token: string, app: InstalledApp): string {
-  const scriptJson = (value: unknown): string => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
-  const methods = [
+/** Every broker method the in-app `NativeKit` object exposes (each one has a rate-limit tier). */
+export const APP_BROWSER_BOOTSTRAP_METHODS: readonly string[] = Object.freeze([
     'permissions.check', 'permissions.requestCamera', 'permissions.requestLocation', 'permissions.requestNotifications', 'permissions.openAppSettings',
     'http.request', 'http.get', 'http.post', 'camera.getPhoto', 'camera.pickImages', 'location.current',
     'backgroundLocation.start', 'backgroundLocation.stop', 'backgroundLocation.status',
@@ -1584,7 +1748,18 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     'floatingUI.publish', 'floatingUI.list', 'floatingUI.get', 'floatingUI.remove',
     'floatingUI.checkPermission', 'floatingUI.requestPermission', 'floatingUI.show', 'floatingUI.hide',
     'homeWidget.publish', 'homeWidget.list', 'homeWidget.get', 'homeWidget.remove', 'homeWidget.activate', 'homeWidget.requestPin',
-  ];
+    'identity.status', 'identity.getToken', 'identity.request',
+    'apps.send', 'apps.request', 'apps.reply',
+    'data.publish', 'data.unpublish', 'data.listPublished', 'data.read',
+    'data.storeGet', 'data.storeSet', 'data.storeDelete', 'data.storeList',
+    'data.createKey', 'data.listKeys', 'data.revokeKey', 'data.listGrants', 'data.revokeGrant',
+    'data.redeemKey', 'data.myGrants', 'data.releaseGrant',
+    'data.sharedGet', 'data.sharedList', 'data.sharedSet', 'data.sharedDelete',
+]);
+
+function bootstrapSource(token: string, app: InstalledApp): string {
+  const scriptJson = (value: unknown): string => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+  const methods = APP_BROWSER_BOOTSTRAP_METHODS;
   return `(() => {
     'use strict';
     const CHANNEL=${scriptJson(RPC_CHANNEL)}, TOKEN=${scriptJson(token)}, APP=${scriptJson({ id: app.id, name: app.manifest.name, version: app.manifest.version })};
@@ -1600,6 +1775,7 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     for(const path of ${scriptJson(methods)}){const parts=path.split('.');let owner=kit;for(let i=0;i<parts.length-1;i++)owner=owner[parts[i]]??={};owner[parts.at(-1)]=(...args)=>call(path,...args);}
     kit.http.stream=async(options,handlers={})=>{const sub=await kit.subscribe('http.stream',(event)=>{if(event.type==='message')handlers.onMessage?.(event.payload);else if(event.type==='error')handlers.onError?.(Object.assign(new Error(event.payload.message),event.payload));else if(event.type==='end')handlers.onEnd?.(event.payload);},options);return{id:sub.id,close:sub.remove};};
     kit.location.watch=async(callback,options={})=>kit.subscribe('location.watch',(event)=>callback(event.position,event.error),options);
+    (kit.apps??={}).onMessage=async(callback)=>kit.subscribe('apps.message',callback);
     Object.defineProperty(window,'NativeKit',{value:kit,enumerable:true,configurable:false,writable:false});
     dispatchEvent(new CustomEvent('nativekitready',{detail:{app:APP,brokered:true}}));
   })();`;
@@ -1620,7 +1796,7 @@ function buildDocument(app: InstalledApp, config: AppBrowserConfig, token: strin
   if (networkMode === 'full') {
     // Owner-approved full internet: open HTTPS/WSS + form posts; everything else stays locked down.
     csp = "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob: https:; media-src data: blob: https:; font-src data: blob: https:; connect-src https: wss: data: blob:; worker-src blob: data:; frame-src data: blob: https:; form-action https:; navigate-to 'self'; base-uri 'none'; object-src 'none'";
-  } else if (config.allowDirectWebNetwork && directSources) {
+  } else if (networkMode === 'hosts' && (config.allowDirectWebNetwork || policy.customHosts === true) && directSources) {
     csp = `default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob: ${approvedHttps}; media-src data: blob: ${approvedHttps}; font-src data: blob:; connect-src ${directSources}; worker-src blob:; frame-src data: blob:; form-action 'none'; navigate-to 'self'; base-uri 'none'; object-src 'none'`;
   } else {
     csp = "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; worker-src blob:; frame-src data: blob:; form-action 'none'; navigate-to 'self'; base-uri 'none'; object-src 'none'";
@@ -1710,6 +1886,336 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   const artifactStore = createNativeArtifactStore(nativeKit as NativeObjectKit);
   const artifactManager = createMiniAppArtifactManager(nativeKit, artifactStore, config);
   const methods = createAppBrowserMethodTable(nativeKit, configuredDatabases);
+  const messageListeners = new Map<string, { sessionId: string; subscriptionId: string; emit: (envelope: MessageEnvelope) => void }>();
+  const messageRouter = createMessageRouter({
+    limits: config.messaging,
+    // A target is reachable only while it is enabled, running, not stopping, and listening.
+    // Every other case is the same MESSAGE_UNAVAILABLE so senders cannot probe installs.
+    resolveTarget: (appId) => messageRouterTarget(appId),
+    // Launch-on-message (WeChat navigateToMiniProgram hand-off): the host asks the user in
+    // its own trusted UI, then opens the target and waits until it listens.
+    launchTarget: (appId, sender) => launchForMessage(appId, sender),
+    // A queued message is delivered only if, at delivery time, the sender is still
+    // installed and enabled, still declares the route, and the user has not blocked it.
+    // The mailbox survives a host restart: it is kept in host-only native preferences.
+    mailboxStore: {
+      load: async () => {
+        const text = await nativeKit.preferences.get(MAILBOX_PREFERENCE_KEY).catch(() => null);
+        if (!text) return undefined;
+        try { return JSON.parse(String(text)); } catch { return undefined; }
+      },
+      save: async (snapshot) => { await nativeKit.preferences.set(MAILBOX_PREFERENCE_KEY, JSON.stringify(snapshot)); },
+    },
+    // Host (agent tool) messages: only topics the app's verified agent manifest declares.
+    hostTopicAllowed: async (appId, topic) => {
+      const entry = await agentAppEntry(appId).catch(() => undefined);
+      return !!entry?.enabled && hostTopics(entry.manifest).includes(topic);
+    },
+    mailboxAllowed: async (envelope) => {
+      const senderApp = await getApp(envelope.from, false).catch(() => undefined);
+      if (!senderApp?.manifest.messaging?.sends.some((route) => route.to === envelope.to && route.topic === envelope.topic)) return false;
+      const senderPolicy = await getPolicy(senderApp).catch(() => undefined);
+      if (!senderPolicy?.enabled || senderPolicy.capabilityDecisions.messaging === 'block') return false;
+      return getAppBrowserPermissionDecision(senderPolicy, messagePolicyKey(envelope.from, envelope.to, envelope.topic), 'messaging') !== 'block';
+    },
+    audit: (event) => {
+      void saveAudit({
+        appId: event.appId,
+        appName: Array.from(sessions.values()).find((session) => session.app.id === event.appId)?.app.manifest.name ?? event.appId,
+        capability: 'messaging',
+        method: `apps.${event.direction}:${event.peer}:${event.topic}`.slice(0, 200),
+        outcome: event.outcome === 'success' ? 'success' : 'error', authorization: 'control',
+        timestamp: new Date().toISOString(), durationMs: 0, ...(event.error ? { error: 'CALL_FAILED' } : {}),
+      }).catch(() => undefined);
+    },
+  });
+  async function messageRouterTarget(appId: string): Promise<MessageTarget | undefined> {
+    const listener = Array.from(messageListeners.values()).find((entry) => sessions.get(entry.sessionId)?.app.id === appId && !stoppingSessions.has(entry.sessionId));
+    if (!listener) return undefined;
+    const session = sessions.get(listener.sessionId)!;
+    const policy = await getPolicy(session.app).catch(() => undefined);
+    if (!policy?.enabled || policy.capabilityDecisions.messaging === 'block') return undefined;
+    return { appId, sessionId: session.id, accepts: session.app.manifest.messaging?.accepts ?? [], deliver: listener.emit };
+  }
+
+  async function launchForMessage(appId: string, sender: MessageSender): Promise<MessageTarget | 'declined' | undefined> {
+    const senderSession = sessions.get(sender.sessionId);
+    if (!senderSession || senderSession.renderer !== 'isolated' || stoppingSessions.has(senderSession.id)) return undefined;
+    // Installed, enabled, and accepting this sender at all; otherwise no prompt (and the
+    // router answers with the same delayed MESSAGE_UNAVAILABLE).
+    const app = await getApp(appId, false).catch(() => undefined);
+    if (!app || !app.manifest.messaging?.accepts.some((entry) => entry.from === sender.appId)) return undefined;
+    const policy = await getPolicy(app).catch(() => undefined);
+    if (!policy?.enabled || policy.capabilityDecisions.messaging === 'block') return undefined;
+    const concurrent = await maxConcurrentIsolatedSessions();
+    // iOS keeps one mini app open: opening the target replaces the sender (a hand-off),
+    // so only apps.send can use it; a request would lose its sender.
+    if (concurrent <= 1 && messageRouter.busySessionIds().includes(sender.sessionId)) return undefined;
+    let action: string | undefined;
+    try {
+      const answer = await NativeKitIsolatedBrowser.requestPermission({
+        sessionId: senderSession.id, requestId: `open-${crypto.randomUUID()}`,
+        appName: senderSession.app.manifest.name, capability: 'messaging', method: 'apps.open',
+        argumentSummary: `Open ${app.manifest.name}?`.slice(0, 200), timeoutMs: 60_000,
+      });
+      action = String(answer?.action ?? '');
+    } catch { return 'declined'; }
+    // The answer is for this one launch; nothing is stored.
+    if (action !== 'allow_once' && action !== 'allow_always') return 'declined';
+    try {
+      await hostSurface.launch(appId, document.createElement('div'), { replace: false, protectedSessionIds: [sender.sessionId] });
+    } catch { return undefined; }
+    return waitForListener(appId, 15_000);
+  }
+
+  // ---- Mini-app agent tools (docs/MINI-APP-AGENT-TOOLS.md) --------------------------------
+  // nativekit.agent.json and the skill file are package files: the package integrity hash
+  // covers them, and the parsed manifest is cached per integrity.
+  const agentManifestCache = new Map<string, { integrity: string; manifest: AgentManifest; skill: string } | { integrity: string; none: true }>();
+  async function agentAppEntry(appId: string): Promise<InstalledAgentApp | undefined> {
+    const stored = await idbGet<StoredInstalledApp>('apps', appId);
+    if (!stored) return undefined;
+    let cached = agentManifestCache.get(appId);
+    if (!cached || cached.integrity !== stored.integrity) {
+      const app = await getApp(appId);
+      const file = app.files.find((item) => item.path === AGENT_MANIFEST_FILE);
+      if (!file) cached = { integrity: stored.integrity, none: true };
+      else {
+        const text = textDecoder.decode(file.bytes);
+        let skillPath: string | undefined;
+        try { skillPath = JSON.parse(text)?.skill; } catch { /* parse reports it */ }
+        const skillFile = typeof skillPath === 'string' ? app.files.find((item) => item.path === normalizePath(skillPath!)) : undefined;
+        const skill = skillFile ? textDecoder.decode(skillFile.bytes) : '';
+        try {
+          const manifest = parseAgentManifest(text, appId, skill);
+          // Storage tools act on the app's own sandbox: only for apps that asked for the filesystem.
+          if (manifest.tools.some((tool) => tool.execution === 'storage') && !stored.manifest.requestedCapabilities.includes('filesystem')) {
+            throw new Error('storage tools need the "filesystem" capability in nativekit.manifest.json');
+          }
+          cached = { integrity: stored.integrity, manifest, skill };
+        }
+        catch (error) { console.warn(`[app-browser] ${appId}: ${AGENT_MANIFEST_FILE} ignored:`, serializeError(error).message); cached = { integrity: stored.integrity, none: true }; }
+      }
+      agentManifestCache.set(appId, cached);
+    }
+    if ('none' in cached) return undefined;
+    const policy = await getPolicy(stored).catch(() => undefined);
+    return { appId, name: stored.manifest.name, enabled: !!policy?.enabled, manifest: cached.manifest, skill: cached.skill };
+  }
+  /** The app's own sandbox, through the same brokered methods (path mapping, limits, quota) it uses. */
+  function agentSandboxFs(appId: string): ShardedFs {
+    const call = async (method: string, options: Record<string, unknown>) => {
+      const app = await getApp(appId, false);
+      return methods[method].run({ app, policy: await getPolicy(app) } as MethodContext, [{ directory: 'Data', ...options }]);
+    };
+    const exists = (path: string) => call('filesystem.stat', { path }).then(() => true, () => false);
+    return {
+      read: async (path) => {
+        try { return String((await call('filesystem.readFile', { path, encoding: 'utf8' }))?.data ?? ''); }
+        catch (error) { if (await exists(path)) throw error; return null; }
+      },
+      write: (path, text) => call('filesystem.writeFile', { path, data: text, encoding: 'utf8', recursive: true }),
+      remove: (path) => call('filesystem.deleteFile', { path }),
+      list: async (path) => { try { return (await call('filesystem.readdir', { path }))?.files ?? []; } catch { return []; } },
+    };
+  }
+  let agentPermissionHandler: ((request: PermissionAsk) => Promise<PermissionChoice>) | undefined;
+  /** Trusted host-page dialog (the host DOM is not reachable by mini apps). */
+  function hostPermissionDialog(request: PermissionAsk): Promise<PermissionChoice> {
+    if (agentPermissionHandler) return agentPermissionHandler(request);
+    return showPermissionDialog(request);
+  }
+  const agentTools = createAgentToolBroker({
+    listApps: async () => (await Promise.all((await idbGetAll<StoredInstalledApp>('apps')).map((app) => agentAppEntry(app.id).catch(() => undefined)))).filter((entry): entry is InstalledAgentApp => !!entry),
+    sandboxFs: agentSandboxFs,
+    ask: hostPermissionDialog,
+    kv: {
+      get: async (key) => { const text = await nativeKit.preferences.get(`nativekit.appBrowser.${key}`).catch(() => null); if (!text) return undefined; try { return JSON.parse(String(text)); } catch { return undefined; } },
+      set: async (key, value) => { await nativeKit.preferences.set(`nativekit.appBrowser.${key}`, JSON.stringify(value)); },
+    },
+    hostSend: (appId, topic, payload) => messageRouter.hostSend(appId, topic, payload, { queue: true }),
+    hostRequest: (target, topic, payload, options) => messageRouter.hostRequest(target, topic, payload, options),
+    resolveTarget: (appId) => messageRouterTarget(appId),
+    launchHidden: async (appId) => {
+      const before = new Set(Array.from(sessions.values()).filter((session) => session.app.id === appId).map((session) => session.id));
+      const container = document.createElement('div');
+      container.style.cssText = 'position:fixed;width:1px;height:1px;left:-10000px;top:0;overflow:hidden;opacity:0;pointer-events:none';
+      container.setAttribute('aria-hidden', 'true');
+      document.body.append(container);
+      try { await hostSurface.launch(appId, container, { replace: false }); }
+      catch (error) { container.remove(); throw error; }
+      const target = await waitForListener(appId, 15_000);
+      const close = async () => {
+        for (const session of Array.from(sessions.values())) if (session.app.id === appId && !before.has(session.id)) await stop(session.id).catch(() => undefined);
+        container.remove();
+      };
+      if (!target) { await close(); throw new Error(`${appId} did not start listening for messages`); }
+      return { target, close };
+    },
+  });
+  let unregisterAgentTools: (() => Promise<void>) | undefined;
+  let registeringAgentTools: Promise<void> | undefined;
+
+  const identityConfig = normalizeIdentityConfig(config.identity);
+  if (identityConfig.problems.length) console.warn('[app-browser] mini-app identity disabled:', identityConfig.problems);
+  const identityBroker = createIdentityBroker({
+    config: identityConfig.config,
+    // Host-only key; mini-app secure storage is always app-prefixed, so no app can name it.
+    secureStore: {
+      get: async (key) => (await nativeKit.secureStorage.get(key)) ?? null,
+      set: async (key, value) => { await nativeKit.secureStorage.set(key, value); },
+      remove: async (key) => { await nativeKit.secureStorage.remove(key); },
+    },
+    http: async (request) => nativeKit.http.request(request),
+    openAuthorizationUrl: async (url) => { await nativeKit.browser?.open?.(url); },
+  });
+  methods['identity.status'] = { capability: 'identity', run: (ctx) => identityBroker.appStatus(ctx.app) };
+  methods['identity.getToken'] = { capability: 'identity', run: (ctx, [service, options]) => identityBroker.getToken(ctx.app, service, options) };
+  methods['identity.request'] = {
+    capability: 'identity',
+    run: async (ctx, [service, options]) => sanitizeHttpResponse(await identityBroker.request(ctx.app, service, options, (request) => nativeKit.http.request({
+      ...request,
+      headers: request.headers,
+      data: sanitizeHttpData(request.data),
+      responseType: ['json', 'text'].includes(String(request.responseType)) ? request.responseType : undefined,
+      connectTimeout: 15_000,
+      readTimeout: 30_000,
+      disableRedirects: true,
+    }))),
+  };
+  // Messaging needs the calling session, so dispatch handles these three itself. The table
+  // entries exist so the methods are exposed, tiered and validated like every other method.
+  const sessionOnly = () => { throw new Error('This method is handled by the broker session'); };
+  methods['apps.send'] = { capability: 'messaging', run: sessionOnly };
+  methods['apps.request'] = { capability: 'messaging', run: sessionOnly };
+  methods['apps.reply'] = { capability: 'messaging', run: sessionOnly };
+  // Shared data (plan item 5): host-mediated, both-sides-declared, user-consented, read-only
+  // copies. No app ever touches another app's storage, cookies or WebView profile.
+  const sharedData = createSharedDataStore({
+    storage: {
+      get: (key) => nativeKit.preferences.get(key),
+      set: (key, value) => nativeKit.preferences.set(key, value),
+      remove: (key) => nativeKit.preferences.remove(key),
+      keys: async () => ((await nativeKit.preferences.keys())?.keys ?? []).map(String).filter((key: string) => key.startsWith(SHARING_STORAGE_PREFIX)),
+    },
+    resolveOwner: async (ownerId) => {
+      const owner = await getApp(ownerId, false).catch(() => undefined);
+      if (!owner) return undefined;
+      const ownerPolicy = await getPolicy(owner).catch(() => undefined);
+      return { sharing: owner.manifest.sharing, enabled: !!ownerPolicy?.enabled, dataSharingBlocked: !ownerPolicy || ownerPolicy.capabilityDecisions.dataSharing === 'block' };
+    },
+    audit: (event) => {
+      // Successful reads are audited on both sides, so the owner's activity log shows who
+      // read what. Failed reads are logged for the reader only (the owner may not exist).
+      const rows = event.reader ? (event.outcome === 'ok' ? [event.reader, event.owner] : [event.reader]) : [event.owner];
+      for (const appId of rows) {
+        void saveAudit({
+          appId,
+          appName: Array.from(sessions.values()).find((session) => session.app.id === appId)?.app.manifest.name ?? appId,
+          capability: 'dataSharing',
+          method: `data.${event.action}:${appId === event.owner ? (event.reader ?? event.owner) : event.owner}:${event.key}`.slice(0, 200),
+          outcome: event.outcome === 'ok' ? 'success' : 'error', authorization: 'control',
+          timestamp: new Date().toISOString(), durationMs: 0, ...(event.outcome !== 'ok' ? { error: event.outcome === 'denied' ? 'POLICY_DENIED' : 'CALL_FAILED' } : {}),
+        }).catch(() => undefined);
+      }
+    },
+  });
+  methods['data.publish'] = { capability: 'dataSharing', run: (ctx, [key, value]) => sharedData.publish({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }, key, value) };
+  methods['data.unpublish'] = { capability: 'dataSharing', run: (ctx, [key]) => sharedData.unpublish({ id: ctx.app.id }, key) };
+  methods['data.listPublished'] = { capability: 'dataSharing', run: (ctx) => sharedData.listPublished({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }) };
+  methods['data.read'] = {
+    capability: 'dataSharing',
+    run: (ctx, [owner, key]) => {
+      if (owner === ctx.app.id) throw sharingError('DATA_INVALID', 'Read your own data with preferences/secureStorage, not data.read');
+      return sharedData.read({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }, owner, key);
+    },
+  };
+  // Key-based shared storage: the owner declares stores and hands out short access keys at
+  // run time, so an app published later can be given read / write / readwrite access. A key
+  // is a one-time pairing code: redeeming it (with native user consent) binds a grant to the
+  // reader's session-derived app id. See bridge/mini-app-shared-storage.ts.
+  const SHARED_STORE_PEPPER_KEY = 'nativekit.appBrowser.sharedStore.pepper.v1';
+  const storeCaller = (ctx: MethodContext): StoreCaller => ({ id: ctx.app.id, name: ctx.app.manifest.name, sharing: ctx.app.manifest.sharing, context: ctx });
+  const sharedStorage = createSharedStorage({
+    storage: {
+      get: (key) => nativeKit.preferences.get(key),
+      set: (key, value) => nativeKit.preferences.set(key, value),
+      remove: (key) => nativeKit.preferences.remove(key),
+      keys: async () => ((await nativeKit.preferences.keys())?.keys ?? []).map(String).filter((key: string) => key.startsWith(STORE_STORAGE_PREFIX)),
+    },
+    resolveApp: async (appId) => {
+      const app = await getApp(appId, false).catch(() => undefined);
+      if (!app) return undefined;
+      const appPolicy = await getPolicy(app).catch(() => undefined);
+      return { name: app.manifest.name, sharing: app.manifest.sharing, enabled: !!appPolicy?.enabled, dataSharingBlocked: !appPolicy || appPolicy.capabilityDecisions.dataSharing === 'block' };
+    },
+    // Host-only secret in keystore-backed secure storage (mini-app keys are always
+    // app-prefixed, so no app can name it). Key digests in preferences are useless without it.
+    pepper: async () => {
+      let stored = await nativeKit.secureStorage.get(SHARED_STORE_PEPPER_KEY);
+      if (typeof stored !== 'string' || stored.length < 43) {
+        const fresh = crypto.getRandomValues(new Uint8Array(32));
+        stored = btoa(String.fromCharCode(...fresh));
+        await nativeKit.secureStorage.set(SHARED_STORE_PEPPER_KEY, stored);
+        const confirmed = await nativeKit.secureStorage.get(SHARED_STORE_PEPPER_KEY);
+        if (confirmed !== stored) throw sharingError('DATA_UNAVAILABLE', 'Shared storage keys are unavailable on this device');
+      }
+      return Uint8Array.from(atob(stored), (char) => char.charCodeAt(0));
+    },
+    confirmGrant: async (reader, owner, store, access) => {
+      const ctx = reader.context as MethodContext | undefined;
+      if (!ctx) throw sharingError('DATA_GRANT_DECLINED', 'No session');
+      if (nativePolicy.active()) {
+        // Native trusted UI shows the owner, the store and the access, then stores the grant.
+        await nativePolicy.addShareGrant(ctx.app, owner.id, owner.name, store, access);
+        return;
+      }
+      if (!ctx.session || ctx.callId === undefined) throw sharingError('DATA_GRANT_DECLINED', 'No session');
+      const label = `${access === 'read' ? 'sread' : 'swrite'}:${ctx.app.id}>${owner.id}:${store}`;
+      const action = await requestPermission(ctx.session, ctx.callId, 'dataSharing', label, [{ owner: owner.id, ownerName: owner.name, store, access }]);
+      if (action !== 'allow_once' && action !== 'allow_always') throw sharingError('DATA_GRANT_DECLINED', 'Declined');
+    },
+    removeNativeGrant: async (readerId, ownerId, store) => {
+      if (nativePolicy.active()) await nativePolicy.removeShareGrant(readerId, ownerId, store);
+    },
+    audit: (event) => {
+      // Owner-side events go to the owner's log; reader events go to both logs when they
+      // succeed (the owner sees who read or wrote what) and to the reader's log otherwise.
+      const rows = !event.reader ? [event.owner]
+        : event.reader === event.owner ? [event.reader]
+          : event.outcome === 'ok' ? [event.reader, event.owner] : [event.reader];
+      for (const appId of Array.from(new Set(rows))) {
+        const other = appId === event.owner ? (event.reader ?? event.owner) : event.owner;
+        void saveAudit({
+          appId,
+          appName: Array.from(sessions.values()).find((session) => session.app.id === appId)?.app.manifest.name ?? appId,
+          capability: 'dataSharing',
+          method: `data.store.${event.action}:${other}:${event.store}${event.item ? `/${event.item}` : ''}${event.keyId ? `#${event.keyId}` : ''}`.slice(0, 200),
+          outcome: event.outcome === 'ok' ? 'success' : 'error', authorization: 'control',
+          timestamp: new Date().toISOString(), durationMs: 0,
+          ...(event.outcome !== 'ok' ? { error: event.outcome === 'denied' ? 'POLICY_DENIED' : event.outcome === 'locked' ? 'RATE_LIMITED' : event.outcome === 'declined' ? 'PERMISSION_CANCELLED' : 'CALL_FAILED' } : {}),
+        }).catch(() => undefined);
+      }
+    },
+  });
+  methods['data.storeGet'] = { capability: 'dataSharing', run: (ctx, [store, item]) => sharedStorage.storeGet(storeCaller(ctx), store, item) };
+  methods['data.storeSet'] = { capability: 'dataSharing', run: (ctx, [store, item, value]) => sharedStorage.storeSet(storeCaller(ctx), store, item, value) };
+  methods['data.storeDelete'] = { capability: 'dataSharing', run: (ctx, [store, item]) => sharedStorage.storeDelete(storeCaller(ctx), store, item) };
+  methods['data.storeList'] = { capability: 'dataSharing', run: (ctx, [store]) => sharedStorage.storeList(storeCaller(ctx), store) };
+  methods['data.createKey'] = { capability: 'dataSharing', run: (ctx, [store, options]) => sharedStorage.createKey(storeCaller(ctx), store, options ?? {}) };
+  methods['data.listKeys'] = { capability: 'dataSharing', run: (ctx, [store]) => sharedStorage.listKeys(storeCaller(ctx), store) };
+  methods['data.revokeKey'] = { capability: 'dataSharing', run: (ctx, [keyId, options]) => sharedStorage.revokeKey(storeCaller(ctx), keyId, options ?? {}) };
+  methods['data.listGrants'] = { capability: 'dataSharing', run: (ctx, [store]) => sharedStorage.listGrants(storeCaller(ctx), store) };
+  methods['data.revokeGrant'] = { capability: 'dataSharing', run: (ctx, [store, reader]) => sharedStorage.revokeGrant(storeCaller(ctx), store, reader) };
+  methods['data.redeemKey'] = { capability: 'dataSharing', run: (ctx, [key]) => sharedStorage.redeemKey(storeCaller(ctx), key) };
+  methods['data.myGrants'] = { capability: 'dataSharing', run: (ctx) => sharedStorage.myGrants(storeCaller(ctx)) };
+  methods['data.releaseGrant'] = { capability: 'dataSharing', run: (ctx, [owner, store]) => sharedStorage.releaseGrant(storeCaller(ctx), owner, store) };
+  methods['data.sharedGet'] = { capability: 'dataSharing', run: (ctx, [owner, store, item]) => sharedStorage.sharedGet(storeCaller(ctx), owner, store, item) };
+  methods['data.sharedList'] = { capability: 'dataSharing', run: (ctx, [owner, store]) => sharedStorage.sharedList(storeCaller(ctx), owner, store) };
+  methods['data.sharedSet'] = { capability: 'dataSharing', run: (ctx, [owner, store, item, value]) => sharedStorage.sharedSet(storeCaller(ctx), owner, store, item, value) };
+  methods['data.sharedDelete'] = { capability: 'dataSharing', run: (ctx, [owner, store, item]) => sharedStorage.sharedDelete(storeCaller(ctx), owner, store, item) };
+  // Resolved once per browser instance; every session gets its own buckets from it.
+  const rateLimits: RateLimitConfig = resolveRateLimits(config);
   const stoppingSessions = new Set<string>();
   const pendingPermissions = new Map<string, PendingPermissionInternal>();
   const permissionQueue: string[] = [];
@@ -1808,7 +2314,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       if (!session || session.app.id !== request.appId || stoppingSessions.has(session.id)) throw permissionFailure('PERMISSION_CANCELLED', 'The requesting app session is no longer active');
       const current = await getApp(request.appId);
       if (current.integrity !== session.app.integrity) throw permissionFailure('PERMISSION_CANCELLED', 'The app package changed while permission was pending');
-      if (action === 'allow_always' || action === 'block_always') {
+      if ((action === 'allow_always' || action === 'block_always') && !nativePolicy.active()) {
         const policy = await getPolicy(current);
         if (!policy.enabled) throw permissionFailure('PERMISSION_CANCELLED', 'The app was disabled while permission was pending');
         policy.methodDecisions[request.method] = action === 'allow_always' ? 'allow' : 'block';
@@ -1889,7 +2395,20 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     }
   }
 
-  async function authorize(session: RpcSession, callId: number, method: string, capability: AppBrowserCapability, args: any[], audit: AuditRecord): Promise<{ policy: AppPolicy; authorization: AuditRecord['authorization'] }> {
+  async function authorize(session: RpcSession, callId: number, method: string, capability: AppBrowserCapability, args: any[], audit: AuditRecord, nativeGrant?: NativeCallGrant): Promise<{ policy: AppPolicy; authorization: AuditRecord['authorization'] }> {
+    if (nativePolicy.active()) {
+      // The decision was made natively. Isolated sessions arrive with the native gate's
+      // authorization stamped on the event; iframe-fallback sessions ask the native gate now.
+      // JS never turns a native "no" into a "yes" and never prompts or writes policy here.
+      const authorization = session.renderer === 'isolated'
+        ? nativePolicy.acceptGrant(nativeGrant, method, capability)
+        : await nativePolicy.authorizeCall(session.app, method, summarizePermissionArguments(args));
+      const active = sessions.get(session.id);
+      if (active !== session || stoppingSessions.has(session.id)) throw permissionFailure('PERMISSION_CANCELLED', 'The app session changed before permission could be used');
+      const policy = await getPolicy(session.app);
+      if (!policy.enabled) throw permissionFailure('PERMISSION_CANCELLED', 'The app was disabled before the native operation started');
+      return { policy, authorization: authorization as AuditRecord['authorization'] };
+    }
     let policy = await getPolicy(session.app);
     const decision = getAppBrowserPermissionDecision(policy, method, capability);
     if (decision === 'block') throw permissionFailure('POLICY_DENIED', `Native API blocked for ${session.app.id}: ${method}`);
@@ -1921,8 +2440,25 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             try {
               const message = boundedJson(JSON.parse(event.request), 2_097_152, 'Isolated RPC envelope') as any;
               if (message?.channel !== RPC_CHANNEL || message.direction !== 'request' || message.token !== session.token || !Number.isSafeInteger(message.id) || typeof message.method !== 'string') return;
-              void execute(session, message.id, message.method, message.args);
+              // Only calls the native policy gate let through carry an authorization; the
+              // native side already answered blocked calls. Anything else is dropped.
+              const nativeGrant = nativePolicy.grantFromEvent(event);
+              if (!nativeGrant) return;
+              void execute(session, message.id, message.method, message.args, nativeGrant);
             } catch { /* Malformed isolated messages fail closed in the native and host transports. */ }
+          }),
+          NativeKitIsolatedBrowser.addListener('isolatedBrowserPanelRequest', (event: any) => {
+            // Panel requests come only from the trusted panel the native HOST draws in its
+            // own process (Android MiniAppTrustedUiActivity, iOS UIKit sheet); the mini-app
+            // process has no message that can produce one. appId/sessionId are stamped by
+            // the host from its own session record, and source marks the host origin.
+            const sessionId = String(event.sessionId ?? '');
+            const requestId = String(event.requestId ?? '');
+            const session = sessions.get(sessionId);
+            if (!session || !isHostPanelRequest(event, session)) return;
+            const respond = (body: { result?: string; error?: string }) => Promise.resolve(NativeKitIsolatedBrowser.panelResponse({ sessionId, requestId, ...body })).then(() => undefined);
+            void handlePanelRequest(session.app.id, sessionId, String(event.action ?? ''), event.payload, (result) => respond({ result: JSON.stringify(result) }))
+              .catch((error) => respond({ error: error instanceof Error ? error.message : String(error) }).catch(() => undefined));
           }),
           NativeKitIsolatedBrowser.addListener('isolatedBrowserStatus', (event: any) => {
             const sessionId = String(event.sessionId ?? '');
@@ -1939,7 +2475,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
                 ['subscription cleanup', () => cleanupSessionSubscriptions(session)],
                 ['native resource revocation', () => releaseOwnedNativeState(session.app.id)],
               ]).catch((error) => window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { sessionId, appId: session.app.id, renderer: 'isolated', state: 'cleanupFailed', reason: serializeError(error).message } })));
-            } else if (['closed', 'processGone'].includes(state) && !stoppingSessions.has(sessionId)) void stop(sessionId).catch(() => undefined);
+            } else if (['closed', 'processGone', 'evicted'].includes(state) && !stoppingSessions.has(sessionId)) void stop(sessionId).catch(() => undefined);
           }),
           NativeKitIsolatedBrowser.addListener('remoteBrowserStatus', (event: any) => {
             const sessionId = String(event.sessionId ?? '');
@@ -1993,6 +2529,28 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       if (info.platform === 'android' && Number(info.apiLevel) < config.isolated.androidMinApi) return false;
       return true;
     } catch { return false; }
+  }
+
+  /** Mini apps the native renderer can keep open at once (Android: 6 process slots; iOS: 1). */
+  async function maxConcurrentIsolatedSessions(): Promise<number> {
+    try {
+      const value = Number((await NativeKitIsolatedBrowser.runtimeInfo()).maxConcurrentSessions);
+      return Number.isSafeInteger(value) && value > 1 ? value : 1;
+    } catch { return 1; }
+  }
+
+  /** Resolves when appId has a session that listens on apps.message, or undefined after timeoutMs. */
+  function waitForListener(appId: string, timeoutMs: number): Promise<MessageTarget | undefined> {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const tick = async () => {
+        const target = await messageRouterTarget(appId);
+        if (target) { resolve(target); return; }
+        if (Date.now() - started > timeoutMs) { resolve(undefined); return; }
+        setTimeout(() => void tick(), 100);
+      };
+      void tick();
+    });
   }
 
   async function canUseIsolatedRenderer(): Promise<boolean> {
@@ -2064,20 +2622,54 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   }
   registerArtifactBrokerMethods();
 
-  async function getPolicy(app: AppMetadata): Promise<AppPolicy> {
-    const stored = await idbGet<AppPolicy>('policies', app.id);
-    if (stored) {
-      const migrated = normalizePolicy(stored);
-      if (!stored.capabilityDecisions || !stored.methodDecisions) await idbPut('policies', migrated);
-      return migrated;
-    }
-    const capabilityDecisions = Object.fromEntries(APP_BROWSER_CAPABILITIES.map((capability) => {
+  function defaultCapabilityDecisions(app: AppMetadata): Record<string, AppBrowserPermissionDecision> {
+    return Object.fromEntries(APP_BROWSER_CAPABILITIES.map((capability) => {
       const requested = app.manifest.requestedCapabilities.includes(capability);
       const configured = config.defaultCapabilities.includes(capability) && requested
         ? 'allow'
         : requested ? permissionPrompts.requestedCapabilityDefault : permissionPrompts.unrequestedCapabilityDefault;
       return [capability, validPermissionDecision(configured) ? configured : requested ? 'ask' : 'block'];
     })) as Record<string, AppBrowserPermissionDecision>;
+  }
+
+  /**
+   * On Android/iOS the permission decisions (enabled, capability and method allow/ask/block)
+   * live in the native policy store, which host JS can read but not grant from. The IndexedDB
+   * 'policies' row then only carries non-decision settings (allowed hosts, network mode, media,
+   * colour scheme); its decision fields are ignored, and on first sight they are migrated
+   * fail-closed (only blocks and a disabled state carry over, every allow becomes ask).
+   */
+  // Active whenever the native isolated-browser plugin (which owns the store) is in the
+  // build. Without it there is no native gate, so the IndexedDB policy stays in charge
+  // (the web/dev build, and unit tests that fake a native shell without the plugin).
+  /**
+   * Whether the page itself (fetch/XHR/WebSocket, img, media) may reach the network, on top
+   * of the broker's http.* calls. 'full' always may; 'sandboxed' never; 'hosts' may reach its
+   * allowed list when the build allows direct web network or the user picked the sites.
+   */
+  const directWebNetworkAllowed = (policy: AppPolicy): boolean => {
+    const mode = policy.networkMode ?? 'full';
+    if (mode === 'sandboxed') return false;
+    if (mode === 'full') return true;
+    return config.allowDirectWebNetwork || policy.customHosts === true;
+  };
+  const nativePolicy = createNativePolicyAuthority(NativeKitIsolatedBrowser, () => nativeKit?.isNative === true && Capacitor.isPluginAvailable('NativeKitIsolatedBrowser'));
+
+  async function getPolicy(app: AppMetadata): Promise<AppPolicy> {
+    const local = await getLocalPolicy(app);
+    if (!nativePolicy.active()) return local;
+    const native = await nativePolicy.read(app, local);
+    return normalizePolicy({ ...local, enabled: native.enabled, capabilityDecisions: native.capabilityDecisions, methodDecisions: native.methodDecisions, grants: {}, methodOverrides: {} });
+  }
+
+  async function getLocalPolicy(app: AppMetadata): Promise<AppPolicy> {
+    const stored = await idbGet<AppPolicy>('policies', app.id);
+    if (stored) {
+      const migrated = normalizePolicy(stored);
+      if (!stored.capabilityDecisions || !stored.methodDecisions) await idbPut('policies', migrated);
+      return migrated;
+    }
+    const capabilityDecisions = defaultCapabilityDecisions(app);
     return normalizePolicy({
       appId: app.id,
       enabled: true,
@@ -2086,6 +2678,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       capabilityDecisions,
       methodDecisions: {},
       allowedHosts: app.manifest.allowedHosts,
+      customHosts: false,
+      blockedHosts: [],
       networkMode: normalizeAppBrowserNetworkMode(app.manifest.networkMode),
       mediaAutoplay: false,
       colorScheme: normalizeAppBrowserColorScheme(app.manifest.colorScheme),
@@ -2100,10 +2694,13 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (overflow > 0) for (const row of rows.sort((a, b) => (a.id ?? 0) - (b.id ?? 0)).slice(0, overflow)) if (row.id != null) await idbDelete('audit', row.id);
     if (notify) window.dispatchEvent(new CustomEvent('nativekitappbrowseraudit', { detail: record }));
   }
-  function withinRateLimit(session: RpcSession): boolean {
-    const now = Date.now(); session.requests = session.requests.filter((value) => value > now - 60_000);
-    if (session.requests.length >= config.maxRequestsPerMinute) return false;
-    session.requests.push(now); return true;
+  /**
+   * Tiered token bucket per session (see bridge/mini-app-rate-limit.ts). Only the
+   * broker call itself is charged: `@subscribe` costs one subscription token, the
+   * events it later delivers cost nothing.
+   */
+  function withinRateLimit(session: RpcSession, method: string): boolean {
+    return session.rateLimiter.take(method).allowed;
   }
   function post(session: RpcSession, message: Record<string, any>): void {
     const payload = boundedRpcPayload({ channel: RPC_CHANNEL, token: session.token, ...message });
@@ -2113,7 +2710,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       session.frame?.contentWindow?.postMessage(payload, '*');
     }
   }
-  async function execute(session: RpcSession, id: number, method: string, args: any[]): Promise<void> {
+  async function execute(session: RpcSession, id: number, method: string, args: any[], nativeGrant?: NativeCallGrant): Promise<void> {
     const started = performance.now();
     let auditedMethod = method.slice(0, 200);
     let capability = 'broker'; let outcome: AuditOutcome = 'error'; let errorText: string | undefined; let errorCode: string | undefined;
@@ -2135,7 +2732,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         async () => {
           auditInitialized = true;
           args = boundedJson(Array.isArray(args) ? args : [], 2_097_152, 'RPC arguments') as any[];
-          if (!withinRateLimit(session)) { outcome = 'rate_limited'; throw permissionFailure('RATE_LIMITED', 'Third-party native API rate limit exceeded'); }
+          if (!withinRateLimit(session, method)) { outcome = 'rate_limited'; throw permissionFailure('RATE_LIMITED', 'Third-party native API rate limit exceeded'); }
           let policy = await getPolicy(session.app);
           if (method === '@capabilities') {
             auditRecord.authorization = 'control';
@@ -2162,6 +2759,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               'app.stateChange': 'appInfo', 'backgroundLocation.location': 'backgroundLocation',
               'alarms.fired': 'alarms', 'notifications.received': 'notifications', 'notifications.action': 'notifications',
               'push.received': 'pushNotifications', 'push.action': 'pushNotifications',
+              'apps.message': 'messaging',
             };
             const subscriptionCapability = subscriptionCapabilities[eventName];
             if (!subscriptionCapability) throw new Error(`Subscription is not exposed to App Browser: ${eventName}`);
@@ -2169,7 +2767,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             const globalFeature = globalFeatureMap[subscriptionCapability];
             if (globalFeature && nativeKit.config.features[globalFeature] !== true) throw new Error(`Global NativeKit feature is disabled: ${globalFeature}`);
             if (eventName === 'http.stream' && nativeKit.config.features.nativeSSE !== true) throw new Error('Global NativeKit nativeSSE feature is disabled');
-            const authorized = await authorize(session, id, auditedMethod, subscriptionCapability, [options], auditRecord);
+            const authorized = await authorize(session, id, auditedMethod, subscriptionCapability, [options], auditRecord, nativeGrant);
             policy = authorized.policy; auditRecord.authorization = authorized.authorization;
             const subscription = await subscribe(session, policy, eventName, options);
             capability = subscription.capability;
@@ -2179,9 +2777,48 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           const definition = methods[method]; capability = definition.capability;
           const globalFeature = globalFeatureMap[definition.capability];
           if (globalFeature && nativeKit.config.features[globalFeature] !== true) throw new Error(`Global NativeKit feature is disabled: ${globalFeature}`);
-          const authorized = await authorize(session, id, method, definition.capability, args, auditRecord);
-          policy = authorized.policy; auditRecord.authorization = authorized.authorization;
-          const result = await definition.run({ app: session.app, policy }, args);
+          if (method === 'apps.reply') {
+            // Control: answers only a request the broker delivered to this very session, once.
+            // The request itself was authorized under the sender's msg: route key.
+            auditRecord.authorization = 'control';
+            if (nativePolicy.active() && session.renderer === 'isolated' && nativeGrant?.authorization !== 'control') throw permissionFailure('POLICY_DENIED', 'Native policy gate did not pass apps.reply');
+            const result = messageRouter.reply({ appId: session.app.id, sessionId: session.id }, args[0], args[1], args[2]);
+            post(session, { direction: 'response', id, ok: true, result }); outcome = 'success'; return;
+          }
+          // Keyed methods are decided and audited per service / per route, not per method name.
+          let policyKey = method;
+          if (MINI_APP_KEYED_METHODS[method]) {
+            const key = miniAppPolicyKey(session.app.id, method, args);
+            if (!key) throw permissionFailure('POLICY_DENIED', `Invalid ${MINI_APP_KEYED_METHODS[method] === 'identity' ? 'identity service' : MINI_APP_KEYED_METHODS[method] === 'share' ? 'shared-data owner or key' : MINI_APP_KEYED_METHODS[method] === 'sread' || MINI_APP_KEYED_METHODS[method] === 'swrite' ? 'shared-storage owner or store' : 'message target or topic'} for ${method}`);
+            auditedMethod = key;
+            // sread:/swrite: (key-based shared storage) are never manifest-declared: they exist
+            // only as grants the user confirmed at redemption. Native checks its grant list;
+            // the store re-checks the host grant, both manifests and the access on every call.
+            const storeGrant = MINI_APP_KEYED_METHODS[method] === 'sread' || MINI_APP_KEYED_METHODS[method] === 'swrite';
+            if (!storeGrant && !declaredPolicyKeys({ ...session.app.manifest, id: session.app.id }).includes(key)) {
+              throw permissionFailure('POLICY_DENIED', MINI_APP_KEYED_METHODS[method] === 'identity'
+                ? `The app manifest does not declare identity service ${String(args[0])}`
+                : MINI_APP_KEYED_METHODS[method] === 'share'
+                  ? `sharing.reads does not declare ${String(args[0])} / ${String(args[1])}`
+                  : `messaging.sends does not declare ${String(args[0])} / ${String(args[1])}`);
+            }
+            policyKey = key;
+          }
+          if ((MINI_APP_KEYED_METHODS[method] === 'sread' || MINI_APP_KEYED_METHODS[method] === 'swrite') && !nativePolicy.active()) {
+            // No native gate (web / dev build): the host grant the user confirmed at redemption
+            // is the per-route consent; a dataSharing block or a disabled app still stops it.
+            if (!policy.enabled || policy.capabilityDecisions.dataSharing === 'block') throw permissionFailure('POLICY_DENIED', `Native API blocked for ${session.app.id}: ${policyKey}`);
+            auditRecord.authorization = 'stored_allow';
+          } else {
+            const authorized = await authorize(session, id, policyKey, definition.capability, args, auditRecord, nativeGrant);
+            policy = authorized.policy; auditRecord.authorization = authorized.authorization;
+          }
+          if (method === 'apps.send' || method === 'apps.request') {
+            const sender = { appId: session.app.id, sessionId: session.id, sends: session.app.manifest.messaging?.sends ?? [] };
+            const result = await messageRouter.send(sender, args[0], args[1], args[2], parseSendOptions(args[3], method === 'apps.request'));
+            post(session, { direction: 'response', id, ok: true, result }); outcome = 'success'; return;
+          }
+          const result = await definition.run({ app: session.app, policy, session, callId: id }, args);
           post(session, { direction: 'response', id, ok: true, result }); outcome = 'success';
         },
       );
@@ -2255,6 +2892,17 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       'push.received': { capability: 'pushNotifications', setup: () => nativeKit.push.onReceived((payload: any) => {
         if (payload?.data?.nativeKitAppBrowserId === session.app.id) emit(sanitizePushNotification(payload));
       }) },
+      'apps.message': { capability: 'messaging', setup: async () => {
+        // One message listener per session; messages are delivered only to this session.
+        for (const [subscriptionId, entry] of messageListeners) if (entry.sessionId === session.id) throw new Error(`apps.message is already subscribed (${subscriptionId})`);
+        messageListeners.set(id, { sessionId: session.id, subscriptionId: id, emit: (envelope) => emit(envelope) });
+        // Mailbox: hand over what was queued for this app while it was closed (after this
+        // subscription is live), re-checking each message against the current policy.
+        setTimeout(() => {
+          void messageRouterTarget(session.app.id).then((target) => target && target.sessionId === session.id ? messageRouter.deliverQueued(target) : 0).catch(() => undefined);
+        }, 0);
+        return { remove: () => { messageListeners.delete(id); } };
+      } },
       'push.action': { capability: 'pushNotifications', setup: () => nativeKit.push.onAction((payload: any) => {
         if (payload?.notification?.data?.nativeKitAppBrowserId === session.app.id) emit({
           actionId: boundedString(payload?.actionId, 100, 'Push action id'),
@@ -2320,12 +2968,27 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (!policy) policy = await getPolicy(app);
     else {
       policy = normalizePolicy(policy);
-      policy.allowedHosts = policy.allowedHosts.filter((host) => manifest.allowedHosts.includes(host));
+      // A list the user set themselves stays; a manifest-derived list follows the new manifest.
+      if (!policy.customHosts) policy.allowedHosts = policy.allowedHosts.filter((host) => manifest.allowedHosts.includes(host));
     }
     // Package IDs are not signatures. A changed package must be reviewed and explicitly re-enabled.
     if (integrityChanged) {
       cancelPendingPermissions((request) => request.appId === app.id, 'The app package was replaced while permission was pending');
       policy.enabled = false;
+      // Grants given to the old code must not carry over to the new code: re-derive
+      // decisions from the new manifest (requested -> ask, dropped -> block), keep
+      // only the user's explicit blocks, and drop every method-level allow.
+      const defaults = defaultCapabilityDecisions(app);
+      const capabilityDecisions = { ...defaults };
+      // A block counts as the user's own only when the OLD package requested that
+      // capability; a block on an unrequested capability was just the default and
+      // must not turn a newly requested capability into a silent block.
+      const previouslyRequested: string[] = existing?.manifest?.requestedCapabilities ?? [];
+      for (const capability of APP_BROWSER_CAPABILITIES) {
+        if (policy.capabilityDecisions[capability] === 'block' && previouslyRequested.includes(capability) && manifest.requestedCapabilities.includes(capability)) capabilityDecisions[capability] = 'block';
+      }
+      const methodDecisions = Object.fromEntries(Object.entries(policy.methodDecisions).filter(([, decision]) => decision === 'block'));
+      policy = normalizePolicy({ ...policy, capabilityDecisions, methodDecisions, grants: {}, methodOverrides: {} });
     }
     policy.updatedAt = now;
     // Commit changed bytes and their disabled policy atomically so a crash cannot launch new code under an old enabled policy.
@@ -2382,7 +3045,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   async function deleteOwnedStorageAndFiles(appId: string): Promise<void> {
     const errors: Error[] = [];
-    const prefix = `nativekit.appBrowser.${appId}.`;
+    // Exact registry keys plus the unambiguous v2 namespace. Legacy undelimited
+    // keys are only removed via the registry: a legacy prefix scan would also
+    // match ids such as `${appId}.x`.
+    const prefix = appKeyPrefix(appId);
     const resources = (await idbGetAll<NativeResource>('resources')).filter((item) => item.appId === appId);
     const preferenceTargets = new Map(resources.filter((item): item is Extract<NativeResource, { kind: 'preference' }> => item.kind === 'preference').map((item) => [item.nativeKey, item]));
     try {
@@ -2397,6 +3063,15 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       try { await nativeKit.secureStorage.remove(resource.nativeKey); await idbDelete('resources', resource.id); }
       catch (error) { errors.push(cleanupError(`secure-storage key ${resource.logicalId}`, error)); }
     }
+    // Uninstall and clear-data delete everything this app published for other apps. (Closing
+    // or disabling the app keeps it; disabled owners are simply unreadable. A dataSharing
+    // block deletes it through setCapabilityDecision.)
+    try { await sharedData.dropOwner(appId); }
+    catch (error) { errors.push(cleanupError('shared-data deletion', error)); }
+    // Key-based shared storage: the app's own stores, keys and the grants others hold go,
+    // and so do the grants this app held as a reader.
+    try { await sharedStorage.dropOwner(appId); await sharedStorage.dropReader(appId); }
+    catch (error) { errors.push(cleanupError('shared-storage deletion', error)); }
     if (nativeKit.config.features.filesystem === true) for (const directory of ['Data', 'Cache']) {
       try { await nativeKit.filesystem.rmdir({ directory, path: safeRelativeDataPath(appId, ''), recursive: true }); }
       catch (error) { if (!isMissingResourceError(error)) errors.push(cleanupError(`${directory} filesystem root`, error)); }
@@ -2406,6 +3081,9 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   async function releaseOwnedNativeState(appId: string, capability?: AppBrowserCapability): Promise<void> {
     const errors: Error[] = [];
+    // In-memory only, cannot fail: cached user tokens and open inter-app requests.
+    if (!capability || capability === 'identity') identityBroker.revokeApp(appId);
+    if (!capability || capability === 'messaging') messageRouter.dropApp(appId);
     if ((!capability || capability === 'backgroundLocation') && backgroundLocationOwner === appId) {
       try { await nativeKit.backgroundLocation.stop(); backgroundLocationOwner = null; }
       catch (error) { errors.push(cleanupError('background-location stop', error)); }
@@ -2451,6 +3129,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         catch (error) { errors.push(cleanupError('isolated renderer close', error)); }
       }
       session.frame?.remove();
+      messageRouter.dropSession(sessionId);
+      for (const [subscriptionId, entry] of messageListeners) if (entry.sessionId === sessionId) messageListeners.delete(subscriptionId);
       const hasAnotherAppSession = Array.from(sessions.values()).some((candidate) => candidate.id !== sessionId && candidate.app.id === session.app.id);
       if (!hasAnotherAppSession) {
         try { await releaseOwnedNativeState(session.app.id); }
@@ -2537,9 +3217,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     throwCleanupErrors(errors, `One or more subscriptions for ${appId} could not be revoked`);
   }
 
-  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action']);
+  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message']);
 
   function assertExposedMethod(method: string): void {
+    if (parseMiniAppPolicyKey(method)) return; // identity:<service>, msg:<from>><to>:<topic> or share:<reader>><owner>:<key>
     if (!METHOD_RE.test(method) || (!methods[method] && !subscriptionMethods.has(method))) throw new Error('Method is not exposed by App Browser');
   }
 
@@ -2547,28 +3228,181 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (!APP_BROWSER_CAPABILITIES.includes(capability)) throw new Error(`Unknown capability: ${capability}`);
     if (!validPermissionDecision(decision)) throw new Error('Capability decision must be ask, allow, or block');
     cancelPendingPermissions((request) => request.appId === appId && request.capability === capability, `Capability ${capability} policy changed while permission was pending`);
-    const app = await getApp(appId); const policy = await getPolicy(app);
-    policy.capabilityDecisions[capability] = decision;
-    const normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
-    await idbPut('policies', normalized);
+    const app = await getApp(appId);
+    let normalized: AppPolicy;
+    if (nativePolicy.active()) {
+      // Native applies a lowering at once; a raise waits for the user in native trusted UI.
+      await nativePolicy.setCapability(app, capability, decision);
+      normalized = await getPolicy(app);
+    } else {
+      const policy = await getPolicy(app);
+      policy.capabilityDecisions[capability] = decision;
+      normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
+      await idbPut('policies', normalized);
+    }
     if (decision !== 'allow') await runCleanupOperations(`Capability ${capability} was revoked, but some active resources could not be released`, [
       ['subscription revocation', () => removeSubscriptions(appId, (subscription) => subscription.capability === capability)],
       ['native resource revocation', () => releaseOwnedNativeState(appId, capability)],
       ...((capability === 'miniUI' || capability === 'floatingUI' || capability === 'homeWidget')
         ? [['UI artifact deactivation', () => artifactManager.deactivateOwner(artifactOwner(app), capability === 'miniUI' ? 'mini-ui' : capability === 'floatingUI' ? 'floating-ui' : 'home-widget')] as [string, () => Promise<void>]] : []),
+      ...(capability === 'dataSharing' && decision === 'block'
+        ? [['shared-data deletion', async () => { await sharedData.dropOwner(appId); await sharedStorage.dropOwner(appId); await sharedStorage.dropReader(appId); }] as [string, () => Promise<void>]] : []),
     ]);
     return normalized;
+  }
+
+  async function setNetworkMode(appId: string, mode: string): Promise<AppPolicy> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    const next = normalizeAppBrowserNetworkMode(mode);
+    const previous = policy.networkMode ?? 'full';
+    if (next === previous) return policy;
+    policy.networkMode = next;
+    policy.updatedAt = new Date().toISOString();
+    const normalized = normalizePolicy(policy);
+    await idbPut('policies', normalized);
+    // Running sessions keep their launch-time network mode; stop them so the new mode applies.
+    await stopAppSessions(appId);
+    return normalized;
+  }
+
+  /**
+   * User-set site lists from the control panel. allowedHosts is the list used in 'hosts'
+   * mode ("only these sites"); blockedHosts is refused in every mode. Entries are host
+   * names ("api.example.com", "*.example.com", "example.com:8443"); URLs are reduced to
+   * their host. Running sessions are stopped so the new lists reach the renderer CSP.
+   */
+  async function setUserHosts(appId: string, list: 'allowedHosts' | 'blockedHosts', hosts: unknown): Promise<AppPolicy> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    const next = validateHosts(normalizeUserHostEntries(hosts));
+    if (next.length > 100) throw new Error('At most 100 sites can be listed');
+    if (next.join('\n') === policy[list].join('\n')) return policy;
+    policy[list] = next;
+    if (list === 'allowedHosts') policy.customHosts = true;
+    policy.updatedAt = new Date().toISOString();
+    const normalized = normalizePolicy(policy);
+    await idbPut('policies', normalized);
+    await stopAppSessions(appId);
+    return normalized;
+  }
+
+  // ---------------------------------------------------------------- mini-app control panel
+  // Data shown by the native info sheet comes from the real stores, and every change
+  // goes through the same functions that the RPC path enforces (getPolicy /
+  // getAppBrowserPermissionDecision read 'policies' on every native call).
+
+  async function panelSnapshot(app: AppMetadata): Promise<Record<string, any>> {
+    const policy = await getPolicy(app);
+    const audit = (await idbGetAll<AuditRecord>('audit')).filter((row) => row.appId === app.id);
+    const netUsage = (await idbGet<NetUsageRecord>('netstats', app.id)) ?? null;
+    let usage: Record<string, any> | null = null; let usageError = '';
+    try { usage = await appUsage(app.id); } catch (error) { usageError = `Storage usage is unavailable: ${error instanceof Error ? error.message : String(error)}`; }
+    const session = Array.from(sessions.values()).find((item) => item.app.id === app.id);
+    return buildMiniAppPanelSnapshot({
+      app: app as any,
+      renderer: session?.renderer ?? 'isolated',
+      policy,
+      capabilities: APP_BROWSER_CAPABILITIES,
+      methodCapabilities: Object.fromEntries(Object.entries(methods).map(([method, definition]) => [method, (definition as MethodDefinition).capability])),
+      effective: (method, capability) => getAppBrowserPermissionDecision(policy, method, capability as AppBrowserCapability),
+      audit,
+      auditLimit: config.auditLogLimit,
+      netUsage,
+      usage,
+      usageError,
+    });
+  }
+
+  async function clearAppDataFromPanel(appId: string): Promise<void> {
+    await cleanupApp(appId);
+    // Isolated WebView profile (cookies, localStorage, IndexedDB, cache) lives in the
+    // app's own mini-app process slot (':nativekit_appN', plus any pre-slot copy in
+    // ':nativekit_isolated'); delete it once the session is closed.
+    if (typeof (NativeKitIsolatedBrowser as any)?.clearSiteData === 'function') {
+      try { await (NativeKitIsolatedBrowser as any).clearSiteData({ appId }); } catch { /* Not available on this platform / web. */ }
+    }
+    window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { appId, state: 'dataCleared' } }));
+  }
+
+  /**
+   * Handles one control-panel action for an app. Returns `{ snapshot }` after a
+   * change, the snapshot itself for 'snapshot', or `{ closing: true }` when the
+   * action closes the app (the caller replies before the session is torn down so
+   * the native sheet can dismiss cleanly).
+   */
+  async function handlePanelRequest(appId: string, sessionId: string | undefined, action: string, payload: unknown, reply?: (result: Record<string, any>) => Promise<void>): Promise<Record<string, any>> {
+    const request = parseMiniAppPanelRequest(action, payload);
+    const app = await getApp(appId, false);
+    const answer = async (result: Record<string, any>) => { if (reply) { try { await reply(result); } catch { /* channel closed */ } } return result; };
+    switch (request.action) {
+      case 'snapshot':
+        return answer(await panelSnapshot(app));
+      case 'setCapability':
+        if (!(APP_BROWSER_CAPABILITIES as readonly string[]).includes(request.capability)) throw new Error('Unknown capability');
+        await setCapabilityDecision(appId, request.capability as AppBrowserCapability, request.decision);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'setMethod':
+        await setMethodDecision(appId, request.method, request.decision);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'clearActivity':
+        for (const row of await idbGetAll<AuditRecord>('audit')) if (row.id != null && row.appId === appId) await idbDelete('audit', row.id);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'setNetworkMode': {
+        const policy = await getPolicy(app);
+        if ((policy.networkMode ?? 'full') === request.mode) return answer({ snapshot: await panelSnapshot(app) });
+        const result = await answer({ closing: true });
+        await setNetworkMode(appId, request.mode);
+        return result;
+      }
+      case 'setAllowedHosts':
+      case 'setBlockedHosts': {
+        // Only stop the app (and close the sheet) when the list really changed.
+        const before = await getPolicy(app);
+        const list = request.action === 'setAllowedHosts' ? 'allowedHosts' : 'blockedHosts';
+        const next = validateHosts(normalizeUserHostEntries(request.hosts));
+        const mode = request.action === 'setAllowedHosts' ? request.mode : undefined;
+        const modeChanges = mode !== undefined && mode !== (before.networkMode ?? 'full');
+        if (next.join('\n') === before[list].join('\n') && !modeChanges) return answer({ snapshot: await panelSnapshot(app) });
+        const apply = async () => {
+          await setUserHosts(appId, list, request.hosts);
+          if (modeChanges && mode) await setNetworkMode(appId, mode);
+        };
+        const running = Array.from(sessions.values()).some((item) => item.app.id === appId);
+        if (!running) { await apply(); return answer({ snapshot: await panelSnapshot(app) }); }
+        const result = await answer({ closing: true });
+        await apply();
+        return result;
+      }
+      case 'clearData': {
+        const result = await answer({ closing: true });
+        await clearAppDataFromPanel(appId);
+        return result;
+      }
+      case 'close': {
+        const result = await answer({ closing: true });
+        if (sessionId) await stop(sessionId); else await stopAppSessions(appId);
+        return result;
+      }
+    }
   }
 
   async function setMethodDecision(appId: string, method: string, decision: AppBrowserPermissionDecision | 'inherit'): Promise<AppPolicy> {
     assertExposedMethod(method);
     if (decision !== 'inherit' && !validPermissionDecision(decision)) throw new Error('Method decision must be inherit, ask, allow, or block');
     cancelPendingPermissions((request) => request.appId === appId && request.method === method, `Method ${method} policy changed while permission was pending`);
-    const app = await getApp(appId); const policy = await getPolicy(app);
-    if (decision === 'inherit') delete policy.methodDecisions[method]; else policy.methodDecisions[method] = decision;
-    const normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
-    await idbPut('policies', normalized);
+    const app = await getApp(appId);
+    let normalized: AppPolicy;
+    if (nativePolicy.active()) {
+      await nativePolicy.setMethod(app, method, decision);
+      normalized = await getPolicy(app);
+    } else {
+      const policy = await getPolicy(app);
+      if (decision === 'inherit') delete policy.methodDecisions[method]; else policy.methodDecisions[method] = decision;
+      normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() });
+      await idbPut('policies', normalized);
+    }
     if (decision === 'ask' || decision === 'block') {
+      const keyed = parseMiniAppPolicyKey(method);
+      if (keyed?.kind === 'identity') identityBroker.revokeApp(appId, keyed.service);
       const resourceCapability = method === 'backgroundLocation.start' ? 'backgroundLocation' : method === 'notifications.schedule' ? 'notifications' : method === 'alarms.schedule' ? 'alarms' : undefined;
       const operations: Array<[string, () => Promise<void>]> = [['subscription revocation', () => removeSubscriptions(appId, (subscription) => subscription.method === method)]];
       if (resourceCapability) operations.push(['native resource revocation', () => releaseOwnedNativeState(appId, resourceCapability)]);
@@ -2623,6 +3457,38 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   const hostSurface = Object.freeze({
     capabilities: APP_BROWSER_CAPABILITIES,
+    /**
+     * Mini-app agent tools. registerWithAgent() publishes miniapp_tools / miniapp_skill /
+     * miniapp_call to the native agent (NativeKit.agent.registerUiTool); the rest is for host UI
+     * (activity / undo screens) and tests.
+     */
+    agentTools: Object.freeze({
+      list: () => agentTools.listTools(),
+      skill: (appId: string) => agentTools.getSkill(appId),
+      call: (appId: string, tool: string, input?: unknown, options?: { sessionKey?: string }) => agentTools.call(appId, tool, input, options),
+      undo: (undoId: string, options?: { sessionKey?: string }) => agentTools.undo(undoId, options),
+      auditLog: (limit?: number) => agentTools.auditLog(limit),
+      undoLog: (limit?: number) => agentTools.undoLog(limit),
+      grants: () => agentTools.grants(),
+      revoke: (appId: string, tool?: string) => agentTools.revoke(appId, tool),
+      endSession: (sessionKey: string) => agentTools.endSession(sessionKey),
+      setPermissionHandler: (handler?: (request: PermissionAsk) => Promise<PermissionChoice>) => { agentPermissionHandler = typeof handler === 'function' ? handler : undefined; },
+      // Called by the agent's chat page (www/agent.html, module 72-miniapp-tools) after boot.
+      // Idempotent: concurrent calls share one registration.
+      registerWithAgent: async () => {
+        if (unregisterAgentTools) return { registered: true };
+        if (!registeringAgentTools) {
+          if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
+          registeringAgentTools = registerAgentTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, agentTools)
+            .then((off) => { unregisterAgentTools = off; })
+            .finally(() => { registeringAgentTools = undefined; });
+        }
+        await registeringAgentTools;
+        return { registered: true };
+      },
+      isRegisteredWithAgent: () => !!unregisterAgentTools,
+      unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); return { registered: false }; },
+    }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),
     /**
      * Zero-config quick add: the developer uploads a single web component module (`.js`/`.mjs`)
@@ -2673,7 +3539,9 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     cleanup: cleanupApp,
     remove: async (appId: string) => {
       cancelPendingPermissions((request) => request.appId === appId, 'The requesting app was removed');
-      const app = await getApp(appId); const policy = await getPolicy(app);
+      const app = await getApp(appId);
+      if (nativePolicy.active()) await nativePolicy.setEnabled(app, false);
+      const policy = await getPolicy(app);
       policy.enabled = false; policy.updatedAt = new Date().toISOString(); await idbPut('policies', policy);
       await runCleanupOperations(`App ${appId} was disabled but could not be fully removed; retry removal after resolving the reported native cleanup failures`, [
         ['session shutdown', () => stopAppSessions(appId)],
@@ -2735,21 +3603,27 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
     closeUrl: stopRemoteUrl,
     urlSessions: () => Array.from(remoteUrlSessions.values()).map(({ id, url, native }) => ({ id, url, native, nativeKit: false })),
-    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string } = {}) => {
+    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[] } = {}) => {
       if (!(target instanceof HTMLElement)) throw new Error('launch target must be an HTMLElement');
       const app = await getApp(appId); const policy = await getPolicy(app);
-      if (!policy.enabled) throw new Error(`Third-party app is disabled: ${appId}`);
+      if (!policy.enabled) throw new MiniAppLaunchError('APP_DISABLED', `${app.manifest.name} is turned off. Turn it on in App Browser to open it.`, `Third-party app is disabled: ${appId}`);
 
-      let isolatedFailure: unknown;
+      // There is no in-host fallback: with renderer 'isolated' a mini app runs in its own
+      // native process or not at all, and the user gets a plain-language reason.
       if (config.renderer === 'isolated') {
         try {
           if (!await canUseIsolatedRenderer()) throw new Error('The isolated native renderer is unavailable on this platform');
           await ensureNativeListeners();
           await stageNativeApp(app);
           for (const remote of Array.from(remoteUrlSessions.keys())) await stopRemoteUrl(remote);
-          for (const active of Array.from(sessions.values()).filter((item) => item.renderer === 'isolated')) await stop(active.id);
+          // Android keeps up to six mini apps open (one per process slot) so they can message
+          // each other: only an older session of the same app is replaced, and the native
+          // host recycles the least-recently-used background slot when all are taken. With
+          // one slot (iOS) the open app is replaced as before.
+          const concurrent = await maxConcurrentIsolatedSessions();
+          for (const active of Array.from(sessions.values()).filter((item) => item.renderer === 'isolated' && (concurrent <= 1 || item.app.id === app.id))) await stop(active.id);
           const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
-          const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, requests: [], subscriptions: new Map(), loadCount: 0 };
+          const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0 };
           sessions.set(sessionId, session);
           try {
             const opened = await NativeKitIsolatedBrowser.open({
@@ -2761,11 +3635,17 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               entry: app.manifest.entry,
               bootstrap: bootstrapSource(token, app),
               allowedHosts: policy.allowedHosts,
-              allowDirectNetwork: config.allowDirectWebNetwork && (policy.networkMode ?? 'full') !== 'sandboxed',
+              blockedHosts: policy.blockedHosts,
+              allowDirectNetwork: directWebNetworkAllowed(policy),
               networkMode: policy.networkMode ?? 'full',
               mediaAutoplay: policy.mediaAutoplay === true,
               colorScheme: policy.colorScheme ?? 'dark',
               hangTerminationDelayMs: config.isolated.hangTerminationDelayMs,
+              // Android host watchdog budgets for the app's process slot (ignored on iOS).
+              resourceWatchdog: config.isolated.resourceWatchdog ?? {},
+              // Slots the native host must not recycle for this launch: sessions waiting on
+              // a reply, and the app that asked to open this one.
+              protectedSessionIds: Array.from(new Set([...messageRouter.busySessionIds(), ...(options.protectedSessionIds ?? [])])),
             });
             if (session.nativeOrigin && session.nativeOrigin !== opened.origin) throw new Error('Isolated renderer origin changed during launch');
             session.nativeOrigin = opened.origin;
@@ -2779,20 +3659,22 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             throw error;
           }
         } catch (error) {
-          isolatedFailure = error;
-          window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { appId, renderer: 'isolated', state: 'launchFailed', reason: serializeError(error).message } }));
-          if (!config.isolated.fallbackToIframe) throw error;
+          const failure = friendlyMiniAppLaunchError(error, app.manifest.name);
+          console.warn(`[app-browser] ${appId} could not start in its isolated process:`, failure.detail);
+          window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { appId, renderer: 'isolated', state: 'launchFailed', code: failure.code, message: failure.message, reason: failure.detail } }));
+          throw failure;
         }
       }
+
+      // renderer 'iframe' is an explicit configuration for the web/dev build only.
 
       const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
       const frame = document.createElement('iframe'); frame.className = options.className ?? 'nativekit-app-browser-frame'; frame.title = app.manifest.name;
       frame.setAttribute('sandbox', 'allow-scripts'); frame.referrerPolicy = 'no-referrer'; frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'");
-      const session: RpcSession = { id: sessionId, app, renderer: 'iframe', frame, token, requests: [], subscriptions: new Map(), loadCount: 0 }; sessions.set(sessionId, session);
+      const session: RpcSession = { id: sessionId, app, renderer: 'iframe', frame, token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0 }; sessions.set(sessionId, session);
       frame.addEventListener('load', () => { session.loadCount += 1; if (session.loadCount > 1) void stop(sessionId).catch(() => undefined); });
       frame.srcdoc = buildDocument(app, config, token, policy);
       if (options.replace !== false) target.replaceChildren(frame); else target.append(frame);
-      if (isolatedFailure) window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { sessionId, appId, renderer: 'iframe', state: 'fallback', reason: serializeError(isolatedFailure).message } }));
       return { id: sessionId, appId, renderer: 'iframe', frame, stop: () => stop(sessionId) };
     },
     stop,
@@ -2806,8 +3688,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     resolvePermissionRequest: async (requestId: string, action: AppBrowserPermissionAction) => resolvePermissionRequest(String(requestId), action),
     setEnabled: async (appId: string, enabled: boolean) => {
       if (!enabled) cancelPendingPermissions((request) => request.appId === appId, 'The requesting app was disabled');
-      const app = await getApp(appId); const policy = await getPolicy(app); policy.enabled = !!enabled;
-      const normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() }); await idbPut('policies', normalized);
+      const app = await getApp(appId);
+      let normalized: AppPolicy;
+      if (nativePolicy.active()) {
+        // Turning an app off applies at once; turning it on needs the user's native confirmation.
+        await nativePolicy.setEnabled(app, !!enabled);
+        normalized = await getPolicy(app);
+      } else {
+        const policy = await getPolicy(app); policy.enabled = !!enabled;
+        normalized = normalizePolicy({ ...policy, updatedAt: new Date().toISOString() }); await idbPut('policies', normalized);
+      }
       if (!enabled) await runCleanupOperations(`App ${appId} was disabled, but some active resources could not be revoked`, [
         ['session shutdown', () => stopAppSessions(appId)],
         ['native resource revocation', () => releaseOwnedNativeState(appId)],
@@ -2818,21 +3708,23 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     setCapabilityDecision,
     setCapability: async (appId: string, capability: AppBrowserCapability, enabled: boolean) => setCapabilityDecision(appId, capability, enabled ? 'allow' : 'block'),
     setMethodDecision,
-    setMethodPermission: async (appId: string, method: string, enabled: boolean | null) => setMethodDecision(appId, method, enabled == null ? 'inherit' : enabled ? 'allow' : 'block'),
-    setAllowedHosts: async (appId: string, hosts: string[]) => { const app = await getApp(appId); const policy = await getPolicy(app); const requested = new Set(app.manifest.allowedHosts); const previous = policy.allowedHosts.join('\n'); policy.allowedHosts = validateHosts(hosts).filter((host) => requested.has(host)); policy.updatedAt = new Date().toISOString(); await idbPut('policies', policy); if (policy.allowedHosts.join('\n') !== previous) await stopAppSessions(appId); return policy; },
-    setNetworkMode: async (appId: string, mode: string) => {
-      const app = await getApp(appId); const policy = await getPolicy(app);
-      const next = normalizeAppBrowserNetworkMode(mode);
-      const previous = policy.networkMode ?? 'full';
-      if (next === previous) return policy;
-      policy.networkMode = next;
-      policy.updatedAt = new Date().toISOString();
-      const normalized = normalizePolicy(policy);
-      await idbPut('policies', normalized);
-      // Running sessions keep their launch-time network mode; stop them so the new mode applies.
-      await stopAppSessions(appId);
-      return normalized;
+    /** Host sign-in for mini-app identity. Only the host UI calls these; no mini app can. */
+    identity: {
+      status: () => identityBroker.hostStatus(),
+      beginSignIn: () => identityBroker.beginSignIn(),
+      completeSignIn: (callbackUrl: string) => identityBroker.completeSignIn(String(callbackUrl)),
+      signOut: () => identityBroker.signOut(),
     },
+    setMethodPermission: async (appId: string, method: string, enabled: boolean | null) => setMethodDecision(appId, method, enabled == null ? 'inherit' : enabled ? 'allow' : 'block'),
+    setNetworkMode,
+    /** User-set site lists: the "only allow" list (used in hosts mode) and the blocked list (every mode). */
+    setAllowedHosts: (appId: string, hosts: unknown) => setUserHosts(appId, 'allowedHosts', hosts),
+    setBlockedHosts: (appId: string, hosts: unknown) => setUserHosts(appId, 'blockedHosts', hosts),
+    /** Mini-app control panel: the same model and actions the native info sheet uses. */
+    panel: Object.freeze({
+      snapshot: async (appId: string) => panelSnapshot(await getApp(appId, false)),
+      handle: (appId: string, action: string, payload: unknown = {}) => handlePanelRequest(appId, undefined, action, payload),
+    }),
     setMediaAutoplay: async (appId: string, enabled: boolean) => {
       const app = await getApp(appId); const policy = await getPolicy(app);
       policy.mediaAutoplay = !!enabled;

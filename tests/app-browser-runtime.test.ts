@@ -1,6 +1,8 @@
 import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDB } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  appKey,
+  appKeyPrefix,
   boundedJson,
   createAppBrowser,
   createAppBrowserMethodTable,
@@ -14,6 +16,7 @@ import {
   runWithDurablePrecondition,
   serializeError,
   saveInstalledAppAndPolicy,
+  ownedStorageKey,
   writeOwnedStorage,
 } from '../bridge/app-browser';
 
@@ -41,7 +44,6 @@ const appBrowserConfig = (overrides: Record<string, any> = {}) => ({
   },
   isolated: {
     enabled: false,
-    fallbackToIframe: true,
     stageChunkBytes: 262_144,
     androidMinApi: 28,
     hangTerminationDelayMs: 5_000,
@@ -141,9 +143,71 @@ describe('App Browser runtime bounds', () => {
 
     for (let index = 0; index < 64; index += 1) {
       const result = await writeOwnedStorage(failingAppId, 'preference', `key-${index}`, async (nativeKey) => nativeKey);
-      expect(result).toContain(`nativekit.appBrowser.${failingAppId}.key-${index}`);
+      expect(result).toBe(appKey(failingAppId, `key-${index}`));
     }
     await expect(writeOwnedStorage(failingAppId, 'preference', 'overflow', async () => undefined)).rejects.toThrow(/At most 64 preference keys/);
+  });
+});
+
+describe('App Browser storage key isolation', () => {
+  it('never maps two different apps onto the same native key or namespace', () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    expect(appKey(`edu.fees${suffix}`, 'x.token')).not.toBe(appKey(`edu.fees${suffix}.x`, 'token'));
+    expect(appKey('edu.fees.x', 'token').startsWith(appKeyPrefix('edu.fees'))).toBe(false);
+    expect(appKey('edu.fees', 'x.token').startsWith(appKeyPrefix('edu.fees.x'))).toBe(false);
+  });
+
+  it('does not resolve a key the calling app never wrote', async () => {
+    const owner = `edu.owner-${crypto.randomUUID()}`;
+    await writeOwnedStorage(owner, 'secure', 'x.token', async () => undefined);
+    await expect(ownedStorageKey(owner, 'secure', 'x.token')).resolves.toMatchObject({ nativeKey: appKey(owner, 'x.token') });
+    await expect(ownedStorageKey(`${owner}.x`, 'secure', 'token')).resolves.toBeNull();
+  });
+
+  it('cleanup removes only the cleaned app\'s keys, not those of an app whose id extends it', async () => {
+    installHostWindow();
+    const appId = `test.scope-${crypto.randomUUID()}`;
+    const otherId = `${appId}.x`;
+    const ownKey = appKey(appId, 'theme');
+    const otherKey = appKey(otherId, 'theme');
+    const legacyOtherKey = `nativekit.appBrowser.${otherId}.theme`;
+    const nativeKit = minimalNativeKit({
+      preferences: {
+        keys: vi.fn(async () => ({ keys: [ownKey, otherKey, legacyOtherKey] })),
+        remove: vi.fn(async () => undefined),
+      },
+    });
+    const host = createAppBrowser(nativeKit, appBrowserConfig());
+    await installRuntimeTestApp(host, appId);
+    await writeOwnedStorage(appId, 'preference', 'theme', async () => undefined);
+    await writeOwnedStorage(otherId, 'preference', 'theme', async () => undefined);
+
+    await expect(host.cleanup(appId)).resolves.toBeUndefined();
+    expect(nativeKit.preferences.remove).toHaveBeenCalledWith(ownKey);
+    expect(nativeKit.preferences.remove).not.toHaveBeenCalledWith(otherKey);
+    expect(nativeKit.preferences.remove).not.toHaveBeenCalledWith(legacyOtherKey);
+    await expect(ownedStorageKey(otherId, 'preference', 'theme')).resolves.toMatchObject({ nativeKey: otherKey });
+  });
+});
+
+describe('App Browser reinstall permission reset', () => {
+  it('does not carry grants from the old package over to changed code', async () => {
+    installHostWindow();
+    const appId = `test.reinstall-${crypto.randomUUID()}`;
+    const host = createAppBrowser(minimalNativeKit(), appBrowserConfig());
+    const install = (body: string, requestedCapabilities: string[]) => host.install({
+      files: [{ path: 'index.html', data: `<!doctype html><title>${body}</title>` }],
+      manifest: { id: appId, name: 'Reinstall test', version: '1.0.0', entry: 'index.html', requestedCapabilities, allowedHosts: [] },
+    });
+    await install('v1', ['camera', 'location', 'haptics']);
+    await host.setCapabilityDecision(appId, 'camera', 'allow');
+    await host.setCapabilityDecision(appId, 'location', 'allow');
+    await host.setCapabilityDecision(appId, 'haptics', 'block');
+
+    await install('v2', ['camera', 'haptics', 'preferences']);
+    const app = await host.get(appId);
+    expect(app.policy.enabled).toBe(false);
+    expect(app.policy.capabilityDecisions).toMatchObject({ camera: 'ask', location: 'block', haptics: 'block', preferences: 'ask' });
   });
 });
 
@@ -413,7 +477,7 @@ describe('App Browser usage and package-preserving cleanup', () => {
   it('reports ownership, cleans it, and preserves the installed package and policy', async () => {
     installHostWindow();
     const appId = `test.cleanup-success-${crypto.randomUUID()}`;
-    const nativeKey = `nativekit.appBrowser.${appId}.theme`;
+    const nativeKey = appKey(appId, 'theme');
     const nativeKit = minimalNativeKit({
       preferences: {
         keys: vi.fn(async () => ({ keys: [nativeKey] })),
@@ -439,7 +503,7 @@ describe('App Browser usage and package-preserving cleanup', () => {
   it('rejects failed cleanup and retains ownership metadata and the package for retry', async () => {
     installHostWindow();
     const appId = `test.cleanup-failure-${crypto.randomUUID()}`;
-    const nativeKey = `nativekit.appBrowser.${appId}.token`;
+    const nativeKey = appKey(appId, 'token');
     const removalFailure = new Error('secure erase denied');
     const nativeKit = minimalNativeKit({
       preferences: {

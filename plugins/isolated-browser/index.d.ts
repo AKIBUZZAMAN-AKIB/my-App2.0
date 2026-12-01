@@ -16,10 +16,14 @@ export interface IsolatedBrowserEvent {
   request?: string;
   state?: string;
   reason?: string;
+  /** Set by the native policy gate on calls it let through: stored_allow, allow_once, allow_always, or control. */
+  authorization?: string;
+  policyMethod?: string;
+  policyCapability?: string;
 }
 
 export interface NativeKitIsolatedBrowserPlugin extends Plugin {
-  runtimeInfo(): Promise<{ supported: boolean; platform: string; apiLevel?: number; persistentPartitions: boolean; profilePartitions?: boolean; completeSiteDataDeletion?: boolean }>;
+  runtimeInfo(): Promise<{ supported: boolean; platform: string; apiLevel?: number; persistentPartitions: boolean; profilePartitions?: boolean; completeSiteDataDeletion?: boolean; /** Mini apps that may be open at once (Android: one per process slot, 6; iOS: 1). Missing = 1. */ maxConcurrentSessions?: number }>;
   isStaged(options: { appId: string; integrity: string }): Promise<{ staged: boolean }>;
   beginStage(options: StageMetadata): Promise<{ stageId: string }>;
   writeStageChunk(options: { stageId: string; path: string; offset: number; data: string; final: boolean }): Promise<{ bytesWritten: number }>;
@@ -36,6 +40,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     bootstrap: string;
     allowedHosts: string[];
     allowDirectNetwork: boolean;
+    /** Hosts the user blocked for this app; refused by the renderer in every network mode. */
+    blockedHosts?: string[];
     /** Per-app network mode: 'sandboxed' blocks all remote traffic, 'hosts' allows approved hosts, 'full' allows open HTTPS/WSS internet (owner-approved). */
     networkMode?: 'sandboxed' | 'hosts' | 'full';
     /** When true, media may autoplay without a user gesture in this isolated renderer. */
@@ -43,7 +49,29 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     /** Status/navigation bar icon contrast for the isolated window. Default 'dark' = dark bars with light icons. */
     colorScheme?: 'dark' | 'light';
     hangTerminationDelayMs: number;
-  }): Promise<{ origin: string }>;
+    /**
+     * Host-only: open sessions whose process slot must not be recycled for this launch
+     * (the opener of a launch-on-message, sessions with a pending apps.request). The
+     * Android host otherwise recycles the least-recently-used background app when all
+     * six slots are in use. Ignored on iOS.
+     */
+    protectedSessionIds?: string[];
+    /**
+     * Android host watchdog budgets for the app's process slot. A slot over budget for
+     * `warnAfterSamples` consecutive samples gets a 'resourceWarning' status; after
+     * `killAfterSamples` it is killed and reported as 'processGone'. Ignored on iOS.
+     */
+    resourceWatchdog?: {
+      enabled?: boolean;
+      sampleIntervalMs?: number;
+      foregroundMemoryBudgetMb?: number;
+      backgroundMemoryBudgetMb?: number;
+      foregroundCpuBudgetPercent?: number;
+      backgroundCpuBudgetPercent?: number;
+      warnAfterSamples?: number;
+      killAfterSamples?: number;
+    };
+  }): Promise<{ origin: string; /** Android: the process slot the host assigned. */ slot?: number }>;
   openUrl(options: {
     sessionId: string;
     url: string;
@@ -73,9 +101,67 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   dismissPermission(options: { sessionId: string; requestId: string }): Promise<void>;
   postMessage(options: { sessionId: string; message: string }): Promise<void>;
   close(options: { sessionId: string }): Promise<void>;
+  /** Reply to an isolatedBrowserPanelRequest from the native mini-app control panel. */
+  panelResponse(options: { sessionId: string; requestId: string; result?: string; error?: string }): Promise<void>;
+  /** Deletes an app's isolated WebView site data (cookies, storage, cache); the app must be closed. */
+  clearSiteData(options: { appId: string }): Promise<void>;
+  /**
+   * Native mini-app policy store (Android: Keystore-encrypted SharedPreferences, iOS:
+   * Keychain). Host JS reads it and requests changes; it never grants: register only
+   * produces ask/block, lowering applies at once, raising waits for the user in native
+   * trusted UI. Every isolated broker call is decided natively before JS sees it.
+   */
+  policyRegister(options: { appId: string; integrity: string; requestedCapabilities: string[]; legacy?: Record<string, unknown> }): Promise<{ policy: NativeMiniAppPolicy }>;
+  policyGet(options: { appId: string }): Promise<{ policy: NativeMiniAppPolicy | null }>;
+  policySetDecision(options: { appId: string; appName?: string; capability?: string; method?: string; decision: 'allow' | 'ask' | 'block' | 'inherit' }): Promise<{ policy: NativeMiniAppPolicy }>;
+  policySetEnabled(options: { appId: string; appName?: string; enabled: boolean }): Promise<{ policy: NativeMiniAppPolicy }>;
+  /** Key-based shared storage: native trusted UI confirms, then native stores the reader's sread:/swrite: grants. */
+  policyAddShareGrant(options: { appId: string; appName?: string; owner: string; ownerName?: string; store: string; access: 'read' | 'write' | 'readwrite' }): Promise<{ policy: NativeMiniAppPolicy }>;
+  /** Removes a reader's sread:/swrite: grants for one owner store. Never prompts. */
+  policyRemoveShareGrant(options: { appId: string; owner: string; store: string; access?: 'read' | 'write' | 'readwrite' }): Promise<{ policy: NativeMiniAppPolicy | null }>;
+  /** Iframe fallback: the native gate decides (and prompts for) one call. Rejects when denied. */
+  authorizeCall(options: { appId: string; appName?: string; method: string; argumentSummary?: string }): Promise<{ authorization: 'stored_allow' | 'allow_once' | 'allow_always'; capability: string }>;
   addListener(eventName: 'isolatedBrowserRequest', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'isolatedBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: 'isolatedBrowserPanelRequest', listenerFunc: (event: IsolatedBrowserPanelRequestEvent) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: 'isolatedBrowserPolicyDecision', listenerFunc: (event: IsolatedBrowserPolicyDecisionEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'remoteBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
 }
 
+export interface IsolatedBrowserPanelRequestEvent {
+  sessionId: string;
+  appId: string;
+  requestId: string;
+  action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'setAllowedHosts' | 'setBlockedHosts' | 'clearData' | 'clearActivity' | 'close';
+  /** JSON object string. */
+  payload: string;
+  /** Always 'host': the request came from the trusted panel the native host draws, never from a mini-app process. */
+  source: 'host';
+}
+
 export declare const NativeKitIsolatedBrowser: NativeKitIsolatedBrowserPlugin;
+
+export interface NativeMiniAppPolicy {
+  appId: string;
+  integrity: string;
+  enabled: boolean;
+  capabilityDecisions: Record<string, 'allow' | 'ask' | 'block'>;
+  methodDecisions: Record<string, 'allow' | 'ask' | 'block'>;
+  requested: string[];
+  /** Keyed policy keys the package declares (identity:, msg:, share:). */
+  declared?: string[];
+  /** Key-based shared-storage grants (sread:/swrite:) the user confirmed natively. */
+  shareGrants?: string[];
+  failClosed: boolean;
+  source: 'native';
+}
+
+/** A broker call the native policy gate denied (it never reached host JS). */
+export interface IsolatedBrowserPolicyDecisionEvent {
+  sessionId: string;
+  appId: string;
+  method: string;
+  capability: string;
+  code: string;
+  message: string;
+}

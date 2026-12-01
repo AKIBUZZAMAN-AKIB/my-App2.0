@@ -123,11 +123,10 @@ jobs:
       - name: Install
         run: npm ci --engine-strict=false
 
-      # Same gate as `npm audit --audit-level=moderate`, with one dated exception
-      # (2026-11-18): GHSA-fc5q-39xc-vjpf on picomatch only, because no fixed
-      # picomatch exists yet (https://github.com/advisories/GHSA-fc5q-39xc-vjpf).
-      # Every other advisory still fails. Remove the entry in
-      # scripts/audit-check.mjs when picomatch ships a fix.
+      # Same gate as `npm audit --audit-level=moderate`. scripts/audit-check.mjs
+      # holds a dated allowlist for advisories with no installable fix; it is
+      # empty since 2026-12-01 (the picomatch advisory GHSA-fc5q-39xc-vjpf was
+      # withdrawn by GitHub). Every advisory at moderate or above fails.
       - name: Audit locked dependencies
         run: node scripts/audit-check.mjs --audit-level=moderate
 
