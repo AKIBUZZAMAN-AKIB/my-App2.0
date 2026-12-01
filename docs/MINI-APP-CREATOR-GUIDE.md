@@ -170,7 +170,8 @@ Use `connectedCallback()` for your async work — that's when `window.NativeKit`
 ## 7. Isolation & lifecycle
 
 - **Renderer:** the shell uses an **isolated** renderer where available (Android separate app process + authenticated
-  chunked IPC; iOS WebKit-process heartbeat/replacement), with an **opaque iframe** fallback (`fallbackToIframe`). The
+  chunked IPC; iOS WebKit-process heartbeat/replacement). There is no in-host iframe fallback: if the isolated process
+  cannot start, the launch fails with a plain-language error for the user. The
   mode is `appBrowser.renderer = "isolated"` and `appBrowser.isolated` config.
 - **Data isolation:** preferences/secure storage/sqlite/filesystem are namespaced per app id
   (`safeRelativeDataPath`/`appDatabase`), e.g. `nativekit-app-browser/<appId>/...` and per-app databases. They are

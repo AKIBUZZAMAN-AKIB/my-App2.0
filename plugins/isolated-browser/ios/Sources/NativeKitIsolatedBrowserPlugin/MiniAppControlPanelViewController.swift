@@ -106,7 +106,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
         guard snapshot != nil, let s = Section(rawValue: section) else { return loadError }
         switch s {
         case .permissions: return "Allow: runs without asking. Ask: you confirm each use. Block: always refused. Changes apply immediately."
-        case .network: return "Changing the network mode closes the app; open it again to use the new rule."
+        case .network: return "Apps work like a normal browser unless you restrict them. Blocked sites are refused in every mode; \"Only allow\" switches the app to approved sites. Changes close the app; open it again to use the new rule."
         case .activity: return "\(audit["total"] as? Int ?? 0) native calls logged"
         default: return nil
         }
@@ -117,7 +117,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
         switch s {
         case .about: return aboutRows.count
         case .permissions: return capabilities.count
-        case .network: return 2 + max(1, hosts.count)
+        case .network: return 4 + max(1, hosts.count)
         case .activity: return max(1, auditEntries.count) + (auditEntries.isEmpty ? 0 : 1)
         case .storage: return storageRows.count + 1
         case .actions: return 1
@@ -162,14 +162,22 @@ final class MiniAppControlPanelViewController: UITableViewController {
                 control.accessibilityLabel = "Network mode"
                 control.addTarget(self, action: #selector(networkChanged(_:)), for: .valueChanged)
                 cell.accessoryView = control
-            } else if indexPath.row == 1 {
+            } else if indexPath.row == 1 || indexPath.row == 2 {
+                let blocked = indexPath.row == 1
+                let list = (network[blocked ? "blockedHosts" : "allowedHosts"] as? [String]) ?? []
+                cell.textLabel?.text = blocked ? "Blocked sites" : "Only allow"
+                cell.detailTextLabel?.text = list.isEmpty ? (blocked ? "None" : "Not set") : list.prefix(4).joined(separator: ", ") + (list.count > 4 ? " +\(list.count - 4)" : "")
+                cell.accessoryType = .disclosureIndicator
+                cell.selectionStyle = .default
+                cell.accessibilityTraits = .button
+            } else if indexPath.row == 3 {
                 cell.textLabel?.text = "\(network["totalRequests"] as? Int ?? 0)"
                 cell.detailTextLabel?.text = "Requests seen"
             } else if hosts.isEmpty {
                 cell.textLabel?.text = "No network traffic recorded yet."
                 cell.textLabel?.textColor = .secondaryLabel
             } else {
-                let host = hosts[indexPath.row - 2]
+                let host = hosts[indexPath.row - 4]
                 cell.textLabel?.text = host["host"] as? String
                 cell.detailTextLabel?.text = "\(host["count"] as? Int ?? 0) requests"
             }
@@ -219,6 +227,8 @@ final class MiniAppControlPanelViewController: UITableViewController {
             return
         }
         switch s {
+        case .network where indexPath.row == 1 || indexPath.row == 2:
+            editSiteList(blocked: indexPath.row == 1)
         case .activity where !auditEntries.isEmpty && indexPath.row == auditEntries.count:
             act("clearActivity", [:])
         case .storage where indexPath.row == storageRows.count:
@@ -237,6 +247,34 @@ final class MiniAppControlPanelViewController: UITableViewController {
         guard sender.tag < capabilities.count else { return }
         let id = capabilities[sender.tag]["id"] as? String ?? ""
         act("setCapability", ["capability": id, "decision": ["allow", "ask", "block"][sender.selectedSegmentIndex]])
+    }
+
+    /// Lets the user type a site list (one per line, or comma separated). Saving the "only
+    /// allow" list also switches the app to approved sites so the list takes effect.
+    private func editSiteList(blocked: Bool) {
+        let current = (network[blocked ? "blockedHosts" : "allowedHosts"] as? [String]) ?? []
+        let alert = UIAlertController(
+            title: blocked ? "Blocked sites" : "Only allow these sites",
+            message: blocked ? "This app can never reach these sites (subdomains included). Separate sites with commas, e.g. ads.example.com" : "The app will reach only these sites. Separate sites with commas, e.g. api.example.com, *.example.com",
+            preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = current.joined(separator: ", ")
+            field.placeholder = "example.com"
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        let action = blocked ? "setBlockedHosts" : "setAllowedHosts"
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Clear", style: .destructive) { [weak self] _ in self?.act(action, ["hosts": [String]()]) })
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            let raw = alert?.textFields?.first?.text ?? ""
+            let hosts = raw.components(separatedBy: CharacterSet(charactersIn: ", \n\t")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            var payload: [String: Any] = ["hosts": hosts]
+            if !blocked && !hosts.isEmpty { payload["mode"] = "hosts" }
+            self?.act(action, payload)
+        })
+        present(alert, animated: true)
     }
 
     @objc private func networkChanged(_ sender: UISegmentedControl) {

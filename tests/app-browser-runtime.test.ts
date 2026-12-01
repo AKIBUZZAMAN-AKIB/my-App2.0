@@ -44,7 +44,6 @@ const appBrowserConfig = (overrides: Record<string, any> = {}) => ({
   },
   isolated: {
     enabled: false,
-    fallbackToIframe: true,
     stageChunkBytes: 262_144,
     androidMinApi: 28,
     hangTerminationDelayMs: 5_000,

@@ -69,7 +69,6 @@ type AppBrowserConfig = {
   };
   isolated: {
     enabled: boolean;
-    fallbackToIframe: boolean;
     stageChunkBytes: number;
     androidMinApi: number;
     hangTerminationDelayMs: number;
@@ -133,6 +132,10 @@ type AppPolicy = {
   capabilityDecisions: Record<string, AppBrowserPermissionDecision>;
   methodDecisions: Record<string, AppBrowserPermissionDecision>;
   allowedHosts: string[];
+  /** True once the user edited allowedHosts themselves (kept across package updates). */
+  customHosts: boolean;
+  /** Hosts the user blocked for this app. Applies in every network mode. */
+  blockedHosts: string[];
   networkMode: AppBrowserNetworkMode;
   mediaAutoplay: boolean;
   colorScheme: 'dark' | 'light';
@@ -210,6 +213,36 @@ export function normalizeAppBrowserColorScheme(value: unknown): 'dark' | 'light'
   return value === 'light' ? 'light' : 'dark';
 }
 
+/**
+ * A mini app that could not start, said in words the user can act on. `message` is what the
+ * UI shows; `detail` keeps the technical cause for logs and for the agent.
+ */
+export class MiniAppLaunchError extends Error {
+  readonly code: string;
+  readonly detail: string;
+  constructor(code: string, message: string, detail: string) {
+    super(message);
+    this.name = 'MiniAppLaunchError';
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export function friendlyMiniAppLaunchError(error: unknown, appName: string): MiniAppLaunchError {
+  if (error instanceof MiniAppLaunchError) return error;
+  const detail = error instanceof AggregateError
+    ? [error.message, ...error.errors.map((item) => (item instanceof Error ? item.message : String(item)))].join('; ')
+    : error instanceof Error ? error.message : String(error);
+  const name = appName || 'This app';
+  const text = detail.toLowerCase();
+  if (text.includes('all mini-app slots are in use')) return new MiniAppLaunchError('TOO_MANY_APPS', 'Too many apps are open right now. Close one of them and try again.', detail);
+  if (text.includes('system webview') || text.includes('webview must be updated') || text.includes('webview is too old')) return new MiniAppLaunchError('WEBVIEW_OUTDATED', `${name} needs a newer Android System WebView. Update it from the Play Store, then open ${name} again.`, detail);
+  if (text.includes('unavailable on this platform') || text.includes('not implemented') || text.includes('plugin is not implemented')) return new MiniAppLaunchError('ISOLATION_UNAVAILABLE', `${name} can't run here. Mini apps open only in the installed Android or iOS app, in their own secure process.`, detail);
+  if (text.includes('quota') || text.includes('enospc') || text.includes('no space') || text.includes('storage full')) return new MiniAppLaunchError('NO_STORAGE', `${name} couldn't be prepared because the phone is low on storage. Free up some space and try again.`, detail);
+  if (text.includes('integrity') || text.includes('stag')) return new MiniAppLaunchError('PREPARE_FAILED', `${name} couldn't be prepared to run. Try again, and reinstall it if this keeps happening.`, detail);
+  return new MiniAppLaunchError('LAUNCH_FAILED', `${name} couldn't start. Please try again, and reinstall it if this keeps happening.`, detail);
+}
+
 export function normalizeAppBrowserNetworkMode(value: unknown): AppBrowserNetworkMode {
   if (value === 'hosts' || value === 'sandboxed' || value === 'full') return value;
   // OWNER RULE: apps default to the open internet ('full'). Absent/empty means
@@ -238,6 +271,8 @@ function normalizePolicy(policy: Partial<AppPolicy> & Pick<AppPolicy, 'appId' | 
     capabilityDecisions,
     methodDecisions,
     allowedHosts: Array.isArray(policy.allowedHosts) ? policy.allowedHosts : [],
+    customHosts: policy.customHosts === true,
+    blockedHosts: Array.isArray(policy.blockedHosts) ? policy.blockedHosts.filter((host): host is string => typeof host === 'string' && host.length > 0) : [],
     networkMode: normalizeAppBrowserNetworkMode(policy.networkMode),
     mediaAutoplay: policy.mediaAutoplay === true,
     colorScheme: normalizeAppBrowserColorScheme(policy.colorScheme),
@@ -632,6 +667,27 @@ function validateCapabilities(value: unknown): AppBrowserCapability[] {
   const unknown = result.filter((item) => !known.has(item));
   if (unknown.length) throw new Error(`Unknown requestedCapabilities: ${unknown.join(', ')}`);
   return Array.from(new Set(result)) as AppBrowserCapability[];
+}
+
+/**
+ * Turns what a user typed in the panel ("https://api.example.com/v1", " Example.com ",
+ * "*.cdn.net") into bare host rules for validateHosts. Blank lines are dropped.
+ */
+export function normalizeUserHostEntries(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,]+/) : [];
+  const out: string[] = [];
+  for (const item of items) {
+    let entry = String(item ?? '').trim().toLowerCase();
+    if (!entry) continue;
+    if (/^[a-z][a-z0-9+.-]*:\/\//.test(entry)) {
+      try { entry = new URL(entry).host; } catch { throw new Error(`Invalid site: ${String(item).slice(0, 100)}`); }
+    } else {
+      entry = entry.replace(/[/?#].*$/, '');
+    }
+    entry = entry.replace(/\.$/, '');
+    if (entry) out.push(entry);
+  }
+  return out;
 }
 
 function validateHosts(value: unknown): string[] {
@@ -1159,15 +1215,44 @@ export async function absorbNativeNetStats(appId: string, add: number, hosts: Re
   if (Number.isFinite(add) && add > 0) await bumpNetworkUsage(appId, Math.min(10_000, Math.floor(add)), hosts);
 }
 
+export type AppNetworkDecision =
+  | { allowed: true; url: string; host: string }
+  | { allowed: false; code: 'NETWORK_INVALID_URL' | 'NETWORK_SANDBOXED' | 'NETWORK_HOST_NOT_ALLOWED' | 'NETWORK_HOST_BLOCKED'; message: string; host: string };
+
+/**
+ * The one network rule for every URL a mini app hands to the broker (http.*, http.stream,
+ * transfer.download / transfer.upload, browser.open):
+ *   - 'sandboxed': nothing remote, ever. allowedHosts are ignored in this mode.
+ *   - 'hosts':     only allowedHosts (manifest hosts, or the list the user set in the panel).
+ *   - 'full':      any http(s) URL, like a normal browser (the default).
+ * Hosts the user blocked in the panel are refused in every mode.
+ */
+export function appNetworkDecision(policy: Pick<AppPolicy, 'networkMode' | 'allowedHosts'> & { blockedHosts?: string[] }, input: unknown): AppNetworkDecision {
+  let url: URL;
+  try { url = new URL(String(input)); } catch { return { allowed: false, code: 'NETWORK_INVALID_URL', message: 'URL is invalid', host: '' }; }
+  const host = url.host.toLowerCase();
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return { allowed: false, code: 'NETWORK_INVALID_URL', message: `Only http(s) URLs can be used: ${url.protocol}`, host };
+  const networkMode = normalizeAppBrowserNetworkMode(policy.networkMode);
+  if (networkMode === 'sandboxed') return { allowed: false, code: 'NETWORK_SANDBOXED', message: `This app is sandboxed (no internet access): ${host}`, host };
+  if (Array.isArray(policy.blockedHosts) && policy.blockedHosts.length && isAllowedAppHost(url.toString(), policy.blockedHosts.flatMap((rule) => blockRulePatterns(rule)))) {
+    return { allowed: false, code: 'NETWORK_HOST_BLOCKED', message: `This site is blocked for this app: ${host}`, host };
+  }
+  if (networkMode === 'hosts' && !isAllowedAppHost(url.toString(), policy.allowedHosts)) return { allowed: false, code: 'NETWORK_HOST_NOT_ALLOWED', message: `This site is not in the app's allowed list: ${host}`, host };
+  return { allowed: true, url: url.toString(), host };
+}
+
+/** A blocked host covers its subdomains and every port ("ads.com" blocks "x.ads.com:8443"). */
+function blockRulePatterns(rule: string): string[] {
+  // A pattern without a port matches every port in isAllowedAppHost.
+  const host = rule.toLowerCase().replace(/:\d+$/, '').replace(/^\*\./, '');
+  return host ? [host, `*.${host}`] : [];
+}
+
 function checkAppUrl(context: MethodContext, input: unknown): string {
-  const raw = String(input);
-  const url = new URL(raw);
-  const networkMode = context.policy.networkMode ?? 'full';
-  // 'full' is an explicit owner-approved mode (policy card warns about data exfiltration);
-  // 'hosts' stays whitelisted; 'sandboxed' allows nothing remote.
-  if (networkMode !== 'full' && !isAllowedAppHost(raw, context.policy.allowedHosts)) throw new Error(`Host is not allowed for ${context.app.id}: ${url.host.toLowerCase()}`);
-  trackNetworkUsage(context.app.id, url.host);
-  return url.toString();
+  const decision = appNetworkDecision(context.policy, input);
+  if (!decision.allowed) throw Object.assign(new Error(decision.message), { name: 'NativeKitNetworkError', code: decision.code });
+  trackNetworkUsage(context.app.id, decision.host);
+  return decision.url;
 }
 
 export async function enforceSandboxDatabaseQuota(sqlite: any, name: string): Promise<void> {
@@ -1432,6 +1517,8 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
   table['transfer.download'] = {
     capability: 'fileTransfer',
     run: (ctx, [options]) => serialFilesystem(async () => {
+      // Network policy first: a sandboxed/blocked download never touches the filesystem.
+      const url = checkAppUrl(ctx, options?.url);
       const directory = options?.directory === 'Cache' ? 'Cache' : 'Data';
       const path = safeRelativeDataPath(ctx.app.id, options?.path);
       const before = await sandboxFilesystemUsage(nativeKit, ctx.app.id);
@@ -1439,7 +1526,7 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
       if (!destination.exists && before.files >= 512) throw new Error('Sandbox filesystem file-count quota exceeded');
       const discardDownload = (cause: unknown): Promise<never> => discardSandboxDownload(nativeKit, directory, path, cause);
       try {
-        await nativeKit.transfer.download({ url: checkAppUrl(ctx, options?.url), directory, path, headers: sanitizeHeaders(options?.headers), onProgress: undefined, disableRedirects: true });
+        await nativeKit.transfer.download({ url, directory, path, headers: sanitizeHeaders(options?.headers), onProgress: undefined, disableRedirects: true });
       } catch (error) { return discardDownload(error); }
       let downloaded: { exists: boolean; size: number }; let after: { bytes: number; files: number };
       try { downloaded = await sandboxDestinationState(nativeKit, directory, path); after = await sandboxFilesystemUsage(nativeKit, ctx.app.id); }
@@ -1451,13 +1538,14 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
   table['transfer.upload'] = {
     capability: 'fileTransfer',
     run: (ctx, [options]) => serialFilesystem(async () => {
+      const url = checkAppUrl(ctx, options?.url);
       const directory = options?.directory === 'Cache' ? 'Cache' : 'Data';
       const path = safeRelativeDataPath(ctx.app.id, options?.path);
       const file = await sandboxDestinationState(nativeKit, directory, path);
       if (!file.exists || file.size > 32 * 1024 * 1024) throw new Error('Sandbox uploads are limited to 32 MiB files');
       const method = ['POST', 'PUT', 'PATCH'].includes(String(options?.method).toUpperCase()) ? String(options.method).toUpperCase() : 'POST';
       const mimeType = typeof options?.mimeType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(options.mimeType) ? options.mimeType : 'application/octet-stream';
-      return sanitizeTransferUploadResult(await nativeKit.transfer.upload({ url: checkAppUrl(ctx, options?.url), directory, path, headers: sanitizeHeaders(options?.headers), method, mimeType, onProgress: undefined, disableRedirects: true }));
+      return sanitizeTransferUploadResult(await nativeKit.transfer.upload({ url, directory, path, headers: sanitizeHeaders(options?.headers), method, mimeType, onProgress: undefined, disableRedirects: true }));
     }),
   };
   table['share.canShare'] = { capability: 'sharing', run: async () => ({ value: (await nativeKit.share.canShare())?.value === true }) };
@@ -1705,7 +1793,7 @@ function buildDocument(app: InstalledApp, config: AppBrowserConfig, token: strin
   if (networkMode === 'full') {
     // Owner-approved full internet: open HTTPS/WSS + form posts; everything else stays locked down.
     csp = "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob: https:; media-src data: blob: https:; font-src data: blob: https:; connect-src https: wss: data: blob:; worker-src blob: data:; frame-src data: blob: https:; form-action https:; navigate-to 'self'; base-uri 'none'; object-src 'none'";
-  } else if (config.allowDirectWebNetwork && directSources) {
+  } else if (networkMode === 'hosts' && (config.allowDirectWebNetwork || policy.customHosts === true) && directSources) {
     csp = `default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob: ${approvedHttps}; media-src data: blob: ${approvedHttps}; font-src data: blob:; connect-src ${directSources}; worker-src blob:; frame-src data: blob:; form-action 'none'; navigate-to 'self'; base-uri 'none'; object-src 'none'`;
   } else {
     csp = "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; worker-src blob:; frame-src data: blob:; form-action 'none'; navigate-to 'self'; base-uri 'none'; object-src 'none'";
@@ -2449,6 +2537,17 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   // Active whenever the native isolated-browser plugin (which owns the store) is in the
   // build. Without it there is no native gate, so the IndexedDB policy stays in charge
   // (the web/dev build, and unit tests that fake a native shell without the plugin).
+  /**
+   * Whether the page itself (fetch/XHR/WebSocket, img, media) may reach the network, on top
+   * of the broker's http.* calls. 'full' always may; 'sandboxed' never; 'hosts' may reach its
+   * allowed list when the build allows direct web network or the user picked the sites.
+   */
+  const directWebNetworkAllowed = (policy: AppPolicy): boolean => {
+    const mode = policy.networkMode ?? 'full';
+    if (mode === 'sandboxed') return false;
+    if (mode === 'full') return true;
+    return config.allowDirectWebNetwork || policy.customHosts === true;
+  };
   const nativePolicy = createNativePolicyAuthority(NativeKitIsolatedBrowser, () => nativeKit?.isNative === true && Capacitor.isPluginAvailable('NativeKitIsolatedBrowser'));
 
   async function getPolicy(app: AppMetadata): Promise<AppPolicy> {
@@ -2474,6 +2573,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       capabilityDecisions,
       methodDecisions: {},
       allowedHosts: app.manifest.allowedHosts,
+      customHosts: false,
+      blockedHosts: [],
       networkMode: normalizeAppBrowserNetworkMode(app.manifest.networkMode),
       mediaAutoplay: false,
       colorScheme: normalizeAppBrowserColorScheme(app.manifest.colorScheme),
@@ -2762,7 +2863,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (!policy) policy = await getPolicy(app);
     else {
       policy = normalizePolicy(policy);
-      policy.allowedHosts = policy.allowedHosts.filter((host) => manifest.allowedHosts.includes(host));
+      // A list the user set themselves stays; a manifest-derived list follows the new manifest.
+      if (!policy.customHosts) policy.allowedHosts = policy.allowedHosts.filter((host) => manifest.allowedHosts.includes(host));
     }
     // Package IDs are not signatures. A changed package must be reviewed and explicitly re-enabled.
     if (integrityChanged) {
@@ -3058,6 +3160,26 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     return normalized;
   }
 
+  /**
+   * User-set site lists from the control panel. allowedHosts is the list used in 'hosts'
+   * mode ("only these sites"); blockedHosts is refused in every mode. Entries are host
+   * names ("api.example.com", "*.example.com", "example.com:8443"); URLs are reduced to
+   * their host. Running sessions are stopped so the new lists reach the renderer CSP.
+   */
+  async function setUserHosts(appId: string, list: 'allowedHosts' | 'blockedHosts', hosts: unknown): Promise<AppPolicy> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    const next = validateHosts(normalizeUserHostEntries(hosts));
+    if (next.length > 100) throw new Error('At most 100 sites can be listed');
+    if (next.join('\n') === policy[list].join('\n')) return policy;
+    policy[list] = next;
+    if (list === 'allowedHosts') policy.customHosts = true;
+    policy.updatedAt = new Date().toISOString();
+    const normalized = normalizePolicy(policy);
+    await idbPut('policies', normalized);
+    await stopAppSessions(appId);
+    return normalized;
+  }
+
   // ---------------------------------------------------------------- mini-app control panel
   // Data shown by the native info sheet comes from the real stores, and every change
   // goes through the same functions that the RPC path enforces (getPolicy /
@@ -3124,6 +3246,25 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         if ((policy.networkMode ?? 'full') === request.mode) return answer({ snapshot: await panelSnapshot(app) });
         const result = await answer({ closing: true });
         await setNetworkMode(appId, request.mode);
+        return result;
+      }
+      case 'setAllowedHosts':
+      case 'setBlockedHosts': {
+        // Only stop the app (and close the sheet) when the list really changed.
+        const before = await getPolicy(app);
+        const list = request.action === 'setAllowedHosts' ? 'allowedHosts' : 'blockedHosts';
+        const next = validateHosts(normalizeUserHostEntries(request.hosts));
+        const mode = request.action === 'setAllowedHosts' ? request.mode : undefined;
+        const modeChanges = mode !== undefined && mode !== (before.networkMode ?? 'full');
+        if (next.join('\n') === before[list].join('\n') && !modeChanges) return answer({ snapshot: await panelSnapshot(app) });
+        const apply = async () => {
+          await setUserHosts(appId, list, request.hosts);
+          if (modeChanges && mode) await setNetworkMode(appId, mode);
+        };
+        const running = Array.from(sessions.values()).some((item) => item.app.id === appId);
+        if (!running) { await apply(); return answer({ snapshot: await panelSnapshot(app) }); }
+        const result = await answer({ closing: true });
+        await apply();
         return result;
       }
       case 'clearData': {
@@ -3328,9 +3469,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[] } = {}) => {
       if (!(target instanceof HTMLElement)) throw new Error('launch target must be an HTMLElement');
       const app = await getApp(appId); const policy = await getPolicy(app);
-      if (!policy.enabled) throw new Error(`Third-party app is disabled: ${appId}`);
+      if (!policy.enabled) throw new MiniAppLaunchError('APP_DISABLED', `${app.manifest.name} is turned off. Turn it on in App Browser to open it.`, `Third-party app is disabled: ${appId}`);
 
-      let isolatedFailure: unknown;
+      // There is no in-host fallback: with renderer 'isolated' a mini app runs in its own
+      // native process or not at all, and the user gets a plain-language reason.
       if (config.renderer === 'isolated') {
         try {
           if (!await canUseIsolatedRenderer()) throw new Error('The isolated native renderer is unavailable on this platform');
@@ -3356,7 +3498,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               entry: app.manifest.entry,
               bootstrap: bootstrapSource(token, app),
               allowedHosts: policy.allowedHosts,
-              allowDirectNetwork: config.allowDirectWebNetwork && (policy.networkMode ?? 'full') !== 'sandboxed',
+              blockedHosts: policy.blockedHosts,
+              allowDirectNetwork: directWebNetworkAllowed(policy),
               networkMode: policy.networkMode ?? 'full',
               mediaAutoplay: policy.mediaAutoplay === true,
               colorScheme: policy.colorScheme ?? 'dark',
@@ -3379,11 +3522,14 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             throw error;
           }
         } catch (error) {
-          isolatedFailure = error;
-          window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { appId, renderer: 'isolated', state: 'launchFailed', reason: serializeError(error).message } }));
-          if (!config.isolated.fallbackToIframe) throw error;
+          const failure = friendlyMiniAppLaunchError(error, app.manifest.name);
+          console.warn(`[app-browser] ${appId} could not start in its isolated process:`, failure.detail);
+          window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { appId, renderer: 'isolated', state: 'launchFailed', code: failure.code, message: failure.message, reason: failure.detail } }));
+          throw failure;
         }
       }
+
+      // renderer 'iframe' is an explicit configuration for the web/dev build only.
 
       const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
       const frame = document.createElement('iframe'); frame.className = options.className ?? 'nativekit-app-browser-frame'; frame.title = app.manifest.name;
@@ -3392,7 +3538,6 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       frame.addEventListener('load', () => { session.loadCount += 1; if (session.loadCount > 1) void stop(sessionId).catch(() => undefined); });
       frame.srcdoc = buildDocument(app, config, token, policy);
       if (options.replace !== false) target.replaceChildren(frame); else target.append(frame);
-      if (isolatedFailure) window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { sessionId, appId, renderer: 'iframe', state: 'fallback', reason: serializeError(isolatedFailure).message } }));
       return { id: sessionId, appId, renderer: 'iframe', frame, stop: () => stop(sessionId) };
     },
     stop,
@@ -3434,8 +3579,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       signOut: () => identityBroker.signOut(),
     },
     setMethodPermission: async (appId: string, method: string, enabled: boolean | null) => setMethodDecision(appId, method, enabled == null ? 'inherit' : enabled ? 'allow' : 'block'),
-    setAllowedHosts: async (appId: string, hosts: string[]) => { const app = await getApp(appId); const policy = await getPolicy(app); const requested = new Set(app.manifest.allowedHosts); const previous = policy.allowedHosts.join('\n'); policy.allowedHosts = validateHosts(hosts).filter((host) => requested.has(host)); policy.updatedAt = new Date().toISOString(); await idbPut('policies', policy); if (policy.allowedHosts.join('\n') !== previous) await stopAppSessions(appId); return policy; },
     setNetworkMode,
+    /** User-set site lists: the "only allow" list (used in hosts mode) and the blocked list (every mode). */
+    setAllowedHosts: (appId: string, hosts: unknown) => setUserHosts(appId, 'allowedHosts', hosts),
+    setBlockedHosts: (appId: string, hosts: unknown) => setUserHosts(appId, 'blockedHosts', hosts),
     /** Mini-app control panel: the same model and actions the native info sheet uses. */
     panel: Object.freeze({
       snapshot: async (appId: string) => panelSnapshot(await getApp(appId, false)),

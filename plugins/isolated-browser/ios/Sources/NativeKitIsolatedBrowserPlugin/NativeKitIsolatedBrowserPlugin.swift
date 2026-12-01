@@ -50,7 +50,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
     }
     private var pendingPermissions: [String: PendingPermission] = [:]
     private var pendingPanel: [String: (sessionId: String, completion: ([String: Any]?, String?) -> Void)] = [:]
-    private static let panelActions: Set<String> = ["snapshot", "setCapability", "setMethod", "setNetworkMode", "clearData", "clearActivity", "close"]
+    private static let panelActions: Set<String> = ["snapshot", "setCapability", "setMethod", "setNetworkMode", "setAllowedHosts", "setBlockedHosts", "clearData", "clearActivity", "close"]
 
     @objc func runtimeInfo(_ call: CAPPluginCall) {
         call.resolve([
@@ -139,6 +139,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                 entry: try required(call, "entry"),
                 bootstrap: try required(call, "bootstrap"),
                 allowedHosts: try validatedAllowedHosts(call.getArray("allowedHosts", String.self) ?? []),
+                blockedHosts: try validatedAllowedHosts(call.getArray("blockedHosts", String.self) ?? []),
                 allowDirectNetwork: call.getBool("allowDirectNetwork") ?? false,
                 networkMode: call.getString("networkMode") ?? "",
                 mediaAutoplay: call.getBool("mediaAutoplay") ?? false,
@@ -450,6 +451,12 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         case .call:
             break
+        }
+        // Sandboxed means no internet: refuse network broker calls natively too (the host
+        // bridge's checkAppUrl refuses them again), so no prompt is ever shown for them.
+        if controllers[sessionId]?.isSandboxed == true && MiniAppPolicyGate.networkMethods.contains(call.policyMethod) {
+            denyRequest(sessionId: sessionId, appId: appId, token: token, call: call, code: "NETWORK_SANDBOXED", message: "This app is sandboxed (no internet access)")
+            return
         }
         decideNatively(
             queueKey: sessionId, appId: appId, title: title, capability: call.capability, policyMethod: call.policyMethod, summary: call.summary,

@@ -1031,8 +1031,11 @@ async function run(label, fn) {
   try { return { ok: true, v: await fn() }; }
   catch (e) {
     const msg = e?.message || String(e);
-    logLine(label + ' failed: ' + msg, 'err');
-    toast(label + ' failed: ' + msg, 'err', { ms: 5000 });
+    // A mini app that could not start explains itself in plain words (MiniAppLaunchError);
+    // the technical cause stays in the activity log only.
+    const friendly = e?.name === 'MiniAppLaunchError';
+    logLine(label + ' failed: ' + (friendly && e.detail ? e.detail : msg), 'err');
+    toast(friendly ? msg : label + ' failed: ' + msg, 'err', { ms: 5000 });
     return { ok: false };
   }
 }

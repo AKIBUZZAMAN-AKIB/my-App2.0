@@ -361,6 +361,9 @@ enum MiniAppPolicyGate {
         let summary: String
     }
 
+    /// Broker calls that reach a remote server for the app. A sandboxed session may use none of them.
+    static let networkMethods: Set<String> = ["http.request", "http.get", "http.post", "http.stream", "transfer.download", "transfer.upload", "browser.open"]
+
     static func classify(_ request: String, appId: String = "") -> Classified {
         guard let data = request.data(using: .utf8),
               let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {

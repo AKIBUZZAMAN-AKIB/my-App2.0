@@ -59,7 +59,7 @@ interface NativeKitBuildConfig {
     urlMode: { enabled: boolean; allowedHosts: string[] };
     renderer: 'iframe' | 'isolated';
     isolated: {
-      enabled: boolean; fallbackToIframe: boolean; stageChunkBytes: number; androidMinApi: number; hangTerminationDelayMs: number;
+      enabled: boolean; stageChunkBytes: number; androidMinApi: number; hangTerminationDelayMs: number;
       resourceWatchdog?: {
         enabled?: boolean; sampleIntervalMs?: number;
         foregroundMemoryBudgetMb?: number; backgroundMemoryBudgetMb?: number;

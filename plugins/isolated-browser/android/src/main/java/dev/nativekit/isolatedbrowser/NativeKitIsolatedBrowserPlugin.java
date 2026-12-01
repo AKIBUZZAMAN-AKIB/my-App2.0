@@ -44,11 +44,14 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         final String appId;
         final String title;
         final int slot;
-        MiniSession(String sessionId, String appId, String title, int slot) {
+        /** Launch-time network mode; a mode change stops the session, so it never goes stale. */
+        final String networkMode;
+        MiniSession(String sessionId, String appId, String title, int slot, String networkMode) {
             this.sessionId = sessionId;
             this.appId = appId;
             this.title = title;
             this.slot = slot;
+            this.networkMode = networkMode == null || networkMode.isEmpty() ? "full" : networkMode;
         }
     }
     private final java.util.concurrent.ConcurrentHashMap<String, MiniSession> miniSessions = new java.util.concurrent.ConcurrentHashMap<>();
@@ -304,7 +307,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
                 }
                 // The broker binds a private channel to (session, app id, slot). Only this
                 // launch intent carries it, so the app id is never self-asserted by the app.
-                miniSessions.put(sessionId, new MiniSession(sessionId, appId, title, slot));
+                miniSessions.put(sessionId, new MiniSession(sessionId, appId, title, slot, call.getString("networkMode", "full")));
             }
             android.os.Messenger channel = IsolatedBrowserBrokerService.registerSession(sessionId, appId, token, rendererToken, slot);
 
@@ -321,6 +324,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ENTRY, entry);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_BOOTSTRAP, required(call, "bootstrap"));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ALLOWED_HOSTS, stringArray(call.getArray("allowedHosts")));
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_BLOCKED_HOSTS, stringArray(call.getArray("blockedHosts")));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ALLOW_DIRECT_NETWORK, Boolean.TRUE.equals(call.getBoolean("allowDirectNetwork", false)));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_NETWORK_MODE, call.getString("networkMode", ""));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_COLOR_SCHEME, call.getString("colorScheme", "dark"));
@@ -595,6 +599,12 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             return;
         }
         MiniSession titled = activeMiniSession(sessionId, appId);
+        // Sandboxed means no internet: refuse every network broker call natively too (the
+        // host bridge's checkAppUrl refuses them again), so no prompt is ever shown for it.
+        if (titled != null && MiniAppPolicyGate.deniedBySandbox(titled.networkMode, call)) {
+            denyRequest(sessionId, appId, token, call, "NETWORK_SANDBOXED", "This app is sandboxed (no internet access)");
+            return;
+        }
         String title = titled != null ? titled.title : appId;
         decideNatively(sessionId, appId, title, call.capability, call.policyMethod, call.summary,
             () -> IsolatedBrowserBrokerService.isRegistered(sessionId, appId),

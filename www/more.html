@@ -273,7 +273,11 @@ document.addEventListener('click', async (event) => {
     const holder = document.createElement('div');
     let launched;
     try { launched = await ab.launch(btn.dataset.installed, holder, { replace: true }); }
-    catch { toast('Could not open this app.', 'error'); return; }
+    catch (error) {
+      // MiniAppLaunchError carries a plain-language reason; never show raw internals.
+      toast(error?.name === 'MiniAppLaunchError' && error.message ? error.message : 'Could not open this app. Please try again.', 'error');
+      return;
+    }
     session = launched;
     if (launched?.renderer === 'isolated') return; // native activity is the only UI
     document.getElementById('hostTitle').textContent = app?.manifest?.name || btn.dataset.installed;

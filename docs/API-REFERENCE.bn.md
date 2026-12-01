@@ -1124,7 +1124,7 @@ Native maximum-isolation path:
 - Android WebView profile supported হলে per-app profile; fallback virtual site weaker cookie/cache partition;
 - iOS 17+ stable named data store; iOS 15–16 nonpersistent installed-app store।
 
-Iframe fallback (`sandbox="allow-scripts"`) opaque origin ও exact `event.source`/token check ব্যবহার করে, কিন্তু host UI thread/process resource ভাগ করতে পারে। Infinite loop host freeze করতে পারে। Maximum isolation বাধ্যতামূলক deployment-এ `fallbackToIframe:false`।
+Iframe fallback সরানো হয়েছে: `renderer="isolated"` হলে mini app কেবল নিজের isolated process-এ চলে; process চালু না হলে user-কে সহজ ভাষায় error দেখানো হয় (`MiniAppLaunchError`)। `renderer="iframe"` কেবল web/dev build-এর জন্য।
 
 Renderer loss/close final session-এ pending calls reject, subscriptions remove এবং owned active state release চেষ্টা হয়। Dead WebView reuse করা হয় না। iOS public API arbitrary hung web-content process kill guarantee দেয় না; fresh WebView replacement best effort।
 
@@ -1186,7 +1186,6 @@ Feature toggle বন্ধ করলে corresponding cleanup façade unavailab
     "renderer": "isolated",
     "isolated": {
       "enabled": true,
-      "fallbackToIframe": true,
       "stageChunkBytes": 262144,
       "androidMinApi": 28,
       "hangTerminationDelayMs": 4000,

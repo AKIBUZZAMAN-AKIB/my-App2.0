@@ -166,6 +166,50 @@ final class MiniAppControlPanel {
         });
     }
 
+    private static String joinHosts(JSONArray hosts) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < hosts.length() && i < 4; i++) { if (i > 0) out.append(", "); out.append(hosts.optString(i)); }
+        if (hosts.length() > 4) out.append(" +").append(hosts.length() - 4);
+        return out.toString();
+    }
+
+    /**
+     * Lets the user type a site list (one per line). Saving sends it to the host; for the
+     * "only allow" list it also switches the app to hosts mode so the list takes effect.
+     */
+    private void editHostList(String action, String title, String help, JSONArray current, String modeAfter) {
+        android.widget.EditText input = new android.widget.EditText(activity);
+        input.setMinLines(3);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        input.setHint("example.com");
+        StringBuilder text = new StringBuilder();
+        if (current != null) for (int i = 0; i < current.length(); i++) { if (i > 0) text.append('\n'); text.append(current.optString(i)); }
+        input.setText(text.toString());
+        FrameLayout wrap = new FrameLayout(activity);
+        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.addView(input);
+        new AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setMessage(help)
+            .setView(wrap)
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Clear", (d, w) -> sendHostList(action, "", null))
+            .setPositiveButton("Save", (d, w) -> sendHostList(action, input.getText().toString(), modeAfter))
+            .show();
+    }
+
+    private void sendHostList(String action, String raw, String modeAfter) {
+        JSONArray hosts = new JSONArray();
+        for (String line : raw.split("[\\s,]+")) { String item = line.trim(); if (!item.isEmpty()) hosts.put(item); }
+        try {
+            JSONObject payload = new JSONObject().put("hosts", hosts);
+            // The host saves the list and switches the mode in one step (that restarts the app).
+            if (modeAfter != null && hosts.length() > 0) payload.put("mode", modeAfter);
+            act(action, payload);
+        } catch (org.json.JSONException ignored) { }
+    }
+
     /** Sends a mutating action; the host replies with a fresh snapshot (or closing=true). */
     private void act(String action, JSONObject payload) {
         if (busy) return;
@@ -275,6 +319,23 @@ final class MiniAppControlPanel {
                 if (h != null) infoRow(network, h.optString("host"), h.optLong("count") + (h.optLong("count") == 1 ? " request" : " requests"));
             }
         }
+
+        // ---- Site restrictions (optional; set by the user, never required from the developer)
+        JSONArray allowedList = net.optJSONArray("allowedHosts");
+        JSONArray blockedList = net.optJSONArray("blockedHosts");
+        LinearLayout sites = section("Site restrictions", "Optional. Apps work like a normal browser unless you restrict them here.");
+        infoRow(sites, "Blocked sites", blockedList == null || blockedList.length() == 0 ? "None" : joinHosts(blockedList));
+        TextView editBlocked = MiniAppUi.outlinedButton(activity, theme, "Edit blocked sites", false);
+        editBlocked.setOnClickListener(v -> editHostList("setBlockedHosts", "Blocked sites",
+            "This app can never reach these sites (subdomains included), whatever its network access. One site per line, e.g. ads.example.com",
+            blockedList, null));
+        sites.addView(editBlocked, wrapParams(dp(8)));
+        infoRow(sites, "Only allow", allowedList == null || allowedList.length() == 0 ? "Not set" : joinHosts(allowedList));
+        TextView editAllowed = MiniAppUi.outlinedButton(activity, theme, "Limit to specific sites", false);
+        editAllowed.setOnClickListener(v -> editHostList("setAllowedHosts", "Only allow these sites",
+            "Saving switches network access to \"Allowed hosts\", so the app can reach only these sites. One site per line, e.g. api.example.com or *.example.com",
+            allowedList, "hosts"));
+        sites.addView(editAllowed, wrapParams(dp(8)));
 
         // ---- Activity
         JSONObject audit = snapshot.optJSONObject("audit");

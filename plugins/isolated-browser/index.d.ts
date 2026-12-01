@@ -40,6 +40,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     bootstrap: string;
     allowedHosts: string[];
     allowDirectNetwork: boolean;
+    /** Hosts the user blocked for this app; refused by the renderer in every network mode. */
+    blockedHosts?: string[];
     /** Per-app network mode: 'sandboxed' blocks all remote traffic, 'hosts' allows approved hosts, 'full' allows open HTTPS/WSS internet (owner-approved). */
     networkMode?: 'sandboxed' | 'hosts' | 'full';
     /** When true, media may autoplay without a user gesture in this isolated renderer. */
@@ -130,7 +132,7 @@ export interface IsolatedBrowserPanelRequestEvent {
   sessionId: string;
   appId: string;
   requestId: string;
-  action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'clearData' | 'clearActivity' | 'close';
+  action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'setAllowedHosts' | 'setBlockedHosts' | 'clearData' | 'clearActivity' | 'close';
   /** JSON object string. */
   payload: string;
   /** Always 'host': the request came from the trusted panel the native host draws, never from a mini-app process. */

@@ -259,6 +259,6 @@ describe('App Browser broker security invariants', () => {
     expect(source).toContain("const networkMode = policy.networkMode ?? 'full';");
     expect(source).toContain("if (networkMode === 'full') {");
     expect(source).toContain("connect-src 'none'");
-    expect(source).toContain("if (policy.allowedHosts.join('\\n') !== previous)");
+    expect(source).toContain("if (next.join('\\n') === policy[list].join('\\n')) return policy;");
   });
 });

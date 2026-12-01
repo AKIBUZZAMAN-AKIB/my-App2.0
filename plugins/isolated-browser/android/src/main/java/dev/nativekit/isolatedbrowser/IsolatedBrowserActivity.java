@@ -127,6 +127,7 @@ public class IsolatedBrowserActivity extends Activity {
     static final String EXTRA_ENTRY = "entry";
     static final String EXTRA_BOOTSTRAP = "bootstrap";
     static final String EXTRA_ALLOWED_HOSTS = "allowedHosts";
+    static final String EXTRA_BLOCKED_HOSTS = "blockedHosts";
     static final String EXTRA_ALLOW_DIRECT_NETWORK = "allowDirectNetwork";
     static final String EXTRA_HANG_DELAY = "hangTerminationDelayMs";
     static final String EXTRA_NETWORK_MODE = "networkMode";
@@ -184,6 +185,8 @@ public class IsolatedBrowserActivity extends Activity {
     private String entry;
     private File packageRoot;
     private Set<String> allowedHosts = Collections.emptySet();
+    /** Sites the user blocked for this app: refused in every network mode (subdomains too). */
+    private Set<String> blockedHosts = Collections.emptySet();
     private boolean allowDirectNetwork;
     private String networkMode = MODE_SANDBOXED;
     private boolean mediaAutoplay;
@@ -198,7 +201,7 @@ public class IsolatedBrowserActivity extends Activity {
             // channel the host bound to this app id and put into the launch intent.
             broker = channel;
             bound = broker != null;
-            if (!bound) { showFailure("Host broker channel is missing", false); return; }
+            if (!bound) { showFailure(LOST_HOST_MESSAGE, "Host broker channel is missing", false); return; }
             sendRegistration();
             for (Message pending : new ArrayList<>(pendingMessages)) sendMessage(pending);
             pendingMessages.clear();
@@ -208,7 +211,7 @@ public class IsolatedBrowserActivity extends Activity {
         @Override public void onServiceDisconnected(ComponentName name) {
             bound = false;
             broker = null;
-            showFailure("Host broker connection was lost", false);
+            showFailure(LOST_HOST_MESSAGE, "Host broker connection was lost", false);
         }
     };
 
@@ -370,6 +373,18 @@ public class IsolatedBrowserActivity extends Activity {
                 for (String host : hosts) parsedHosts.add(validateAllowedHost(host));
             }
             allowedHosts = Collections.unmodifiableSet(parsedHosts);
+            String[] blocked = intent.getStringArrayExtra(EXTRA_BLOCKED_HOSTS);
+            Set<String> parsedBlocked = new HashSet<>();
+            if (blocked != null) {
+                for (String host : blocked) {
+                    String rule = validateAllowedHost(host);
+                    int colon = rule.lastIndexOf(':');
+                    if (colon > 0) rule = rule.substring(0, colon);
+                    if (rule.startsWith("*.")) rule = rule.substring(2);
+                    parsedBlocked.add(rule);
+                }
+            }
+            blockedHosts = Collections.unmodifiableSet(parsedBlocked);
             buildShell(title);
             // Create + start loading the WebView immediately instead of waiting for
             // the broker bind round-trip: status messages queue in pendingMessages
@@ -379,8 +394,8 @@ public class IsolatedBrowserActivity extends Activity {
             Intent brokerIntent = new Intent(this, IsolatedBrowserBrokerService.class);
             if (!bindService(brokerIntent, connection, Context.BIND_AUTO_CREATE)) throw new IllegalStateException("Could not bind isolated browser broker");
         } catch (Exception error) {
-            buildShell("Isolated app");
-            showFailure(error.getMessage() == null ? "Invalid isolated app launch" : error.getMessage(), false);
+            buildShell("Mini app");
+            showFailure("This app couldn't be opened. Close it and try again; reinstall it if this keeps happening.", error.getMessage() == null ? "Invalid isolated app launch" : error.getMessage(), false);
         }
     }
 
@@ -504,7 +519,7 @@ public class IsolatedBrowserActivity extends Activity {
         revealed = false;
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             sendStatus("unsupported", "Android System WebView lacks document-start messaging support");
-            showFailure("Android System WebView must be updated before this isolated app can run.", false);
+            showFailure("This app needs a newer Android System WebView. Update it from the Play Store, then open the app again.", "WebView lacks WEB_MESSAGE_LISTENER / DOCUMENT_START_SCRIPT", false);
             return;
         }
         webView = new WebView(this);
@@ -559,6 +574,12 @@ public class IsolatedBrowserActivity extends Activity {
         Set<String> origins = Collections.singleton(origin);
         WebViewCompat.addWebMessageListener(webView, "NativeKitIsolatedTransport", origins, this::onPageMessage);
         WebViewCompat.addDocumentStartJavaScript(webView, required(getIntent(), EXTRA_BOOTSTRAP), origins);
+        // WebRTC (ICE/STUN/TURN) leaves the WebView without passing shouldInterceptRequest or the
+        // CSP, so a sandboxed / hosts-only app could still reach any server through it. Remove
+        // the WebRTC constructors in every frame of those apps (data:/blob: frames included).
+        if (!MODE_FULL.equals(networkMode)) WebViewCompat.addDocumentStartJavaScript(webView, WEBRTC_LOCKDOWN, Collections.singleton("*"));
+        // WebSockets do not pass shouldInterceptRequest either: refuse the user's blocked sites there.
+        if (!blockedHosts.isEmpty()) WebViewCompat.addDocumentStartJavaScript(webView, websocketBlockScript(), Collections.singleton("*"));
         installRendererWatchdog();
         sendStatus("partitionReady", profilePartition ? "per-app Android WebView profile" : "per-app virtual origin; third-party cookies disabled");
         sendStatus("loading", startUrl);
@@ -657,6 +678,7 @@ public class IsolatedBrowserActivity extends Activity {
             Uri url = request.getUrl();
             if (isLocal(url)) return serveLocal(url, request.isForMainFrame());
             String scheme = url.getScheme();
+            if (hostBlocked(url)) return blockedResponse();
             if (MODE_FULL.equals(networkMode) && ("https".equalsIgnoreCase(scheme) || "wss".equalsIgnoreCase(scheme))) { trackNetwork(url); return null; }
             if (MODE_HOSTS.equals(networkMode) && "https".equalsIgnoreCase(scheme) && hostAllowed(url)) { trackNetwork(url); return null; }
             if ("data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) return null;
@@ -687,7 +709,7 @@ public class IsolatedBrowserActivity extends Activity {
             sendStatus("rendererGone", reason);
             if (view == webView) {
                 destroyWebView(true);
-                showFailure(crash ? "The isolated renderer crashed." : "The isolated renderer was stopped (" + reason + ").", true);
+                showFailure(crash ? "This app stopped unexpectedly." : "This app was paused to free up memory.", reason, true);
             }
             return true;
         }
@@ -803,7 +825,7 @@ public class IsolatedBrowserActivity extends Activity {
 
     private void startDownload(String rawUrl) {
         Uri uri = Uri.parse(rawUrl);
-        boolean permitted = "https".equalsIgnoreCase(uri.getScheme())
+        boolean permitted = "https".equalsIgnoreCase(uri.getScheme()) && !hostBlocked(uri)
             && (MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && hostAllowed(uri)));
         if (!permitted) { sendStatus("blocked", "web download blocked by network mode; use NativeKit fileTransfer"); return; }
         new Thread(() -> {
@@ -841,6 +863,16 @@ public class IsolatedBrowserActivity extends Activity {
 
     private boolean isLocal(Uri url) {
         return "https".equalsIgnoreCase(url.getScheme()) && originHost.equalsIgnoreCase(url.getHost()) && (url.getPort() == -1 || url.getPort() == 443);
+    }
+
+    /** A blocked site covers its subdomains and every port. */
+    private boolean hostBlocked(Uri url) {
+        if (blockedHosts.isEmpty()) return false;
+        String host = url.getHost();
+        if (host == null) return false;
+        host = host.toLowerCase();
+        for (String rule : blockedHosts) if (host.equals(rule) || host.endsWith("." + rule)) return true;
+        return false;
     }
 
     private boolean hostAllowed(Uri url) {
@@ -893,7 +925,7 @@ public class IsolatedBrowserActivity extends Activity {
             return;
         }
         try { broker.send(message); }
-        catch (RemoteException error) { showFailure("Could not reach the host NativeKit broker", false); }
+        catch (RemoteException error) { showFailure(LOST_HOST_MESSAGE, "Could not reach the host NativeKit broker: " + error, false); }
     }
 
     private void handleEvalRequest(Bundle data) {
@@ -942,7 +974,25 @@ public class IsolatedBrowserActivity extends Activity {
         catch (Exception error) { sendStatus("transportError", "page response channel is unavailable"); }
     }
 
-    private void showFailure(String message, boolean canReload) {
+    static final String WEBRTC_LOCKDOWN = "(function(){var w=window;['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver','RTCIceCandidate','RTCSessionDescription','RTCDtlsTransport','RTCIceTransport','RTCSctpTransport'].forEach(function(n){try{Object.defineProperty(w,n,{value:undefined,writable:false,configurable:false,enumerable:false});}catch(e){}});})();";
+
+    private String websocketBlockScript() {
+        String rules = new org.json.JSONArray(blockedHosts).toString();
+        return "(function(b){var W=window.WebSocket;if(!W)return;function blocked(u){try{var h=new URL(String(u),location.href).hostname.toLowerCase();"
+            + "return b.some(function(r){return h===r||h.slice(-r.length-1)==='.'+r;});}catch(e){return false;}}"
+            + "function G(u,p){if(blocked(u))throw new DOMException('This site is blocked for this app','SecurityError');return p===undefined?new W(u):new W(u,p);}"
+            + "G.prototype=W.prototype;['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){G[k]=W[k];});"
+            + "try{Object.defineProperty(window,'WebSocket',{value:G,writable:false,configurable:false,enumerable:false});}catch(e){}})(" + rules + ");";
+    }
+
+    private static final String LOST_HOST_MESSAGE = "This app lost its connection to the main app. Close it and open it again.";
+
+    /**
+     * Shows the user a plain-language message. The technical cause goes to logcat only, so
+     * the user never sees internal errors.
+     */
+    private void showFailure(String message, String detail, boolean canReload) {
+        if (detail != null && !detail.isEmpty()) android.util.Log.w("NativeKitMiniApp", (appId == null ? "mini app" : appId) + ": " + detail);
         if (content == null) return;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -956,7 +1006,7 @@ public class IsolatedBrowserActivity extends Activity {
         text.setGravity(Gravity.CENTER);
         panel.addView(text, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         if (canReload) {
-            TextView reload = MiniAppUi.filledButton(this, theme == null ? BrowserTheme.system(this) : theme, "Reload isolated app");
+            TextView reload = MiniAppUi.filledButton(this, theme == null ? BrowserTheme.system(this) : theme, "Reload app");
             reload.setOnClickListener(view -> createWebView());
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
             params.topMargin = dp(18);

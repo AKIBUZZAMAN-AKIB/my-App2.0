@@ -728,16 +728,12 @@
           "additionalProperties": false,
           "required": [
             "enabled",
-            "fallbackToIframe",
             "stageChunkBytes",
             "androidMinApi",
             "hangTerminationDelayMs"
           ],
           "properties": {
             "enabled": {
-              "type": "boolean"
-            },
-            "fallbackToIframe": {
               "type": "boolean"
             },
             "stageChunkBytes": {

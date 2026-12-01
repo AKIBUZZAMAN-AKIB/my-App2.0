@@ -78,6 +78,15 @@ final class MiniAppPolicyGate {
         return new Classified(Kind.CALL, id, method, method, capability, summarize(args));
     }
 
+    /** Broker calls that reach a remote server for the app. A sandboxed session may use none of them. */
+    static final java.util.Set<String> NETWORK_METHODS = java.util.Collections.unmodifiableSet(new java.util.HashSet<>(java.util.Arrays.asList(
+        "http.request", "http.get", "http.post", "http.stream", "transfer.download", "transfer.upload", "browser.open")));
+
+    /** True when a sandboxed session must be refused this call natively, before host JS sees it. */
+    static boolean deniedBySandbox(String networkMode, Classified call) {
+        return "sandboxed".equals(networkMode) && call != null && call.kind == Kind.CALL && NETWORK_METHODS.contains(call.policyMethod);
+    }
+
     /** A short, non-sensitive description of the arguments for the consent prompt. */
     static String summarize(JSONArray args) {
         if (args == null || args.length() == 0) return "No arguments";

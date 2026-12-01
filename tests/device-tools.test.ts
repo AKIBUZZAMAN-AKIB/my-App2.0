@@ -1325,10 +1325,9 @@ describe('stage_miniapp', () => {
     expect(textOf(none)).toContain('No device capabilities were requested');
   });
 
-  it('attaches the iframe-fallback host to the document with a close bar and reports the fallback renderer', async () => {
-    // The isolated renderer can be unavailable (API < 28, another session open);
-    // the browser then falls back to an iframe rendered inside the launch host.
-    // A detached host made that fallback invisible while the tool said success.
+  it('attaches the iframe-renderer host (web/dev build) to the document with a close bar', async () => {
+    // A build configured with renderer 'iframe' renders inside the launch host.
+    // A detached host would make that launch invisible while the tool said success.
     const created: any[] = [];
     const fakeDoc = {
       createElement: () => {
@@ -1348,7 +1347,7 @@ describe('stage_miniapp', () => {
       (deps.miniapp as any).launch = async () => ({ renderer: 'iframe', frame: { style: {} }, stop: () => undefined });
       const result = await callTool(deps, 'stage_miniapp', { name: 'Fallback', files: ['mini/index.html'] });
       expect(result.isError ?? false).toBe(false);
-      expect(textOf(result)).toContain('in the in-app fallback frame');
+      expect(textOf(result)).toContain('in the in-app frame (web build)');
       expect(fakeDoc.body.appended).toHaveLength(1);
       const host = fakeDoc.body.appended[0];
       expect(host).toBe(created[0]);

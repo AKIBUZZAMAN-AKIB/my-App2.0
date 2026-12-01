@@ -14,7 +14,7 @@
  * cleanupApp functions the bridge enforces on every native call.
  */
 
-export const MINI_APP_PANEL_ACTIONS = Object.freeze(['snapshot', 'setCapability', 'setMethod', 'setNetworkMode', 'clearData', 'clearActivity', 'close'] as const);
+export const MINI_APP_PANEL_ACTIONS = Object.freeze(['snapshot', 'setCapability', 'setMethod', 'setNetworkMode', 'setAllowedHosts', 'setBlockedHosts', 'clearData', 'clearActivity', 'close'] as const);
 export type MiniAppPanelAction = typeof MINI_APP_PANEL_ACTIONS[number];
 
 export type MiniAppPanelRequest =
@@ -22,6 +22,8 @@ export type MiniAppPanelRequest =
   | { action: 'setCapability'; capability: string; decision: 'allow' | 'ask' | 'block' }
   | { action: 'setMethod'; method: string; decision: 'allow' | 'ask' | 'block' | 'inherit' }
   | { action: 'setNetworkMode'; mode: 'sandboxed' | 'hosts' | 'full' }
+  | { action: 'setAllowedHosts'; hosts: string[]; mode?: 'sandboxed' | 'hosts' | 'full' }
+  | { action: 'setBlockedHosts'; hosts: string[] }
   | { action: 'clearData' }
   | { action: 'clearActivity' }
   | { action: 'close' };
@@ -105,6 +107,18 @@ export function parseMiniAppPanelRequest(action: unknown, payload: unknown): Min
     case 'setNetworkMode':
       if (!NETWORK_MODES.has(body.mode)) throw new Error('Network mode must be sandboxed, hosts, or full');
       return { action, mode: body.mode };
+    case 'setAllowedHosts':
+    case 'setBlockedHosts': {
+      // The list the user typed in the panel: an array, or one text blob (one site per line).
+      const raw = typeof body.hosts === 'string' ? body.hosts.split(/[\s,]+/) : body.hosts;
+      if (!Array.isArray(raw) || raw.length > 200) throw new Error('Sites must be a list of at most 200 entries');
+      const hosts = raw.map((item: unknown) => String(item ?? '').trim()).filter((item: string) => item.length > 0 && item.length <= 300);
+      if (action === 'setAllowedHosts' && body.mode !== undefined) {
+        if (!['sandboxed', 'hosts', 'full'].includes(body.mode)) throw new Error('Network mode must be "sandboxed", "hosts" or "full"');
+        return { action, hosts, mode: body.mode };
+      }
+      return { action, hosts };
+    }
     default:
       return { action } as MiniAppPanelRequest;
   }
@@ -128,6 +142,8 @@ export type MiniAppPanelInput = {
     capabilityDecisions: Record<string, Decision>;
     methodDecisions: Record<string, Decision>;
     allowedHosts: string[];
+    blockedHosts?: string[];
+    customHosts?: boolean;
     networkMode?: string;
   };
   capabilities: readonly string[];
@@ -254,6 +270,10 @@ export function buildMiniAppPanelSnapshot(input: MiniAppPanelInput): Record<stri
       mode: policy.networkMode ?? 'full',
       modeFromDefault: app.manifest.networkMode == null,
       allowedHosts: [...policy.allowedHosts],
+      /** True once the user edited the allowed list themselves. */
+      customHosts: policy.customHosts === true,
+      /** Sites the user blocked; refused in every mode. */
+      blockedHosts: [...(policy.blockedHosts ?? [])],
       totalRequests: Number(net.count) || 0,
       updatedAt: net.updatedAt ?? '',
       hosts,

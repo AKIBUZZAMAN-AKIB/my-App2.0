@@ -138,7 +138,6 @@ Safe defaults policy-sensitive `advancedAlarms` ও `backgroundLocation` off র
 | `urlMode.allowedHosts` | optional global exact/`*.` host এবং optional port allowlist; খালি হলে initial URL-এর host navigation boundary |
 | `renderer` | `isolated` (native maximum-isolation path) বা explicit `iframe` |
 | `isolated.enabled` | native isolated renderer ও private package staging চালু |
-| `isolated.fallbackToIframe` | native isolation unavailable/launch-failed হলে opaque iframe fallback অনুমোদন; false হলে fail-closed |
 | `isolated.stageChunkBytes` | IndexedDB package থেকে private native store-এ প্রতি base64 staging chunk-এর raw byte size; 65536–524288 |
 | `isolated.androidMinApi` | Android separate-process data-directory path-এর minimum API; বর্তমানে নিরাপদ floor 28–36 |
 | `isolated.hangTerminationDelayMs` | renderer unresponsive হওয়ার পরে Android termination/iOS heartbeat replacement delay; 1000–30000 ms |
@@ -148,7 +147,7 @@ Safe defaults policy-sensitive `advancedAlarms` ও `backgroundLocation` off র
 | `isolated.resourceWatchdog.foregroundCpuBudgetPercent` / `backgroundCpuBudgetPercent` | এক interval-এ গড় CPU, একটা core-এর শতাংশে (200 = দুই core); default 90 / 25 |
 | `isolated.resourceWatchdog.warnAfterSamples` / `killAfterSamples` | টানা কতবার সীমার উপরে থাকলে warning (`resourceWarning` status), আর কতবার থাকলে process kill (`processGone`); default 3 / 6 |
 
-`renderer="isolated"` হলে `isolated.enabled=true`, `androidMinApi>=28`, এবং native target-এ staging/open plugin প্রয়োজন। Browser web target, পুরোনো Android, unsupported System WebView বা native launch failure-এ fallback কেবল `fallbackToIframe=true` হলে চলে; manager/session status-এ renderer identity দেখা যায়। সবচেয়ে কঠোর deployment-এ fallback false রাখুন।
+`renderer="isolated"` হলে `isolated.enabled=true`, `androidMinApi>=28`, এবং native target-এ staging/open plugin প্রয়োজন। Iframe fallback নেই: browser web target, পুরোনো Android, unsupported System WebView বা native launch failure-এ launch ব্যর্থ হয় এবং user একটি সহজ ভাষার বার্তা দেখে (`nativekitappbrowserstatus` → `launchFailed`, `code` + `message`)। `fallbackToIframe` key এখন config validation error।
 
 Android native path fixed `:nativekit_isolated` app process, authenticated/chunked Messenger IPC, WebView renderer watchdog এবং recovery UI ব্যবহার করে। System WebView multi-profile feature থাকলে প্রতি app-এ আলাদা persistent profile; না থাকলে আলাদা registrable virtual site, disabled third-party cookies এবং site-scoped cleanup path ব্যবহার হয়। iOS-এ JavaScript/Web content WebKit process-এ থাকে; heartbeat ব্যর্থ হলে WebView fresh process pool-সহ বদলানো হয়। iOS 17+ stable per-app `WKWebsiteDataStore`; iOS 15–16 isolation অক্ষুণ্ণ রাখতে nonpersistent store ব্যবহার করে।
 

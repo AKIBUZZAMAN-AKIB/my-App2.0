@@ -484,7 +484,6 @@ interface NativeKitAppBrowserConfig {
   renderer: 'iframe' | 'isolated';
   isolated: {
     enabled: boolean;
-    fallbackToIframe: boolean;
     stageChunkBytes: number;
     androidMinApi: number;
     hangTerminationDelayMs: number;
@@ -748,6 +747,12 @@ interface NativeKitAppPolicy {
   capabilityDecisions: Record<string, NativeKitPermissionDecision>;
   methodDecisions: Record<string, NativeKitPermissionDecision>;
   allowedHosts: string[];
+  /** True once the user edited allowedHosts in the panel. */
+  customHosts?: boolean;
+  /** Sites the user blocked; refused in every network mode. */
+  blockedHosts?: string[];
+  /** Default "full": any http(s) site, like a normal browser. */
+  networkMode?: 'sandboxed' | 'hosts' | 'full';
   updatedAt: string;
 }
 interface NativeKitAppSession {
@@ -927,7 +932,11 @@ interface NativeKitAppBrowserHostAPI {
   setCapability(appId: string, capability: NativeKitAppBrowserCapability, enabled: boolean): Promise<NativeKitAppPolicy>;
   setMethodDecision(appId: string, method: string, decision: NativeKitPermissionDecision | 'inherit'): Promise<NativeKitAppPolicy>;
   setMethodPermission(appId: string, method: string, enabled: boolean | null): Promise<NativeKitAppPolicy>;
-  setAllowedHosts(appId: string, hosts: string[]): Promise<NativeKitAppPolicy>;
+  /** User-set "only allow" list (any host; used when the network mode is 'hosts'). URLs are reduced to hosts. */
+  setAllowedHosts(appId: string, hosts: string[] | string): Promise<NativeKitAppPolicy>;
+  /** User-set blocked sites (subdomains included), refused in every network mode. */
+  setBlockedHosts(appId: string, hosts: string[] | string): Promise<NativeKitAppPolicy>;
+  setNetworkMode(appId: string, mode: 'sandboxed' | 'hosts' | 'full'): Promise<NativeKitAppPolicy>;
   audit: {
     list(filter?: { appId?: string; capability?: string; outcome?: NativeKitAuditOutcome; limit?: number }): Promise<NativeKitAuditRecord[]>;
     summary(appId?: string): Promise<NativeKitAuditSummary[]>;

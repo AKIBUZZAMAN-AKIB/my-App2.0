@@ -76,7 +76,7 @@ describe('isolated renderer lifecycle hardening', () => {
     expect(view).toContain('private static let rpcChannel = "nativekit-app-browser-v1"');
     expect(view).toContain('WebKit content process missed the NativeKit heartbeat');
     expect(view).toContain('configuration.processPool = WKProcessPool()');
-    expect(view).toContain('Reload isolated app');
+    expect(view).toContain('Reload app');
     expect(view).not.toContain("script-src 'self' 'unsafe-inline' 'unsafe-eval'");
   });
 
