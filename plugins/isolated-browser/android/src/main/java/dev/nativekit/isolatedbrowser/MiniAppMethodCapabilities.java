@@ -1,0 +1,135 @@
+package dev.nativekit.isolatedbrowser;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+/** GENERATED from bridge/mini-app-native-policy.ts by scripts/gen-mini-app-policy-tables.mts. Do not edit by hand. */
+final class MiniAppMethodCapabilities {
+    static final String[] CAPABILITIES = new String[] {
+        "permissions",
+        "http",
+        "camera",
+        "location",
+        "backgroundLocation",
+        "haptics",
+        "notifications",
+        "alarms",
+        "background",
+        "preferences",
+        "secureStorage",
+        "sqlite",
+        "filesystem",
+        "fileTransfer",
+        "browser",
+        "sharing",
+        "networkStatus",
+        "appInfo",
+        "pushNotifications",
+        "miniUI",
+        "floatingUI",
+        "homeWidget",
+    };
+
+    static final Map<String, String> METHODS;
+    static final Map<String, String> SUBSCRIPTIONS;
+
+    static {
+        Map<String, String> methods = new HashMap<>();
+        methods.put("alarms.cancel", "alarms");
+        methods.put("alarms.capabilities", "alarms");
+        methods.put("alarms.list", "alarms");
+        methods.put("alarms.requestExactAccess", "alarms");
+        methods.put("alarms.requestFullScreenAccess", "alarms");
+        methods.put("alarms.schedule", "alarms");
+        methods.put("alarms.stop", "alarms");
+        methods.put("app.info", "appInfo");
+        methods.put("app.state", "appInfo");
+        methods.put("background.checkPermissions", "background");
+        methods.put("background.dispatch", "background");
+        methods.put("background.requestPermissions", "background");
+        methods.put("background.runSyncNow", "background");
+        methods.put("backgroundLocation.start", "backgroundLocation");
+        methods.put("backgroundLocation.status", "backgroundLocation");
+        methods.put("backgroundLocation.stop", "backgroundLocation");
+        methods.put("browser.open", "browser");
+        methods.put("camera.getPhoto", "camera");
+        methods.put("camera.pickImages", "camera");
+        methods.put("filesystem.appendFile", "filesystem");
+        methods.put("filesystem.deleteFile", "filesystem");
+        methods.put("filesystem.mkdir", "filesystem");
+        methods.put("filesystem.readFile", "filesystem");
+        methods.put("filesystem.readdir", "filesystem");
+        methods.put("filesystem.rmdir", "filesystem");
+        methods.put("filesystem.stat", "filesystem");
+        methods.put("filesystem.writeFile", "filesystem");
+        methods.put("floatingUI.checkPermission", "floatingUI");
+        methods.put("floatingUI.get", "floatingUI");
+        methods.put("floatingUI.hide", "floatingUI");
+        methods.put("floatingUI.list", "floatingUI");
+        methods.put("floatingUI.publish", "floatingUI");
+        methods.put("floatingUI.remove", "floatingUI");
+        methods.put("floatingUI.requestPermission", "floatingUI");
+        methods.put("floatingUI.show", "floatingUI");
+        methods.put("haptics.impact", "haptics");
+        methods.put("haptics.notification", "haptics");
+        methods.put("haptics.vibrate", "haptics");
+        methods.put("homeWidget.activate", "homeWidget");
+        methods.put("homeWidget.get", "homeWidget");
+        methods.put("homeWidget.list", "homeWidget");
+        methods.put("homeWidget.publish", "homeWidget");
+        methods.put("homeWidget.remove", "homeWidget");
+        methods.put("homeWidget.requestPin", "homeWidget");
+        methods.put("http.get", "http");
+        methods.put("http.post", "http");
+        methods.put("http.request", "http");
+        methods.put("location.current", "location");
+        methods.put("miniUI.get", "miniUI");
+        methods.put("miniUI.list", "miniUI");
+        methods.put("miniUI.publish", "miniUI");
+        methods.put("miniUI.remove", "miniUI");
+        methods.put("network.status", "networkStatus");
+        methods.put("notifications.cancel", "notifications");
+        methods.put("notifications.check", "notifications");
+        methods.put("notifications.request", "notifications");
+        methods.put("notifications.schedule", "notifications");
+        methods.put("permissions.check", "permissions");
+        methods.put("permissions.openAppSettings", "permissions");
+        methods.put("permissions.requestCamera", "permissions");
+        methods.put("permissions.requestLocation", "permissions");
+        methods.put("permissions.requestNotifications", "permissions");
+        methods.put("preferences.get", "preferences");
+        methods.put("preferences.getJSON", "preferences");
+        methods.put("preferences.remove", "preferences");
+        methods.put("preferences.set", "preferences");
+        methods.put("preferences.setJSON", "preferences");
+        methods.put("secureStorage.get", "secureStorage");
+        methods.put("secureStorage.remove", "secureStorage");
+        methods.put("secureStorage.set", "secureStorage");
+        methods.put("share.canShare", "sharing");
+        methods.put("share.show", "sharing");
+        methods.put("sqlite.close", "sqlite");
+        methods.put("sqlite.delete", "sqlite");
+        methods.put("sqlite.execute", "sqlite");
+        methods.put("sqlite.open", "sqlite");
+        methods.put("sqlite.query", "sqlite");
+        methods.put("sqlite.run", "sqlite");
+        methods.put("transfer.download", "fileTransfer");
+        methods.put("transfer.upload", "fileTransfer");
+        METHODS = Collections.unmodifiableMap(methods);
+        Map<String, String> subscriptions = new HashMap<>();
+        subscriptions.put("alarms.fired", "alarms");
+        subscriptions.put("app.stateChange", "appInfo");
+        subscriptions.put("backgroundLocation.location", "backgroundLocation");
+        subscriptions.put("http.stream", "http");
+        subscriptions.put("location.watch", "location");
+        subscriptions.put("network.change", "networkStatus");
+        subscriptions.put("notifications.action", "notifications");
+        subscriptions.put("notifications.received", "notifications");
+        subscriptions.put("push.action", "pushNotifications");
+        subscriptions.put("push.received", "pushNotifications");
+        SUBSCRIPTIONS = Collections.unmodifiableMap(subscriptions);
+    }
+
+    private MiniAppMethodCapabilities() {}
+}
