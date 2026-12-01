@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "appId": "com.akib.profit",
+  "skill": "SKILL.md",
+  "storage": {
+    "profit.data": {
+      "backend": "filesystem",
+      "directory": "Data",
+      "path": "profit/main.json",
+      "format": "json",
+      "description": "Whole app state: { groups[], habits[], logs{ [habitId]: { [YYYY-MM-DD]: value } } }"
+    }
+  },
+  "tools": [
+    {
+      "name": "profit.read",
+      "description": "Read groups, habits and logs.",
+      "access": "read",
+      "execution": "storage",
+      "storage": "profit.data",
+      "input": { "type": "object", "properties": { "from": { "type": "string", "format": "date" }, "to": { "type": "string", "format": "date" } } }
+    },
+    {
+      "name": "profit.logHabit",
+      "description": "Set the log value of one habit for one day.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "profit.data",
+      "notify": { "topic": "profit.refresh" },
+      "input": { "type": "object", "required": ["habitId", "date", "value"], "properties": { "habitId": { "type": "string" }, "date": { "type": "string", "format": "date" }, "value": {} } }
+    },
+    {
+      "name": "profit.addHabit",
+      "description": "Create a habit inside a group.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "profit.data",
+      "notify": { "topic": "profit.refresh" },
+      "input": { "type": "object", "required": ["name", "groupId"], "properties": { "name": { "type": "string" }, "groupId": { "type": "string" }, "type": { "enum": ["check", "count", "clock"] }, "target": {} } }
+    },
+    {
+      "name": "profit.analytics",
+      "description": "Compute streaks and completion stats inside the app (needs the app's own code).",
+      "access": "read",
+      "execution": "hidden-launch",
+      "topic": "agent.tool.profit.analytics",
+      "input": { "type": "object", "properties": { "habitId": { "type": "string" }, "timeframe": { "enum": ["W", "M", "Y"] } } }
+    }
+  ]
+}
