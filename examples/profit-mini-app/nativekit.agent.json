@@ -4,47 +4,104 @@
   "skill": "SKILL.md",
   "storage": {
     "profit.data": {
-      "backend": "filesystem",
+      "backend": "sharded-json",
       "directory": "Data",
-      "path": "profit/main.json",
-      "format": "json",
-      "description": "Whole app state: { groups[], habits[], logs{ [habitId]: { [YYYY-MM-DD]: value } } }"
+      "path": "profit/store",
+      "shardBy": { "logs": "month" },
+      "description": "{ groups: [{id,name,color}], habits: [{id,groupId,name,type,minTarget,target,freq,growth}], logs: { '<habitId>_<YYYY-MM-DD>': {val,note,ts} } }"
     }
   },
   "tools": [
     {
       "name": "profit.read",
-      "description": "Read groups, habits and logs.",
+      "description": "Read groups, habits and logs. Pass from/to (YYYY-MM-DD) to limit the logs to those days.",
       "access": "read",
       "execution": "storage",
       "storage": "profit.data",
+      "operation": { "op": "read", "filter": { "field": "logs", "from": "from", "to": "to" } },
       "input": { "type": "object", "properties": { "from": { "type": "string", "format": "date" }, "to": { "type": "string", "format": "date" } } }
     },
     {
       "name": "profit.logHabit",
-      "description": "Set the log value of one habit for one day.",
+      "description": "Set the log of one habit for one day (overwrites that day's value and note).",
       "access": "write",
       "execution": "storage",
       "storage": "profit.data",
       "notify": { "topic": "profit.refresh" },
-      "input": { "type": "object", "required": ["habitId", "date", "value"], "properties": { "habitId": { "type": "string" }, "date": { "type": "string", "format": "date" }, "value": {} } }
+      "operation": {
+        "op": "set-entry",
+        "field": "logs",
+        "key": "{habitId}_{date}",
+        "value": { "val": "{value}", "note": "{note}", "ts": "{$now}" },
+        "require": [{ "field": "habits", "match": "id", "input": "habitId" }]
+      },
+      "input": {
+        "type": "object",
+        "required": ["habitId", "date", "value"],
+        "properties": {
+          "habitId": { "type": "string", "maxLength": 64 },
+          "date": { "type": "string", "format": "date" },
+          "value": { "type": "string", "maxLength": 64, "description": "check: \"1\"; count: a number as text; clock: \"HH:MM\"" },
+          "note": { "type": "string", "maxLength": 500 }
+        }
+      }
+    },
+    {
+      "name": "profit.removeLog",
+      "description": "Delete the log of one habit for one day.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "profit.data",
+      "notify": { "topic": "profit.refresh" },
+      "operation": { "op": "remove-entry", "field": "logs", "key": "{habitId}_{date}" },
+      "input": {
+        "type": "object",
+        "required": ["habitId", "date"],
+        "properties": { "habitId": { "type": "string", "maxLength": 64 }, "date": { "type": "string", "format": "date" } }
+      }
     },
     {
       "name": "profit.addHabit",
-      "description": "Create a habit inside a group.",
+      "description": "Create a habit inside an existing group.",
       "access": "write",
       "execution": "storage",
       "storage": "profit.data",
       "notify": { "topic": "profit.refresh" },
-      "input": { "type": "object", "required": ["name", "groupId"], "properties": { "name": { "type": "string" }, "groupId": { "type": "string" }, "type": { "enum": ["check", "count", "clock"] }, "target": {} } }
+      "operation": {
+        "op": "append",
+        "field": "habits",
+        "id": { "prefix": "h", "style": "timestamp" },
+        "defaults": { "type": "check", "target": "1", "minTarget": "0" },
+        "item": {
+          "groupId": "{groupId}", "name": "{name}", "type": "{type}", "minTarget": "{minTarget}", "target": "{target}",
+          "freq": { "weekDays": [0, 1, 2, 3, 4, 5, 6], "monthDays": [] },
+          "growth": { "enabled": false, "freq": 7, "step": 1, "unit": "val" }
+        },
+        "require": [{ "field": "groups", "match": "id", "input": "groupId" }]
+      },
+      "input": {
+        "type": "object",
+        "required": ["name", "groupId"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 80 },
+          "groupId": { "type": "string", "maxLength": 64 },
+          "type": { "type": "string", "enum": ["check", "count", "clock"] },
+          "target": { "type": "string", "maxLength": 16 },
+          "minTarget": { "type": "string", "maxLength": 16 }
+        }
+      }
     },
     {
       "name": "profit.analytics",
-      "description": "Compute streaks and completion stats inside the app (needs the app's own code).",
+      "description": "Streak and logged-day counts computed by the app itself, for one habit or all habits.",
       "access": "read",
       "execution": "hidden-launch",
       "topic": "agent.tool.profit.analytics",
-      "input": { "type": "object", "properties": { "habitId": { "type": "string" }, "timeframe": { "enum": ["W", "M", "Y"] } } }
+      "timeoutMs": 10000,
+      "input": {
+        "type": "object",
+        "properties": { "habitId": { "type": "string", "maxLength": 64 }, "timeframe": { "type": "string", "enum": ["W", "M", "Y"] } }
+      }
     }
   ]
 }

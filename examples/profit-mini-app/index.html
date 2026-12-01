@@ -2308,6 +2308,8 @@ body {
         </div>
     </div>
 
+<script src="nk-sharded-store.js"></script>
+<script src="profit-storage.js"></script>
 <script>
 
 
@@ -2522,132 +2524,108 @@ const defaultData = { groups: [{id:'g1', name:'General', color:'#3b82f6'}], habi
 let app = defaultData; // ডিফল্ট ডেটা দিয়ে শুরু হবে, পরে DB থেকে লোড হবে
 let ctx = { id:null, date:null, type:null, timeframe:'M', graphTfs:{trend:'M', dist:'M', freq:'M', trust:'M'} };
 let calOffset = 0;
-// ===== STORAGE: NativeKit native API (IndexedDB is no longer the primary store) =====
-// Data lives in the host's native, per-app sandboxed filesystem:
-//   NK.filesystem -> Data/<app sandbox>/profit/main.json (utf8 JSON)
-// Why filesystem: preferences values are capped at 1 MiB, a brokered file write at ~1.75 MiB; logs grow.
-// Old IndexedDB data ("ProFitDB" / store "data" / key "main") is migrated once into native storage.
-// Only when NativeKit is absent (opened in a plain browser) does it fall back to legacy IndexedDB.
-const STORE_PATH = 'profit/main.json';
-const LEGACY_DB = { name: 'ProFitDB', store: 'data', key: 'main' };
-
+// ===== STORAGE: NativeKit native filesystem (profit-storage.js + nk-sharded-store.js) =====
+// Data lives in the host's native, per-app sandboxed filesystem under profit/store/, split into
+// month shards and size-bounded pieces with verified, crash-safe commits. Older copies
+// (profit/main.json, IndexedDB "ProFitDB") are migrated once. In a plain browser without
+// NativeKit it falls back to IndexedDB. See profit-storage.js for the details.
 let db = null; // truthy once a storage backend is ready (keeps the old `if(db)` checks working)
 let NK = null;
+let ProStore = null;
 
-function legacyIdb(mode, value) {
-    return new Promise((resolve) => {
-        if (!('indexedDB' in window)) return resolve(null);
-        let req;
-        try { req = indexedDB.open(LEGACY_DB.name, 1); } catch (e) { return resolve(null); }
-        req.onupgradeneeded = (e) => {
-            const d = e.target.result;
-            if (!d.objectStoreNames.contains(LEGACY_DB.store)) d.createObjectStore(LEGACY_DB.store);
-        };
-        req.onerror = () => resolve(null);
-        req.onsuccess = (e) => {
-            const d = e.target.result;
-            try {
-                const tx = d.transaction([LEGACY_DB.store], mode === 'put' ? 'readwrite' : 'readonly');
-                const st = tx.objectStore(LEGACY_DB.store);
-                if (mode === 'put') {
-                    st.put(value, LEGACY_DB.key);
-                    tx.oncomplete = () => { d.close(); resolve(true); };
-                    tx.onerror = () => { d.close(); resolve(null); };
-                } else {
-                    const g = st.get(LEGACY_DB.key);
-                    g.onsuccess = () => { d.close(); resolve(g.result || null); };
-                    g.onerror = () => { d.close(); resolve(null); };
-                }
-            } catch (err) { d.close(); resolve(null); }
-        };
-    });
+function storageMessage(kind, message) {
+    console[kind === 'error' ? 'error' : 'warn']('[storage]', message);
+    if (typeof toast === 'function') toast(message);
 }
 
-const Store = {
-    native: false,
-    async init() {
-        if (window.NativeKit && typeof window.NativeKit.ready === 'function') {
-            try {
-                NK = await window.NativeKit.ready();
-                this.native = !!(NK && NK.filesystem);
-            } catch (e) { console.error('NativeKit unavailable:', e); }
-        }
-        db = this.native ? 'native' : 'indexeddb-fallback';
-    },
-    async exists() {
-        try { await NK.filesystem.stat({ path: STORE_PATH, directory: 'Data' }); return true; }
-        catch (e) { return false; }
-    },
-    async get() {
-        if (!this.native) return legacyIdb('get');
-        if (!(await this.exists())) {
-            // one-time migration: copy old IndexedDB data into native storage
-            const legacy = await legacyIdb('get');
-            if (legacy) { await this.put(legacy); return legacy; }
-            return null;
-        }
-        const res = await NK.filesystem.readFile({ path: STORE_PATH, directory: 'Data', encoding: 'utf8' });
-        return res && res.data ? JSON.parse(res.data) : null;
-    },
-    async put(value) {
-        if (!this.native) return legacyIdb('put', value);
-        await NK.filesystem.writeFile({ path: STORE_PATH, directory: 'Data', data: JSON.stringify(value), encoding: 'utf8', recursive: true });
-        return true;
+async function initStorage() {
+    if (window.NativeKit && typeof window.NativeKit.ready === 'function') {
+        try { NK = await window.NativeKit.ready(); }
+        catch (e) { console.error('NativeKit unavailable:', e); }
     }
-};
+    ProStore = window.ProFitStorage.create({
+        nk: NK,
+        getData: () => app,
+        setData: (next) => { app = next; renderGrid(); renderFilters(); },
+        onError: (message) => storageMessage('error', message),
+        onNotice: (message) => storageMessage('notice', message),
+    });
+    db = ProStore.native ? 'native' : 'indexeddb-fallback';
+}
 
-// Reload when the agent / another mini app sends "profit.refresh" through the native broker
-function listenNativeRefresh() {
+// Analytics for the assistant (agent tool profit.analytics): computed from the loaded data.
+function agentAnalytics(input) {
+    const days = { W: 7, M: 30, Y: 365 }[input && input.timeframe] || 30;
+    const today = new Date();
+    const dayStr = (offset) => { const d = new Date(today); d.setDate(d.getDate() - offset); return iso(d); };
+    const habits = app.habits.filter(h => !input || !input.habitId || h.id === input.habitId);
+    return {
+        timeframeDays: days,
+        habits: habits.map(h => {
+            let logged = 0, streak = 0, counting = true;
+            for (let i = 0; i < days; i++) {
+                const has = !!app.logs[`${h.id}_${dayStr(i)}`];
+                if (has) logged++;
+                if (counting) { if (has) streak++; else if (i > 0) counting = false; }
+            }
+            return { id: h.id, name: h.name, loggedDays: logged, currentStreak: streak };
+        }),
+    };
+}
+
+// Messages from the host broker: "profit.refresh" (the assistant changed the data) and
+// analytics requests from the assistant.
+function listenNativeMessages() {
     if (!NK || !NK.apps || typeof NK.apps.onMessage !== 'function') return;
     try {
-        NK.apps.onMessage((env) => {
-            if (env && env.topic === 'profit.refresh') {
-                loadData();
+        NK.apps.onMessage(async (env) => {
+            if (!env) return;
+            if (env.topic === 'profit.refresh') {
+                await ProStore.flush();
+                await loadData();
                 if (typeof toast === 'function') toast('Data updated');
+            } else if (env.topic === 'agent.tool.profit.analytics' && env.expectsReply) {
+                await dataReady;
+                try { await NK.apps.reply(env.id, agentAnalytics(env.payload && env.payload.input)); }
+                catch (e) { NK.apps.reply(env.id, { message: String(e && e.message || e) }, { error: true }).catch(() => {}); }
             }
         });
     } catch (e) { /* messaging capability not granted: ignore */ }
 }
 
-(async () => {
-    await Store.init();
-    listenNativeRefresh();
-    loadData();
+const dataReady = (async () => {
+    await initStorage();
+    listenNativeMessages();
+    await loadData();
 })();
 
 // Load (native)
 async function loadData() {
     let data = null;
-    try { data = await Store.get(); }
+    try { data = await ProStore.load(); }
     catch (e) { console.error('Load Error:', e); }
     if (data) {
         app = data;
     } else {
-        app = defaultData;
+        app = JSON.parse(JSON.stringify(defaultData));
         if (db) save();
     }
     renderGrid();
     renderFilters();
 }
 
-// --- SAVE (native, serialized + coalesced; returns a Promise) ---
-let _saveChain = Promise.resolve();
-let _savePending = false;
-const save = () => {
-    if (!db) return Promise.resolve();
-    if (_savePending) return _saveChain; // rapid consecutive saves collapse into one write
-    _savePending = true;
-    _saveChain = _saveChain.then(async () => {
-        _savePending = false;
-        try { await Store.put(app); }
-        catch (e) { console.error('Save Error:', e); if (typeof toast === 'function') toast('Save failed'); }
+// --- SAVE (native, serialized + coalesced; resolves true once stored) ---
+const save = (options) => {
+    if (!ProStore) return Promise.resolve(false);
+    const done = ProStore.save(options);
+    done.then(() => {
         renderGrid();
         renderFilters();
         if (document.getElementById('modalAna').classList.contains('open')) {
             calcAll();
         }
     });
-    return _saveChain;
+    return done;
 };
 
 
@@ -3761,8 +3739,11 @@ function importData(el) {
             });
 
             app = imported; 
-            toast('Data Restored'); 
-            Promise.resolve(save()).then(() => setTimeout(() => location.reload(), 300)); 
+            // Import replaces everything; reload only once the data is really stored.
+            Promise.resolve(save({ replace: true })).then((ok) => {
+                if (ok) { toast('Data Restored'); setTimeout(() => location.reload(), 300); }
+                else showAlert('Import Failed', 'The imported data could not be saved. Close and reopen the app to discard it.');
+            }); 
         } 
 
 
