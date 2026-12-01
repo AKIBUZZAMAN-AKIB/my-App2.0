@@ -23,6 +23,9 @@
   'use strict';
   if (window.__MYAPP_RUNTIME__) return;
   window.__MYAPP_RUNTIME__ = true;
+  // A hidden copy of a page that answers one agent tool request (bridge/builtin-page-tools.ts)
+  // gets no bar and no native glue (back button, deep links): those belong to the visible page.
+  if (window !== window.top && /[?&]nkAgentHidden=1(?:&|$)/.test(window.location.search)) return;
 
   const nativeKit = () => window.NativeKit;
 

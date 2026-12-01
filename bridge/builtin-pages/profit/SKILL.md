@@ -1,6 +1,8 @@
 # ProFit Habits: assistant tools
 
-ProFit (app id `com.akib.profit`) is a habit tracker. Habits belong to groups; each habit has
+ProFit (app id `com.akib.profit`) is a habit tracker, a built-in page of this app (`profit.html`):
+these tools read and change the same data the page shows, and an open ProFit page refreshes by
+itself after a change. Habits belong to groups; each habit has
 at most one log entry per day. Call the tools with `miniapp_call`:
 `{ "appId": "com.akib.profit", "tool": "profit.read", "input": { ... } }`.
 
@@ -43,7 +45,7 @@ at most one log entry per day. Call the tools with `miniapp_call`:
   `missedDays`, `successRate` (percent of judged days, `null` when none), `currentStreak` and
   `bestStreak`, computed by the app itself (targets, schedule, growth engine), the same
   numbers as its Analytics screen. `timeframe`: `W` 7 days, `M` 30 days (default), `Y` 365
-  days. It opens the app in the background for a moment.
+  days. It loads the ProFit page in the background for a moment.
 
 ## Rules
 

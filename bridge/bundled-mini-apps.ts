@@ -1,21 +1,18 @@
 /**
  * Mini-app packages that ship inside the app (www/bundled-apps/<dir>/) and are installed into
  * App Browser on first use, so their nativekit.agent.json tools reach the agent without the user
- * uploading anything. A built-in *page* (www/profit.html) is not a mini app: App Browser never
- * sees it, so it offers the agent no tools and its data is not in the app's sandbox.
+ * uploading anything. Built-in *pages* do not need this: they offer agent tools through the
+ * built-in provider registry (bridge/builtin-page-tools.ts) and keep their data in the main app.
+ *
+ * ProFit shipped here from 083a495 until it became a built-in provider again; the list is now
+ * empty (see docs/BUILTIN-PAGE-TOOLS.md for why). The mechanism stays for real mini apps.
  *
  * An app that is already installed is left alone (the user may have a newer copy, and a
  * reinstall of changed bytes would disable it until the user re-enables it).
  */
 export type BundledMiniApp = { id: string; base: string; files: string[] };
 
-export const BUNDLED_MINI_APPS: BundledMiniApp[] = [
-  {
-    id: 'com.akib.profit',
-    base: 'bundled-apps/profit/',
-    files: ['nativekit.manifest.json', 'nativekit.agent.json', 'SKILL.md', 'index.html', 'profit-storage.js', 'nk-sharded-store.js'],
-  },
-];
+export const BUNDLED_MINI_APPS: BundledMiniApp[] = [];
 
 export type BundledInstallHost = {
   isInstalled: (appId: string) => Promise<boolean>;

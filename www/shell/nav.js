@@ -10,6 +10,9 @@
   'use strict';
   if (window.__MYAPP_NAV__) return;
   window.__MYAPP_NAV__ = true;
+  // A hidden copy of a page that answers one agent tool request (bridge/builtin-page-tools.ts)
+  // gets no bar and no native glue (back button, deep links): those belong to the visible page.
+  if (window !== window.top && /[?&]nkAgentHidden=1(?:&|$)/.test(window.location.search)) return;
 
   /* The five destinations of the bottom bar. `files` lists every main app page
      that belongs to that destination — the extra apps behind "More" keep their
@@ -19,7 +22,7 @@
     { id: 'academic', label: 'Academic', icon: 'book', href: './academic.html', files: ['academic.html'] },
     { id: 'agent', label: 'Agent', icon: 'spark', href: './agent.html', files: ['agent.html'] },
     { id: 'calendar', label: 'Calendar', icon: 'calendar', href: './calendar.html', files: ['calendar.html'] },
-    { id: 'more', label: 'More', icon: 'grid', href: './more.html', files: ['more.html', 'browser.html', 'Bluetooth.html', 'my-note.html', 'openshelf.html', 'reminder.html', 'store.html', 'profit.html', 'profit-builtin.html'] },
+    { id: 'more', label: 'More', icon: 'grid', href: './more.html', files: ['more.html', 'browser.html', 'Bluetooth.html', 'my-note.html', 'openshelf.html', 'reminder.html', 'store.html', 'profit.html'] },
   ];
 
   const ICONS = {

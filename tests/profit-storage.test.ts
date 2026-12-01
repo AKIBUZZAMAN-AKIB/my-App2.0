@@ -45,7 +45,7 @@ function fakeIdb(initial: unknown = null) {
 
 const legacy = () => ({ groups: [{ id: 'g1', name: 'General' }], habits: [{ id: 'h1', groupId: 'g1', name: 'Run', type: 'check' }], logs: { 'h1_2026-11-30': { val: '1', note: '', ts: 1 } } });
 
-function harness(options: { nk?: any; idb?: any } = {}) {
+function harness(options: { nk?: any; idb?: any; importMiniApp?: boolean } = {}) {
   let app: any = null;
   const errors: string[] = [];
   const notices: string[] = [];
@@ -57,6 +57,7 @@ function harness(options: { nk?: any; idb?: any } = {}) {
     setData: (next: any) => { app = next; },
     onError: (message: string) => errors.push(message),
     onNotice: (message: string) => notices.push(message),
+    importMiniApp: options.importMiniApp,
   });
   return { storage, errors, notices, get app() { return app; }, set app(value) { app = value; } };
 }
@@ -251,5 +252,61 @@ describe('ProFit storage: fallback, saves, import, size', () => {
     native.mem.failWrites();
     const again = harness({ nk: native.nk, idb: fakeIdb(null) });
     expect(await again.storage.load()).toEqual(legacy());
+  });
+});
+
+describe('ProFit built-in page: takes in the data from the ProFit mini app', () => {
+  const MINI = 'nativekit-app-browser/com.akib.profit/profit/store';
+  const miniStore = (mem: any) => lib.createStore({ fs: mem.fs, dir: MINI, shardBy: { logs: 'month' } });
+  const ownStore = (mem: any) => lib.createStore({ fs: mem.fs, dir: 'profit/store', shardBy: { logs: 'month' } });
+
+  it('the built-in page asks for it, the mini app page does not', () => {
+    expect(readFileSync('www/profit.html', 'utf8')).toMatch(/importMiniApp: true/);
+    expect(readFileSync('examples/profit-mini-app/index.html', 'utf8')).not.toMatch(/importMiniApp/);
+  });
+
+  it('copies the mini-app data when the built-in store is empty, and only once', async () => {
+    const native = fakeNk();
+    await miniStore(native.mem).commit(legacy());
+    const page = harness({ nk: native.nk, importMiniApp: true });
+    expect(await page.storage.load()).toEqual(legacy());
+    expect(page.notices.join(' ')).toMatch(/moved here/);
+    expect((await ownStore(native.mem).load()).data).toEqual(legacy());
+    // The user deletes a log in the page; the unchanged mini-app copy does not bring it back.
+    const edited = { ...legacy(), logs: {} };
+    await ownStore(native.mem).commit(edited, { replace: true });
+    const again = harness({ nk: native.nk, importMiniApp: true });
+    expect(await again.storage.load()).toEqual(edited);
+    expect(again.notices).toEqual([]);
+  });
+
+  it('merges a mini-app copy that changed since, keeping the built-in data', async () => {
+    const native = fakeNk();
+    const own = { ...legacy(), habits: [...legacy().habits, { id: 'h2', groupId: 'g1', name: 'Read', type: 'check' }] };
+    await ownStore(native.mem).commit(own);
+    const mini = { ...legacy(), logs: { ...legacy().logs, 'h1_2026-12-01': { val: '1', note: '', ts: 7 } } };
+    await miniStore(native.mem).commit(mini);
+    const page = harness({ nk: native.nk, importMiniApp: true });
+    const data = await page.storage.load();
+    expect(data.habits.map((h: any) => h.id)).toEqual(['h1', 'h2']);
+    expect(Object.keys(data.logs).sort()).toEqual(['h1_2026-11-30', 'h1_2026-12-01']);
+    expect(page.notices.join(' ')).toMatch(/merged/);
+  });
+
+  it('leaves everything alone when there is no mini-app data', async () => {
+    const native = fakeNk();
+    const page = harness({ nk: native.nk, importMiniApp: true });
+    expect(await page.storage.load()).toBeNull();
+    expect([...native.mem.files.keys()]).toEqual([]);
+  });
+
+  it('merge keeps every item and lets the newer log win', () => {
+    const merged = PS.mergeDocuments(
+      { groups: [{ id: 'g1' }], habits: [{ id: 'a', n: 1 }], logs: { k: { ts: 5, val: 'old' }, x: { ts: 1 } }, extra: 1 },
+      { groups: [{ id: 'g2' }], habits: [{ id: 'a', n: 2 }, { id: 'b' }], logs: { k: { ts: 9, val: 'new' }, y: { ts: 1 } } },
+    );
+    expect(merged).toEqual({ groups: [{ id: 'g1' }, { id: 'g2' }], habits: [{ id: 'a', n: 2 }, { id: 'b' }], logs: { k: { ts: 9, val: 'new' }, x: { ts: 1 }, y: { ts: 1 } }, extra: 1 });
+    const older = PS.mergeDocuments({ groups: [], habits: [], logs: { k: { ts: 9, val: 'mine' } } }, { groups: [], habits: [], logs: { k: { ts: 2, val: 'theirs' } } });
+    expect(older.logs.k.val).toBe('mine');
   });
 });

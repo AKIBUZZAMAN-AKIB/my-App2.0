@@ -1,7 +1,8 @@
 // Reproduces the "miniapp_tools returned {tools: []}" report and checks the fix:
-//  - with nothing installed in App Browser the agent gets an empty list AND the reason;
-//  - the bundled ProFit package (www/bundled-apps/profit) is installed on registerWithAgent(),
-//    so the agent sees profit.* tools without the user uploading anything.
+//  - with no built-in page provider and nothing installed in App Browser the agent gets an
+//    empty list AND the reason;
+//  - the main app's built-in pages (ProFit, Calendar, Academic) offer their tools with nothing
+//    installed in App Browser (ProFit no longer ships as a bundled mini app).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDB } from 'fake-indexeddb';
@@ -51,32 +52,37 @@ describe('mini-app tools when nothing is installed', () => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools } = kit();
     const failingFetch = async () => { throw new Error('offline'); };
-    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: failingFetch }));
+    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: failingFetch, builtinPageProviders: [] }));
     await host.agentTools.registerWithAgent();
     const listed = await uiTools.get('miniapp_tools').execute({}, {});
     expect(listed.tools).toEqual([]);
     expect(listed.installedApps).toBe(0);
-    expect(listed.hint).toMatch(/No mini-app package is installed/);
+    expect(listed.builtinPages).toBe(0);
+    expect(listed.hint).toMatch(/No built-in page offers agent tools and no mini-app package is installed/);
   });
 
-  it('installs the bundled ProFit package so the agent sees profit.* tools', async () => {
+  it('the built-in pages offer their tools with nothing installed in App Browser', async () => {
     await freshDb();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools } = kit();
-    const fromWww = async (path: string) => new Uint8Array(readFileSync(join('www', path)));
-    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: fromWww }));
+    const fetched: string[] = [];
+    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: async (path: string) => { fetched.push(path); throw new Error('offline'); } }));
     await host.agentTools.registerWithAgent();
+    expect(fetched).toEqual([]); // no bundled mini app any more
     const listed = await uiTools.get('miniapp_tools').execute({}, {});
-    expect(listed.tools.map((t: any) => t.tool)).toEqual(['profit.read', 'profit.logHabit', 'profit.removeLog', 'profit.addHabit', 'profit.analytics']);
+    expect(listed.tools.filter((t: any) => t.appId === 'com.akib.profit').map((t: any) => t.tool)).toEqual(['profit.read', 'profit.logHabit', 'profit.removeLog', 'profit.addHabit', 'profit.analytics']);
+    expect(listed.tools.every((t: any) => t.source === 'builtin' && typeof t.page === 'string')).toBe(true);
+    expect([...new Set(listed.tools.map((t: any) => t.appId))]).toEqual(['com.akib.profit', 'com.akib.calendar', 'com.akib.academic']);
+    expect(listed.skipped).toBeUndefined();
     const skill = await uiTools.get('miniapp_skill').execute({ appId: 'com.akib.profit' }, {});
-    expect(skill.skill).toBe(readFileSync('www/bundled-apps/profit/SKILL.md', 'utf8'));
+    expect(skill.skill).toBe(readFileSync('bridge/builtin-pages/profit/SKILL.md', 'utf8'));
   });
 
   it('explains an installed app without nativekit.agent.json', async () => {
     await freshDb();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools } = kit();
-    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: async () => { throw new Error('offline'); } }));
+    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: async () => { throw new Error('offline'); }, builtinPageProviders: [] }));
     await host.install({ files: [
       { path: 'nativekit.manifest.json', data: JSON.stringify({ id: 'com.test.plain', name: 'Plain', version: '1.0.0', entry: 'index.html', requestedCapabilities: [] }) },
       { path: 'index.html', data: '<!doctype html><p>hi</p>' },
@@ -84,6 +90,7 @@ describe('mini-app tools when nothing is installed', () => {
     await host.agentTools.registerWithAgent();
     const listed = await uiTools.get('miniapp_tools').execute({}, {});
     expect(listed.tools).toEqual([]);
-    expect(listed.skipped).toEqual([{ appId: 'com.test.plain', name: 'Plain', reason: 'no nativekit.agent.json in the package' }]);
+    expect(listed.skipped).toEqual([{ appId: 'com.test.plain', name: 'Plain', source: 'miniapp', reason: 'no nativekit.agent.json in the package' }]);
+    expect(listed.installedApps).toBe(1);
   });
 });

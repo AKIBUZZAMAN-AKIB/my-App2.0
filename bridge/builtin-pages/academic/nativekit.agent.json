@@ -1,0 +1,244 @@
+{
+  "schemaVersion": 1,
+  "appId": "com.akib.academic",
+  "skill": "SKILL.md",
+  "storage": {
+    "academic.prefs": {
+      "backend": "local-storage-json",
+      "key": "vuhub.prefs.v1",
+      "description": "{ dept, cgpa (0-4), credits (completed), rows: [{ id, code, credits, grade }], desired (target CGPA), future (credits still to take) }"
+    }
+  },
+  "tools": [
+    {
+      "name": "academic.read",
+      "description": "Read the Academic page's saved settings: the chosen department and the CGPA calculator (current CGPA, credits completed, this semester's courses with credits and grades, target CGPA, credits still to take).",
+      "access": "read",
+      "execution": "storage",
+      "storage": "academic.prefs",
+      "operation": {
+        "op": "read"
+      },
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "academic.setCgpaInputs",
+      "description": "Change the CGPA calculator's inputs and/or the department. Only the values you give change.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "academic.prefs",
+      "notify": {
+        "topic": "academic.refresh"
+      },
+      "operation": {
+        "op": "set-fields",
+        "set": {
+          "cgpa": "{cgpa}",
+          "credits": "{credits}",
+          "desired": "{desired}",
+          "future": "{future}",
+          "dept": "{dept}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "cgpa": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "current CGPA"
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 400,
+            "description": "credits completed"
+          },
+          "desired": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "target CGPA"
+          },
+          "future": {
+            "type": "number",
+            "minimum": 0.5,
+            "maximum": 400,
+            "description": "credits still to take"
+          },
+          "dept": {
+            "type": "string",
+            "enum": [
+              "all",
+              "business",
+              "cse",
+              "economics",
+              "eee",
+              "english",
+              "ihc",
+              "jcms",
+              "law",
+              "nfe",
+              "pharmacy",
+              "political",
+              "public-health",
+              "sociology"
+            ],
+            "description": "department key"
+          }
+        }
+      }
+    },
+    {
+      "name": "academic.addCourse",
+      "description": "Add a course row to this semester's GPA calculator.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "academic.prefs",
+      "notify": {
+        "topic": "academic.refresh"
+      },
+      "operation": {
+        "op": "append",
+        "field": "rows",
+        "id": {
+          "prefix": "r",
+          "style": "timestamp"
+        },
+        "defaults": {
+          "code": "",
+          "credits": 3,
+          "grade": "A"
+        },
+        "item": {
+          "code": "{code}",
+          "credits": "{credits}",
+          "grade": "{grade}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "course code, e.g. CSE 101"
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 12
+          },
+          "grade": {
+            "type": "string",
+            "enum": [
+              "A+",
+              "A",
+              "A-",
+              "B+",
+              "B",
+              "B-",
+              "C+",
+              "C",
+              "D",
+              "F"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "academic.updateCourse",
+      "description": "Change a course row by its id. Only the fields you give change.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "academic.prefs",
+      "notify": {
+        "topic": "academic.refresh"
+      },
+      "operation": {
+        "op": "update-item",
+        "field": "rows",
+        "match": {
+          "key": "id",
+          "input": "id"
+        },
+        "set": {
+          "code": "{code}",
+          "credits": "{credits}",
+          "grade": "{grade}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 12
+          },
+          "grade": {
+            "type": "string",
+            "enum": [
+              "A+",
+              "A",
+              "A-",
+              "B+",
+              "B",
+              "B-",
+              "C+",
+              "C",
+              "D",
+              "F"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "academic.removeCourse",
+      "description": "Delete a course row by its id.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "academic.prefs",
+      "notify": {
+        "topic": "academic.refresh"
+      },
+      "operation": {
+        "op": "remove-item",
+        "field": "rows",
+        "match": {
+          "key": "id",
+          "input": "id"
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 40
+          }
+        }
+      }
+    }
+  ]
+}

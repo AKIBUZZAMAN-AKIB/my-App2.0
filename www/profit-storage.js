@@ -13,6 +13,13 @@
  * (IndexedDB gets a `migratedToNative` record and keeps its data; the v1 file is deleted).
  * A failure at any step leaves the old copy untouched, so the next launch tries again.
  *
+ * Built-in page only (create({ importMiniApp: true })): between 083a495 and the built-in
+ * provider, ProFit also ran as an App Browser mini app whose sandbox is
+ *   nativekit-app-browser/com.akib.profit/profit/store
+ * That copy is merged into profit/store whenever it changed since the last import (union by id
+ * for groups and habits, by key for logs, the newer `ts` wins), so no data stays split. The
+ * mini-app copy itself is never modified; profit/store/miniapp-import.json records what was taken.
+ *
  * Exposed as window.ProFitStorage.create(options); tests load it the same way.
  */
 (function (root) {
@@ -22,6 +29,9 @@
   var V1_PATH = 'profit/main.json';
   var MIGRATION_MARKER = STORE_DIR + '/migration.json';
   var LEGACY_DB = { name: 'ProFitDB', store: 'data', key: 'main', marker: 'migratedToNative' };
+  var MINI_APP_DIR = 'nativekit-app-browser/com.akib.profit/' + STORE_DIR;
+  var IMPORT_MARKER = STORE_DIR + '/miniapp-import.json';
+  var SHARD_BY = { logs: 'month' };
 
   function isPlainObject(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
 
@@ -31,6 +41,91 @@
   }
 
   function errorText(error) { return error && error.message ? error.message : String(error); }
+
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+
+  function unionById(base, extra) {
+    var out = [];
+    var index = {};
+    (base || []).forEach(function (item) {
+      if (isPlainObject(item) && item.id != null) index[String(item.id)] = out.length;
+      out.push(item);
+    });
+    (extra || []).forEach(function (item) {
+      var key = isPlainObject(item) && item.id != null ? String(item.id) : null;
+      if (key !== null && Object.prototype.hasOwnProperty.call(index, key)) out[index[key]] = item;
+      else { if (key !== null) index[key] = out.length; out.push(item); }
+    });
+    return out;
+  }
+
+  /**
+   * Merges two ProFit documents without losing anything: groups and habits by id (`extra` wins
+   * when both have the same id), logs by key (the newer `ts` wins, `extra` on a tie), other
+   * top-level fields from `base` unless only `extra` has them.
+   */
+  function mergeDocuments(base, extra) {
+    var out = clone(base);
+    Object.keys(extra).forEach(function (key) { if (!(key in out)) out[key] = clone(extra[key]); });
+    out.groups = clone(unionById(base.groups, extra.groups));
+    out.habits = clone(unionById(base.habits, extra.habits));
+    var logs = clone(base.logs);
+    Object.keys(extra.logs).forEach(function (key) {
+      var mine = logs[key];
+      var theirs = extra.logs[key];
+      var mineTs = isPlainObject(mine) && typeof mine.ts === 'number' ? mine.ts : -Infinity;
+      var theirTs = isPlainObject(theirs) && typeof theirs.ts === 'number' ? theirs.ts : -Infinity;
+      if (!(key in logs) || theirTs >= mineTs) logs[key] = clone(theirs);
+    });
+    out.logs = logs;
+    return out;
+  }
+
+  /**
+   * Takes the ProFit mini app's copy (App Browser sandbox) into the built-in store when it
+   * changed since the last import. Used by the built-in page on load and by the agent's
+   * built-in tool provider before every ProFit tool call, so neither sees split data.
+   *   options: { lib, fs (Data-relative), now, store?, base? (already loaded doc or null) }
+   * Resolves { status: 'none' | 'same' | 'imported' | 'merged' | 'unchanged' | 'error', data?, error? }.
+   * The mini-app copy is only read, never changed.
+   */
+  function importMiniAppCopy(options) {
+    var lib = options.lib || root.NKShardedStore;
+    var fs = options.fs;
+    var now = options.now || function () { return Date.now(); };
+    var store = options.store || lib.createStore({ fs: fs, dir: STORE_DIR, shardBy: SHARD_BY, now: now });
+    var source = lib.createStore({ fs: fs, dir: options.fromDir || MINI_APP_DIR, shardBy: SHARD_BY, now: now });
+    var sourceData = null;
+    var sourceHash = '';
+    return Promise.resolve().then(function () { return source.load(); }).then(function (loaded) {
+      if (!loaded || (loaded.status !== 'ok' && loaded.status !== 'recovered') || !validDocument(loaded.data)) return { status: 'none' };
+      sourceData = loaded.data;
+      sourceHash = lib.hash(JSON.stringify(sourceData));
+      return Promise.resolve(fs.read(IMPORT_MARKER)).then(function (text) {
+        try { return text ? JSON.parse(text) : null; } catch (e) { return null; }
+      }, function () { return null; }).then(function (marker) {
+        if (marker && marker.sourceHash === sourceHash) return { status: 'same' };
+        var base = options.base;
+        var baseReady = base !== undefined ? Promise.resolve({ status: base ? 'ok' : 'empty', data: base }) : Promise.resolve(store.load());
+        return baseReady.then(function (current) {
+          if (current.status === 'corrupt') return { status: 'error', error: 'The built-in ProFit data cannot be read; nothing was imported' };
+          var hasBase = (current.status === 'ok' || current.status === 'recovered') && validDocument(current.data);
+          if (!hasBase && current.status !== 'empty') return { status: 'error', error: 'The built-in ProFit data has an unexpected shape; nothing was imported' };
+          var next = hasBase ? mergeDocuments(current.data, sourceData) : clone(sourceData);
+          var changed = !hasBase || JSON.stringify(next) !== JSON.stringify(current.data);
+          var write = changed ? Promise.resolve(store.commit(next, { replace: !hasBase })).then(function (result) {
+            return result && result.data !== undefined ? result.data : next;
+          }) : Promise.resolve(current.data);
+          return write.then(function (written) {
+            var at = new Date(now()).toISOString();
+            return Promise.resolve(fs.write(IMPORT_MARKER, JSON.stringify({ from: MINI_APP_DIR, sourceHash: sourceHash, at: at, mode: !hasBase ? 'copied' : changed ? 'merged' : 'unchanged' }))).catch(function () {}).then(function () {
+              return { status: !hasBase ? 'imported' : changed ? 'merged' : 'unchanged', data: written };
+            });
+          });
+        });
+      });
+    }).catch(function (error) { return { status: 'error', error: errorText(error) }; });
+  }
 
   /** NativeKit filesystem -> nk-sharded-store fs adapter (directory Data, the app's own sandbox). */
   function nativeFs(nk) {
@@ -110,7 +205,7 @@
     var nk = options.nk || null;
     var native = !!(nk && nk.filesystem && lib);
     var fs = native ? nativeFs(nk) : null;
-    var store = native ? lib.createStore({ fs: fs, dir: STORE_DIR, shardBy: { logs: 'month' }, now: now }) : null;
+    var store = native ? lib.createStore({ fs: fs, dir: STORE_DIR, shardBy: SHARD_BY, now: now }) : null;
     var loaded = false;
     var chain = Promise.resolve(true);
     var pending = null;
@@ -157,8 +252,26 @@
       });
     }
 
+    /** Takes in the mini app's copy (built-in page only); see importMiniAppCopy. */
+    function withMiniAppImport(data) {
+      if (!native || !options.importMiniApp) return data;
+      return importMiniAppCopy({ lib: lib, fs: fs, now: now, store: store, base: data === undefined ? null : data }).then(function (result) {
+        if (result.status === 'imported') { onNotice('Your ProFit data from the mini app was moved here.'); return result.data; }
+        if (result.status === 'merged') { onNotice('Changes from the ProFit mini app were merged into your data.'); return result.data; }
+        if (result.status === 'error') onError('Could not take in the ProFit mini app data: ' + result.error, null);
+        return data;
+      });
+    }
+
     /** Loads the document, or null when there is none (the app then starts from its defaults). */
     function load() {
+      return loadOwn().then(function (data) {
+        if (lastStatus === 'corrupt' || lastStatus === 'error' || lastStatus === 'invalid') return data;
+        return withMiniAppImport(data);
+      });
+    }
+
+    function loadOwn() {
       if (!native) {
         return Promise.resolve(idb.get()).then(function (value) { loaded = true; lastStatus = 'indexeddb'; return validDocument(value) ? value : null; }, function () { loaded = true; return null; });
       }
@@ -168,6 +281,7 @@
         if (result.status === 'ok' || result.status === 'recovered') {
           if (result.status === 'recovered') onNotice('The newest save was damaged; the previous one was restored.');
           if (validDocument(result.data)) return result.data;
+          lastStatus = 'invalid';
           onError('Stored data has an unexpected shape; it was kept and not overwritten until you save.', null);
           return null;
         }
@@ -237,5 +351,5 @@
     };
   }
 
-  root.ProFitStorage = { create: create, validDocument: validDocument, nativeFs: nativeFs, browserIdb: browserIdb, STORE_DIR: STORE_DIR, V1_PATH: V1_PATH, LEGACY_DB: LEGACY_DB };
+  root.ProFitStorage = { create: create, validDocument: validDocument, mergeDocuments: mergeDocuments, importMiniAppCopy: importMiniAppCopy, MINI_APP_DIR: MINI_APP_DIR, IMPORT_MARKER: IMPORT_MARKER, nativeFs: nativeFs, browserIdb: browserIdb, STORE_DIR: STORE_DIR, V1_PATH: V1_PATH, LEGACY_DB: LEGACY_DB };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

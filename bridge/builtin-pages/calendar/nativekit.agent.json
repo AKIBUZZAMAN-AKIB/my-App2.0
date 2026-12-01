@@ -1,0 +1,233 @@
+{
+  "schemaVersion": 1,
+  "appId": "com.akib.calendar",
+  "skill": "SKILL.md",
+  "storage": {
+    "calendar.events": {
+      "backend": "local-storage-json",
+      "key": "calendar-events",
+      "description": "{ version: 1, events: [{ id: number, title, description, startDate: ISO date-time (UTC), endDate: ISO date-time (UTC), color: blue|green|red|yellow|purple|orange, subject: { id, name, custom? }, sample?: true }] }"
+    },
+    "calendar.subjects": {
+      "backend": "local-storage-json",
+      "key": "calendar-subjects",
+      "description": "{ version: 2, subjects: [{ id, name, custom? }] }"
+    }
+  },
+  "tools": [
+    {
+      "name": "calendar.read",
+      "description": "Read the calendar events. Pass from/to (YYYY-MM-DD, the user's local days) to get only the events that touch those days. Times are ISO date-times in UTC; convert them to the user's local time when you speak. Events with sample: true are the page's demo events, not the user's.",
+      "access": "read",
+      "execution": "storage",
+      "storage": "calendar.events",
+      "operation": {
+        "op": "read",
+        "fields": [
+          "events"
+        ],
+        "filter": {
+          "field": "events",
+          "itemKey": "startDate",
+          "itemEndKey": "endDate",
+          "from": "from",
+          "to": "to"
+        }
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar.listSubjects",
+      "description": "Read the calendar's subjects (categories) with their ids.",
+      "access": "read",
+      "execution": "storage",
+      "storage": "calendar.subjects",
+      "operation": {
+        "op": "read",
+        "fields": [
+          "subjects"
+        ]
+      },
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "calendar.addEvent",
+      "description": "Add an event. startDate and endDate are date-times; give them in the user's local time without an offset (e.g. 2026-12-05T14:30) or with one. endDate must not be before startDate. The event gets no subject.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "calendar.events",
+      "notify": {
+        "topic": "calendar.refresh"
+      },
+      "operation": {
+        "op": "append",
+        "field": "events",
+        "id": {
+          "prefix": "",
+          "style": "number"
+        },
+        "defaults": {
+          "description": "",
+          "color": "blue"
+        },
+        "item": {
+          "title": "{title}",
+          "description": "{description}",
+          "startDate": "{startDate}",
+          "endDate": "{endDate}",
+          "color": "{color}",
+          "subject": {
+            "id": "subject-none",
+            "name": "No subject"
+          }
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "title",
+          "startDate",
+          "endDate"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "blue",
+              "green",
+              "red",
+              "yellow",
+              "purple",
+              "orange"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar.updateEvent",
+      "description": "Change an event by its id. Only the fields you give change.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "calendar.events",
+      "notify": {
+        "topic": "calendar.refresh"
+      },
+      "operation": {
+        "op": "update-item",
+        "field": "events",
+        "match": {
+          "key": "id",
+          "input": "id"
+        },
+        "set": {
+          "title": "{title}",
+          "description": "{description}",
+          "startDate": "{startDate}",
+          "endDate": "{endDate}",
+          "color": "{color}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "the event's id from calendar.read"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "blue",
+              "green",
+              "red",
+              "yellow",
+              "purple",
+              "orange"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar.removeEvent",
+      "description": "Delete an event by its id.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "calendar.events",
+      "notify": {
+        "topic": "calendar.refresh"
+      },
+      "operation": {
+        "op": "remove-item",
+        "field": "events",
+        "match": {
+          "key": "id",
+          "input": "id"
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "the event's id from calendar.read"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -20,6 +20,11 @@
  *   - read tool: asked once; "Always allow" is remembered per app + tool + manifest digest.
  *   - write tool: asked every time; "Allow for this chat" lasts for the agent session only.
  * Every call is written to the audit log; every storage write to the undo log.
+ *
+ * Built-in pages (bridge/builtin-page-tools.ts) use the same manifest schema and this same
+ * broker: their entries carry source "builtin", their storage tools reach the main app's own
+ * data (confined to the page's declared roots/keys), and they may also declare a
+ * "local-storage-json" storage for pages that keep one JSON document in localStorage.
  */
 import './nk-sharded-store.js';
 import { isMiniAppId, isMiniAppTopic } from './mini-app-native-policy';
@@ -81,7 +86,7 @@ export const AGENT_LIMITS = {
 export type JsonSchemaLite = {
   type?: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array';
   enum?: unknown[];
-  format?: 'date';
+  format?: 'date' | 'date-time';
   maxLength?: number;
   minimum?: number;
   maximum?: number;
@@ -90,14 +95,22 @@ export type JsonSchemaLite = {
   required?: string[];
 };
 
-export type StorageDecl = { backend: 'sharded-json'; directory: 'Data'; path: string; shardBy: Record<string, 'month'>; description?: string };
+export type StorageDecl =
+  | { backend: 'sharded-json'; directory: 'Data'; path: string; shardBy: Record<string, 'month'>; description?: string }
+  /** Built-in pages only: one JSON document under a localStorage key of the main app. */
+  | { backend: 'local-storage-json'; key: string; description?: string };
 export type RequireRef = { field: string; match: string; input: string };
 export type Operation =
-  | { op: 'read'; filter?: { field: string; from?: string; to?: string } }
+  /** filter: a map field keyed "..._YYYY-MM-DD", or a list field whose items carry a date or
+   *  ISO date-time in itemKey (and optionally itemEndKey, for items that span days). */
+  | { op: 'read'; filter?: { field: string; from?: string; to?: string; itemKey?: string; itemEndKey?: string }; fields?: string[] }
+  /** Sets top-level fields of the document (only the ones whose inputs were given). */
+  | { op: 'set-fields'; set: Record<string, unknown>; require?: RequireRef[] }
   | { op: 'set-entry'; field: string; key: string; value: unknown; require?: RequireRef[] }
   | { op: 'remove-entry'; field: string; key: string; require?: RequireRef[] }
-  | { op: 'append'; field: string; item: unknown; id?: { prefix: string; style: 'timestamp' | 'random' }; defaults?: Record<string, unknown>; require?: RequireRef[] }
-  | { op: 'update-item'; field: string; match: { key: string; input: string }; set: unknown; require?: RequireRef[] };
+  | { op: 'append'; field: string; item: unknown; id?: { prefix: string; style: 'timestamp' | 'random' | 'number' }; defaults?: Record<string, unknown>; require?: RequireRef[] }
+  | { op: 'update-item'; field: string; match: { key: string; input: string }; set: unknown; require?: RequireRef[] }
+  | { op: 'remove-item'; field: string; match: { key: string; input: string }; require?: RequireRef[] };
 
 export type AgentTool = {
   name: string;
@@ -130,6 +143,9 @@ const fail = (code: string, message: string): never => { throw new AgentToolErro
 const TOOL_NAME_RE = /^[a-z][a-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*){1,3}$/;
 const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const STORE_PATH_RE = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,4}$/;
+const LOCAL_KEY_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+/** ISO 8601 date and time, with optional seconds/fraction and an optional Z or ±hh:mm offset. */
+const DATE_TIME_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):?[0-5]\d)?$/;
 const PLACEHOLDER_RE = /\{(\$?[A-Za-z_][A-Za-z0-9_]*)\}/g;
 const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
@@ -147,7 +163,7 @@ function parseSchema(raw: unknown, where: string, depth = 0): JsonSchemaLite {
     if (!Array.isArray(raw.enum) || !raw.enum.length || raw.enum.length > 50 || raw.enum.some((v: unknown) => v !== null && typeof v === 'object')) fail('AGENT_MANIFEST_INVALID', `${where}.enum must list 1-50 plain values`);
     out.enum = raw.enum.slice();
   }
-  if (raw.format !== undefined) { if (raw.format !== 'date') fail('AGENT_MANIFEST_INVALID', `${where}.format must be "date"`); out.format = 'date'; }
+  if (raw.format !== undefined) { if (raw.format !== 'date' && raw.format !== 'date-time') fail('AGENT_MANIFEST_INVALID', `${where}.format must be "date" or "date-time"`); out.format = raw.format; }
   for (const key of ['maxLength', 'minimum', 'maximum'] as const) {
     if (raw[key] !== undefined) { if (typeof raw[key] !== 'number' || !Number.isFinite(raw[key])) fail('AGENT_MANIFEST_INVALID', `${where}.${key} must be a number`); out[key] = raw[key]; }
   }
@@ -198,11 +214,21 @@ function parseOperation(raw: unknown, tool: { access: string; input: JsonSchemaL
   switch (raw.op) {
     case 'read': {
       if (tool.access !== 'read') fail('AGENT_MANIFEST_INVALID', `${where}: read needs access "read"`);
-      if (raw.filter === undefined) return { op: 'read' };
+      let fields: string[] | undefined;
+      if (raw.fields !== undefined) {
+        if (!Array.isArray(raw.fields) || !raw.fields.length || raw.fields.length > 16 || raw.fields.some((name: unknown) => typeof name !== 'string' || !FIELD_RE.test(name))) fail('AGENT_MANIFEST_INVALID', `${where}.fields must list 1-16 top-level field names`);
+        fields = raw.fields.slice();
+      }
+      if (raw.filter === undefined) return fields ? { op: 'read', fields } : { op: 'read' };
       const filter = raw.filter;
       if (!isObject(filter) || !FIELD_RE.test(filter.field)) return fail('AGENT_MANIFEST_INVALID', `${where}.filter.field is invalid`);
       for (const key of ['from', 'to']) if (filter[key] !== undefined && !tool.input.properties?.[filter[key]]) fail('AGENT_MANIFEST_INVALID', `${where}.filter.${key} must name a declared input`);
-      return { op: 'read', filter: { field: filter.field, from: filter.from, to: filter.to } };
+      for (const key of ['itemKey', 'itemEndKey']) if (filter[key] !== undefined && !FIELD_RE.test(filter[key])) fail('AGENT_MANIFEST_INVALID', `${where}.filter.${key} is invalid`);
+      if (filter.itemEndKey !== undefined && filter.itemKey === undefined) fail('AGENT_MANIFEST_INVALID', `${where}.filter.itemEndKey needs itemKey`);
+      const parsedFilter: { field: string; from?: string; to?: string; itemKey?: string; itemEndKey?: string } = { field: filter.field, from: filter.from, to: filter.to };
+      if (filter.itemKey !== undefined) parsedFilter.itemKey = filter.itemKey;
+      if (filter.itemEndKey !== undefined) parsedFilter.itemEndKey = filter.itemEndKey;
+      return { op: 'read', filter: parsedFilter, ...(fields ? { fields } : {}) };
     }
     case 'set-entry':
       needWrite(); needField();
@@ -219,9 +245,10 @@ function parseOperation(raw: unknown, tool: { access: string; input: JsonSchemaL
       needWrite(); needField();
       if (!isObject(raw.item)) fail('AGENT_MANIFEST_INVALID', `${where}.item must be an object template`);
       checkPlaceholders(raw.item, tool.input, `${where}.item`);
-      let id: { prefix: string; style: 'timestamp' | 'random' } | undefined;
+      let id: { prefix: string; style: 'timestamp' | 'random' | 'number' } | undefined;
       if (raw.id !== undefined) {
-        if (!isObject(raw.id) || typeof raw.id.prefix !== 'string' || !/^[A-Za-z0-9_-]{0,16}$/.test(raw.id.prefix) || !['timestamp', 'random'].includes(raw.id.style)) fail('AGENT_MANIFEST_INVALID', `${where}.id needs prefix and style "timestamp" or "random"`);
+        if (!isObject(raw.id) || typeof raw.id.prefix !== 'string' || !/^[A-Za-z0-9_-]{0,16}$/.test(raw.id.prefix) || !['timestamp', 'random', 'number'].includes(raw.id.style)) fail('AGENT_MANIFEST_INVALID', `${where}.id needs prefix and style "timestamp", "random" or "number"`);
+        if (raw.id.style === 'number' && raw.id.prefix !== '') fail('AGENT_MANIFEST_INVALID', `${where}.id: style "number" takes an empty prefix`);
         id = { prefix: raw.id.prefix, style: raw.id.style };
       }
       if (raw.defaults !== undefined && !isObject(raw.defaults)) fail('AGENT_MANIFEST_INVALID', `${where}.defaults must be an object`);
@@ -235,13 +262,26 @@ function parseOperation(raw: unknown, tool: { access: string; input: JsonSchemaL
       checkPlaceholders(raw.set, tool.input, `${where}.set`);
       if (Object.keys(raw.set).includes(raw.match.key)) fail('AGENT_MANIFEST_INVALID', `${where}.set must not change ${raw.match.key}`);
       return { op: 'update-item', field, match: { key: raw.match.key, input: raw.match.input }, set: raw.set, require: parseRequire(raw.require, tool.input, `${where}.require`) };
+    case 'set-fields':
+      needWrite();
+      if (!isObject(raw.set) || !Object.keys(raw.set).length || Object.keys(raw.set).some((name) => !FIELD_RE.test(name))) fail('AGENT_MANIFEST_INVALID', `${where}.set must map top-level field names to templates`);
+      return { op: 'set-fields', set: raw.set, require: parseRequire(raw.require, tool.input, `${where}.require`) };
+    case 'remove-item':
+      needWrite(); needField();
+      if (!isObject(raw.match) || !FIELD_RE.test(raw.match.key) || !tool.input.properties?.[raw.match.input]) fail('AGENT_MANIFEST_INVALID', `${where}.match needs key and a declared input`);
+      return { op: 'remove-item', field, match: { key: raw.match.key, input: raw.match.input }, require: parseRequire(raw.require, tool.input, `${where}.require`) };
     default:
       return fail('AGENT_MANIFEST_INVALID', `${where}.op is not supported`);
   }
 }
 
 /** Validates nativekit.agent.json (and binds it to the skill text) for the package of appId. */
-export function parseAgentManifest(text: string, appId: string, skillText = '', hash: (text: string) => string = (t) => shardedStoreApi().hash(t)): AgentManifest {
+export type ManifestOptions = {
+  /** Built-in page provider: allows the "local-storage-json" backend. */
+  builtin?: boolean;
+};
+
+export function parseAgentManifest(text: string, appId: string, skillText = '', hash: (text: string) => string = (t) => shardedStoreApi().hash(t), options: ManifestOptions = {}): AgentManifest {
   if (typeof text !== 'string' || new TextEncoder().encode(text).byteLength > AGENT_LIMITS.maxManifestBytes) fail('AGENT_MANIFEST_INVALID', `${AGENT_MANIFEST_FILE} is missing or too large`);
   if (new TextEncoder().encode(skillText).byteLength > AGENT_LIMITS.maxSkillBytes) fail('AGENT_MANIFEST_INVALID', 'The skill file is too large');
   let raw: any;
@@ -254,7 +294,13 @@ export function parseAgentManifest(text: string, appId: string, skillText = '', 
     if (!isObject(raw.storage)) fail('AGENT_MANIFEST_INVALID', 'storage must be an object');
     for (const [name, decl] of Object.entries<any>(raw.storage)) {
       if (!TOOL_NAME_RE.test(name) && !FIELD_RE.test(name)) fail('AGENT_MANIFEST_INVALID', `storage name ${name} is invalid`);
-      if (!isObject(decl) || decl.backend !== 'sharded-json') fail('AGENT_MANIFEST_INVALID', `storage ${name}: backend must be "sharded-json"`);
+      if (isObject(decl) && decl.backend === 'local-storage-json') {
+        if (!options.builtin) fail('AGENT_MANIFEST_INVALID', `storage ${name}: backend "local-storage-json" is only available to built-in pages`);
+        if (typeof decl.key !== 'string' || !LOCAL_KEY_RE.test(decl.key)) fail('AGENT_MANIFEST_INVALID', `storage ${name}: key must be a localStorage key like "app-data.v1"`);
+        storage[name] = { backend: 'local-storage-json', key: decl.key, description: typeof decl.description === 'string' ? decl.description.slice(0, AGENT_LIMITS.maxDescription) : undefined };
+        continue;
+      }
+      if (!isObject(decl) || decl.backend !== 'sharded-json') fail('AGENT_MANIFEST_INVALID', `storage ${name}: backend must be "sharded-json"${options.builtin ? ' or "local-storage-json"' : ''}`);
       if ((decl.directory ?? 'Data') !== 'Data') fail('AGENT_MANIFEST_INVALID', `storage ${name}: directory must be "Data"`);
       if (typeof decl.path !== 'string' || !STORE_PATH_RE.test(decl.path)) fail('AGENT_MANIFEST_INVALID', `storage ${name}: path must be a relative directory like "app/store"`);
       const shardBy: Record<string, 'month'> = {};
@@ -323,6 +369,7 @@ function validateValue(value: unknown, schema: JsonSchemaLite, where: string): v
       if (typeof value !== 'string') fail('TOOL_INPUT_INVALID', `${where} must be a string`);
       if (schema.maxLength !== undefined && (value as string).length > schema.maxLength) fail('TOOL_INPUT_INVALID', `${where} is longer than ${schema.maxLength}`);
       if (schema.format === 'date' && !DATE_RE.test(value as string)) fail('TOOL_INPUT_INVALID', `${where} must be a date YYYY-MM-DD`);
+      if (schema.format === 'date-time' && (!DATE_TIME_RE.test(value as string) || Number.isNaN(Date.parse(value as string)))) fail('TOOL_INPUT_INVALID', `${where} must be a date and time like 2026-12-05T14:30 or 2026-12-05T14:30:00+06:00`);
       break;
     case 'number': case 'integer':
       if (typeof value !== 'number' || !Number.isFinite(value) || (schema.type === 'integer' && !Number.isInteger(value))) fail('TOOL_INPUT_INVALID', `${where} must be ${schema.type === 'integer' ? 'an integer' : 'a number'}`);
@@ -355,7 +402,13 @@ export function validateInput(input: unknown, schema: JsonSchemaLite): Record<st
   try { bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength; } catch { fail('TOOL_INPUT_INVALID', 'input must be plain JSON'); }
   if (bytes > AGENT_LIMITS.maxInputBytes) fail('TOOL_INPUT_INVALID', 'input is too large');
   validateValue(value, schema, 'input');
-  return JSON.parse(JSON.stringify(value));
+  const out = JSON.parse(JSON.stringify(value));
+  // Date-times are stored the way pages store them (Date#toISOString, UTC). A value without an
+  // offset is the device's local time, as the user means it.
+  for (const [name, child] of Object.entries(schema.properties ?? {})) {
+    if (child.format === 'date-time' && typeof out[name] === 'string') out[name] = new Date(out[name]).toISOString();
+  }
+  return out;
 }
 
 type TemplateContext = { input: Record<string, unknown>; now: number; today: string };
@@ -401,7 +454,8 @@ export function renderTemplate(template: unknown, ctx: TemplateContext): unknown
 
 export type UndoPatch =
   | { kind: 'entry'; field: string; key: string; before?: unknown; after?: unknown }
-  | { kind: 'item'; field: string; idKey: string; id: string; index: number; before?: unknown; after?: unknown };
+  | { kind: 'item'; field: string; idKey: string; id: string; index: number; before?: unknown; after?: unknown }
+  | { kind: 'field'; field: string; before?: unknown; after?: unknown };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const clone = <T>(value: T): T => value === undefined ? value : JSON.parse(JSON.stringify(value));
@@ -409,6 +463,14 @@ const clone = <T>(value: T): T => value === undefined ? value : JSON.parse(JSON.
 function keyDate(key: string): string | undefined {
   const match = /(\d{4}-\d{2}-\d{2})$/.exec(key);
   return match ? match[1] : undefined;
+}
+
+/** The local calendar date (YYYY-MM-DD) of a stored date or ISO date-time, or undefined. */
+function itemDate(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? undefined : localDate(time);
 }
 
 function checkRefs(doc: Record<string, any>, refs: RequireRef[] | undefined, input: Record<string, unknown>): void {
@@ -422,9 +484,23 @@ function checkRefs(doc: Record<string, any>, refs: RequireRef[] | undefined, inp
 }
 
 export function runRead(doc: Record<string, any>, operation: Extract<Operation, { op: 'read' }>, input: Record<string, unknown>): Record<string, any> {
-  const out = clone(doc);
+  const out = operation.fields
+    ? Object.fromEntries(operation.fields.filter((name) => doc[name] !== undefined).map((name) => [name, clone(doc[name])]))
+    : clone(doc);
   const filter = operation.filter;
-  if (filter && isObject(out[filter.field])) {
+  if (filter && filter.itemKey && Array.isArray(out[filter.field])) {
+    const from = filter.from ? input[filter.from] as string | undefined : undefined;
+    const to = filter.to ? input[filter.to] as string | undefined : undefined;
+    if (from || to) {
+      out[filter.field] = (out[filter.field] as unknown[]).filter((item) => {
+        if (!isObject(item)) return false;
+        const start = itemDate(item[filter.itemKey!]);
+        if (!start) return false;
+        const end = (filter.itemEndKey && itemDate(item[filter.itemEndKey])) || start;
+        return (!to || start <= to) && (!from || (end > start ? end : start) >= from);
+      });
+    }
+  } else if (filter && isObject(out[filter.field])) {
     const from = filter.from ? input[filter.from] as string | undefined : undefined;
     const to = filter.to ? input[filter.to] as string | undefined : undefined;
     if (from || to) {
@@ -467,17 +543,22 @@ export function runWrite(doc: Record<string, any>, operation: Exclude<Operation,
       if (!Array.isArray(list)) return fail('STORAGE_SHAPE', `${operation.field} is not a list in the stored data`);
       const withDefaults: Record<string, unknown> = { ...(operation.defaults ?? {}), ...input };
       const item = renderTemplate(operation.item, { ...ctx, input: withDefaults }) as Record<string, unknown>;
-      if (operation.id) {
+      if (operation.id?.style === 'number') {
+        // Pages that key items by a number (Calendar): one more than the largest id, at least now.
+        const largest = list.reduce((max: number, entry) => isObject(entry) && typeof entry.id === 'number' && entry.id > max ? entry.id : max, 0);
+        item.id = Math.max(largest + 1, now);
+      } else if (operation.id) {
         const taken = new Set(list.map((entry) => isObject(entry) ? entry.id : undefined));
         let n = now;
         let id = operation.id.style === 'timestamp' ? `${operation.id.prefix}${n}` : `${operation.id.prefix}${randomId()}`;
         while (taken.has(id)) id = operation.id.style === 'timestamp' ? `${operation.id.prefix}${++n}` : `${operation.id.prefix}${randomId()}`;
         item.id = id;
       }
-      if (typeof item.id !== 'string' || !item.id) return fail('TOOL_INPUT_INVALID', 'The new item needs an id');
+      const numericId = operation.id?.style === 'number';
+      if (numericId ? !Number.isSafeInteger(item.id) : (typeof item.id !== 'string' || !item.id)) return fail('TOOL_INPUT_INVALID', 'The new item needs an id');
       if (list.some((entry) => isObject(entry) && entry.id === item.id)) return fail('TOOL_CONFLICT', `An item with id ${item.id} already exists`);
       list.push(item);
-      return { patches: [{ kind: 'item', field: operation.field, idKey: 'id', id: item.id as string, index: list.length - 1, after: clone(item) }], result: { item } };
+      return { patches: [{ kind: 'item', field: operation.field, idKey: 'id', id: String(item.id), index: list.length - 1, after: clone(item) }], result: { item } };
     }
     case 'update-item': {
       const list = doc[operation.field];
@@ -490,6 +571,26 @@ export function runWrite(doc: Record<string, any>, operation: Exclude<Operation,
       list[index] = { ...list[index], ...changes };
       return { patches: [{ kind: 'item', field: operation.field, idKey: operation.match.key, id: String(wanted), index, before, after: clone(list[index]) }], result: { item: list[index] } };
     }
+    case 'set-fields': {
+      const changes = renderTemplate(operation.set, ctx) as Record<string, unknown>;
+      const names = Object.keys(changes);
+      if (!names.length) return fail('TOOL_INPUT_INVALID', 'Give at least one value to change');
+      const patches: UndoPatch[] = names.map((name) => {
+        const before = clone(doc[name]);
+        doc[name] = clone(changes[name]);
+        return { kind: 'field' as const, field: name, before, after: clone(doc[name]) };
+      });
+      return { patches, result: { set: clone(changes) } };
+    }
+    case 'remove-item': {
+      const list = doc[operation.field];
+      if (!Array.isArray(list)) return fail('STORAGE_SHAPE', `${operation.field} is not a list in the stored data`);
+      const wanted = input[operation.match.input];
+      const index = list.findIndex((entry) => isObject(entry) && entry[operation.match.key] === wanted);
+      if (index < 0) return fail('TOOL_NOT_FOUND', `No ${operation.field} item has ${operation.match.key} ${JSON.stringify(wanted)}`);
+      const [before] = list.splice(index, 1);
+      return { patches: [{ kind: 'item', field: operation.field, idKey: operation.match.key, id: String(wanted), index, before: clone(before) }], result: { removed: clone(before) } };
+    }
   }
 }
 
@@ -499,6 +600,8 @@ export function applyUndo(doc: Record<string, any>, patches: UndoPatch[]): void 
     if (patch.kind === 'entry') {
       const map = isObject(doc[patch.field]) ? doc[patch.field] : (doc[patch.field] = {});
       if (!same(map[patch.key], patch.after)) fail('UNDO_CONFLICT', `${patch.field} ${patch.key} changed after this write; not undone`);
+    } else if (patch.kind === 'field') {
+      if (!same(doc[patch.field], patch.after)) fail('UNDO_CONFLICT', `${patch.field} changed after this write; not undone`);
     } else {
       const list = Array.isArray(doc[patch.field]) ? doc[patch.field] : [];
       const current = list.find((entry: any) => isObject(entry) && String(entry[patch.idKey]) === patch.id);
@@ -509,6 +612,8 @@ export function applyUndo(doc: Record<string, any>, patches: UndoPatch[]): void 
     if (patch.kind === 'entry') {
       const map = doc[patch.field];
       if (patch.before === undefined) delete map[patch.key]; else map[patch.key] = clone(patch.before);
+    } else if (patch.kind === 'field') {
+      if (patch.before === undefined) delete doc[patch.field]; else doc[patch.field] = clone(patch.before);
     } else {
       if (!Array.isArray(doc[patch.field])) doc[patch.field] = [];
       const list = doc[patch.field] as any[];
@@ -523,7 +628,65 @@ export function applyUndo(doc: Record<string, any>, patches: UndoPatch[]): void 
 // ---------------------------------------------------------------------------------------------
 // Broker
 
-export type InstalledAgentApp = { appId: string; name: string; enabled: boolean; manifest: AgentManifest; skill: string };
+export type InstalledAgentApp = {
+  appId: string;
+  name: string;
+  enabled: boolean;
+  manifest: AgentManifest;
+  skill: string;
+  /** "builtin": a main app page from the built-in registry; default "miniapp" (App Browser). */
+  source?: 'miniapp' | 'builtin';
+  /** Built-in pages: the page that shows this data (e.g. "profit.html"). */
+  page?: string;
+};
+export type SkippedAgentApp = { appId: string; name?: string; reason: string; source?: 'miniapp' | 'builtin' };
+
+/** Synchronous key/value storage holding JSON text (the main app's window.localStorage). */
+export type LocalJsonStorage = { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void };
+
+/**
+ * A store over one JSON document in a LocalJsonStorage key, with the ShardedStore contract the
+ * broker uses. A write re-reads the key first; when the page wrote it meanwhile, the change is
+ * three-way merged (ours wins on a conflicting field). The text format is kept: JSON.stringify,
+ * the same as the pages write.
+ */
+export function createLocalJsonStore(storage: LocalJsonStorage, key: string, merge3?: ShardedStoreApi['merge3']): ShardedStore {
+  let baseText: string | null = null;
+  let baseDoc: unknown;
+  const readText = () => { try { return storage.getItem(key); } catch (error: any) { throw new Error(`localStorage is not readable: ${error?.message ?? error}`); } };
+  return {
+    load: async () => {
+      const text = readText();
+      baseText = text;
+      if (text === null || text === undefined) return { status: 'empty' as const };
+      try {
+        const data = JSON.parse(text);
+        if (!isObject(data)) return { status: 'corrupt' as const, problems: [`${key} does not hold a JSON object`] };
+        baseDoc = data;
+        return { status: 'ok' as const, data: clone(data) };
+      } catch {
+        return { status: 'corrupt' as const, problems: [`${key} is not valid JSON`] };
+      }
+    },
+    commit: async (doc: unknown) => {
+      let next = doc;
+      let merged = false;
+      const current = readText();
+      if (current !== baseText && current !== null && baseText !== null) {
+        let theirs: unknown;
+        try { theirs = JSON.parse(current); } catch { throw new Error(`${key} changed and is no longer valid JSON`); }
+        if (!isObject(theirs)) throw new Error(`${key} changed and is no longer a JSON object`);
+        next = merge3 ? merge3(baseDoc, doc, theirs) : doc;
+        merged = true;
+      }
+      const text = JSON.stringify(next);
+      try { storage.setItem(key, text); } catch (error: any) { throw new Error(/quota/i.test(String(error?.name ?? error)) ? 'storage is full' : String(error?.message ?? error)); }
+      baseText = text;
+      baseDoc = JSON.parse(text);
+      return { merged, data: clone(baseDoc) };
+    },
+  } as unknown as ShardedStore;
+}
 export type PermissionChoice = 'allow_always' | 'allow_session' | 'allow_once' | 'deny';
 export type PermissionAsk = {
   appId: string;
@@ -565,9 +728,13 @@ export type AgentToolBrokerDeps = {
    * Installed apps that offer the agent nothing, with the reason (no nativekit.agent.json,
    * invalid manifest, disabled). Only used to explain an empty miniapp_tools result.
    */
-  listSkipped?: () => Promise<Array<{ appId: string; name?: string; reason: string }>>;
+  listSkipped?: () => Promise<SkippedAgentApp[]>;
   /** Direct access to the app's own sandbox (directory Data), without opening the app. */
   sandboxFs: (appId: string) => ShardedFs;
+  /** Built-in pages: the main app's localStorage, for "local-storage-json" storages of appId. */
+  localJson?: (appId: string) => LocalJsonStorage;
+  /** Runs before every storage tool call and undo of appId (e.g. ProFit takes in its old mini-app copy). */
+  prepare?: (appId: string) => Promise<void>;
   ask: (request: PermissionAsk) => Promise<PermissionChoice>;
   kv: KeyValueStore;
   hostSend: (appId: string, topic: string, payload: unknown) => Promise<unknown>;
@@ -687,7 +854,19 @@ export function createAgentToolBroker(deps: AgentToolBrokerDeps) {
   function openStore(app: InstalledAgentApp, storageName: string) {
     const decl = app.manifest.storage[storageName];
     if (!decl) return fail('TOOL_UNAVAILABLE', `Storage ${storageName} is not declared`);
+    if (decl.backend === 'local-storage-json') {
+      if (app.source !== 'builtin' || !deps.localJson) return fail('TOOL_UNAVAILABLE', `Storage ${storageName} is only available to built-in pages`);
+      let merge3: ShardedStoreApi['merge3'] | undefined;
+      try { merge3 = storeApi().merge3; } catch { merge3 = undefined; }
+      return { decl, store: createLocalJsonStore(deps.localJson(app.appId), decl.key, merge3) };
+    }
     return { decl, store: storeApi().createStore({ fs: deps.sandboxFs(app.appId), dir: decl.path, shardBy: decl.shardBy, now }) };
+  }
+
+  async function prepare(app: InstalledAgentApp): Promise<void> {
+    if (!deps.prepare) return;
+    try { await deps.prepare(app.appId); }
+    catch (error: any) { fail('STORAGE_PREPARE_FAILED', `${app.name}: ${error?.message ?? String(error)}`); }
   }
 
   async function loadForTool(store: ShardedStore, forWrite: boolean): Promise<Record<string, any>> {
@@ -709,12 +888,14 @@ export function createAgentToolBroker(deps: AgentToolBrokerDeps) {
     const { store } = openStore(app, tool.storage!);
     const operation = tool.operation!;
     if (operation.op === 'read') {
+      await withAppLock(app.appId, () => prepare(app));
       const doc = await loadForTool(store, false);
       const result = runRead(doc, operation, input);
       if (new TextEncoder().encode(JSON.stringify(result)).byteLength > limits.maxResultBytes) fail('RESULT_TOO_LARGE', 'The result is too large; narrow it (for example a shorter date range)');
       return { result };
     }
     return withAppLock(app.appId, async () => {
+      await prepare(app);
       const doc = await loadForTool(store, true);
       const { patches, result } = runWrite(doc, operation, input, now(), randomId);
       await store.commit(doc).catch((error: any) => fail('STORAGE_WRITE_FAILED', `Could not save: ${error?.message ?? String(error)}`));
@@ -754,21 +935,28 @@ export function createAgentToolBroker(deps: AgentToolBrokerDeps) {
       access: tool.access,
       input: tool.input,
       hasSkill: !!app.skill,
+      source: app.source ?? 'miniapp',
+      ...(app.page ? { page: app.page } : {}),
     })));
   }
 
   /** Why listTools() is empty: so the agent can tell the user what to fix instead of guessing. */
-  async function explainEmpty(): Promise<{ installedApps: number; skipped: Array<{ appId: string; name?: string; reason: string }>; hint: string }> {
+  async function explainEmpty(): Promise<{ installedApps: number; builtinPages: number; skipped: SkippedAgentApp[]; hint: string }> {
     const apps = await deps.listApps().catch(() => [] as InstalledAgentApp[]);
-    const skipped = [
-      ...apps.filter((app) => !app.enabled).map((app) => ({ appId: app.appId, name: app.name, reason: 'disabled in App Browser (a changed package is disabled until the user enables it again)' })),
-      ...(await (deps.listSkipped?.() ?? Promise.resolve([])).catch(() => [])),
+    const skipped: SkippedAgentApp[] = [
+      ...apps.filter((app) => !app.enabled).map((app): SkippedAgentApp => app.source === 'builtin'
+        ? { appId: app.appId, name: app.name, source: 'builtin', reason: 'the built-in page provider is turned off' }
+        : { appId: app.appId, name: app.name, source: 'miniapp', reason: 'disabled in App Browser (a changed package is disabled until the user enables it again)' }),
+      ...(await (deps.listSkipped?.() ?? Promise.resolve([])).catch(() => [] as SkippedAgentApp[])).map((entry) => ({ ...entry, source: entry.source ?? 'miniapp' as const })),
     ];
-    const installedApps = new Set([...apps.map((app) => app.appId), ...skipped.map((entry) => entry.appId)]).size;
-    const hint = installedApps === 0
-      ? 'No mini-app package is installed in App Browser. Built-in pages (e.g. www/profit.html) are not mini apps and expose no agent tools; install the package (with nativekit.agent.json + SKILL.md) in App Browser.'
-      : 'Mini apps are installed but none offers usable agent tools; see skipped[].reason.';
-    return { installedApps, skipped, hint };
+    const isBuiltin = (entry: { source?: string }) => entry.source === 'builtin';
+    const installedApps = new Set([...apps.filter((app) => !isBuiltin(app)).map((app) => app.appId), ...skipped.filter((entry) => !isBuiltin(entry)).map((entry) => entry.appId)]).size;
+    const builtinPages = new Set([...apps.filter(isBuiltin).map((app) => app.appId), ...skipped.filter(isBuiltin).map((entry) => entry.appId)]).size;
+    let hint: string;
+    if (installedApps === 0 && builtinPages === 0) hint = 'No built-in page offers agent tools and no mini-app package is installed in App Browser. A built-in page adds tools through the registry in bridge/builtin-page-tools.ts (see docs/BUILTIN-PAGE-TOOLS.md); a mini app needs nativekit.agent.json + SKILL.md in its package.';
+    else if (builtinPages > 0 && installedApps === 0) hint = 'The built-in pages could not offer their tools; see skipped[].reason. No mini app is installed in App Browser.';
+    else hint = 'Built-in pages and/or mini apps exist but none offers usable agent tools right now; see skipped[].reason.';
+    return { installedApps, builtinPages, skipped, hint };
   }
 
   async function getSkill(appId: string): Promise<string> {
@@ -826,6 +1014,7 @@ export function createAgentToolBroker(deps: AgentToolBrokerDeps) {
       }
       await withAppLock(app.appId, async () => {
         const { store } = openStore(app, entry.storage);
+        await prepare(app);
         const doc = await loadForTool(store, true);
         applyUndo(doc, entry.patches!);
         await store.commit(doc).catch((error: any) => fail('STORAGE_WRITE_FAILED', `Could not save: ${error?.message ?? String(error)}`));
@@ -871,23 +1060,27 @@ export async function registerAgentTools(registry: UiToolRegistrar, broker: Agen
   const settled = await Promise.allSettled([
     registry.register({
       name: 'miniapp_tools',
-      description: 'List the tools that installed mini apps offer (habits, notes, ...). Call miniapp_skill for an app before you use its tools.',
+      description: 'List the tools that the app\'s built-in pages (source "builtin": ProFit habits, Calendar, Academic) and installed mini apps (source "miniapp") offer. Call miniapp_skill for an app before you use its tools.',
       inputSchema: { type: 'object', properties: {} },
       execute: async () => {
         const tools = await broker.listTools();
         // An empty list used to come back with no explanation, so the agent could only guess.
-        return tools.length ? { tools } : { tools, ...(await broker.explainEmpty()) };
+        if (!tools.length) return { tools, ...(await broker.explainEmpty()) };
+        // Apps that offer nothing (e.g. a mini app hidden behind the built-in page with its
+        // appId) are named too, so the agent can answer why one is missing.
+        const { skipped } = await broker.explainEmpty().catch(() => ({ skipped: [] as SkippedAgentApp[] }));
+        return skipped.length ? { tools, skipped } : { tools };
       },
     }),
     registry.register({
       name: 'miniapp_skill',
-      description: 'Read the instructions (SKILL.md) for one mini app\'s tools.',
+      description: 'Read the instructions (SKILL.md) for one built-in page\'s or mini app\'s tools.',
       inputSchema: { type: 'object', required: ['appId'], properties: { appId: { type: 'string' } } },
       execute: async (args) => ({ skill: await broker.getSkill(String(args.appId ?? '')) }),
     }),
     registry.register({
       name: 'miniapp_call',
-      description: 'Run one mini-app tool. The host asks the user for permission (reads once, writes every time). A write result carries undoId; pass it as {"undo": undoId} with no app/tool to revert it.',
+      description: 'Run one tool of a built-in page or mini app. The host asks the user for permission (reads once, writes every time). A write result carries undoId; pass it as {"undo": undoId} with no app/tool to revert it.',
       inputSchema: { type: 'object', properties: { appId: { type: 'string' }, tool: { type: 'string' }, input: { type: 'object' }, undo: { type: 'string' } } },
       execute: async (args, context) => {
         const sessionKey = context?.sessionKey;

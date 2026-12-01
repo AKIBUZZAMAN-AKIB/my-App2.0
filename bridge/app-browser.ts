@@ -23,6 +23,7 @@ import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STOR
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
 import { ensureBundledMiniApps } from './bundled-mini-apps';
+import { browserHiddenFrame, browserTransport, createBuiltinPageTools, withBuiltinPages } from './builtin-page-tools';
 import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
 import { showPermissionDialog } from './mini-app-permission-dialog';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
@@ -2026,7 +2027,32 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (agentPermissionHandler) return agentPermissionHandler(request);
     return showPermissionDialog(request);
   }
-  const agentTools = createAgentToolBroker({
+  /** The main app's own Data directory (built-in pages; the broker confines it per page). */
+  const mainDataFs: ShardedFs = (() => {
+    const exists = (path: string) => nativeKit.filesystem.stat({ directory: 'Data', path }).then(() => true, () => false);
+    return {
+      read: async (path) => {
+        try { const result: any = await nativeKit.filesystem.readFile({ directory: 'Data', path, encoding: 'utf8' }); return typeof result?.data === 'string' ? result.data : ''; }
+        catch (error) { if (await exists(path)) throw error; return null; }
+      },
+      write: async (path, text) => { await nativeKit.filesystem.writeFile({ directory: 'Data', path, data: text, encoding: 'utf8', recursive: true }); },
+      remove: async (path) => { await nativeKit.filesystem.deleteFile({ directory: 'Data', path }); },
+      list: async (path) => { try { const result: any = await nativeKit.filesystem.readdir({ directory: 'Data', path }); return Array.isArray(result?.files) ? result.files : []; } catch { return []; } },
+    };
+  })();
+  const builtinTransport = typeof window !== 'undefined' ? browserTransport(window) : undefined;
+  const builtinPages = createBuiltinPageTools({
+    dataFs: mainDataFs,
+    localStorage: {
+      getItem: (key) => window.localStorage.getItem(key),
+      setItem: (key, value) => window.localStorage.setItem(key, value),
+    },
+    transport: builtinTransport,
+    openHiddenFrame: builtinTransport && typeof document !== 'undefined' ? browserHiddenFrame(document, builtinTransport) : undefined,
+    // Tests (and a build that wants none) may pass their own list; default: BUILTIN_PAGE_PROVIDERS.
+    providers: (config as any).builtinPageProviders,
+  });
+  const agentTools = createAgentToolBroker(withBuiltinPages({
     listApps: async () => (await Promise.all((await idbGetAll<StoredInstalledApp>('apps')).map((app) => agentAppEntry(app.id).catch(() => undefined)))).filter((entry): entry is InstalledAgentApp => !!entry),
     listSkipped: async () => {
       const out: Array<{ appId: string; name?: string; reason: string }> = [];
@@ -2063,7 +2089,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       if (!target) { await close(); throw new Error(`${appId} did not start listening for messages`); }
       return { target, close };
     },
-  });
+  }, builtinPages));
   let unregisterAgentTools: (() => Promise<void>) | undefined;
   let bundledAppsOnce: Promise<unknown> | undefined;
   function ensureBundledApps(fetchFile?: (url: string) => Promise<Uint8Array>) {

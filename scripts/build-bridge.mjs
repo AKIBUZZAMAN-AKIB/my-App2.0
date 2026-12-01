@@ -18,6 +18,8 @@ await build({
   sourcemap: false,
   minify: true,
   legalComments: 'none',
+  // Built-in page SKILL.md files (bridge/builtin-pages/*/SKILL.md) are bundled as text.
+  loader: { '.md': 'text' },
   define: {
     __NATIVEKIT_CONFIG__: JSON.stringify({
       app: config.app,

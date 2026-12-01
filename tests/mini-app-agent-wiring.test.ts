@@ -64,7 +64,8 @@ describe('mini-app agent tools reach the agent', () => {
   it('installs ProFit, registers miniapp_tools/miniapp_skill/miniapp_call once, and the agent can call them', async () => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools, registerUiTool } = nativeKitWithAgent();
-    const host = createAppBrowser(nativeKit, config());
+    // The mini-app path on its own (the built-in ProFit page would otherwise take this appId).
+    const host = createAppBrowser(nativeKit, { ...config(), builtinPageProviders: [] });
     const installed = await host.install({ files: exampleFiles() });
     expect(installed.id).toBe(APP_ID);
 
@@ -134,6 +135,24 @@ describe('the agent chat page calls registerWithAgent()', () => {
     expect(source).toMatch(/engine\.has\('uiTools'\)/);
     // The module runs before the App is created, so its boot wrapper is in place for the first boot.
     expect(page.indexOf('@@BEGIN js:72-miniapp-tools')).toBeLessThan(page.indexOf('const app = new App('));
+  });
+});
+
+describe('a built-in page and an installed mini app with the same appId', () => {
+  it('the built-in page wins; the mini app is listed as skipped with the reason', async () => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
+    const { nativeKit, uiTools } = nativeKitWithAgent();
+    const host = createAppBrowser(nativeKit, config());
+    await host.install({ files: exampleFiles() });
+    await host.agentTools.registerWithAgent();
+    const listed = await uiTools.get('miniapp_tools').execute({}, {});
+    const profit = listed.tools.filter((tool: any) => tool.appId === APP_ID);
+    expect(profit.map((tool: any) => tool.tool)).toEqual(['profit.read', 'profit.logHabit', 'profit.removeLog', 'profit.addHabit', 'profit.analytics']);
+    expect(profit.every((tool: any) => tool.source === 'builtin' && tool.page === 'profit.html')).toBe(true);
+    expect(listed.skipped).toEqual([expect.objectContaining({ appId: APP_ID, source: 'miniapp', reason: expect.stringMatching(/built-in page provides com\.akib\.profit/) })]);
+    const skill = await uiTools.get('miniapp_skill').execute({ appId: APP_ID }, {});
+    expect(skill.skill).toBe(readFileSync('bridge/builtin-pages/profit/SKILL.md', 'utf8'));
+    await host.agentTools.unregisterFromAgent();
   });
 });
 

@@ -17,6 +17,7 @@
 | [`RELEASING.md`](./RELEASING.md) | **নতুন test build release + install guide (EN)** — tag→auto-release flow, কোন ফাইল (app-release.apk) install করবে, signing mode, checksum verification, iOS IPA, secrets reference |
 | [`APP-REPLACEMENT.bn.md`](./APP-REPLACEMENT.bn.md) | অন্য অ্যাপ/আইডি রিলিজ করার নিয়ম (App ID, store record) |
 | [`IN-APP-BROWSER-COMPARISON.bn.md`](./IN-APP-BROWSER-COMPARISON.bn.md) | Capgo inappbrowser বেনামে বাছাইকরণ — বিকল্পগুলোর সঙ্গে তুলনা |
+| [`BUILTIN-PAGE-TOOLS.md`](./BUILTIN-PAGE-TOOLS.md) | **Built-in page agent tools** — মূল অ্যাপের পেজ (ProFit, Calendar, Academic) mini app ছাড়াই এজেন্টকে টুল দেয়; নতুন পেজ যোগ করার নিয়ম ও ProFit সিদ্ধান্ত |
 | [`WEB-DEV-GUIDE.md`](./WEB-DEV-GUIDE.md) | **Web developer guide (EN)** — "একটা web component upload করলেই চলবে" (`⚡ Quick Add`), tag auto-detect, manifest synthesize, native-API consent — হিরো flow |
 | [`MINI-APP-CREATOR-GUIDE.md`](./MINI-APP-CREATOR-GUIDE.md) | **Mini-app creator guide (EN)** — package formats, `nativekit.manifest.json` schema, capability/permission model, network modes, isolation, lifecycle, limits |
 | [`QUICK-START.md`](./QUICK-START.md) | **Quick-start checklist (EN)** — clone → build → ship a web component → release, ধাপে ধাপে |
