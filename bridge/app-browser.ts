@@ -3545,6 +3545,9 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     errorResult: storeErrorResult,
   });
   let unregisterStoreTools: (() => Promise<void>) | undefined;
+  // In-flight store-tool registration, shared by concurrent registerWithAgent() calls (boot + a retry)
+  // so the five store_* tools are registered once, not once per caller.
+  let registeringStoreTools: Promise<void> | undefined;
 
   const hostSurface = Object.freeze({
     capabilities: APP_BROWSER_CAPABILITIES,
@@ -3581,14 +3584,19 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         }
         await registeringAgentTools;
         if (!unregisterStoreTools) {
-          unregisterStoreTools = await registerStoreTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, getStorePublisher())
-            .catch((error) => { console.warn('[app-browser] store tools:', serializeError(error).message); return undefined; });
+          if (!registeringStoreTools) {
+            registeringStoreTools = registerStoreTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, getStorePublisher())
+              .then((off) => { unregisterStoreTools = off; })
+              .catch((error) => { console.warn('[app-browser] store tools:', serializeError(error).message); })
+              .finally(() => { registeringStoreTools = undefined; });
+          }
+          await registeringStoreTools;
         }
         return { registered: true };
       },
       isRegisteredWithAgent: () => !!unregisterAgentTools,
       ensureBundledApps: () => ensureBundledApps(),
-      unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); const offStore = unregisterStoreTools; unregisterStoreTools = undefined; if (offStore) await offStore(); return { registered: false }; },
+      unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); if (registeringStoreTools) await registeringStoreTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); const offStore = unregisterStoreTools; unregisterStoreTools = undefined; if (offStore) await offStore(); return { registered: false }; },
     }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),
     /**

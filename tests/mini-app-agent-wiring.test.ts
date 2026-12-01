@@ -8,6 +8,7 @@ import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDB } from 'fake
 import { describe, expect, it, vi } from 'vitest';
 import { createAppBrowser } from '../bridge/app-browser';
 import { localDate, parseAgentManifest, registerAgentTools } from '../bridge/mini-app-agent-tools';
+import { STORE_TOOL_NAMES } from '../bridge/store-agent-tools';
 
 Object.defineProperties(globalThis, {
   indexedDB: { configurable: true, value: fakeIndexedDB },
@@ -61,7 +62,7 @@ function exampleFiles(dir = EXAMPLE, prefix = ''): Array<{ path: string; data: U
 }
 
 describe('mini-app agent tools reach the agent', () => {
-  it('installs ProFit, registers miniapp_tools/miniapp_skill/miniapp_call once, and the agent can call them', async () => {
+  it('installs ProFit, registers miniapp_tools/miniapp_skill/miniapp_call (and the store tools) once, and the agent can call them', async () => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools, registerUiTool } = nativeKitWithAgent();
     // The mini-app path on its own (the built-in ProFit page would otherwise take this appId).
@@ -73,8 +74,9 @@ describe('mini-app agent tools reach the agent', () => {
     const [a, b] = await Promise.all([host.agentTools.registerWithAgent(), host.agentTools.registerWithAgent()]);
     expect(a).toEqual({ registered: true });
     expect(b).toEqual({ registered: true });
-    expect(registerUiTool).toHaveBeenCalledTimes(3);
-    expect([...uiTools.keys()]).toEqual(['miniapp_tools', 'miniapp_skill', 'miniapp_call']);
+    // Three miniapp_* tools plus the five store_* tools, each registered exactly once.
+    expect(registerUiTool).toHaveBeenCalledTimes(3 + STORE_TOOL_NAMES.length);
+    expect([...uiTools.keys()]).toEqual(['miniapp_tools', 'miniapp_skill', 'miniapp_call', ...STORE_TOOL_NAMES]);
     expect(host.agentTools.isRegisteredWithAgent()).toBe(true);
 
     const listed = await uiTools.get('miniapp_tools').execute({}, {});
