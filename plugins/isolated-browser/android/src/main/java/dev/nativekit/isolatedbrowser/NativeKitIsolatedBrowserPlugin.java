@@ -16,13 +16,18 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "NativeKitIsolatedBrowser")
@@ -36,6 +41,11 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
     /** Control-panel requests from the host-process panel, awaiting the host bridge (panelResponse). */
     private final Map<String, PendingPanel> pendingPanel = new ConcurrentHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** Native policy gate: one trusted prompt at a time per session; the rest wait here (main thread only). */
+    private final Map<String, ArrayDeque<Runnable>> promptQueues = new HashMap<>();
+    private final Set<String> promptBusy = new HashSet<>();
+    private static final long NATIVE_PROMPT_TIMEOUT_MS = 90_000L;
+    private static final int MAX_QUEUED_PROMPTS = 16;
 
     private static final class PendingPanel {
         final String sessionId;
@@ -134,6 +144,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         try {
             String appId = required(call, "appId");
             IsolatedAppStore.removeApp(getContext(), appId);
+            MiniAppPolicyStore.remove(getContext(), appId);
             deleteSiteData(call, appId);
         } catch (Exception error) { call.reject(message(error), error); }
     }
@@ -484,14 +495,270 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         call.resolve();
     }
 
+    /**
+     * Native policy enforcement point. Every mini-app RPC is classified and decided here,
+     * from the native MiniAppPolicyStore, BEFORE host JavaScript sees it: blocked calls are
+     * answered natively and never reach JS, "ask" calls go through the native trusted
+     * prompt (whose answer is written straight into the native store), and only allowed
+     * calls are forwarded to the host bridge, stamped with the native authorization.
+     */
     @Override public void onRequest(String sessionId, String appId, String token, String origin, String request) {
+        if (Looper.myLooper() == Looper.getMainLooper()) gateRequest(sessionId, appId, token, origin, request);
+        else main.post(() -> gateRequest(sessionId, appId, token, origin, request));
+    }
+
+    private void gateRequest(String sessionId, String appId, String token, String origin, String request) {
+        MiniAppPolicyGate.Classified call = MiniAppPolicyGate.classify(request);
+        if (call.kind == MiniAppPolicyGate.Kind.MALFORMED) return; // The host bridge drops malformed envelopes too.
+        if (call.kind == MiniAppPolicyGate.Kind.CONTROL) {
+            forwardRequest(sessionId, appId, token, origin, request, call, "control");
+            return;
+        }
+        if (call.kind == MiniAppPolicyGate.Kind.UNKNOWN) {
+            denyRequest(sessionId, appId, token, call, "POLICY_DENIED", "Native API is not exposed to App Browser: " + call.method);
+            return;
+        }
+        String title = sessionId.equals(activeSessionId) && activeTitle != null ? activeTitle : appId;
+        decideNatively(sessionId, appId, title, call.capability, call.policyMethod, call.summary,
+            () -> IsolatedBrowserBrokerService.isRegistered(sessionId, appId),
+            new GateResult() {
+                @Override public void allowed(String authorization) {
+                    if (!IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) return;
+                    forwardRequest(sessionId, appId, token, origin, request, call, authorization);
+                }
+                @Override public void denied(String code, String message) {
+                    denyRequest(sessionId, appId, token, call, code, message);
+                }
+            });
+    }
+
+    private interface GateResult {
+        void allowed(String authorization);
+        void denied(String code, String message);
+    }
+
+    private interface Liveness { boolean alive(); }
+
+    /** The single native decision path for broker calls and iframe-fallback authorizeCall. Main thread. */
+    private void decideNatively(String queueKey, String appId, String title, String capability, String policyMethod, String summary, Liveness liveness, GateResult result) {
+        JSONObject record = MiniAppPolicyStore.get(getContext(), appId);
+        String decision = MiniAppPolicyStore.decide(record, policyMethod, capability);
+        if (MiniAppPolicyStore.ALLOW.equals(decision)) { result.allowed("stored_allow"); return; }
+        if (MiniAppPolicyStore.BLOCK.equals(decision)) {
+            result.denied("POLICY_DENIED", record == null ? "No native policy is registered for " + appId : "Native API blocked for " + appId + ": " + policyMethod);
+            return;
+        }
+        ArrayDeque<Runnable> queue = promptQueues.get(queueKey);
+        if (queue == null) { queue = new ArrayDeque<>(); promptQueues.put(queueKey, queue); }
+        if (queue.size() >= MAX_QUEUED_PROMPTS) { result.denied("RATE_LIMITED", "Too many permission requests are waiting"); return; }
+        queue.add(() -> {
+            if (!liveness.alive()) { promptDone(queueKey); result.denied("PERMISSION_CANCELLED", "The requesting app session is no longer active"); return; }
+            // Re-read: an earlier prompt in the queue may have answered this method already.
+            JSONObject current = MiniAppPolicyStore.get(getContext(), appId);
+            String now = MiniAppPolicyStore.decide(current, policyMethod, capability);
+            if (!MiniAppPolicyStore.ASK.equals(now)) {
+                promptDone(queueKey);
+                if (MiniAppPolicyStore.ALLOW.equals(now)) result.allowed("stored_allow");
+                else result.denied("POLICY_DENIED", "Native API blocked for " + appId + ": " + policyMethod);
+                return;
+            }
+            TrustedUiRegistry.Ticket ticket = TrustedUiRegistry.issueConsent(queueKey, appId, title, capability, policyMethod, summary, NATIVE_PROMPT_TIMEOUT_MS,
+                (action, reason) -> main.post(() -> onNativePromptSettled(queueKey, appId, capability, policyMethod, action, reason, liveness, result)));
+            if (!launchTrustedUi(ticket.nonce)) TrustedUiRegistry.cancel(ticket.nonce, "Trusted permission UI is unavailable");
+            else main.postDelayed(() -> TrustedUiRegistry.cancel(ticket.nonce, "Native API permission request timed out"), NATIVE_PROMPT_TIMEOUT_MS + 10_000L);
+        });
+        pumpPrompts(queueKey);
+    }
+
+    private void onNativePromptSettled(String queueKey, String appId, String capability, String policyMethod, String action, String reason, Liveness liveness, GateResult result) {
+        try {
+            if (action == null) {
+                boolean timedOut = reason != null && reason.toLowerCase(java.util.Locale.ROOT).contains("timed out");
+                result.denied(timedOut ? "PERMISSION_TIMEOUT" : "PERMISSION_CANCELLED", reason == null || reason.isEmpty() ? "The permission prompt was dismissed" : reason);
+                return;
+            }
+            // The user's answer goes straight into the native store; host JS never writes it.
+            if ("allow_always".equals(action)) MiniAppPolicyStore.applyDecision(getContext(), appId, null, policyMethod, MiniAppPolicyStore.ALLOW);
+            else if ("block_always".equals(action)) MiniAppPolicyStore.applyDecision(getContext(), appId, null, policyMethod, MiniAppPolicyStore.BLOCK);
+            if ("block_once".equals(action) || "block_always".equals(action)) {
+                result.denied("block_always".equals(action) ? "POLICY_BLOCKED_ALWAYS" : "POLICY_BLOCKED_ONCE", "Native API blocked by the host: " + policyMethod);
+                return;
+            }
+            if (!"allow_once".equals(action) && !"allow_always".equals(action)) {
+                result.denied("PERMISSION_CANCELLED", "Unknown permission answer");
+                return;
+            }
+            JSONObject current = MiniAppPolicyStore.get(getContext(), appId);
+            if (!liveness.alive() || current == null || !current.optBoolean("enabled", false)
+                || MiniAppPolicyStore.BLOCK.equals(MiniAppPolicyStore.effectiveIgnoringEnabled(current, policyMethod, capability))) {
+                result.denied("PERMISSION_CANCELLED", "Permission was revoked before the native operation started");
+                return;
+            }
+            result.allowed(action);
+        } catch (Exception error) {
+            result.denied("PERMISSION_UI_FAILED", "The native permission decision could not be saved: " + message(error));
+        } finally {
+            promptDone(queueKey);
+        }
+    }
+
+    private void pumpPrompts(String queueKey) {
+        if (promptBusy.contains(queueKey)) return;
+        ArrayDeque<Runnable> queue = promptQueues.get(queueKey);
+        if (queue == null || queue.isEmpty()) { promptQueues.remove(queueKey); return; }
+        promptBusy.add(queueKey);
+        queue.poll().run();
+    }
+
+    private void promptDone(String queueKey) {
+        if (!promptBusy.remove(queueKey)) return;
+        main.post(() -> pumpPrompts(queueKey));
+    }
+
+    private void forwardRequest(String sessionId, String appId, String token, String origin, String request, MiniAppPolicyGate.Classified call, String authorization) {
         JSObject event = new JSObject();
         event.put("sessionId", sessionId);
         event.put("appId", appId);
         event.put("token", token);
         event.put("origin", origin);
         event.put("request", request);
+        event.put("authorization", authorization);
+        event.put("policyCapability", call.capability);
+        event.put("policyMethod", call.policyMethod);
         notifyListeners("isolatedBrowserRequest", event, true);
+    }
+
+    private void denyRequest(String sessionId, String appId, String token, MiniAppPolicyGate.Classified call, String code, String reason) {
+        IsolatedBrowserBrokerService.deliver(sessionId, MiniAppPolicyGate.denial(token, call.id, code, reason));
+        JSObject event = new JSObject();
+        event.put("sessionId", sessionId);
+        event.put("appId", appId);
+        event.put("method", call.policyMethod);
+        event.put("capability", call.capability);
+        event.put("code", code);
+        event.put("message", reason);
+        notifyListeners("isolatedBrowserPolicyDecision", event, false);
+    }
+
+    // ----- Native policy store API for host JS: read, register (never grants), lower, or
+    // ----- request a raise that only the user can confirm in native trusted UI.
+
+    @PluginMethod
+    public void policyRegister(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            String integrity = required(call, "integrity");
+            List<String> requested = new ArrayList<>();
+            for (String capability : stringArray(call.getArray("requestedCapabilities"))) requested.add(capability);
+            JSONObject legacy = call.getObject("legacy");
+            resolvePolicy(call, MiniAppPolicyStore.register(getContext(), appId, integrity, requested, legacy));
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    @PluginMethod
+    public void policyGet(PluginCall call) {
+        try {
+            JSONObject record = MiniAppPolicyStore.get(getContext(), required(call, "appId"));
+            if (record == null) {
+                JSObject result = new JSObject();
+                result.put("policy", JSONObject.NULL);
+                call.resolve(result);
+            } else resolvePolicy(call, record);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    @PluginMethod
+    public void policySetDecision(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            String decision = required(call, "decision");
+            String capability = call.getString("capability");
+            String method = call.getString("method");
+            if ((capability == null) == (method == null)) throw new IllegalArgumentException("Pass exactly one of capability or method");
+            JSONObject record = MiniAppPolicyStore.get(getContext(), appId);
+            if (record == null) throw new IllegalStateException("No native policy exists for this app");
+            if (!MiniAppPolicyStore.isEscalation(record, capability, method, decision)) {
+                resolvePolicy(call, MiniAppPolicyStore.applyDecision(getContext(), appId, capability, method, decision));
+                return;
+            }
+            String target = method != null ? method : capability;
+            confirmNatively(appId, call.getString("appName", appId), method != null ? MiniAppPolicyStore.capabilityForPolicyMethod(method) : capability, target,
+                "Change this permission to: " + decision + ". Choose Allow to confirm.",
+                () -> MiniAppPolicyStore.applyDecision(getContext(), appId, capability, method, decision), call);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    @PluginMethod
+    public void policySetEnabled(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+            JSONObject record = MiniAppPolicyStore.get(getContext(), appId);
+            if (record == null) throw new IllegalStateException("No native policy exists for this app");
+            if (!enabled || record.optBoolean("enabled", false)) {
+                resolvePolicy(call, MiniAppPolicyStore.setEnabled(getContext(), appId, enabled));
+                return;
+            }
+            confirmNatively(appId, call.getString("appName", appId), "app", "enable",
+                "Turn this app back on? Its permissions stay as they are. Choose Allow to confirm.",
+                () -> MiniAppPolicyStore.setEnabled(getContext(), appId, true), call);
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    /** Iframe fallback (no isolated renderer): the same native decision, prompt included. */
+    @PluginMethod
+    public void authorizeCall(PluginCall call) {
+        try {
+            String appId = required(call, "appId");
+            String policyMethod = required(call, "method");
+            String capability = MiniAppPolicyStore.capabilityForPolicyMethod(policyMethod);
+            if (capability == null) { call.reject("Native API is not exposed to App Browser: " + policyMethod, "POLICY_DENIED"); return; }
+            String summary = call.getString("argumentSummary", "");
+            if (summary.length() > 300) summary = summary.substring(0, 300);
+            final String finalSummary = summary;
+            main.post(() -> decideNatively("iframe:" + appId, appId, call.getString("appName", appId), capability, policyMethod, finalSummary, () -> true,
+                new GateResult() {
+                    @Override public void allowed(String authorization) {
+                        JSObject result = new JSObject();
+                        result.put("authorization", authorization);
+                        result.put("capability", capability);
+                        call.resolve(result);
+                    }
+                    @Override public void denied(String code, String reason) { call.reject(reason, code); }
+                }));
+        } catch (Exception error) { call.reject(message(error), error); }
+    }
+
+    private interface PolicyChange { JSONObject apply() throws Exception; }
+
+    private void confirmNatively(String appId, String appName, String capability, String target, String summary, PolicyChange change, PluginCall call) {
+        String queueKey = "policy:" + appId;
+        main.post(() -> {
+            ArrayDeque<Runnable> queue = promptQueues.get(queueKey);
+            if (queue == null) { queue = new ArrayDeque<>(); promptQueues.put(queueKey, queue); }
+            if (queue.size() >= MAX_QUEUED_PROMPTS) { call.reject("Too many permission changes are waiting", "RATE_LIMITED"); return; }
+            queue.add(() -> {
+                TrustedUiRegistry.Ticket ticket = TrustedUiRegistry.issueConsent(queueKey, appId, appName, capability == null ? "app" : capability, target, summary, NATIVE_PROMPT_TIMEOUT_MS, (action, reason) -> main.post(() -> {
+                    try {
+                        if ("allow_once".equals(action) || "allow_always".equals(action)) resolvePolicy(call, change.apply());
+                        else call.reject(reason == null || reason.isEmpty() ? "The permission change was not confirmed" : reason, "POLICY_CHANGE_DECLINED");
+                    } catch (Exception error) {
+                        call.reject(message(error), error);
+                    } finally {
+                        promptDone(queueKey);
+                    }
+                }));
+                if (!launchTrustedUi(ticket.nonce)) TrustedUiRegistry.cancel(ticket.nonce, "Trusted permission UI is unavailable");
+                else main.postDelayed(() -> TrustedUiRegistry.cancel(ticket.nonce, "The permission change timed out"), NATIVE_PROMPT_TIMEOUT_MS + 10_000L);
+            });
+            pumpPrompts(queueKey);
+        });
+    }
+
+    private static void resolvePolicy(PluginCall call, JSONObject record) throws Exception {
+        JSObject result = new JSObject();
+        result.put("policy", MiniAppPolicyStore.publicView(record));
+        call.resolve(result);
     }
 
     /** The slot's info button asked for the panel. appId comes from the broker's host record. */
@@ -511,6 +778,19 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         if (!sessionId.equals(activeSessionId) || !appId.equals(activeAppId) || !IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) {
             callback.done(null, "The app session is not available");
             return;
+        }
+        if ("setCapability".equals(action) || "setMethod".equals(action)) {
+            // The tap happened in the host-drawn trusted panel, so the native store applies
+            // it directly; the host bridge is then told so it can refresh and revoke.
+            try {
+                JSONObject body = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+                String decision = body.optString("decision", "");
+                if ("setCapability".equals(action)) MiniAppPolicyStore.applyDecision(getContext(), appId, body.optString("capability", ""), null, decision);
+                else MiniAppPolicyStore.applyDecision(getContext(), appId, null, body.optString("method", ""), decision);
+            } catch (Exception error) {
+                callback.done(null, message(error));
+                return;
+            }
         }
         String requestId = UUID.randomUUID().toString();
         PendingPanel pending = new PendingPanel(sessionId, callback);

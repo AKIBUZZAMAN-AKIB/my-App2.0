@@ -16,6 +16,10 @@ export interface IsolatedBrowserEvent {
   request?: string;
   state?: string;
   reason?: string;
+  /** Set by the native policy gate on calls it let through: stored_allow, allow_once, allow_always, or control. */
+  authorization?: string;
+  policyMethod?: string;
+  policyCapability?: string;
 }
 
 export interface NativeKitIsolatedBrowserPlugin extends Plugin {
@@ -92,9 +96,22 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   panelResponse(options: { sessionId: string; requestId: string; result?: string; error?: string }): Promise<void>;
   /** Deletes an app's isolated WebView site data (cookies, storage, cache); the app must be closed. */
   clearSiteData(options: { appId: string }): Promise<void>;
+  /**
+   * Native mini-app policy store (Android: Keystore-encrypted SharedPreferences, iOS:
+   * Keychain). Host JS reads it and requests changes; it never grants: register only
+   * produces ask/block, lowering applies at once, raising waits for the user in native
+   * trusted UI. Every isolated broker call is decided natively before JS sees it.
+   */
+  policyRegister(options: { appId: string; integrity: string; requestedCapabilities: string[]; legacy?: Record<string, unknown> }): Promise<{ policy: NativeMiniAppPolicy }>;
+  policyGet(options: { appId: string }): Promise<{ policy: NativeMiniAppPolicy | null }>;
+  policySetDecision(options: { appId: string; appName?: string; capability?: string; method?: string; decision: 'allow' | 'ask' | 'block' | 'inherit' }): Promise<{ policy: NativeMiniAppPolicy }>;
+  policySetEnabled(options: { appId: string; appName?: string; enabled: boolean }): Promise<{ policy: NativeMiniAppPolicy }>;
+  /** Iframe fallback: the native gate decides (and prompts for) one call. Rejects when denied. */
+  authorizeCall(options: { appId: string; appName?: string; method: string; argumentSummary?: string }): Promise<{ authorization: 'stored_allow' | 'allow_once' | 'allow_always'; capability: string }>;
   addListener(eventName: 'isolatedBrowserRequest', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'isolatedBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'isolatedBrowserPanelRequest', listenerFunc: (event: IsolatedBrowserPanelRequestEvent) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: 'isolatedBrowserPolicyDecision', listenerFunc: (event: IsolatedBrowserPolicyDecisionEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'remoteBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
 }
 
@@ -110,3 +127,24 @@ export interface IsolatedBrowserPanelRequestEvent {
 }
 
 export declare const NativeKitIsolatedBrowser: NativeKitIsolatedBrowserPlugin;
+
+export interface NativeMiniAppPolicy {
+  appId: string;
+  integrity: string;
+  enabled: boolean;
+  capabilityDecisions: Record<string, 'allow' | 'ask' | 'block'>;
+  methodDecisions: Record<string, 'allow' | 'ask' | 'block'>;
+  requested: string[];
+  failClosed: boolean;
+  source: 'native';
+}
+
+/** A broker call the native policy gate denied (it never reached host JS). */
+export interface IsolatedBrowserPolicyDecisionEvent {
+  sessionId: string;
+  appId: string;
+  method: string;
+  capability: string;
+  code: string;
+  message: string;
+}

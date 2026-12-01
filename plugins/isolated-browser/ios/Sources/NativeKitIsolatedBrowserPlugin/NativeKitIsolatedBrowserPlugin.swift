@@ -23,11 +23,18 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "postMessage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "close", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "panelResponse", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "clearSiteData", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "clearSiteData", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "policyRegister", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "policyGet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "policySetDecision", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "policySetEnabled", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "authorizeCall", returnType: CAPPluginReturnPromise)
     ]
 
     private var controllers: [String: IsolatedBrowserViewController] = [:]
     private var remoteControllers: [String: RemoteBrowserViewController] = [:]
+    private var promptQueues: [String: [() -> Void]] = [:]
+    private var promptBusy: Set<String> = []
 
     private final class PendingPermission {
         let sessionId: String
@@ -96,6 +103,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         do {
             let appId = try required(call, "appId")
             try IsolatedAppStore.remove(appId: appId)
+            MiniAppPolicyStore.remove(appId)
             if #available(iOS 17.0, *) {
                 let identifier = IsolatedAppStore.profileIdentifier(appId)
                 Task {
@@ -113,6 +121,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
             let appId = try required(call, "appId")
             let integrity = try required(call, "integrity")
             let token = try required(call, "token")
+            let sessionTitle = try required(call, "title")
             guard try IsolatedAppStore.isStaged(appId: appId, integrity: integrity) else { throw pluginError("App package is not staged") }
             let root = try IsolatedAppStore.committedDirectory(appId: appId, integrity: integrity)
             let controller = IsolatedBrowserViewController(
@@ -130,13 +139,8 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                 hangTerminationDelayMs: try requiredInt(call, "hangTerminationDelayMs")
             )
             controller.onRequest = { [weak self] request, origin in
-                self?.notifyListeners("isolatedBrowserRequest", data: [
-                    "sessionId": sessionId,
-                    "appId": appId,
-                    "token": token,
-                    "origin": origin,
-                    "request": request
-                ], retainUntilConsumed: true)
+                // Native policy enforcement point: decided here, before host JS sees the call.
+                self?.gateRequest(sessionId: sessionId, appId: appId, token: token, origin: origin, request: request, title: sessionTitle)
             }
             controller.onStatus = { [weak self] state, reason in
                 self?.notifyListeners("isolatedBrowserStatus", data: [
@@ -149,6 +153,20 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
             controller.onPanelRequest = { [weak self] action, payload, completion in
                 guard let self, Self.panelActions.contains(action),
                       let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { completion(nil, "Invalid control panel request"); return }
+                if action == "setCapability" || action == "setMethod" {
+                    // The tap happened in the host-drawn trusted panel: the native store applies it.
+                    do {
+                        let decision = payload["decision"] as? String ?? ""
+                        if action == "setCapability" {
+                            _ = try MiniAppPolicyStore.applyDecision(appId: appId, capability: payload["capability"] as? String ?? "", method: nil, decision: decision)
+                        } else {
+                            _ = try MiniAppPolicyStore.applyDecision(appId: appId, capability: nil, method: payload["method"] as? String ?? "", decision: decision)
+                        }
+                    } catch {
+                        completion(nil, error.localizedDescription)
+                        return
+                    }
+                }
                 let requestId = UUID().uuidString
                 self.pendingPanel[requestId] = (sessionId, completion)
                 self.notifyListeners("isolatedBrowserPanelRequest", data: ["sessionId": sessionId, "appId": appId, "requestId": requestId, "action": action, "payload": json, "source": "host"])
@@ -389,6 +407,319 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func reject(_ call: CAPPluginCall, _ error: Error) {
         call.reject(error.localizedDescription, nil, error)
+    }
+
+    // MARK: - Native policy enforcement point
+
+    private struct GateResult {
+        let allowed: (String) -> Void
+        let denied: (String, String) -> Void
+    }
+
+    private final class OnceFlag { var done = false }
+
+    private static let nativePromptTimeoutSeconds = 90
+    private static let maxQueuedPrompts = 16
+    private static let consentActions: [(String, String, UIAlertAction.Style)] = [
+        ("Allow once", "allow_once", .default),
+        ("Always allow", "allow_always", .default),
+        ("Block once", "block_once", .cancel),
+        ("Always block", "block_always", .destructive)
+    ]
+
+    /// Every mini-app RPC is classified and decided here, from the native policy store,
+    /// before host JavaScript sees it. Blocked calls are answered natively, "ask" calls go
+    /// through a native alert whose answer is written straight into the native store, and
+    /// only allowed calls are forwarded to the host bridge with the native authorization.
+    private func gateRequest(sessionId: String, appId: String, token: String, origin: String, request: String, title: String) {
+        let call = MiniAppPolicyGate.classify(request)
+        switch call.kind {
+        case .malformed:
+            return
+        case .control:
+            forwardRequest(sessionId: sessionId, appId: appId, token: token, origin: origin, request: request, call: call, authorization: "control")
+            return
+        case .unknown:
+            denyRequest(sessionId: sessionId, appId: appId, token: token, call: call, code: "POLICY_DENIED", message: "Native API is not exposed to App Browser: \(call.method)")
+            return
+        case .call:
+            break
+        }
+        decideNatively(
+            queueKey: sessionId, appId: appId, title: title, capability: call.capability, policyMethod: call.policyMethod, summary: call.summary,
+            presenter: { [weak self] in self?.controllers[sessionId] },
+            alive: { [weak self] in self?.controllers[sessionId] != nil },
+            result: GateResult(
+                allowed: { [weak self] authorization in
+                    guard let self = self, self.controllers[sessionId] != nil else { return }
+                    self.forwardRequest(sessionId: sessionId, appId: appId, token: token, origin: origin, request: request, call: call, authorization: authorization)
+                },
+                denied: { [weak self] code, message in
+                    self?.denyRequest(sessionId: sessionId, appId: appId, token: token, call: call, code: code, message: message)
+                }
+            )
+        )
+    }
+
+    private func decideNatively(queueKey: String, appId: String, title: String, capability: String, policyMethod: String, summary: String,
+                                presenter: @escaping () -> UIViewController?, alive: @escaping () -> Bool, result: GateResult) {
+        let record = MiniAppPolicyStore.get(appId)
+        let decision = MiniAppPolicyStore.decide(record, method: policyMethod, capability: capability)
+        if decision == MiniAppPolicyStore.allow { result.allowed("stored_allow"); return }
+        if decision == MiniAppPolicyStore.block {
+            result.denied("POLICY_DENIED", record == nil ? "No native policy is registered for \(appId)" : "Native API blocked for \(appId): \(policyMethod)")
+            return
+        }
+        var queue = promptQueues[queueKey] ?? []
+        guard queue.count < Self.maxQueuedPrompts else { result.denied("RATE_LIMITED", "Too many permission requests are waiting"); return }
+        queue.append { [weak self] in
+            guard let self = self else { return }
+            guard alive() else {
+                self.promptDone(queueKey)
+                result.denied("PERMISSION_CANCELLED", "The requesting app session is no longer active")
+                return
+            }
+            // Re-read: an earlier prompt in the queue may have answered this method already.
+            let now = MiniAppPolicyStore.decide(MiniAppPolicyStore.get(appId), method: policyMethod, capability: capability)
+            if now != MiniAppPolicyStore.ask {
+                self.promptDone(queueKey)
+                if now == MiniAppPolicyStore.allow { result.allowed("stored_allow") }
+                else { result.denied("POLICY_DENIED", "Native API blocked for \(appId): \(policyMethod)") }
+                return
+            }
+            let detail = summary.isEmpty ? "" : "\nArguments: \(summary)"
+            self.showNativeAlert(
+                title: "\(title) requests native access",
+                message: "Capability: \(capability)\nMethod: \(policyMethod)\(detail)\n\nOnly approve if you trust this installed app and expect this action.",
+                actions: Self.consentActions,
+                presenter: presenter
+            ) { [weak self] action, reason in
+                self?.onNativePromptSettled(queueKey: queueKey, appId: appId, capability: capability, policyMethod: policyMethod, action: action, reason: reason, alive: alive, result: result)
+            }
+        }
+        promptQueues[queueKey] = queue
+        pumpPrompts(queueKey)
+    }
+
+    private func onNativePromptSettled(queueKey: String, appId: String, capability: String, policyMethod: String, action: String?, reason: String?, alive: () -> Bool, result: GateResult) {
+        defer { promptDone(queueKey) }
+        guard let action = action else {
+            let text = reason ?? "The permission prompt was dismissed"
+            result.denied(text.lowercased().contains("timed out") ? "PERMISSION_TIMEOUT" : "PERMISSION_CANCELLED", text)
+            return
+        }
+        do {
+            // The user's answer goes straight into the native store; host JS never writes it.
+            if action == "allow_always" {
+                _ = try MiniAppPolicyStore.applyDecision(appId: appId, capability: nil, method: policyMethod, decision: MiniAppPolicyStore.allow)
+            } else if action == "block_always" {
+                _ = try MiniAppPolicyStore.applyDecision(appId: appId, capability: nil, method: policyMethod, decision: MiniAppPolicyStore.block)
+            }
+        } catch {
+            result.denied("PERMISSION_UI_FAILED", "The native permission decision could not be saved: \(error.localizedDescription)")
+            return
+        }
+        if action == "block_once" || action == "block_always" {
+            result.denied(action == "block_always" ? "POLICY_BLOCKED_ALWAYS" : "POLICY_BLOCKED_ONCE", "Native API blocked by the host: \(policyMethod)")
+            return
+        }
+        guard action == "allow_once" || action == "allow_always" else {
+            result.denied("PERMISSION_CANCELLED", "Unknown permission answer")
+            return
+        }
+        guard alive(), let current = MiniAppPolicyStore.get(appId), current["enabled"] as? Bool == true,
+              MiniAppPolicyStore.effectiveIgnoringEnabled(current, method: policyMethod, capability: capability) != MiniAppPolicyStore.block else {
+            result.denied("PERMISSION_CANCELLED", "Permission was revoked before the native operation started")
+            return
+        }
+        result.allowed(action)
+    }
+
+    private func pumpPrompts(_ queueKey: String) {
+        guard !promptBusy.contains(queueKey) else { return }
+        guard var queue = promptQueues[queueKey], !queue.isEmpty else { promptQueues.removeValue(forKey: queueKey); return }
+        promptBusy.insert(queueKey)
+        let next = queue.removeFirst()
+        promptQueues[queueKey] = queue
+        next()
+    }
+
+    private func promptDone(_ queueKey: String) {
+        guard promptBusy.remove(queueKey) != nil else { return }
+        DispatchQueue.main.async { [weak self] in self?.pumpPrompts(queueKey) }
+    }
+
+    private func topPresenter(_ base: UIViewController?) -> UIViewController? {
+        var top = base
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
+        return top
+    }
+
+    private func showNativeAlert(title: String, message: String, actions: [(String, String, UIAlertAction.Style)],
+                                 presenter: () -> UIViewController?, completion: @escaping (String?, String?) -> Void) {
+        guard let host = topPresenter(presenter()), host.viewIfLoaded?.window != nil else {
+            completion(nil, "Trusted permission UI is unavailable")
+            return
+        }
+        let once = OnceFlag()
+        let finish: (String?, String?) -> Void = { action, reason in
+            guard !once.done else { return }
+            once.done = true
+            completion(action, reason)
+        }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        for (label, action, style) in actions {
+            alert.addAction(UIAlertAction(title: label, style: style) { _ in finish(action, nil) })
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(Self.nativePromptTimeoutSeconds)) { [weak alert] in
+            guard !once.done else { return }
+            if let alert = alert, alert.presentingViewController != nil { alert.dismiss(animated: true) }
+            finish(nil, "Native API permission request timed out")
+        }
+        host.present(alert, animated: true)
+    }
+
+    private func forwardRequest(sessionId: String, appId: String, token: String, origin: String, request: String, call: MiniAppPolicyGate.Classified, authorization: String) {
+        notifyListeners("isolatedBrowserRequest", data: [
+            "sessionId": sessionId,
+            "appId": appId,
+            "token": token,
+            "origin": origin,
+            "request": request,
+            "authorization": authorization,
+            "policyCapability": call.capability,
+            "policyMethod": call.policyMethod
+        ], retainUntilConsumed: true)
+    }
+
+    private func denyRequest(sessionId: String, appId: String, token: String, call: MiniAppPolicyGate.Classified, code: String, message: String) {
+        controllers[sessionId]?.postMessage(MiniAppPolicyGate.denial(token: token, id: call.id, code: code, message: message)) { _ in }
+        notifyListeners("isolatedBrowserPolicyDecision", data: [
+            "sessionId": sessionId,
+            "appId": appId,
+            "method": call.policyMethod,
+            "capability": call.capability,
+            "code": code,
+            "message": message
+        ])
+    }
+
+    // MARK: Native policy store API for host JS: read, register (never grants), lower, or
+    // request a raise that only the user can confirm in a native alert.
+
+    @objc func policyRegister(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            let integrity = try required(call, "integrity")
+            let requested = call.getArray("requestedCapabilities", String.self) ?? []
+            let legacy = call.options?["legacy"] as? [String: Any]
+            let record = try MiniAppPolicyStore.register(appId: appId, integrity: integrity, requested: requested, legacy: legacy)
+            call.resolve(["policy": MiniAppPolicyStore.publicView(record)])
+        } catch { reject(call, error) }
+    }
+
+    @objc func policyGet(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            if let record = MiniAppPolicyStore.get(appId) { call.resolve(["policy": MiniAppPolicyStore.publicView(record)]) }
+            else { call.resolve(["policy": NSNull()]) }
+        } catch { reject(call, error) }
+    }
+
+    @objc func policySetDecision(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            let decision = try required(call, "decision")
+            let capability = call.getString("capability")
+            let method = call.getString("method")
+            guard (capability == nil) != (method == nil) else { throw pluginError("Pass exactly one of capability or method") }
+            guard let record = MiniAppPolicyStore.get(appId) else { throw pluginError("No native policy exists for this app") }
+            if !MiniAppPolicyStore.isEscalation(record, capability: capability, method: method, decision: decision) {
+                let updated = try MiniAppPolicyStore.applyDecision(appId: appId, capability: capability, method: method, decision: decision)
+                call.resolve(["policy": MiniAppPolicyStore.publicView(updated)])
+                return
+            }
+            let target = method ?? capability ?? ""
+            let targetCapability = method.flatMap { MiniAppPolicyStore.capabilityForPolicyMethod($0) } ?? capability ?? ""
+            confirmNatively(call: call, appId: appId, appName: call.getString("appName") ?? appId,
+                            message: "Capability: \(targetCapability)\nTarget: \(target)\nChange this permission to: \(decision)?") {
+                try MiniAppPolicyStore.applyDecision(appId: appId, capability: capability, method: method, decision: decision)
+            }
+        } catch { reject(call, error) }
+    }
+
+    @objc func policySetEnabled(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            let enabled = call.getBool("enabled") ?? false
+            guard let record = MiniAppPolicyStore.get(appId) else { throw pluginError("No native policy exists for this app") }
+            if !enabled || record["enabled"] as? Bool == true {
+                let updated = try MiniAppPolicyStore.setEnabled(appId: appId, enabled: enabled)
+                call.resolve(["policy": MiniAppPolicyStore.publicView(updated)])
+                return
+            }
+            confirmNatively(call: call, appId: appId, appName: call.getString("appName") ?? appId,
+                            message: "Turn this app back on? Its permissions stay as they are.") {
+                try MiniAppPolicyStore.setEnabled(appId: appId, enabled: true)
+            }
+        } catch { reject(call, error) }
+    }
+
+    /// Iframe fallback (no isolated renderer): the same native decision, prompt included.
+    @objc func authorizeCall(_ call: CAPPluginCall) {
+        do {
+            let appId = try required(call, "appId")
+            let policyMethod = try required(call, "method")
+            guard let capability = MiniAppPolicyStore.capabilityForPolicyMethod(policyMethod) else {
+                call.reject("Native API is not exposed to App Browser: \(policyMethod)", "POLICY_DENIED")
+                return
+            }
+            let summary = String((call.getString("argumentSummary") ?? "").prefix(300))
+            let appName = call.getString("appName") ?? appId
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.decideNatively(
+                    queueKey: "iframe:\(appId)", appId: appId, title: appName, capability: capability, policyMethod: policyMethod, summary: summary,
+                    presenter: { [weak self] in self?.bridge?.viewController },
+                    alive: { true },
+                    result: GateResult(
+                        allowed: { authorization in call.resolve(["authorization": authorization, "capability": capability]) },
+                        denied: { code, message in call.reject(message, code) }
+                    )
+                )
+            }
+        } catch { reject(call, error) }
+    }
+
+    private func confirmNatively(call: CAPPluginCall, appId: String, appName: String, message: String, change: @escaping () throws -> [String: Any]) {
+        let queueKey = "policy:\(appId)"
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            var queue = self.promptQueues[queueKey] ?? []
+            guard queue.count < Self.maxQueuedPrompts else { call.reject("Too many permission changes are waiting", "RATE_LIMITED"); return }
+            queue.append { [weak self] in
+                guard let self = self else { return }
+                self.showNativeAlert(
+                    title: "Change permissions for \(appName)?",
+                    message: message,
+                    actions: [("Allow", "allow_once", .default), ("Cancel", "block_once", .cancel)],
+                    presenter: { [weak self] in self?.bridge?.viewController }
+                ) { [weak self] action, reason in
+                    defer { self?.promptDone(queueKey) }
+                    guard action == "allow_once" else {
+                        call.reject(reason ?? "The permission change was not confirmed", "POLICY_CHANGE_DECLINED")
+                        return
+                    }
+                    do {
+                        let updated = try change()
+                        call.resolve(["policy": MiniAppPolicyStore.publicView(updated)])
+                    }
+                    catch { call.reject(error.localizedDescription, nil, error) }
+                }
+            }
+            self.promptQueues[queueKey] = queue
+            self.pumpPrompts(queueKey)
+        }
     }
 
     private func pluginError(_ message: String) -> NSError {
