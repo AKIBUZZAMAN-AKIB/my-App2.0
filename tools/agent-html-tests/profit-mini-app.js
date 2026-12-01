@@ -139,25 +139,42 @@ const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;)
     const reloaded = await waitFor(async () => (await appState(p))?.habits?.[0]?.name);
     check('native data used after reload, no second migration', reloaded === 'Renamed', String(reloaded));
 
-    // 6. Import replaces everything and reloads only after the save resolved.
+    // 6. The menu: one #modalMenu, Create / Guide / Data sections, the tour still points at New Habit.
+    await p.evaluate(() => openMenu());
+    const menu = await p.evaluate(() => {
+      const menus = document.querySelectorAll('#modalMenu');
+      const visible = (sel) => { const el = document.querySelector(sel); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const tourTarget = document.querySelector('#modalMenu .m-body button.btn-primary');
+      return {
+        count: menus.length,
+        nestedModal: !!document.querySelector('#modalMenu .modal-overlay'),
+        sections: [...document.querySelectorAll('#modalMenu .section-title')].map((el) => el.textContent.trim()),
+        backup: visible('#btnBackup'), csv: visible('#btnExportCsv'), restore: visible('#btnRestore'),
+        fileInHidden: getComputedStyle(document.getElementById('fileIn')).display === 'none',
+        tour: tourTarget && tourTarget.textContent.trim(),
+        overlays: document.querySelectorAll('.modal-overlay').length,
+        uniqueIds: (() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id); return ids.length === new Set(ids).size; })(),
+      };
+    });
+    check('menu exists once, no nested modal', menu.count === 1 && !menu.nestedModal, JSON.stringify(menu));
+    check('menu sections Create, Guide, Data', JSON.stringify(menu.sections) === JSON.stringify(['Create', 'Guide', 'Data']), JSON.stringify(menu.sections));
+    check('Backup, Export CSV and Restore buttons visible', menu.backup && menu.csv && menu.restore && menu.fileInHidden, JSON.stringify(menu));
+    check('tour selector targets New Habit', menu.tour === 'New Habit', String(menu.tour));
+    check('every id in the page is unique', menu.uniqueIds);
+    if (process.env.SHOTS) await p.screenshot({ path: require('path').join(process.env.SHOTS, 'profit-menu.png') }).catch(() => {});
+
+    // 7. Restore through the real button + file input: replaces everything, reloads only after the save resolved.
     const imported = { groups: [{ id: 'g9', name: 'Imported', color: '#000' }], habits: [{ id: 'h9', groupId: 'g9', name: 'Imported Habit', type: 'check', target: 1 }], logs: { 'h9_2026-12-01': { val: '1' } } };
     const nav = p.waitForEvent('framenavigated', { timeout: 8000 }).then(() => true, () => false);
-    await p.evaluate((text) => {
-      // The Restore button is commented out in this build; importData() is still the import path.
-      const input = document.createElement('input');
-      input.type = 'file';
-      const dt = new DataTransfer();
-      dt.items.add(new File([text], 'backup.json', { type: 'application/json' }));
-      input.files = dt.files;
-      importData(input);
-    }, JSON.stringify(imported));
+    const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 5000 }), p.click('#btnRestore')]);
+    await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)) });
     check('import reloads the page', await nav);
     await waitFor(async () => (await appState(p))?.habits?.[0]?.id === 'h9');
     const afterImport = await nativeDoc(p);
     check('import is stored before the reload', afterImport.data.habits[0].id === 'h9' && afterImport.data.groups[0].id === 'g9', JSON.stringify(afterImport.data).slice(0, 200));
     check('imported data shown after reload', (await appState(p))?.habits?.[0]?.name === 'Imported Habit');
 
-    // 7. profit.refresh from the host reloads what the assistant wrote.
+    // 8. profit.refresh from the host reloads what the assistant wrote.
     await p.evaluate(async () => {
       const nk = await window.NativeKit.ready();
       const s = window.NKShardedStore.createStore({ fs: window.ProFitStorage.nativeFs(nk), dir: 'profit/store', shardBy: { logs: 'month' } });
@@ -167,12 +184,12 @@ const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;)
     const refreshed = await waitFor(async () => (await appState(p))?.logs?.['h9_2026-12-02']?.note === 'by assistant');
     check('profit.refresh reloads the data', !!refreshed);
 
-    // 8. Analytics request is answered with apps.reply.
+    // 9. Analytics request is answered with apps.reply.
     await p.evaluate(() => window.__deliver({ v: 1, id: 'q1', from: 'nativekit:host', to: 'com.akib.profit', topic: 'agent.tool.profit.analytics', payload: { tool: 'profit.analytics', input: { timeframe: 'W' } }, expectsReply: true }));
     const reply = await waitFor(() => p.evaluate(() => window.__replies.find((r) => r.id === 'q1')));
     check('analytics request answered', !!reply && reply.payload.timeframeDays === 7 && reply.payload.habits[0].id === 'h9', JSON.stringify(reply));
 
-    // 9. Large history (> one 1.75 MiB write) saves without loss.
+    // 10. Large history (> one 1.75 MiB write) saves without loss.
     const big = await p.evaluate(async () => {
       const logs = {};
       for (let i = 0; i < 900; i++) { const d = new Date(Date.UTC(2024, 0, 1) + i * 86400000).toISOString().slice(0, 10); logs[`h9_${d}`] = { val: '1', note: 'n'.repeat(2500), ts: i }; }
@@ -182,6 +199,43 @@ const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;)
     });
     const bigDoc = await nativeDoc(p);
     check('large history saved without loss', big.ok === true && big.bytes > 1835008 && Object.keys(bigDoc.data.logs).length === 900, JSON.stringify(big));
+
+    // 11. In-app backup (native sandbox) of the large history, in parts under the 1.75 MiB
+    // filesystem limit, then restored from the menu through the app's own confirm dialog.
+    await p.evaluate(() => { document.querySelectorAll('a[download]').forEach((a) => a.remove()); });
+    await p.evaluate(() => exportData());
+    const parts = await waitFor(async () => { const f = (await nativeFiles(p)).filter((n) => n.startsWith('profit/backups/')); return f.length ? f : null; });
+    check('in-app backup saved in parts under the write limit', !!parts && parts.length >= 2 && parts.every((n) => /profit_backup_[\d_-]+_p\d+of\d+\.json$/.test(n)), JSON.stringify(parts));
+    await p.evaluate(() => { app.habits[0].name = 'Changed after backup'; return save(); });
+    await p.evaluate(() => openMenu());
+    await waitFor(() => p.evaluate(() => document.getElementById('btnRestoreApp').style.display !== 'none'));
+    check('Restore Last In-App Backup button shown', await p.evaluate(() => document.getElementById('btnRestoreApp').style.display !== 'none'));
+    const nav2 = p.waitForEvent('framenavigated', { timeout: 10000 }).then(() => true, () => false);
+    await p.click('#btnRestoreApp');
+    await p.waitForSelector('#modalAlert.open #confYesBtn', { timeout: 5000 });
+    check('restore asks with the app dialog', (await p.textContent('#confYesBtn')).trim() === 'Restore');
+    await p.click('#confYesBtn');
+    check('in-app restore reloads the page', await nav2);
+    const restored = await waitFor(async () => { const st = await appState(p); return st && st.habits && st.habits[0] && st.habits[0].name === 'Imported Habit' && Object.keys(st.logs).length === 900 ? st : null; }, 8000);
+    check('in-app restore brings back the backed-up data', !!restored);
+
+    // 12. Analytics numbers match the app's own rules (check habit, every day, target 1).
+    const stats = await p.evaluate(() => {
+      const t = new Date(); const d = (n) => { const x = new Date(t); x.setDate(x.getDate() - n); return iso(x); };
+      app.habits = [{ id: 'ha', groupId: app.groups[0].id, name: 'A', type: 'check', target: 1, minTarget: 0, freq: { weekDays: [0,1,2,3,4,5,6], monthDays: [] }, growth: { enabled: false, freq: 7, step: 1, unit: 'val' } }];
+      app.logs = {};
+      app.logs['ha_' + d(6)] = { val: 1 }; app.logs['ha_' + d(5)] = { val: 1 }; app.logs['ha_' + d(4)] = { val: 0 };
+      app.logs['ha_' + d(3)] = { val: 1 }; app.logs['ha_' + d(2)] = { val: 'skip' }; app.logs['ha_' + d(1)] = { val: '1' };
+      return agentAnalytics({ timeframe: 'W' }).habits[0];
+    });
+    check('analytics: success/fail/skip counted like the app', stats.successDays === 4 && stats.failedDays === 1 && stats.skippedDays === 1, JSON.stringify(stats));
+    check('analytics: streak skips skipped days, today pending does not break it', stats.currentStreak === 2 && stats.bestStreak === 2, JSON.stringify(stats));
+    check('analytics: success rate', stats.successRate === 80, JSON.stringify(stats));
+
+    // 13. showAlert's Got it closes the alert.
+    await p.evaluate(() => showAlert('T', 'M'));
+    await p.click('#modalAlert button.btn-primary');
+    check('alert Got it closes the alert', !(await p.evaluate(() => document.getElementById('modalAlert').classList.contains('open'))));
 
     check('no page errors', errors.length === 0, errors.join(' | '));
   } catch (e) {

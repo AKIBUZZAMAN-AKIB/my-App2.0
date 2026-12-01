@@ -8,7 +8,7 @@
       "directory": "Data",
       "path": "profit/store",
       "shardBy": { "logs": "month" },
-      "description": "{ groups: [{id,name,color}], habits: [{id,groupId,name,type,minTarget,target,freq,growth}], logs: { '<habitId>_<YYYY-MM-DD>': {val,note,ts} } }"
+      "description": "{ groups: [{id,name,color}], habits: [{id,groupId,name,type,minTarget,target,freq:{weekDays,monthDays},growth:{enabled,freq,step,unit}}], logs: { '<habitId>_<YYYY-MM-DD>': {val,note,ts} } }"
     }
   },
   "tools": [
@@ -23,7 +23,7 @@
     },
     {
       "name": "profit.logHabit",
-      "description": "Set the log of one habit for one day (overwrites that day's value and note).",
+      "description": "Set the log of one habit for one day. Replaces that day's value; the note is replaced only when note is given.",
       "access": "write",
       "execution": "storage",
       "storage": "profit.data",
@@ -41,7 +41,7 @@
         "properties": {
           "habitId": { "type": "string", "maxLength": 64 },
           "date": { "type": "string", "format": "date" },
-          "value": { "type": "string", "maxLength": 64, "description": "check: \"1\"; count: a number as text; clock: \"HH:MM\"" },
+          "value": { "type": "string", "maxLength": 64, "description": "check: \"1\" done, \"0\" not done; count: a number as text; duration: minutes as text; clock: \"HH:MM\" (24h); any type: \"skip\" for a skipped day" },
           "note": { "type": "string", "maxLength": 500 }
         }
       }
@@ -62,7 +62,7 @@
     },
     {
       "name": "profit.addHabit",
-      "description": "Create a habit inside an existing group.",
+      "description": "Create a habit inside an existing group, scheduled every day, growth engine off. For count, duration and clock habits pass minTarget (start) and target (goal); minTarget above target means a habit to reduce.",
       "access": "write",
       "execution": "storage",
       "storage": "profit.data",
@@ -85,15 +85,15 @@
         "properties": {
           "name": { "type": "string", "maxLength": 80 },
           "groupId": { "type": "string", "maxLength": 64 },
-          "type": { "type": "string", "enum": ["check", "count", "clock"] },
-          "target": { "type": "string", "maxLength": 16 },
-          "minTarget": { "type": "string", "maxLength": 16 }
+          "type": { "type": "string", "enum": ["check", "count", "duration", "clock"] },
+          "target": { "type": "string", "maxLength": 16, "description": "goal: \"1\" for check (default), a number for count, minutes for duration, \"HH:MM\" for clock" },
+          "minTarget": { "type": "string", "maxLength": 16, "description": "starting target, same format as target (default \"0\")" }
         }
       }
     },
     {
       "name": "profit.analytics",
-      "description": "Streak and logged-day counts computed by the app itself, for one habit or all habits.",
+      "description": "Success, failed, skipped and missed days, success rate, current and best streak, computed by the app itself (targets, schedule and growth engine) for one habit or all habits. timeframe W = 7 days, M = 30 days (default), Y = 365 days.",
       "access": "read",
       "execution": "hidden-launch",
       "topic": "agent.tool.profit.analytics",

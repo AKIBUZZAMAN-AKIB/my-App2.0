@@ -1442,48 +1442,19 @@ body {
                 <div class="section-title" style="margin-top:0;">Create</div>
                 <button class="btn btn-ghost" onclick="openGroupModal()">New Group</button>
                 <button class="btn btn-primary" onclick="openHabitModal()">New Habit</button>
-                
 
-<!-- MAIN MENU -->
-    <div class="modal-overlay" id="modalMenu">
-        <div class="modal-box" style="max-width:300px;">
-            <div class="m-head"><div class="m-title-wrap"><div class="m-title">Menu</div></div><svg class="icon" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg></div>
-            <div class="m-body" style="display:flex; flex-direction:column; gap:10px;">
-                <div class="section-title" style="margin-top:0;">Create</div>
-                <button class="btn btn-ghost" onclick="openGroupModal()">New Group</button>
-                <button class="btn btn-primary" onclick="openHabitModal()">New Habit</button>
-                
-                <!-- NEW LEARN SECTION -->
                 <div class="section-title">Guide</div>
                 <button class="btn btn-ghost" onclick="startTour()">
-                    <svg class="icon" style="color:var(--c-purple)"><use href="#i-chart"/></svg> 
+                    <svg class="icon" style="color:var(--c-purple)"><use href="#i-chart"/></svg>
                     Interactive Tour (Learn)
                 </button>
-                <!-- END NEW SECTION -->
-
-            </div>
-        </div>
-    </div>
-
- <!--
 
                 <div class="section-title">Data</div>
-                <button class="btn btn-ghost" onclick="exportData()"><svg class="icon"><use href="#i-download"/></svg> Backup (JSON)</button>
-                <button class="btn btn-ghost" onclick="exportCSV()"><svg class="icon"><use href="#i-table"/></svg> Export (CSV)</button>
-                <button class="btn btn-ghost" onclick="document.getElementById('fileIn').click()"><svg class="icon"><use href="#i-upload"/></svg> Restore Data</button>
-                <input type="file" id="fileIn" style="display:none" onchange="importData(this)">
-
--->
-    
-    <div class="section-title">Guide</div>
-    <button class="btn btn-ghost" onclick="startTour()">
-        <svg class="icon" style="color:var(--c-purple)"><use href="#i-chart"/></svg> 
-        Interactive Tour (Learn)
-    </button>
-
-
-
-
+                <button class="btn btn-ghost" id="btnBackup" onclick="exportData()"><svg class="icon"><use href="#i-download"/></svg> Backup (JSON)</button>
+                <button class="btn btn-ghost" id="btnExportCsv" onclick="exportCSV()"><svg class="icon"><use href="#i-table"/></svg> Export (CSV)</button>
+                <button class="btn btn-ghost" id="btnRestore" onclick="document.getElementById('fileIn').click()"><svg class="icon"><use href="#i-upload"/></svg> Restore Data</button>
+                <button class="btn btn-ghost" id="btnRestoreApp" style="display:none" onclick="restoreAppBackup()"><svg class="icon"><use href="#i-upload"/></svg> Restore Last In-App Backup</button>
+                <input type="file" id="fileIn" accept=".json,application/json" style="display:none" onchange="importData(this)">
             </div>
         </div>
     </div>
@@ -2421,13 +2392,13 @@ function showAlert(title, msg) {
     document.getElementById('alertIcon').style.background = '#eff6ff';
     
     const btns = document.getElementById('alertBtns');
-    btns.innerHTML = `<button class="btn btn-primary" onclick="document.getElementById('modalInfo').classList.remove('open')" style="margin-top:20px;">Got it</button>`;
+    btns.innerHTML = `<button class="btn btn-primary" onclick="document.getElementById('modalAlert').classList.remove('open')" style="margin-top:20px;">Got it</button>`;
 
     
     m.classList.add('open');
 }
 
-function showConfirm(title, msg, onYes) {
+function showConfirm(title, msg, onYes, yesLabel) {
     closeAll();
     const m = document.getElementById('modalAlert');
     document.getElementById('alertTitle').innerText = title;
@@ -2441,9 +2412,10 @@ function showConfirm(title, msg, onYes) {
     const btns = document.getElementById('alertBtns');
     btns.innerHTML = `
         <button class="btn btn-ghost" onclick="document.getElementById('modalAlert').classList.remove('open')">Cancel</button>
-        <button class="btn btn-danger" id="confYesBtn">Delete</button>
+        <button class="btn btn-danger" id="confYesBtn"></button>
     `;
     
+    document.getElementById('confYesBtn').innerText = yesLabel || 'Delete';
     document.getElementById('confYesBtn').onclick = () => {
         document.getElementById('modalAlert').classList.remove('open');
         onYes();
@@ -2553,22 +2525,47 @@ async function initStorage() {
     db = ProStore.native ? 'native' : 'indexeddb-fallback';
 }
 
-// Analytics for the assistant (agent tool profit.analytics): computed from the loaded data.
+// Streaks from a getStats() history, by the same rules the Analytics screen uses
+// (renderStreaks): success days count, skipped days neither count nor break, a failed or
+// missed day breaks; today does not break the current streak while it has no entry yet.
+function streaksFromHist(hist) {
+    const todayStr = iso(new Date());
+    let current = 0;
+    for (const day of [...hist].reverse()) {
+        if (day.state === 3) current++;
+        else if (day.state === 2) continue;
+        else if (day.state === 1) break;
+        else { if (day.date === todayStr) continue; break; }
+    }
+    let best = 0, run = 0;
+    hist.forEach(day => {
+        if (day.state === 3) { run++; if (run > best) best = run; }
+        else if (day.state !== 2) run = 0;
+    });
+    return { current, best: Math.max(best, current) };
+}
+
+// Analytics for the assistant (agent tool profit.analytics): computed by the app's own
+// getStats()/checkStatus() (targets, growth engine, schedule), so the numbers match the
+// Analytics screen. Timeframes: W = 7 days, M = 30 days, Y = 365 days (default M).
 function agentAnalytics(input) {
-    const days = { W: 7, M: 30, Y: 365 }[input && input.timeframe] || 30;
-    const today = new Date();
-    const dayStr = (offset) => { const d = new Date(today); d.setDate(d.getDate() - offset); return iso(d); };
+    const tf = ['W', 'M', 'Y'].includes(input && input.timeframe) ? input.timeframe : 'M';
+    const days = { W: 7, M: 30, Y: 365 }[tf];
     const habits = app.habits.filter(h => !input || !input.habitId || h.id === input.habitId);
     return {
+        timeframe: tf,
         timeframeDays: days,
         habits: habits.map(h => {
-            let logged = 0, streak = 0, counting = true;
-            for (let i = 0; i < days; i++) {
-                const has = !!app.logs[`${h.id}_${dayStr(i)}`];
-                if (has) logged++;
-                if (counting) { if (has) streak++; else if (i > 0) counting = false; }
-            }
-            return { id: h.id, name: h.name, loggedDays: logged, currentStreak: streak };
+            const st = getStats([h], tf);
+            const streak = streaksFromHist(getStats([h], 'ALL').hist);
+            const judged = st.success + st.fail;
+            return {
+                id: h.id, name: h.name, type: h.type,
+                successDays: st.success, failedDays: st.fail, skippedDays: st.skip, missedDays: st.miss,
+                loggedDays: judged + st.skip,
+                successRate: judged ? Math.round((st.success / judged) * 100) : null,
+                currentStreak: streak.current, bestStreak: streak.best,
+            };
         }),
     };
 }
@@ -2578,7 +2575,7 @@ function agentAnalytics(input) {
 function listenNativeMessages() {
     if (!NK || !NK.apps || typeof NK.apps.onMessage !== 'function') return;
     try {
-        NK.apps.onMessage(async (env) => {
+        Promise.resolve(NK.apps.onMessage(async (env) => {
             if (!env) return;
             if (env.topic === 'profit.refresh') {
                 await ProStore.flush();
@@ -2587,9 +2584,9 @@ function listenNativeMessages() {
             } else if (env.topic === 'agent.tool.profit.analytics' && env.expectsReply) {
                 await dataReady;
                 try { await NK.apps.reply(env.id, agentAnalytics(env.payload && env.payload.input)); }
-                catch (e) { NK.apps.reply(env.id, { message: String(e && e.message || e) }, { error: true }).catch(() => {}); }
+                catch (e) { Promise.resolve(NK.apps.reply(env.id, { message: String(e && e.message || e) }, { error: true })).catch(() => {}); }
             }
-        });
+        })).catch(() => { /* messaging capability not granted: ignore */ });
     } catch (e) { /* messaging capability not granted: ignore */ }
 }
 
@@ -3187,7 +3184,7 @@ function closeAll() {
 
 
 
-    function openMenu() { closeAll(); document.getElementById('modalMenu').classList.add('open'); }
+    function openMenu() { closeAll(); document.getElementById('modalMenu').classList.add('open'); if (typeof refreshBackupButtons === 'function') refreshBackupButtons(); }
 
 
 
@@ -3698,65 +3695,173 @@ function subLog(v) {
     function clearLog() { delete app.logs[`${ctx.id}_${ctx.date}`]; save(); closeAll(); }
 
     // --- DATA EXPORT/IMPORT ---
-    function exportData() {
-        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(app));
-        const dn = document.createElement('a');
-        dn.setAttribute("href", dataStr);
-        dn.setAttribute("download", "profit_backup_" + new Date().toISOString().split('T')[0] + ".json");
-        document.body.appendChild(dn); dn.click(); dn.remove();
+    // Backups inside the app's own native sandbox (NativeKit filesystem). Inside the native
+    // App Browser a web download (<a download>) does not reach the phone's Downloads folder,
+    // so with NativeKit every backup is also kept here and can be restored from the menu.
+    const APP_BACKUP_DIR = 'profit/backups';
+    const APP_BACKUP_KEEP = 5;
+    const nativeFiles = () => (NK && NK.filesystem && typeof NK.filesystem.writeFile === 'function') ? NK.filesystem : null;
+
+    function backupDateStamp() {
+        const d = new Date();
+        const p = (n) => String(n).padStart(2, '0');
+        return `${iso(d)}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    }
+
+    // The native filesystem reads and writes at most 1,835,008 bytes per call, so a backup is
+    // kept as parts of at most 500,000 characters (under 1.6 MB in UTF-8):
+    // profit_backup_<stamp>_p<i>of<n>.json. A backup counts only when all its parts exist.
+    const APP_BACKUP_PART_CHARS = 500000;
+    const APP_BACKUP_RE = /^profit_backup_([\d_-]+)_p(\d+)of(\d+)\.json$/;
+
+    function splitParts(text) {
+        const parts = [];
+        for (let i = 0; i < text.length || !parts.length;) {
+            let end = Math.min(text.length, i + APP_BACKUP_PART_CHARS);
+            const c = text.charCodeAt(end - 1);
+            if (end < text.length && c >= 0xD800 && c <= 0xDBFF) end--; // keep surrogate pairs whole
+            parts.push(text.slice(i, end));
+            i = end;
+            if (i >= text.length) break;
+        }
+        return parts;
+    }
+
+    // Complete backups, oldest first: [{ stamp, files: [part names in order] }].
+    async function listAppBackups() {
+        const fsApi = nativeFiles();
+        if (!fsApi) return [];
+        let names = [];
+        try {
+            const res = await fsApi.readdir({ path: APP_BACKUP_DIR, directory: 'Data' });
+            names = (res && Array.isArray(res.files) ? res.files : []).map(f => typeof f === 'string' ? f : (f && f.name) || '');
+        } catch (e) { return []; }
+        const byStamp = {};
+        names.forEach(n => {
+            const m = APP_BACKUP_RE.exec(n);
+            if (!m) return;
+            const b = byStamp[m[1]] = byStamp[m[1]] || { stamp: m[1], total: +m[3], files: [] };
+            if (+m[3] === b.total) b.files[+m[2] - 1] = n;
+        });
+        return Object.values(byStamp)
+            .filter(b => b.files.length === b.total && b.files.every(Boolean))
+            .sort((x, y) => x.stamp < y.stamp ? -1 : x.stamp > y.stamp ? 1 : 0);
+    }
+
+    async function saveAppBackup(text) {
+        const fsApi = nativeFiles();
+        if (!fsApi) return null;
+        const stamp = backupDateStamp();
+        const parts = splitParts(text);
+        for (let i = 0; i < parts.length; i++) {
+            await fsApi.writeFile({ path: `${APP_BACKUP_DIR}/profit_backup_${stamp}_p${i + 1}of${parts.length}.json`, directory: 'Data', data: parts[i], encoding: 'utf8', recursive: true });
+        }
+        const all = await listAppBackups();
+        for (const old of all.slice(0, Math.max(0, all.length - APP_BACKUP_KEEP))) {
+            for (const f of old.files) { try { await fsApi.deleteFile({ path: `${APP_BACKUP_DIR}/${f}`, directory: 'Data' }); } catch (e) { /* keep it */ } }
+        }
+        return stamp;
+    }
+
+    async function readAppBackup(backup) {
+        let text = '';
+        for (const f of backup.files) {
+            const res = await nativeFiles().readFile({ path: `${APP_BACKUP_DIR}/${f}`, directory: 'Data', encoding: 'utf8' });
+            text += (res && res.data) || '';
+        }
+        return text;
+    }
+
+    async function refreshBackupButtons() {
+        const btn = document.getElementById('btnRestoreApp');
+        if (!btn) return;
+        btn.style.display = (await listAppBackups()).length ? '' : 'none';
+    }
+
+    function downloadText(text, type, filename) {
+        try {
+            const link = document.createElement('a');
+            const url = URL.createObjectURL(new Blob([text], { type }));
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link); link.click(); link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+            return true;
+        } catch (e) { return false; }
+    }
+
+    async function exportData() {
+        const text = JSON.stringify(app);
+        downloadText(text, 'application/json;charset=utf-8', "profit_backup_" + iso(new Date()) + ".json");
+        if (nativeFiles()) {
+            try {
+                const stamp = await saveAppBackup(text);
+                toast('Backup saved in the app (' + stamp + ')');
+            } catch (e) {
+                showAlert('Backup Failed', 'The backup could not be saved in the app: ' + (e && e.message ? e.message : e));
+            }
+            refreshBackupButtons();
+        }
+    }
+    function csvCell(v) {
+        const s = v === undefined || v === null ? '' : String(v);
+        return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     }
     function exportCSV() {
         let csv = "Date,Habit,Value,Note\n";
-        Object.keys(app.logs).forEach(key => {
+        Object.keys(app.logs).sort((x, y) => x.split('_')[1] < y.split('_')[1] ? -1 : 1).forEach(key => {
             const [hid, date] = key.split('_');
             const h = app.habits.find(x => x.id === hid);
-            if(h) csv += `${date},${h.name},${app.logs[key].val},"${app.logs[key].note||''}"\n`;
+            if(h) csv += [date, h.name, app.logs[key].val, app.logs[key].note || ''].map(csvCell).join(',') + "\n";
         });
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = "profit_data.csv";
-        link.click();
+        downloadText(csv, 'text/csv;charset=utf-8', "profit_data.csv");
     }
 
+// Normalizes and stores imported data (replacing everything), then reloads once it is stored.
+function applyImportedData(imported) {
+    if(!imported || !Array.isArray(imported.groups) || !Array.isArray(imported.habits) || !imported.logs || typeof imported.logs !== 'object' || Array.isArray(imported.logs)) throw new Error("Invalid Format");
 
+    // Missing properties from older backups (same shapes the app itself creates).
+    imported.habits.forEach(h => {
+        if(!h.growth) h.growth = { enabled: false, freq: 7, step: 1, unit: 'val' };
+        if(!h.freq || (!Array.isArray(h.freq.weekDays) && !Array.isArray(h.freq.monthDays))) h.freq = { weekDays: [0,1,2,3,4,5,6], monthDays: [] };
+        if(h.minTarget === undefined) h.minTarget = (h.type==='clock'?'00:00':0);
+    });
 
-
-
+    app = imported;
+    // Import replaces everything; reload only once the data is really stored.
+    return Promise.resolve(save({ replace: true })).then((ok) => {
+        if (ok) { toast('Data Restored'); setTimeout(() => location.reload(), 300); }
+        else showAlert('Import Failed', 'The imported data could not be saved. Close and reopen the app to discard it.');
+        return ok;
+    });
+}
 
 function importData(el) {
+    const file = el && el.files && el.files[0];
+    if (!file) return;
     const reader = new FileReader();
     reader.onload = (e) => {
-        try { 
-            const imported = JSON.parse(e.target.result); 
-            if(!imported.groups || !imported.habits || !imported.logs) throw new Error("Invalid Format");
-            
-            // FIX: Missing properties যোগ করা (Migration)
-            imported.habits.forEach(h => {
-                if(!h.growth) h.growth = { enabled: false, freq: 7, step: 1, unit: 'val' };
-                if(!h.freq) h.freq = { mode: 'week', days: [0,1,2,3,4,5,6] };
-                if(h.minTarget === undefined) h.minTarget = (h.type==='clock'?'00:00':0);
-            });
-
-            app = imported; 
-            // Import replaces everything; reload only once the data is really stored.
-            Promise.resolve(save({ replace: true })).then((ok) => {
-                if (ok) { toast('Data Restored'); setTimeout(() => location.reload(), 300); }
-                else showAlert('Import Failed', 'The imported data could not be saved. Close and reopen the app to discard it.');
-            }); 
-        } 
-
-
-// ... inside catch block of importData ...
-        catch(err) { 
-            showAlert('Import Failed', "Error: " + err.message); 
-        }
-// ...
-
-
+        try { applyImportedData(JSON.parse(e.target.result)); }
+        catch(err) { showAlert('Import Failed', "Error: " + err.message); }
     };
-    reader.readAsText(el.files[0]);
-    el.value = ''; 
+    reader.onerror = () => showAlert('Import Failed', 'The file could not be read.');
+    reader.readAsText(file);
+    el.value = '';
+}
+
+async function restoreAppBackup() {
+    const all = await listAppBackups();
+    if (!all.length) { showAlert('No Backup', 'There is no backup saved in the app yet. Use Backup (JSON) first.'); return; }
+    const last = all[all.length - 1];
+    // The app's own dialog: window.confirm is blocked in the sandboxed App Browser frame.
+    showConfirm('Restore Backup?', 'Replace all current data with the in-app backup from ' + last.stamp + '?', async () => {
+        try {
+            await applyImportedData(JSON.parse(await readAppBackup(last)));
+        } catch (err) {
+            showAlert('Import Failed', "Error: " + (err && err.message ? err.message : err));
+        }
+    }, 'Restore');
 }
 
 
