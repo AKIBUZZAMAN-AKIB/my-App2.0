@@ -127,6 +127,8 @@ final class MiniAppResourceWatchdog {
                 long memoryKb = memoryKb(manager, info.pid);
                 long cpuTicks = MiniAppResourcePolicy.parseCpuTicks(readFirstLine("/proc/" + info.pid + "/stat"));
                 boolean foreground = info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+                // On screen per the system: most recently used, for slot eviction order.
+                if (foreground) MiniAppProcessSlots.touch(slot);
                 MiniAppResourcePolicy.Verdict verdict;
                 synchronized (LOCK) {
                     verdict = MiniAppResourcePolicy.evaluate(states[slot], current, info.pid, memoryKb, cpuTicks,

@@ -37,6 +37,18 @@ export type MessagingLimits = {
   perRoutePerMinute: number;
   perTargetInboundPerMinute: number;
   maxPendingPerSender: number;
+  /** Mailbox (apps.send with queue): messages kept for a target that is not running. */
+  mailboxMaxPerRoute: number;
+  mailboxMaxPerTarget: number;
+  mailboxMaxTotal: number;
+  mailboxMaxBytesPerTarget: number;
+  mailboxTtlMs: number;
+  /** Launch-on-message: how many "Open <App>?" prompts one sender may raise per minute. */
+  launchPromptsPerSenderPerMinute: number;
+  /** After the user declines opening a target for a sender, no new prompt for this long. */
+  launchDeclineCooldownMs: number;
+  /** A launch attempt that fails answers no faster than this, so timing does not reveal installs. */
+  launchMinFailureMs: number;
 };
 export const MESSAGING_DEFAULTS: Readonly<MessagingLimits> = Object.freeze({
   maxPayloadBytes: 64 * 1024,
@@ -45,6 +57,14 @@ export const MESSAGING_DEFAULTS: Readonly<MessagingLimits> = Object.freeze({
   perRoutePerMinute: 60,
   perTargetInboundPerMinute: 120,
   maxPendingPerSender: 16,
+  mailboxMaxPerRoute: 20,
+  mailboxMaxPerTarget: 50,
+  mailboxMaxTotal: 500,
+  mailboxMaxBytesPerTarget: 256 * 1024,
+  mailboxTtlMs: 24 * 60 * 60 * 1000,
+  launchPromptsPerSenderPerMinute: 3,
+  launchDeclineCooldownMs: 60_000,
+  launchMinFailureMs: 1_500,
 });
 
 function messagingError(code: string, message: string): Error {
@@ -133,6 +153,26 @@ export type MessageTarget = {
 
 export type MessageSender = { appId: string; sessionId: string; sends: MessagingRoute[] };
 
+export type SendOptions = {
+  expectReply: boolean;
+  timeoutMs?: unknown;
+  /** Ask the user to open the target when it is not running (apps.request defaults to true). */
+  open?: unknown;
+  /** apps.send only: keep the message host-side until the target opens. */
+  queue?: unknown;
+};
+
+/** Reads the developer-facing apps.send / apps.request options. */
+export function parseSendOptions(value: unknown, expectReply: boolean): SendOptions {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  if (raw.open !== undefined && typeof raw.open !== 'boolean') throw messagingError('MESSAGE_INVALID', 'open must be a boolean');
+  if (raw.queue !== undefined && typeof raw.queue !== 'boolean') throw messagingError('MESSAGE_INVALID', 'queue must be a boolean');
+  if (expectReply && raw.queue === true) throw messagingError('MESSAGE_INVALID', 'Only apps.send can be queued; a request needs a running target');
+  return { expectReply, timeoutMs: raw.timeoutMs, open: raw.open ?? expectReply, queue: raw.queue === true };
+}
+
+type Queued = { envelope: MessageEnvelope; bytes: number; expiresAt: number };
+
 export type MessageAuditEvent = {
   appId: string;
   direction: 'delivered' | 'replied';
@@ -157,6 +197,20 @@ type Pending = {
 export type MessageRouterOptions = {
   /** Resolves a target only when it is installed, enabled, running and listening. */
   resolveTarget: (appId: string) => Promise<MessageTarget | undefined> | MessageTarget | undefined;
+  /**
+   * Launch-on-message (WeChat navigateToMiniProgram hand-off): the host shows its own
+   * trusted "Open <App>?" prompt and, when the user agrees, opens the target and resolves
+   * it once it is running and listening. Undefined when the user declined, the app is not
+   * installed or not enabled, or the launch failed; the router answers all of these with
+   * the same MESSAGE_UNAVAILABLE. 'declined' lets the router apply its cool-down.
+   */
+  launchTarget?: (appId: string, sender: MessageSender) => Promise<MessageTarget | 'declined' | undefined>;
+  /**
+   * Mailbox delivery check, run again when a queued message is delivered: the target is
+   * installed and enabled, both manifests still declare the route, and the user still
+   * allows it. Messages that fail it are dropped silently.
+   */
+  mailboxAllowed?: (message: MessageEnvelope) => Promise<boolean> | boolean;
   limits?: Partial<MessagingLimits>;
   now?: () => number;
   randomId?: () => string;
@@ -193,8 +247,101 @@ export function createMessageRouter(options: MessageRouterOptions) {
     try { options.audit?.(event); } catch { /* audit must never break delivery */ }
   };
   const unavailable = () => messagingError('MESSAGE_UNAVAILABLE', 'The target app is not available for this message');
+  const mailbox = new Map<string, Queued[]>();
+  const launchCounter = new WindowCounter(60_000, now);
+  const declinedUntil = new Map<string, number>();
+  const launching = new Map<string, Promise<MessageTarget | 'declined' | undefined>>();
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
-  async function send(sender: MessageSender, to: unknown, topic: unknown, payload: unknown, sendOptions: { expectReply: boolean; timeoutMs?: unknown }): Promise<MessageReply | { id: string; delivered: true }> {
+  function pruneMailbox(): void {
+    const at = now();
+    for (const [to, list] of Array.from(mailbox.entries())) {
+      const live = list.filter((entry) => entry.expiresAt > at);
+      if (live.length) mailbox.set(to, live); else mailbox.delete(to);
+    }
+  }
+
+  /** Queues a message for a target that is not running. Over-limit messages evict the oldest of the same route. */
+  function enqueue(envelope: MessageEnvelope): void {
+    pruneMailbox();
+    const bytes = new TextEncoder().encode(JSON.stringify(envelope.payload)).byteLength;
+    // Work on a copy: a rejected message leaves the queue exactly as it was.
+    const list = [...(mailbox.get(envelope.to) ?? [])];
+    const sameRoute = (entry: Queued) => entry.envelope.from === envelope.from && entry.envelope.topic === envelope.topic;
+    if (list.filter(sameRoute).length >= limits.mailboxMaxPerRoute) list.splice(list.findIndex(sameRoute), 1);
+    const others = Array.from(mailbox.entries()).reduce((sum, [to, items]) => to === envelope.to ? sum : sum + items.length, 0);
+    const over = () => list.length >= limits.mailboxMaxPerTarget
+      || list.reduce((sum, entry) => sum + entry.bytes, 0) + bytes > limits.mailboxMaxBytesPerTarget
+      || others + list.length >= limits.mailboxMaxTotal;
+    // When full, only this sender's own oldest messages to this target make room, never another sender's.
+    while (over()) {
+      const index = list.findIndex((entry) => entry.envelope.from === envelope.from);
+      if (index < 0) throw messagingError('RATE_LIMITED', 'Too many messages are waiting for apps that are not open');
+      list.splice(index, 1);
+    }
+    list.push({ envelope, bytes, expiresAt: now() + limits.mailboxTtlMs });
+    mailbox.set(envelope.to, list);
+  }
+
+  /**
+   * The target opened and is listening: deliver what is queued for it, oldest first,
+   * after checking each message again against the manifests and the user's policy.
+   */
+  async function deliverQueued(target: MessageTarget): Promise<number> {
+    pruneMailbox();
+    const list = mailbox.get(target.appId);
+    if (!list?.length) return 0;
+    mailbox.delete(target.appId);
+    let delivered = 0;
+    for (const entry of list) {
+      const { envelope } = entry;
+      let allowed = false;
+      try {
+        allowed = target.accepts.some((accept) => accept.from === envelope.from && accept.topic === envelope.topic)
+          && (options.mailboxAllowed ? await options.mailboxAllowed(envelope) : false);
+      } catch { allowed = false; }
+      if (!allowed) {
+        audit({ appId: target.appId, direction: 'delivered', peer: envelope.from, topic: envelope.topic, outcome: 'error', error: 'queued message no longer allowed' });
+        continue;
+      }
+      try {
+        target.deliver(envelope);
+        delivered += 1;
+        audit({ appId: target.appId, direction: 'delivered', peer: envelope.from, topic: envelope.topic, outcome: 'success' });
+      } catch {
+        audit({ appId: target.appId, direction: 'delivered', peer: envelope.from, topic: envelope.topic, outcome: 'error', error: 'delivery failed' });
+      }
+    }
+    return delivered;
+  }
+
+  /** Launch-on-message: one prompt per target at a time, rate-limited, uniform failure timing. */
+  async function launch(to: string, sender: MessageSender): Promise<MessageTarget | undefined> {
+    if (!options.launchTarget) return undefined;
+    const started = now();
+    const coolKey = `${sender.appId}>${to}`;
+    const fail = async () => {
+      await sleep(limits.launchMinFailureMs - (now() - started));
+      return undefined;
+    };
+    if ((declinedUntil.get(coolKey) ?? 0) > now()) return fail();
+    if (!launchCounter.take(sender.appId, limits.launchPromptsPerSenderPerMinute)) throw messagingError('RATE_LIMITED', 'Too many requests to open other apps; try again shortly');
+    let attempt = launching.get(to);
+    if (!attempt) {
+      attempt = Promise.resolve().then(() => options.launchTarget!(to, sender)).catch(() => undefined);
+      launching.set(to, attempt);
+      attempt.finally(() => { if (launching.get(to) === attempt) launching.delete(to); }).catch(() => undefined);
+    }
+    const result = await attempt;
+    if (result === 'declined') {
+      declinedUntil.set(coolKey, now() + limits.launchDeclineCooldownMs);
+      return fail();
+    }
+    if (!result) return fail();
+    return result;
+  }
+
+  async function send(sender: MessageSender, to: unknown, topic: unknown, payload: unknown, sendOptions: SendOptions): Promise<MessageReply | { id: string; delivered: true } | { id: string; queued: true }> {
     if (!isMiniAppId(to)) throw messagingError('MESSAGE_INVALID', 'Message target must be a mini-app id');
     if (!isMiniAppTopic(topic)) throw messagingError('MESSAGE_INVALID', 'Message topic must be a lowercase topic like "fees.dues"');
     if (to === sender.appId) throw messagingError('MESSAGE_INVALID', 'An app cannot message itself through the broker');
@@ -216,7 +363,26 @@ export function createMessageRouter(options: MessageRouterOptions) {
       if (open >= limits.maxPendingPerSender) throw messagingError('RATE_LIMITED', 'Too many requests are waiting for replies');
     }
 
-    const target = await options.resolveTarget(to);
+    const makeEnvelope = (): MessageEnvelope => ({
+      v: 1,
+      id: randomId(),
+      from: sender.appId,
+      to,
+      topic,
+      payload: body,
+      expectsReply: sendOptions.expectReply,
+      sentAt: new Date(now()).toISOString(),
+    });
+    let target = await options.resolveTarget(to);
+    if (!target && !sendOptions.expectReply && sendOptions.queue === true) {
+      // Mailbox: the same answer whether or not the target is installed. The host
+      // checks the target, both manifests and the user's policy again at delivery,
+      // and drops what fails, so queuing reveals nothing about other apps.
+      const envelope = makeEnvelope();
+      enqueue(envelope);
+      return { id: envelope.id, queued: true };
+    }
+    if (!target && sendOptions.open === true) target = await launch(to, sender);
     if (!target || target.appId !== to || !target.accepts.some((entry) => entry.from === sender.appId && entry.topic === topic)) throw unavailable();
     if (!inboundCounter.take(to, limits.perTargetInboundPerMinute)) throw messagingError('RATE_LIMITED', 'The target app is receiving too many messages; try again shortly');
 
@@ -310,6 +476,12 @@ export function createMessageRouter(options: MessageRouterOptions) {
       entry.reject(entry.to === appId ? unavailable() : messagingError('MESSAGE_CANCELLED', 'The sending app lost access'));
     }
     routeCounter.forget((key) => key.startsWith(`${appId}>`));
+    // Queued messages from or to the app go too.
+    mailbox.delete(appId);
+    for (const [to, list] of Array.from(mailbox.entries())) {
+      const kept = list.filter((entry) => entry.envelope.from !== appId);
+      if (kept.length) mailbox.set(to, kept); else mailbox.delete(to);
+    }
   }
 
   return {
@@ -317,7 +489,11 @@ export function createMessageRouter(options: MessageRouterOptions) {
     reply,
     dropSession,
     dropApp,
+    deliverQueued,
     pendingCount: () => pending.size,
+    queuedCount: (appId?: string) => { pruneMailbox(); return appId ? (mailbox.get(appId)?.length ?? 0) : Array.from(mailbox.values()).reduce((sum, items) => sum + items.length, 0); },
+    /** Sessions with an open request (either side): their slots must not be recycled. */
+    busySessionIds: () => { const ids = new Set<string>(); for (const entry of pending.values()) { ids.add(entry.senderSessionId); ids.add(entry.targetSessionId); } return Array.from(ids); },
   };
 }
 

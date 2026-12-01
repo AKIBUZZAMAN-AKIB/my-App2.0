@@ -66,8 +66,8 @@ client, (b) put `mini_app_id` in a claim, (c) rotate refresh tokens.
 
 Mini-app API:
 
-- `apps.send(to, topic, payload)` -> `{ id, delivered: true }`
-- `apps.request(to, topic, payload, { timeoutMs? })` -> `{ id, from, topic, payload }`
+- `apps.send(to, topic, payload, { open?, queue? })` -> `{ id, delivered: true }`, or `{ id, queued: true }` with `queue: true` when the target is not running
+- `apps.request(to, topic, payload, { timeoutMs?, open? })` -> `{ id, from, topic, payload }` (`open` defaults to `true`)
 - `kit.apps.onMessage(envelope => ...)`; envelope `{ v, id, from, to, topic, payload, expectsReply, sentAt }`
 - `apps.reply(id, payload, { error? })` answers a request delivered to this session.
 
@@ -78,6 +78,73 @@ return the same `MESSAGE_UNAVAILABLE`; JSON-only payloads (64 KB default), 60/mi
 120/min inbound per target, 16 open requests per sender; replies only from the delivered-to
 session, once; requests die with either session. Delivery and replies are audited on the
 target without payloads. The receiver must treat payloads as untrusted input.
+
+## Process slots, launch-on-message and the mailbox
+
+### Android process slots (6, dynamic)
+
+Mini apps run in six manifest-declared WebView processes `:nativekit_app0..5`
+(`IsolatedBrowserActivity$Slot0..5`). The old `SHA-256(appId) % 4` mapping made
+two apps share a slot (and kill each other) even when other slots were free, which
+also broke messaging between them. `MiniAppSlotAllocator` now assigns slots in the host:
+
+1. an app that already owns a slot keeps it (warm process, nothing killed);
+2. else the cheapest slot: free, then a recorded owner whose process died, then an
+   unowned leftover process, then a closed app's idle warm process, then the
+   least-recently-used background session;
+3. never a slot that is on screen (system process table, `IMPORTANCE_VISIBLE`) or
+   protected by the host (`protectedSessionIds`: sessions with a pending
+   `apps.request`, and the opener of a launch-on-message). If every slot is
+   protected the open fails with an error; nothing is killed.
+
+Before a slot changes app, its process is killed and reaped (fail closed after
+3 s), and unowned leftovers are reaped before any launch. An evicted background
+session ends with the `evicted` status. Last use is updated on each open and each
+watchdog sample that sees the slot on screen. iOS keeps one mini app at a time
+(`runtimeInfo().maxConcurrentSessions` is 1 there, 6 on Android).
+
+### WebView data per app, not per slot
+
+`WebView.setDataDirectorySuffix` is now `nativekit-appdata-<first 128 bits of
+SHA-256(appId)>`, set in `onCreate` before any WebView exists. Chromium keeps all
+state for the process under `app_webview_<suffix>` (cookies, Local Storage,
+IndexedDB, service workers, code cache) and `cache/webview_<suffix>` (HTTP cache),
+so an app finds its own data in any slot, keeps it across evictions, and never
+opens another app's directory. A slot process binds to one app id for its whole
+life and refuses a launch for another (`processBelongsTo`). Two processes never
+open one app's directory at once: an app id owns at most one slot, and leftovers
+are reaped first. Clearing an app's data kills and reaps its process, deletes both
+directories without following symbolic links, and fails unless they are gone. The
+per-slot directories of the old scheme (`nativekit-app-slot-N`) are deleted on
+first use; this resets mini-app web storage once after the update.
+
+### Launch-on-message (`open`)
+
+When the target is not running and `open` is true (default for `apps.request`),
+the host shows its own trusted consent prompt over the sender ("Open <App>?",
+method `apps.open`). The prompt is shown only if the target is installed, enabled,
+not blocked for messaging and lists the sender in `accepts`. On allow the host
+launches the target (Android: into a slot, protecting the sender's slot; iOS:
+replacing the sender, so only for `apps.send`) and waits up to 15 s for it to
+listen, then delivers after the normal accept-list check. Declined, not
+installed, not accepting and failed launches all answer `MESSAGE_UNAVAILABLE`, no
+sooner than 1.5 s after the call so timing does not show installs. Limits: three
+prompts per sender per minute (`RATE_LIMITED`), one prompt per target at a time,
+and no new prompt for the same route for 60 s after a decline. The answer is not
+stored.
+
+### Mailbox (`apps.send` with `queue: true`)
+
+If the target has no listener, the message is kept in host memory and the call
+returns `{ id, queued: true }` whether or not the target exists. Route declaration,
+payload size, the user's route decision and the per-route rate limit are checked
+when queuing, as for live sends. Limits: 20 per route, 50 and 256 KiB per target,
+500 in total, 24 h TTL; when full only the sender's own oldest messages are
+dropped, else `RATE_LIMITED`. When the target subscribes with `apps.onMessage`,
+queued messages are delivered oldest first, after checking each one again: target
+still accepts the route, sender still installed, enabled, declaring it and not
+blocked. Messages that fail are dropped silently (audited). Uninstalling either
+app drops its queued mail. The mailbox does not survive a host restart.
 
 ## Native parity
 

@@ -18,8 +18,8 @@ import {
 } from './native-object-store';
 import { createMiniAppArtifactManager, MINI_APP_HOME_WIDGET_SLOT_PREFIX } from './mini-app-artifacts';
 import { MiniAppRateLimiter, resolveRateLimits, type RateLimitConfig, type RateLimitTier } from './mini-app-rate-limit';
-import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey } from './mini-app-native-policy';
-import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, type ManifestMessaging, type MessageEnvelope, type MessagingLimits } from './mini-app-messaging';
+import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messagePolicyKey } from './mini-app-native-policy';
+import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
 
 export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
@@ -1790,13 +1790,18 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     limits: config.messaging,
     // A target is reachable only while it is enabled, running, not stopping, and listening.
     // Every other case is the same MESSAGE_UNAVAILABLE so senders cannot probe installs.
-    resolveTarget: async (appId) => {
-      const listener = Array.from(messageListeners.values()).find((entry) => sessions.get(entry.sessionId)?.app.id === appId && !stoppingSessions.has(entry.sessionId));
-      if (!listener) return undefined;
-      const session = sessions.get(listener.sessionId)!;
-      const policy = await getPolicy(session.app).catch(() => undefined);
-      if (!policy?.enabled || policy.capabilityDecisions.messaging === 'block') return undefined;
-      return { appId, sessionId: session.id, accepts: session.app.manifest.messaging?.accepts ?? [], deliver: listener.emit };
+    resolveTarget: (appId) => messageRouterTarget(appId),
+    // Launch-on-message (WeChat navigateToMiniProgram hand-off): the host asks the user in
+    // its own trusted UI, then opens the target and waits until it listens.
+    launchTarget: (appId, sender) => launchForMessage(appId, sender),
+    // A queued message is delivered only if, at delivery time, the sender is still
+    // installed and enabled, still declares the route, and the user has not blocked it.
+    mailboxAllowed: async (envelope) => {
+      const senderApp = await getApp(envelope.from, false).catch(() => undefined);
+      if (!senderApp?.manifest.messaging?.sends.some((route) => route.to === envelope.to && route.topic === envelope.topic)) return false;
+      const senderPolicy = await getPolicy(senderApp).catch(() => undefined);
+      if (!senderPolicy?.enabled || senderPolicy.capabilityDecisions.messaging === 'block') return false;
+      return getAppBrowserPermissionDecision(senderPolicy, messagePolicyKey(envelope.from, envelope.to, envelope.topic), 'messaging') !== 'block';
     },
     audit: (event) => {
       void saveAudit({
@@ -1809,6 +1814,45 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       }).catch(() => undefined);
     },
   });
+  async function messageRouterTarget(appId: string): Promise<MessageTarget | undefined> {
+    const listener = Array.from(messageListeners.values()).find((entry) => sessions.get(entry.sessionId)?.app.id === appId && !stoppingSessions.has(entry.sessionId));
+    if (!listener) return undefined;
+    const session = sessions.get(listener.sessionId)!;
+    const policy = await getPolicy(session.app).catch(() => undefined);
+    if (!policy?.enabled || policy.capabilityDecisions.messaging === 'block') return undefined;
+    return { appId, sessionId: session.id, accepts: session.app.manifest.messaging?.accepts ?? [], deliver: listener.emit };
+  }
+
+  async function launchForMessage(appId: string, sender: MessageSender): Promise<MessageTarget | 'declined' | undefined> {
+    const senderSession = sessions.get(sender.sessionId);
+    if (!senderSession || senderSession.renderer !== 'isolated' || stoppingSessions.has(senderSession.id)) return undefined;
+    // Installed, enabled, and accepting this sender at all; otherwise no prompt (and the
+    // router answers with the same delayed MESSAGE_UNAVAILABLE).
+    const app = await getApp(appId, false).catch(() => undefined);
+    if (!app || !app.manifest.messaging?.accepts.some((entry) => entry.from === sender.appId)) return undefined;
+    const policy = await getPolicy(app).catch(() => undefined);
+    if (!policy?.enabled || policy.capabilityDecisions.messaging === 'block') return undefined;
+    const concurrent = await maxConcurrentIsolatedSessions();
+    // iOS keeps one mini app open: opening the target replaces the sender (a hand-off),
+    // so only apps.send can use it; a request would lose its sender.
+    if (concurrent <= 1 && messageRouter.busySessionIds().includes(sender.sessionId)) return undefined;
+    let action: string | undefined;
+    try {
+      const answer = await NativeKitIsolatedBrowser.requestPermission({
+        sessionId: senderSession.id, requestId: `open-${crypto.randomUUID()}`,
+        appName: senderSession.app.manifest.name, capability: 'messaging', method: 'apps.open',
+        argumentSummary: `Open ${app.manifest.name}?`.slice(0, 200), timeoutMs: 60_000,
+      });
+      action = String(answer?.action ?? '');
+    } catch { return 'declined'; }
+    // The answer is for this one launch; nothing is stored.
+    if (action !== 'allow_once' && action !== 'allow_always') return 'declined';
+    try {
+      await hostSurface.launch(appId, document.createElement('div'), { replace: false, protectedSessionIds: [sender.sessionId] });
+    } catch { return undefined; }
+    return waitForListener(appId, 15_000);
+  }
+
   const identityConfig = normalizeIdentityConfig(config.identity);
   if (identityConfig.problems.length) console.warn('[app-browser] mini-app identity disabled:', identityConfig.problems);
   const identityBroker = createIdentityBroker({
@@ -2103,7 +2147,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
                 ['subscription cleanup', () => cleanupSessionSubscriptions(session)],
                 ['native resource revocation', () => releaseOwnedNativeState(session.app.id)],
               ]).catch((error) => window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { sessionId, appId: session.app.id, renderer: 'isolated', state: 'cleanupFailed', reason: serializeError(error).message } })));
-            } else if (['closed', 'processGone'].includes(state) && !stoppingSessions.has(sessionId)) void stop(sessionId).catch(() => undefined);
+            } else if (['closed', 'processGone', 'evicted'].includes(state) && !stoppingSessions.has(sessionId)) void stop(sessionId).catch(() => undefined);
           }),
           NativeKitIsolatedBrowser.addListener('remoteBrowserStatus', (event: any) => {
             const sessionId = String(event.sessionId ?? '');
@@ -2157,6 +2201,28 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       if (info.platform === 'android' && Number(info.apiLevel) < config.isolated.androidMinApi) return false;
       return true;
     } catch { return false; }
+  }
+
+  /** Mini apps the native renderer can keep open at once (Android: 6 process slots; iOS: 1). */
+  async function maxConcurrentIsolatedSessions(): Promise<number> {
+    try {
+      const value = Number((await NativeKitIsolatedBrowser.runtimeInfo()).maxConcurrentSessions);
+      return Number.isSafeInteger(value) && value > 1 ? value : 1;
+    } catch { return 1; }
+  }
+
+  /** Resolves when appId has a session that listens on apps.message, or undefined after timeoutMs. */
+  function waitForListener(appId: string, timeoutMs: number): Promise<MessageTarget | undefined> {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const tick = async () => {
+        const target = await messageRouterTarget(appId);
+        if (target) { resolve(target); return; }
+        if (Date.now() - started > timeoutMs) { resolve(undefined); return; }
+        setTimeout(() => void tick(), 100);
+      };
+      void tick();
+    });
   }
 
   async function canUseIsolatedRenderer(): Promise<boolean> {
@@ -2395,8 +2461,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           policy = authorized.policy; auditRecord.authorization = authorized.authorization;
           if (method === 'apps.send' || method === 'apps.request') {
             const sender = { appId: session.app.id, sessionId: session.id, sends: session.app.manifest.messaging?.sends ?? [] };
-            const options = args[3] && typeof args[3] === 'object' && !Array.isArray(args[3]) ? args[3] : {};
-            const result = await messageRouter.send(sender, args[0], args[1], args[2], { expectReply: method === 'apps.request', timeoutMs: options.timeoutMs });
+            const result = await messageRouter.send(sender, args[0], args[1], args[2], parseSendOptions(args[3], method === 'apps.request'));
             post(session, { direction: 'response', id, ok: true, result }); outcome = 'success'; return;
           }
           const result = await definition.run({ app: session.app, policy }, args);
@@ -2477,6 +2542,11 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         // One message listener per session; messages are delivered only to this session.
         for (const [subscriptionId, entry] of messageListeners) if (entry.sessionId === session.id) throw new Error(`apps.message is already subscribed (${subscriptionId})`);
         messageListeners.set(id, { sessionId: session.id, subscriptionId: id, emit: (envelope) => emit(envelope) });
+        // Mailbox: hand over what was queued for this app while it was closed (after this
+        // subscription is live), re-checking each message against the current policy.
+        setTimeout(() => {
+          void messageRouterTarget(session.app.id).then((target) => target && target.sessionId === session.id ? messageRouter.deliverQueued(target) : 0).catch(() => undefined);
+        }, 0);
         return { remove: () => { messageListeners.delete(id); } };
       } },
       'push.action': { capability: 'pushNotifications', setup: () => nativeKit.push.onAction((payload: any) => {
@@ -3096,7 +3166,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
     closeUrl: stopRemoteUrl,
     urlSessions: () => Array.from(remoteUrlSessions.values()).map(({ id, url, native }) => ({ id, url, native, nativeKit: false })),
-    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string } = {}) => {
+    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[] } = {}) => {
       if (!(target instanceof HTMLElement)) throw new Error('launch target must be an HTMLElement');
       const app = await getApp(appId); const policy = await getPolicy(app);
       if (!policy.enabled) throw new Error(`Third-party app is disabled: ${appId}`);
@@ -3108,7 +3178,12 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           await ensureNativeListeners();
           await stageNativeApp(app);
           for (const remote of Array.from(remoteUrlSessions.keys())) await stopRemoteUrl(remote);
-          for (const active of Array.from(sessions.values()).filter((item) => item.renderer === 'isolated')) await stop(active.id);
+          // Android keeps up to six mini apps open (one per process slot) so they can message
+          // each other: only an older session of the same app is replaced, and the native
+          // host recycles the least-recently-used background slot when all are taken. With
+          // one slot (iOS) the open app is replaced as before.
+          const concurrent = await maxConcurrentIsolatedSessions();
+          for (const active of Array.from(sessions.values()).filter((item) => item.renderer === 'isolated' && (concurrent <= 1 || item.app.id === app.id))) await stop(active.id);
           const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
           const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0 };
           sessions.set(sessionId, session);
@@ -3129,6 +3204,9 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               hangTerminationDelayMs: config.isolated.hangTerminationDelayMs,
               // Android host watchdog budgets for the app's process slot (ignored on iOS).
               resourceWatchdog: config.isolated.resourceWatchdog ?? {},
+              // Slots the native host must not recycle for this launch: sessions waiting on
+              // a reply, and the app that asked to open this one.
+              protectedSessionIds: Array.from(new Set([...messageRouter.busySessionIds(), ...(options.protectedSessionIds ?? [])])),
             });
             if (session.nativeOrigin && session.nativeOrigin !== opened.origin) throw new Error('Isolated renderer origin changed during launch');
             session.nativeOrigin = opened.origin;

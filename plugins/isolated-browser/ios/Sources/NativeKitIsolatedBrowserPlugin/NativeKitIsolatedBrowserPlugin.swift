@@ -54,7 +54,11 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve([
             "supported": true,
             "platform": "ios",
-            "persistentPartitions": ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 17
+            "persistentPartitions": ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 17,
+            // One mini app on screen at a time on iOS (no process slots; WebKit gives each
+            // WKWebView its own content process). The host bridge reads this to decide
+            // whether a message may open a second app next to the sender.
+            "maxConcurrentSessions": 1
         ])
     }
 

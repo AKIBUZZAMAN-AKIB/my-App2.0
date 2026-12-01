@@ -21,21 +21,17 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runs in the WebView process that owns the data, so it is removed from the correct
- * data directory. The base class runs in :nativekit_isolated (remote browser, and
- * mini-app profiles created before per-app processes); each SlotN subclass runs in
- * the matching :nativekit_appN mini-app process and data directory.
+ * data directory. It runs in :nativekit_isolated (the remote browser, and mini-app
+ * profiles created before per-app processes). Mini-app data in the per-app data
+ * directories (MiniAppDataDirectories) is not cleaned here: the host kills and reaps
+ * the app's slot process and deletes those directories itself, then confirms they
+ * are gone (MiniAppProcessSlots.deleteAppData).
  */
 @SuppressWarnings("deprecation")
 public class IsolatedStorageCleanupService extends IntentService {
-    public static final class Slot0 extends IsolatedStorageCleanupService { @Override int processSlot() { return 0; } }
-    public static final class Slot1 extends IsolatedStorageCleanupService { @Override int processSlot() { return 1; } }
-    public static final class Slot2 extends IsolatedStorageCleanupService { @Override int processSlot() { return 2; } }
-    public static final class Slot3 extends IsolatedStorageCleanupService { @Override int processSlot() { return 3; } }
 
     static final String LEGACY_DATA_DIRECTORY_SUFFIX = "nativekit-isolated-v1";
 
-    /** -1 for the shared :nativekit_isolated process. */
-    int processSlot() { return -1; }
 
     static final String EXTRA_APP_ID = "appId";
     static final String EXTRA_RESULT = "result";
@@ -51,18 +47,15 @@ public class IsolatedStorageCleanupService extends IntentService {
         ResultReceiver receiver = intent == null ? null : intent.getParcelableExtra(EXTRA_RESULT);
         try {
             if (Build.VERSION.SDK_INT < 28 || intent == null) throw new IllegalStateException("Isolated data cleanup requires Android API 28 or newer");
-            int slot = processSlot();
-            try { WebView.setDataDirectorySuffix(slot < 0 ? LEGACY_DATA_DIRECTORY_SUFFIX : MiniAppProcessSlots.dataDirectorySuffix(slot)); }
+            try { WebView.setDataDirectorySuffix(LEGACY_DATA_DIRECTORY_SUFFIX); }
             catch (IllegalStateException ignored) { /* This process has already initialized this same suffix. */ }
             if ("all".equals(intent.getStringExtra(EXTRA_MODE))) {
-                if (slot >= 0) throw new IllegalStateException("Browser-wide cleanup runs only in the remote browser process");
                 clearEverything(intent.getBooleanExtra("history", true), intent.getBooleanExtra("siteData", true), intent.getBooleanExtra("cache", true));
                 if (receiver != null) receiver.send(RESULT_OK, Bundle.EMPTY);
                 return;
             }
             String appId = intent.getStringExtra(EXTRA_APP_ID);
             if (appId == null || appId.isEmpty()) throw new IllegalArgumentException("Missing appId");
-            if (slot >= 0 && MiniAppProcessSlots.slotFor(appId) != slot) throw new IllegalStateException("App data cleanup sent to the wrong process slot");
             deleteBrowserData(appId);
             if (receiver != null) receiver.send(RESULT_OK, Bundle.EMPTY);
         } catch (Exception error) {

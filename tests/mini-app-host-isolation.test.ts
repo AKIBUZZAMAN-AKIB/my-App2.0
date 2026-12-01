@@ -15,12 +15,6 @@ const slots = read(`${JAVA}MiniAppProcessSlots.java`);
 const cleanup = read(`${JAVA}IsolatedStorageCleanupService.java`);
 const manifest = read('plugins/isolated-browser/android/src/main/AndroidManifest.xml');
 
-/** Mirrors MiniAppProcessSlots.slotFor (first 4 bytes of SHA-256, big-endian signed int, floorMod). */
-function slotFor(appId: string, count = 4): number {
-  const value = createHash('sha256').update(appId, 'utf8').digest().readInt32BE(0);
-  return ((value % count) + count) % count;
-}
-
 function manifestComponent(name: string): string | undefined {
   const escaped = name.replace(/[.$]/g, (c) => `\\${c}`);
   return manifest.match(new RegExp(`<(?:activity|service)\\s+android:name="${escaped}"[\\s\\S]*?/>`))?.[0];
@@ -124,44 +118,51 @@ describe('host-only grants: trusted consent UI runs in the host process', () => 
 });
 
 describe('per-app processes and channel binding', () => {
-  it('declares one process per slot, each with its own activity and cleanup service', () => {
+  it('declares six process slots, each with its own activity class', () => {
     const processes = new Set<string>();
-    for (let slot = 0; slot < 4; slot += 1) {
+    for (let slot = 0; slot < 6; slot += 1) {
       const shell = manifestComponent(`dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot${slot}`);
-      const clean = manifestComponent(`dev.nativekit.isolatedbrowser.IsolatedStorageCleanupService$Slot${slot}`);
       expect(shell).toContain(`android:process=":nativekit_app${slot}"`);
       expect(shell).toContain('android:exported="false"');
-      expect(clean).toContain(`android:process=":nativekit_app${slot}"`);
       processes.add(`:nativekit_app${slot}`);
       expect(activity).toContain(`class Slot${slot} extends IsolatedBrowserActivity { @Override int processSlot() { return ${slot}; } }`);
-      expect(cleanup).toContain(`class Slot${slot} extends IsolatedStorageCleanupService { @Override int processSlot() { return ${slot}; } }`);
+      expect(slots).toContain(`return IsolatedBrowserActivity.Slot${slot}.class;`);
     }
-    expect(processes.size).toBe(4);
-    expect(slots).toContain('SLOT_COUNT = 4');
-    // The base shell class is no longer declared, so nothing runs mini apps in a shared process.
+    expect(processes.size).toBe(6);
+    expect(slots).toContain('SLOT_COUNT = 6');
+    expect(manifestComponent('dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot6')).toBeUndefined();
+    // Slot processes no longer host a cleanup service: the host deletes per-app directories itself.
+    expect(manifestComponent('dev.nativekit.isolatedbrowser.IsolatedStorageCleanupService$Slot0')).toBeUndefined();
+    expect(cleanup).not.toMatch(/class Slot\d/);
     expect(manifestComponent('dev.nativekit.isolatedbrowser.IsolatedBrowserActivity')).toBeUndefined();
   });
 
-  it('gives each slot process its own WebView data directory', () => {
-    expect(activity).toContain('WebView.setDataDirectorySuffix(MiniAppProcessSlots.dataDirectorySuffix(slot))');
-    expect(slots).toContain('DATA_DIRECTORY_PREFIX = "nativekit-app-slot-"');
+  it('keeps WebView data per app id, set before WebView starts, never per slot', () => {
+    expect(activity).toContain('WebView.setDataDirectorySuffix(MiniAppDataDirectories.suffixFor(appId))');
+    expect(activity).toMatch(/if \(!bindProcessToApp\(getIntent\(\) == null \? null : getIntent\(\)\.getStringExtra\(EXTRA_APP_ID\)\)\) \{\s*finish\(\);\s*return;/);
+    // The binding happens before anything in onCreate can create a WebView.
+    const onCreate = activity.slice(activity.indexOf('protected void onCreate'));
+    expect(onCreate.indexOf('bindProcessToApp(')).toBeLessThan(onCreate.indexOf('new WebView('));
+    expect(activity).not.toContain('MiniAppProcessSlots.dataDirectorySuffix(slot)');
     expect(activity).not.toContain('setDataDirectorySuffix("nativekit-isolated-v1")');
   });
 
-  it('maps an app id to a stable slot', () => {
-    expect(slots).toMatch(/MessageDigest\.getInstance\("SHA-256"\)[\s\S]*?Math\.floorMod\(value, SLOT_COUNT\)/);
-    for (const id of ['edu.fees', 'edu.fees.x', 'com.example.app']) {
-      expect(slotFor(id)).toBe(slotFor(id));
-      expect(slotFor(id)).toBeGreaterThanOrEqual(0);
-      expect(slotFor(id)).toBeLessThan(4);
-    }
-    const spread = new Set(Array.from({ length: 64 }, (_, i) => slotFor(`app.${i}`)));
-    expect(spread.size).toBe(4);
+  it('assigns slots dynamically, never by hashing the app id', () => {
+    expect(slots).not.toContain('slotFor');
+    expect(slots).not.toContain('floorMod');
+    expect(slots).toContain('allocator.choose(appId, live, hasSession, isProtected)');
+    expect(plugin).not.toContain('slotFor');
+    expect(plugin).toContain('MiniAppProcessSlots.acquire(getContext(), appId, hasSession, hostProtected)');
   });
 
   it('never lets two app ids share a live process', () => {
-    expect(slots).toMatch(/static boolean prepare\(Context context, int slot, String appId\)[\s\S]*?if \(appId\.equals\(owners\[slot\]\)\) return true;[\s\S]*?android\.os\.Process\.killProcess\(pid\)[\s\S]*?if \(SystemClock\.uptimeMillis\(\) > deadline\) return false;[\s\S]*?owners\[slot\] = appId;/);
-    expect(plugin).toMatch(/int slot = MiniAppProcessSlots\.slotFor\(appId\);\s*if \(!MiniAppProcessSlots\.prepare\(getContext\(\), slot, appId\)\) throw/);
+    // A process that is not the app's own is killed and reaped before the slot is reassigned.
+    expect(slots).toMatch(/if \(!decision\.reuse\) \{\s*allocator\.release\(decision\.slot, null\);\s*if \(live\[decision\.slot\] && !killAndReap\(context, decision\.slot, pids\[decision\.slot\]\)\) \{\s*throw new IllegalStateException[\s\S]*?allocator\.assign\(decision\.slot, appId\);/);
+    // Unowned leftovers (after a host restart) are reaped too, before any launch.
+    expect(slots).toMatch(/live\[i\] && allocator\.ownerOf\(i\) == null && !killAndReap\(context, i, pids\[i\]\)/);
+    expect(slots).toMatch(/android\.os\.Process\.killProcess\(pid\)[\s\S]*?if \(SystemClock\.uptimeMillis\(\) > deadline\) return false;/);
+    // The process itself refuses a launch for any other app id.
+    expect(activity).toContain('if (!processBelongsTo(appId)) throw new IllegalStateException("Mini-app launched in a process that belongs to another app");');
     expect(plugin).toContain('MiniAppProcessSlots.forget(IsolatedBrowserBrokerService.slotOf(sessionId), appId)');
   });
 
@@ -169,17 +170,16 @@ describe('per-app processes and channel binding', () => {
     expect(broker).toMatch(/static Messenger registerSession\(String sessionId, String appId, String token, String rendererToken, int slot\)/);
     expect(broker).toContain('this.channel = new Messenger(new Handler(Looper.getMainLooper(), message -> handleSessionMessage(this, message)));');
     expect(broker).toMatch(/private static boolean handleSessionMessage\(SessionRecord record, Message message\)/);
-    // The service binder itself accepts no messages.
     expect(broker).toContain('private final IBinder liveness = new Binder();');
     expect(broker).toContain('@Override public IBinder onBind(Intent intent) { return liveness; }');
     expect(broker).not.toContain('sessions.get(data.getString("sessionId"');
     expect(plugin).toMatch(/registerSession\(sessionId, appId, token, rendererToken, slot\)[\s\S]*?new Intent\(getContext\(\), MiniAppProcessSlots\.activityClass\(slot\)\)[\s\S]*?putExtra\(IsolatedBrowserActivity\.EXTRA_CHANNEL, channel\)/);
     expect(activity).toContain('broker = channel;');
-    expect(activity).toMatch(/intent\.getIntExtra\(EXTRA_SLOT, -1\) != processSlot\(\) \|\| MiniAppProcessSlots\.slotFor\(appId\) != processSlot\(\)/);
+    expect(activity).toContain('if (intent.getIntExtra(EXTRA_SLOT, -1) != processSlot()) throw');
   });
 
-  it('deletes app data in the app\'s own slot process and in the pre-slot directory', () => {
-    expect(plugin).toMatch(/runCleanup\(MiniAppProcessSlots\.cleanupServiceClass\(slot\), appId[\s\S]*?runCleanup\(IsolatedStorageCleanupService\.class, appId/);
-    expect(cleanup).toContain('MiniAppProcessSlots.slotFor(appId) != slot');
+  it('deletes app data by reaping its process and removing its own directories, fail closed', () => {
+    expect(plugin).toMatch(/MiniAppProcessSlots\.deleteAppData\(getContext\(\), appId\);[\s\S]*?runCleanup\(IsolatedStorageCleanupService\.class, appId/);
+    expect(slots).toMatch(/static void deleteAppData\(Context context, String appId\) throws IOException[\s\S]*?killAndReap[\s\S]*?MiniAppDataDirectories\.deleteAppData\(dataDir\(context\), context\.getCacheDir\(\), appId\)/);
   });
 });

@@ -34,10 +34,27 @@ import org.json.JSONObject;
 public final class NativeKitIsolatedBrowserPlugin extends Plugin implements IsolatedBrowserBrokerService.Listener, TrustedUiRegistry.PanelBridge, MiniAppResourceWatchdog.Listener {
     private static final long PANEL_REQUEST_TIMEOUT_MS = 15_000L;
 
-    private volatile String activeSessionId;
+    /**
+     * Open mini-app sessions, one per app id and at most one per process slot. Several
+     * can be open at once (one on screen, the rest in the background) so that apps can
+     * message each other; opening one never closes another while a slot is free.
+     */
+    private static final class MiniSession {
+        final String sessionId;
+        final String appId;
+        final String title;
+        final int slot;
+        MiniSession(String sessionId, String appId, String title, int slot) {
+            this.sessionId = sessionId;
+            this.appId = appId;
+            this.title = title;
+            this.slot = slot;
+        }
+    }
+    private final java.util.concurrent.ConcurrentHashMap<String, MiniSession> miniSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Serializes slot assignment so two opens never race for the same slot. */
+    private final Object openLock = new Object();
     private volatile String activeRemoteSessionId;
-    private volatile String activeAppId;
-    private volatile String activeTitle;
     /** Control-panel requests from the host-process panel, awaiting the host bridge (panelResponse). */
     private final Map<String, PendingPanel> pendingPanel = new ConcurrentHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -72,7 +89,11 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         result.put("apiLevel", Build.VERSION.SDK_INT);
         result.put("persistentPartitions", true);
         result.put("profilePartitions", WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE));
-        result.put("completeSiteDataDeletion", WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA));
+        // Per-app WebView data directories: deleting an app's data removes the whole
+        // directory, which is complete on every WebView version.
+        result.put("completeSiteDataDeletion", true);
+        // Mini apps that can be open at once, one per process slot.
+        result.put("maxConcurrentSessions", MiniAppProcessSlots.SLOT_COUNT);
         call.resolve(result);
     }
 
@@ -158,7 +179,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
     public void clearSiteData(PluginCall call) {
         try {
             String appId = required(call, "appId");
-            if (activeSessionId != null) throw new IllegalStateException("Close the isolated app before clearing its site data");
+            if (sessionForApp(appId) != null) throw new IllegalStateException("Close the isolated app before clearing its site data");
             deleteSiteData(call, appId);
         } catch (Exception error) { call.reject(message(error), error); }
     }
@@ -172,14 +193,21 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             call.resolve();
             return;
         }
-        int slot = MiniAppProcessSlots.slotFor(appId);
-        runCleanup(MiniAppProcessSlots.cleanupServiceClass(slot), appId, slotError -> {
-            if (slotError != null) { call.reject(slotError); return; }
+        new Thread(() -> {
+            try {
+                // The app's own WebView data directory (any slot it ever ran in): its
+                // process is killed and reaped first, then the directories are deleted
+                // and confirmed gone, else this rejects (fail closed).
+                MiniAppProcessSlots.deleteAppData(getContext(), appId);
+            } catch (Exception error) {
+                call.reject(message(error), error);
+                return;
+            }
             runCleanup(IsolatedStorageCleanupService.class, appId, legacyError -> {
                 if (legacyError != null) call.reject(legacyError);
                 else call.resolve();
             });
-        });
+        }, "miniapp-data-delete").start();
     }
 
     private interface CleanupDone { void done(String error); }
@@ -242,19 +270,43 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             String integrity = required(call, "integrity");
             String entry = required(call, "entry");
             if (!IsolatedAppStore.isStaged(getContext(), appId, integrity)) throw new IllegalStateException("App package is not staged");
-            if (activeRemoteSessionId != null || (activeSessionId != null && !activeSessionId.equals(sessionId))) throw new IllegalStateException("Another isolated browser session is already open");
-            if (sessionId.equals(activeSessionId) && activeAppId != null && !activeAppId.equals(appId)) throw new IllegalStateException("Session is bound to another app");
+            String title = required(call, "title");
+            if (activeRemoteSessionId != null) throw new IllegalStateException("Another isolated browser session is already open");
+            MiniSession existing = miniSessions.get(sessionId);
+            if (existing != null && !existing.appId.equals(appId)) throw new IllegalStateException("Session is bound to another app");
             String rendererToken = UUID.randomUUID().toString();
-            // Per-app process: the host picks the slot from the app id and makes sure the
-            // slot's process holds no other app before launching (kills and reaps it).
-            int slot = MiniAppProcessSlots.slotFor(appId);
-            if (!MiniAppProcessSlots.prepare(getContext(), slot, appId)) throw new IllegalStateException("The mini-app process slot could not be recycled; try again");
-            // The broker binds a private channel to (session, app id, slot). Only this
-            // launch intent carries it, so the app id is never self-asserted by the app.
+            int slot;
+            synchronized (openLock) {
+                // One session per app id: a second open of the same app replaces its
+                // previous session in the same (warm) process.
+                MiniSession sameApp = sessionForApp(appId);
+                if (sameApp != null && !sameApp.sessionId.equals(sessionId)) closeMiniSession(sameApp, "closed", "replaced by a new session of the same app");
+                // Per-app process: the host picks the slot (its own, else a free one, else
+                // the least-recently-used one that is not on screen or protected) and makes
+                // sure the slot's process holds no other app (kills and reaps it).
+                boolean[] hasSession = new boolean[MiniAppProcessSlots.SLOT_COUNT];
+                boolean[] hostProtected = new boolean[MiniAppProcessSlots.SLOT_COUNT];
+                java.util.Set<String> protectedIds = new java.util.HashSet<>(java.util.Arrays.asList(stringArray(call.getArray("protectedSessionIds"))));
+                for (MiniSession open : miniSessions.values()) {
+                    if (open.sessionId.equals(sessionId) || open.slot < 0 || open.slot >= MiniAppProcessSlots.SLOT_COUNT) continue;
+                    hasSession[open.slot] = true;
+                    if (protectedIds.contains(open.sessionId)) hostProtected[open.slot] = true;
+                }
+                MiniAppProcessSlots.Lease lease = MiniAppProcessSlots.acquire(getContext(), appId, hasSession, hostProtected);
+                if (lease == null) throw new IllegalStateException("All mini-app slots are in use by apps on screen or exchanging messages; close one and try again");
+                slot = lease.slot;
+                if (lease.evictedSession) {
+                    // The least-recently-used background app gave up its slot: its process is
+                    // already gone; end its session so the host bridge cleans up.
+                    for (MiniSession open : miniSessions.values()) {
+                        if (open.slot == slot && !open.sessionId.equals(sessionId)) closeMiniSession(open, "evicted", "closed to free a mini-app slot (least recently used)");
+                    }
+                }
+                // The broker binds a private channel to (session, app id, slot). Only this
+                // launch intent carries it, so the app id is never self-asserted by the app.
+                miniSessions.put(sessionId, new MiniSession(sessionId, appId, title, slot));
+            }
             android.os.Messenger channel = IsolatedBrowserBrokerService.registerSession(sessionId, appId, token, rendererToken, slot);
-            activeSessionId = sessionId;
-            activeAppId = appId;
-            activeTitle = required(call, "title");
 
             Intent intent = new Intent(getContext(), MiniAppProcessSlots.activityClass(slot));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -264,7 +316,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(IsolatedBrowserActivity.EXTRA_TOKEN, token);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_RENDERER_TOKEN, rendererToken);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_APP_ID, appId);
-            intent.putExtra(IsolatedBrowserActivity.EXTRA_TITLE, required(call, "title"));
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_TITLE, title);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_INTEGRITY, integrity);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ENTRY, entry);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_BOOTSTRAP, required(call, "bootstrap"));
@@ -285,21 +337,44 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             IsolatedSessionKeepAliveService.start(getContext());
             JSObject result = new JSObject();
             result.put("origin", "https://" + IsolatedAppStore.originHost(appId));
+            result.put("slot", slot);
             call.resolve(result);
         } catch (Exception error) {
             String sessionId = call.getString("sessionId", "");
             if (!sessionId.isEmpty()) IsolatedBrowserBrokerService.unregisterSession(sessionId, false);
-            if (sessionId.equals(activeSessionId)) clearActiveSession();
+            clearMiniSession(sessionId);
             call.reject(message(error), error);
         }
     }
 
-    private void clearActiveSession() {
-        String sessionId = activeSessionId;
-        activeSessionId = null;
-        activeAppId = null;
-        activeTitle = null;
-        if (sessionId != null) endTrustedUi(sessionId, "The isolated app session was closed");
+    private MiniSession sessionForApp(String appId) {
+        if (appId == null) return null;
+        for (MiniSession open : miniSessions.values()) if (open.appId.equals(appId)) return open;
+        return null;
+    }
+
+    private MiniSession activeMiniSession(String sessionId, String appId) {
+        MiniSession open = sessionId == null ? null : miniSessions.get(sessionId);
+        if (open == null || (appId != null && !open.appId.equals(appId))) return null;
+        return open;
+    }
+
+    /** Forgets a session record and closes its host consent UI. */
+    private void clearMiniSession(String sessionId) {
+        if (sessionId == null || sessionId.isEmpty()) return;
+        if (miniSessions.remove(sessionId) != null) endTrustedUi(sessionId, "The isolated app session was closed");
+    }
+
+    /** Ends a session from the host side (replaced or evicted) and tells the host bridge. */
+    private void closeMiniSession(MiniSession open, String state, String reason) {
+        IsolatedBrowserBrokerService.unregisterSession(open.sessionId, true);
+        clearMiniSession(open.sessionId);
+        JSObject event = new JSObject();
+        event.put("sessionId", open.sessionId);
+        event.put("appId", open.appId);
+        event.put("state", state);
+        event.put("reason", reason);
+        notifyListeners("isolatedBrowserStatus", event, true);
     }
 
     /** Closes any host consent UI / panel for the session and fails its pending panel requests. */
@@ -320,15 +395,16 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
     public void requestPermission(PluginCall call) {
         try {
             String sessionId = required(call, "sessionId");
-            if (!sessionId.equals(activeSessionId)) throw new IllegalStateException("The isolated app session is not active");
+            MiniSession open = activeMiniSession(sessionId, null);
+            if (open == null) throw new IllegalStateException("The isolated app session is not active");
             String requestId = required(call, "requestId");
             String appName = required(call, "appName");
             String capability = required(call, "capability");
             String method = required(call, "method");
             String argumentSummary = call.getString("argumentSummary", "");
             long timeoutMs = requiredLong(call, "timeoutMs");
-            String appId = activeAppId;
-            if (appId == null || !IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) throw new IllegalStateException("The isolated app session is not active");
+            String appId = open.appId;
+            if (!IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) throw new IllegalStateException("The isolated app session is not active");
             if (TrustedUiRegistry.nonceForRequest(sessionId, requestId) != null) throw new IllegalStateException("Duplicate permission request");
             TrustedUiRegistry.Ticket ticket = TrustedUiRegistry.issueConsent(sessionId, appId, appName, capability, method, argumentSummary, timeoutMs, (action, reason) -> {
                 if (action == null) call.reject(reason == null || reason.isEmpty() ? "The permission prompt was dismissed" : reason);
@@ -368,7 +444,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
     public void openUrl(PluginCall call) {
         if (Build.VERSION.SDK_INT < 28) { call.reject("Browser-only isolated Android WebView requires API 28 or newer"); return; }
         try {
-            if (activeSessionId != null || activeRemoteSessionId != null) throw new IllegalStateException("Another isolated browser session is already open");
+            if (!miniSessions.isEmpty() || activeRemoteSessionId != null) throw new IllegalStateException("Another isolated browser session is already open");
             String sessionId = required(call, "sessionId");
             String url = required(call, "url");
             android.net.Uri parsed = android.net.Uri.parse(url);
@@ -490,7 +566,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         String sessionId = call.getString("sessionId", "");
         if (!sessionId.isEmpty()) IsolatedBrowserBrokerService.unregisterSession(sessionId, true);
         if (!sessionId.isEmpty()) endTrustedUi(sessionId, "The isolated app session was closed");
-        if (sessionId.equals(activeSessionId)) clearActiveSession();
+        clearMiniSession(sessionId);
         endSessionHousekeeping();
         call.resolve();
     }
@@ -518,7 +594,8 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             denyRequest(sessionId, appId, token, call, "POLICY_DENIED", "Native API is not exposed to App Browser: " + call.method);
             return;
         }
-        String title = sessionId.equals(activeSessionId) && activeTitle != null ? activeTitle : appId;
+        MiniSession titled = activeMiniSession(sessionId, appId);
+        String title = titled != null ? titled.title : appId;
         decideNatively(sessionId, appId, title, call.capability, call.policyMethod, call.summary,
             () -> IsolatedBrowserBrokerService.isRegistered(sessionId, appId),
             new GateResult() {
@@ -765,8 +842,9 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
 
     /** The slot's info button asked for the panel. appId comes from the broker's host record. */
     @Override public void onPanelOpen(String sessionId, String appId) {
-        if (!sessionId.equals(activeSessionId) || !appId.equals(activeAppId)) return;
-        String title = activeTitle == null ? "Mini app" : activeTitle;
+        MiniSession open = activeMiniSession(sessionId, appId);
+        if (open == null) return;
+        String title = open.title == null ? "Mini app" : open.title;
         TrustedUiRegistry.Ticket ticket = TrustedUiRegistry.issuePanel(sessionId, appId, title);
         if (ticket != null && !launchTrustedUi(ticket.nonce)) TrustedUiRegistry.cancel(ticket.nonce, "unavailable");
     }
@@ -777,7 +855,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
      * and app id come from the ticket the host issued, never from a mini app.
      */
     @Override public void request(String sessionId, String appId, String action, String payloadJson, MiniAppControlPanel.Callback callback) {
-        if (!sessionId.equals(activeSessionId) || !appId.equals(activeAppId) || !IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) {
+        if (activeMiniSession(sessionId, appId) == null || !IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) {
             callback.done(null, "The app session is not available");
             return;
         }
@@ -812,16 +890,17 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
 
     /** TrustedUiRegistry.PanelBridge: the trusted panel's Close button. */
     @Override public void closeApp(String sessionId) {
-        if (!sessionId.equals(activeSessionId)) return;
+        MiniSession open = activeMiniSession(sessionId, null);
+        if (open == null) return;
         if (!IsolatedBrowserBrokerService.requestClientClose(sessionId)) {
             IsolatedBrowserBrokerService.unregisterSession(sessionId, true);
             JSObject event = new JSObject();
             event.put("sessionId", sessionId);
-            event.put("appId", activeAppId == null ? "" : activeAppId);
+            event.put("appId", open.appId);
             event.put("state", "closed");
             event.put("reason", "closed from the app panel");
             notifyListeners("isolatedBrowserStatus", event, true);
-            clearActiveSession();
+            clearMiniSession(sessionId);
             endSessionHousekeeping();
         }
     }
@@ -842,7 +921,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             event.put("state", "processGone");
             event.put("reason", "policy violation: " + reason);
             notifyListeners("isolatedBrowserStatus", event, true);
-            if (sessionId.equals(activeSessionId)) clearActiveSession();
+            clearMiniSession(sessionId);
             endSessionHousekeeping();
             return;
         }
@@ -852,10 +931,13 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             endTrustedUi(sessionId, "The mini-app process exited");
             MiniAppProcessSlots.forget(IsolatedBrowserBrokerService.slotOf(sessionId), appId);
             MiniAppResourceWatchdog.resetSlot(IsolatedBrowserBrokerService.slotOf(sessionId));
+            IsolatedBrowserBrokerService.unregisterSession(sessionId, false);
+            clearMiniSession(sessionId);
+            endSessionHousekeeping();
         }
         if ("closed".equals(state)) {
             IsolatedBrowserBrokerService.unregisterSession(sessionId, false);
-            if (sessionId.equals(activeSessionId)) clearActiveSession();
+            clearMiniSession(sessionId);
             endSessionHousekeeping();
         }
     }
@@ -863,6 +945,8 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
     // Session over: release the kill-protection and (RAM permitting) pre-warm the
     // isolated process again so the NEXT open is warm too.
     private void endSessionHousekeeping() {
+        // Other mini apps may still be open (in the background): keep the host protected.
+        if (!miniSessions.isEmpty() || activeRemoteSessionId != null) return;
         IsolatedSessionKeepAliveService.stop(getContext());
         IsolatedBrowserWarmupService.warm(getContext());
     }
@@ -903,12 +987,12 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         event.put("state", "processGone");
         event.put("reason", "resource budget exceeded: " + reason);
         notifyListeners("isolatedBrowserStatus", event, true);
-        if (sessionId.equals(activeSessionId)) clearActiveSession();
+        clearMiniSession(sessionId);
         endSessionHousekeeping();
     }
 
     @Override public boolean hasActiveSession() {
-        return activeSessionId != null || activeRemoteSessionId != null;
+        return !miniSessions.isEmpty() || activeRemoteSessionId != null;
     }
 
     private static MiniAppResourcePolicy.Budgets watchdogBudgets(JSObject config) {

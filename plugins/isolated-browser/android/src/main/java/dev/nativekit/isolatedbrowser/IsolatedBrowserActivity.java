@@ -84,9 +84,37 @@ public class IsolatedBrowserActivity extends Activity {
     public static final class Slot1 extends IsolatedBrowserActivity { @Override int processSlot() { return 1; } }
     public static final class Slot2 extends IsolatedBrowserActivity { @Override int processSlot() { return 2; } }
     public static final class Slot3 extends IsolatedBrowserActivity { @Override int processSlot() { return 3; } }
+    public static final class Slot4 extends IsolatedBrowserActivity { @Override int processSlot() { return 4; } }
+    public static final class Slot5 extends IsolatedBrowserActivity { @Override int processSlot() { return 5; } }
 
     /** The process slot this class is declared in. The base class is not declared and never launches. */
     int processSlot() { return -1; }
+
+    /**
+     * The one app id this slot process belongs to, fixed by the first launch. Its
+     * WebView data directory suffix is derived from it, and WebView allows the suffix
+     * to be set only once per process, so a launch for any other app id is refused
+     * (the host always kills and reaps the process before giving the slot to another app).
+     */
+    private static String processAppId;
+
+    /** Binds this process to appId before WebView starts; false when it already belongs to another app. */
+    static synchronized boolean bindProcessToApp(String appId) {
+        if (appId == null || appId.isEmpty()) return false;
+        if (processAppId != null) return processAppId.equals(appId);
+        try { WebView.setDataDirectorySuffix(MiniAppDataDirectories.suffixFor(appId)); }
+        catch (IllegalStateException alreadyStarted) {
+            // WebView already started in this process without a binding: its data
+            // directory is unknown, so fail closed.
+            return false;
+        }
+        processAppId = appId;
+        return true;
+    }
+
+    static synchronized boolean processBelongsTo(String appId) {
+        return processAppId != null && processAppId.equals(appId);
+    }
 
     static final String EXTRA_CHANNEL = "dev.nativekit.isolatedbrowser.channel";
     static final String EXTRA_SLOT = "dev.nativekit.isolatedbrowser.slot";
@@ -195,13 +223,16 @@ public class IsolatedBrowserActivity extends Activity {
             finish();
             return;
         }
+        // One WebView data directory per app id, set before WebView starts in this
+        // process: cookies, storage, IndexedDB, cache and service workers of this app
+        // live only there, whatever slot the host picked, and the next app in this slot
+        // (a new process) never opens them. A process bound to another app id refuses.
+        if (!bindProcessToApp(getIntent() == null ? null : getIntent().getStringExtra(EXTRA_APP_ID))) {
+            finish();
+            return;
+        }
         theme = BrowserTheme.system(this);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(theme.ground));
-        // One WebView data directory per slot process (Android 9+ forbids sharing one
-        // directory between processes), so cookies, storage, cache and the Chromium
-        // browser process are never shared with another slot or the remote browser.
-        try { WebView.setDataDirectorySuffix(MiniAppProcessSlots.dataDirectorySuffix(slot)); }
-        catch (IllegalStateException ignored) { /* This process already initialized WebView with its slot suffix. */ }
         incoming = new Messenger(new Handler(Looper.getMainLooper(), message -> {
             Bundle data = message.getData();
             String target = data.getString("sessionId", "");
@@ -309,8 +340,10 @@ public class IsolatedBrowserActivity extends Activity {
             rendererToken = required(intent, EXTRA_RENDERER_TOKEN);
             appId = required(intent, EXTRA_APP_ID);
             // The host chose this slot for this app id; a launch meant for another
-            // slot class (or without the host's channel) is refused.
-            if (intent.getIntExtra(EXTRA_SLOT, -1) != processSlot() || MiniAppProcessSlots.slotFor(appId) != processSlot()) throw new IllegalStateException("Mini-app launched in the wrong process slot");
+            // slot class, another app's process, or without the host's channel is refused.
+            if (intent.getIntExtra(EXTRA_SLOT, -1) != processSlot()) throw new IllegalStateException("Mini-app launched in the wrong process slot");
+            // One app id per process for the process's whole life (its data directory).
+            if (!processBelongsTo(appId)) throw new IllegalStateException("Mini-app launched in a process that belongs to another app");
             channel = intent.getParcelableExtra(EXTRA_CHANNEL);
             if (channel == null) throw new IllegalStateException("Host broker channel is missing");
             String title = required(intent, EXTRA_TITLE);

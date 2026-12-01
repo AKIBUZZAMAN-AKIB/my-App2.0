@@ -23,7 +23,7 @@ export interface IsolatedBrowserEvent {
 }
 
 export interface NativeKitIsolatedBrowserPlugin extends Plugin {
-  runtimeInfo(): Promise<{ supported: boolean; platform: string; apiLevel?: number; persistentPartitions: boolean; profilePartitions?: boolean; completeSiteDataDeletion?: boolean }>;
+  runtimeInfo(): Promise<{ supported: boolean; platform: string; apiLevel?: number; persistentPartitions: boolean; profilePartitions?: boolean; completeSiteDataDeletion?: boolean; /** Mini apps that may be open at once (Android: one per process slot, 6; iOS: 1). Missing = 1. */ maxConcurrentSessions?: number }>;
   isStaged(options: { appId: string; integrity: string }): Promise<{ staged: boolean }>;
   beginStage(options: StageMetadata): Promise<{ stageId: string }>;
   writeStageChunk(options: { stageId: string; path: string; offset: number; data: string; final: boolean }): Promise<{ bytesWritten: number }>;
@@ -48,6 +48,13 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     colorScheme?: 'dark' | 'light';
     hangTerminationDelayMs: number;
     /**
+     * Host-only: open sessions whose process slot must not be recycled for this launch
+     * (the opener of a launch-on-message, sessions with a pending apps.request). The
+     * Android host otherwise recycles the least-recently-used background app when all
+     * six slots are in use. Ignored on iOS.
+     */
+    protectedSessionIds?: string[];
+    /**
      * Android host watchdog budgets for the app's process slot. A slot over budget for
      * `warnAfterSamples` consecutive samples gets a 'resourceWarning' status; after
      * `killAfterSamples` it is killed and reported as 'processGone'. Ignored on iOS.
@@ -62,7 +69,7 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
       warnAfterSamples?: number;
       killAfterSamples?: number;
     };
-  }): Promise<{ origin: string }>;
+  }): Promise<{ origin: string; /** Android: the process slot the host assigned. */ slot?: number }>;
   openUrl(options: {
     sessionId: string;
     url: string;
