@@ -1,0 +1,18 @@
+{
+  "id": "com.akib.profit",
+  "name": "ProFit Habits",
+  "version": "24.1.0",
+  "entry": "index.html",
+  "description": "ProFit V24 habit tracker. Data is stored through the NativeKit native filesystem (per-app sandbox) instead of IndexedDB.",
+  "requestedCapabilities": [
+    "filesystem",
+    "messaging"
+  ],
+  "allowedHosts": [],
+  "networkMode": "sandboxed",
+  "colorScheme": "light",
+  "agent": {
+    "tools": "nativekit.agent.json",
+    "skill": "SKILL.md"
+  }
+}

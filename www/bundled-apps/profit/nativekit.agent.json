@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "appId": "com.akib.profit",
+  "skill": "SKILL.md",
+  "storage": {
+    "profit.data": {
+      "backend": "sharded-json",
+      "directory": "Data",
+      "path": "profit/store",
+      "shardBy": { "logs": "month" },
+      "description": "{ groups: [{id,name,color}], habits: [{id,groupId,name,type,minTarget,target,freq:{weekDays,monthDays},growth:{enabled,freq,step,unit}}], logs: { '<habitId>_<YYYY-MM-DD>': {val,note,ts} } }"
+    }
+  },
+  "tools": [
+    {
+      "name": "profit.read",
+      "description": "Read groups, habits and logs. Pass from/to (YYYY-MM-DD) to limit the logs to those days.",
+      "access": "read",
+      "execution": "storage",
+      "storage": "profit.data",
+      "operation": { "op": "read", "filter": { "field": "logs", "from": "from", "to": "to" } },
+      "input": { "type": "object", "properties": { "from": { "type": "string", "format": "date" }, "to": { "type": "string", "format": "date" } } }
+    },
+    {
+      "name": "profit.logHabit",
+      "description": "Set the log of one habit for one day. Replaces that day's value; the note is replaced only when note is given.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "profit.data",
+      "notify": { "topic": "profit.refresh" },
+      "operation": {
+        "op": "set-entry",
+        "field": "logs",
+        "key": "{habitId}_{date}",
+        "value": { "val": "{value}", "note": "{note}", "ts": "{$now}" },
+        "require": [{ "field": "habits", "match": "id", "input": "habitId" }]
+      },
+      "input": {
+        "type": "object",
+        "required": ["habitId", "date", "value"],
+        "properties": {
+          "habitId": { "type": "string", "maxLength": 64 },
+          "date": { "type": "string", "format": "date" },
+          "value": { "type": "string", "maxLength": 64, "description": "check: \"1\" done, \"0\" not done; count: a number as text; duration: minutes as text; clock: \"HH:MM\" (24h); any type: \"skip\" for a skipped day" },
+          "note": { "type": "string", "maxLength": 500 }
+        }
+      }
+    },
+    {
+      "name": "profit.removeLog",
+      "description": "Delete the log of one habit for one day.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "profit.data",
+      "notify": { "topic": "profit.refresh" },
+      "operation": { "op": "remove-entry", "field": "logs", "key": "{habitId}_{date}" },
+      "input": {
+        "type": "object",
+        "required": ["habitId", "date"],
+        "properties": { "habitId": { "type": "string", "maxLength": 64 }, "date": { "type": "string", "format": "date" } }
+      }
+    },
+    {
+      "name": "profit.addHabit",
+      "description": "Create a habit inside an existing group, scheduled every day, growth engine off. For count, duration and clock habits pass minTarget (start) and target (goal); minTarget above target means a habit to reduce.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "profit.data",
+      "notify": { "topic": "profit.refresh" },
+      "operation": {
+        "op": "append",
+        "field": "habits",
+        "id": { "prefix": "h", "style": "timestamp" },
+        "defaults": { "type": "check", "target": "1", "minTarget": "0" },
+        "item": {
+          "groupId": "{groupId}", "name": "{name}", "type": "{type}", "minTarget": "{minTarget}", "target": "{target}",
+          "freq": { "weekDays": [0, 1, 2, 3, 4, 5, 6], "monthDays": [] },
+          "growth": { "enabled": false, "freq": 7, "step": 1, "unit": "val" }
+        },
+        "require": [{ "field": "groups", "match": "id", "input": "groupId" }]
+      },
+      "input": {
+        "type": "object",
+        "required": ["name", "groupId"],
+        "properties": {
+          "name": { "type": "string", "maxLength": 80 },
+          "groupId": { "type": "string", "maxLength": 64 },
+          "type": { "type": "string", "enum": ["check", "count", "duration", "clock"] },
+          "target": { "type": "string", "maxLength": 16, "description": "goal: \"1\" for check (default), a number for count, minutes for duration, \"HH:MM\" for clock" },
+          "minTarget": { "type": "string", "maxLength": 16, "description": "starting target, same format as target (default \"0\")" }
+        }
+      }
+    },
+    {
+      "name": "profit.analytics",
+      "description": "Success, failed, skipped and missed days, success rate, current and best streak, computed by the app itself (targets, schedule and growth engine) for one habit or all habits. timeframe W = 7 days, M = 30 days (default), Y = 365 days.",
+      "access": "read",
+      "execution": "hidden-launch",
+      "topic": "agent.tool.profit.analytics",
+      "timeoutMs": 10000,
+      "input": {
+        "type": "object",
+        "properties": { "habitId": { "type": "string", "maxLength": 64 }, "timeframe": { "type": "string", "enum": ["W", "M", "Y"] } }
+      }
+    }
+  ]
+}

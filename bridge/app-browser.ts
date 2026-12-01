@@ -22,6 +22,7 @@ import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messag
 import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
+import { ensureBundledMiniApps } from './bundled-mini-apps';
 import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
 import { showPermissionDialog } from './mini-app-permission-dialog';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
@@ -1971,7 +1972,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   // ---- Mini-app agent tools (docs/MINI-APP-AGENT-TOOLS.md) --------------------------------
   // nativekit.agent.json and the skill file are package files: the package integrity hash
   // covers them, and the parsed manifest is cached per integrity.
-  const agentManifestCache = new Map<string, { integrity: string; manifest: AgentManifest; skill: string } | { integrity: string; none: true }>();
+  const agentManifestCache = new Map<string, { integrity: string; manifest: AgentManifest; skill: string } | { integrity: string; none: true; reason: string }>();
   async function agentAppEntry(appId: string): Promise<InstalledAgentApp | undefined> {
     const stored = await idbGet<StoredInstalledApp>('apps', appId);
     if (!stored) return undefined;
@@ -1979,7 +1980,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     if (!cached || cached.integrity !== stored.integrity) {
       const app = await getApp(appId);
       const file = app.files.find((item) => item.path === AGENT_MANIFEST_FILE);
-      if (!file) cached = { integrity: stored.integrity, none: true };
+      if (!file) cached = { integrity: stored.integrity, none: true, reason: `no ${AGENT_MANIFEST_FILE} in the package` };
       else {
         const text = textDecoder.decode(file.bytes);
         let skillPath: string | undefined;
@@ -1994,7 +1995,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           }
           cached = { integrity: stored.integrity, manifest, skill };
         }
-        catch (error) { console.warn(`[app-browser] ${appId}: ${AGENT_MANIFEST_FILE} ignored:`, serializeError(error).message); cached = { integrity: stored.integrity, none: true }; }
+        catch (error) { const reason = `${AGENT_MANIFEST_FILE} ignored: ${serializeError(error).message}`; console.warn(`[app-browser] ${appId}: ${reason}`); cached = { integrity: stored.integrity, none: true, reason }; }
       }
       agentManifestCache.set(appId, cached);
     }
@@ -2027,6 +2028,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   }
   const agentTools = createAgentToolBroker({
     listApps: async () => (await Promise.all((await idbGetAll<StoredInstalledApp>('apps')).map((app) => agentAppEntry(app.id).catch(() => undefined)))).filter((entry): entry is InstalledAgentApp => !!entry),
+    listSkipped: async () => {
+      const out: Array<{ appId: string; name?: string; reason: string }> = [];
+      for (const app of await idbGetAll<StoredInstalledApp>('apps')) {
+        const entry = await agentAppEntry(app.id).catch((error) => { out.push({ appId: app.id, name: app.manifest?.name, reason: `could not read the package: ${serializeError(error).message}` }); return null; });
+        if (entry !== undefined) continue;
+        const cached = agentManifestCache.get(app.id);
+        out.push({ appId: app.id, name: app.manifest?.name, reason: cached && 'none' in cached ? cached.reason : 'no agent tools' });
+      }
+      return out;
+    },
     sandboxFs: agentSandboxFs,
     ask: hostPermissionDialog,
     kv: {
@@ -2054,6 +2065,20 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
   });
   let unregisterAgentTools: (() => Promise<void>) | undefined;
+  let bundledAppsOnce: Promise<unknown> | undefined;
+  function ensureBundledApps(fetchFile?: (url: string) => Promise<Uint8Array>) {
+    if (!config.enabled) return Promise.resolve([]);
+    const fetcher = fetchFile ?? (config as any).bundledAppsFetch;
+    bundledAppsOnce ??= ensureBundledMiniApps({
+      isInstalled: async (appId) => !!(await idbGet<StoredInstalledApp>('apps', appId)),
+      install: (files) => installPackage(files.map((file) => ({ path: file.path, bytes: file.bytes, type: mimeType(file.path) })), {}),
+    }, fetcher).then((results) => {
+      for (const r of results) if (r.status === 'failed') console.warn(`[app-browser] bundled ${r.appId}: ${r.error}`);
+      if (results.some((r) => r.status === 'failed')) bundledAppsOnce = undefined; // retry next time
+      return results;
+    });
+    return bundledAppsOnce;
+  }
   let registeringAgentTools: Promise<void> | undefined;
 
   const identityConfig = normalizeIdentityConfig(config.identity);
@@ -3477,6 +3502,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       // Idempotent: concurrent calls share one registration.
       registerWithAgent: async () => {
         if (unregisterAgentTools) return { registered: true };
+        if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
+        // Mini apps shipped inside the app (www/bundled-apps) are installed first, so the
+        // agent has their tools even before the user installs anything in App Browser.
+        await ensureBundledApps().catch((error) => console.warn('[app-browser] bundled mini apps:', serializeError(error).message));
         if (!registeringAgentTools) {
           if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
           registeringAgentTools = registerAgentTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, agentTools)
@@ -3487,6 +3516,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         return { registered: true };
       },
       isRegisteredWithAgent: () => !!unregisterAgentTools,
+      ensureBundledApps: () => ensureBundledApps(),
       unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); return { registered: false }; },
     }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),

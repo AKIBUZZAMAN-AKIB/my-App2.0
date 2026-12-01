@@ -561,6 +561,11 @@ export type HiddenSession = { target: MessageTarget; close: () => Promise<void> 
 
 export type AgentToolBrokerDeps = {
   listApps: () => Promise<InstalledAgentApp[]>;
+  /**
+   * Installed apps that offer the agent nothing, with the reason (no nativekit.agent.json,
+   * invalid manifest, disabled). Only used to explain an empty miniapp_tools result.
+   */
+  listSkipped?: () => Promise<Array<{ appId: string; name?: string; reason: string }>>;
   /** Direct access to the app's own sandbox (directory Data), without opening the app. */
   sandboxFs: (appId: string) => ShardedFs;
   ask: (request: PermissionAsk) => Promise<PermissionChoice>;
@@ -752,6 +757,20 @@ export function createAgentToolBroker(deps: AgentToolBrokerDeps) {
     })));
   }
 
+  /** Why listTools() is empty: so the agent can tell the user what to fix instead of guessing. */
+  async function explainEmpty(): Promise<{ installedApps: number; skipped: Array<{ appId: string; name?: string; reason: string }>; hint: string }> {
+    const apps = await deps.listApps().catch(() => [] as InstalledAgentApp[]);
+    const skipped = [
+      ...apps.filter((app) => !app.enabled).map((app) => ({ appId: app.appId, name: app.name, reason: 'disabled in App Browser (a changed package is disabled until the user enables it again)' })),
+      ...(await (deps.listSkipped?.() ?? Promise.resolve([])).catch(() => [])),
+    ];
+    const installedApps = new Set([...apps.map((app) => app.appId), ...skipped.map((entry) => entry.appId)]).size;
+    const hint = installedApps === 0
+      ? 'No mini-app package is installed in App Browser. Built-in pages (e.g. www/profit.html) are not mini apps and expose no agent tools; install the package (with nativekit.agent.json + SKILL.md) in App Browser.'
+      : 'Mini apps are installed but none offers usable agent tools; see skipped[].reason.';
+    return { installedApps, skipped, hint };
+  }
+
   async function getSkill(appId: string): Promise<string> {
     const app = await findApp(appId);
     return app.skill || app.manifest.tools.map((tool) => `- ${tool.name} (${tool.access}): ${tool.description}`).join('\n');
@@ -825,6 +844,7 @@ export function createAgentToolBroker(deps: AgentToolBrokerDeps) {
 
   return {
     listTools,
+    explainEmpty,
     getSkill,
     call,
     undo,
@@ -853,7 +873,11 @@ export async function registerAgentTools(registry: UiToolRegistrar, broker: Agen
       name: 'miniapp_tools',
       description: 'List the tools that installed mini apps offer (habits, notes, ...). Call miniapp_skill for an app before you use its tools.',
       inputSchema: { type: 'object', properties: {} },
-      execute: async () => ({ tools: await broker.listTools() }),
+      execute: async () => {
+        const tools = await broker.listTools();
+        // An empty list used to come back with no explanation, so the agent could only guess.
+        return tools.length ? { tools } : { tools, ...(await broker.explainEmpty()) };
+      },
     }),
     registry.register({
       name: 'miniapp_skill',
