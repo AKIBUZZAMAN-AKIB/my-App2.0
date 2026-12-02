@@ -16,7 +16,7 @@
      drawn under the status bar and gets the real height. In a plain browser it
      is env(), so a notch is still cleared. */
   --mn-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
-  --mn-bar-h: 3.5rem;
+  --mn-bar-h: 56px;   /* FIXED px: the same bar height on every page */
   --mn-bar-space: calc(var(--mn-bar-h) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   --mn-safe-bottom: var(--mn-bar-space);
   /* THE one bottom reservation: the bar's height plus the system inset under

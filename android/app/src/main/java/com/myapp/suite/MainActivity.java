@@ -244,6 +244,9 @@ public class MainActivity extends BridgeActivity {
     private void installImmersiveJsBridge() {
         WebView wv = getBridge() != null ? getBridge().getWebView() : null;
         if (wv == null) return;
+        // The system font scale must never resize the bottom bar or the layout of the apps:
+        // text keeps its CSS size (Android's "font size" setting does not scale the WebView).
+        try { wv.getSettings().setTextZoom(100); } catch (Throwable ignored) {}
         wv.addJavascriptInterface(new Object() {
             @JavascriptInterface
             public void setFullscreen(final boolean on) {
