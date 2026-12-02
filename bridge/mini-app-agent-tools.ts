@@ -1065,7 +1065,7 @@ export async function registerAgentTools(registry: UiToolRegistrar, broker: Agen
   const settled = await Promise.allSettled([
     registry.register({
       name: 'miniapp_tools',
-      description: 'List the tools that the app\'s built-in pages (source "builtin": ProFit habits, Calendar, Academic) and installed mini apps (source "miniapp") offer. Call miniapp_skill for an app before you use its tools.',
+      description: 'List the tools that the app\'s built-in pages (source "builtin": ProFit habits, Calendar, Academic) and installed mini apps (source "miniapp") offer. Built-in page tools (e.g. calendar_read, calendar_addEvent) are also registered directly; call those for calendar questions. Call miniapp_skill for an app before you use its tools.',
       inputSchema: { type: 'object', properties: {} },
       execute: async () => {
         const tools = await broker.listTools();
@@ -1105,5 +1105,43 @@ export async function registerAgentTools(registry: UiToolRegistrar, broker: Agen
     await unregisterAll();
     throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
   }
+  // Built-in pages (Calendar, ProFit, Academic) also get one direct tool per page tool
+  // ("calendar.read" -> ui__calendar_read). Weak/free models never did the miniapp_tools ->
+  // miniapp_skill -> miniapp_call discovery and told the user they had no calendar access;
+  // names with "." are also rejected by OpenAI-style routers (^[a-zA-Z0-9_-]+$). Best effort:
+  // the three generic tools stay registered even when these fail.
+  const direct = await registerBuiltinDirectTools(registry, broker).catch(() => [] as Array<{ unregister: () => Promise<void> }>);
+  handles.push(...direct);
   return unregisterAll;
+}
+
+/** "calendar.addEvent" -> "calendar_addEvent" (valid function name, <= 44 chars so ui__ fits in 48). */
+export function directToolName(tool: string): string {
+  return tool.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 44);
+}
+
+async function registerBuiltinDirectTools(registry: UiToolRegistrar, broker: AgentToolBroker): Promise<Array<{ unregister: () => Promise<void> }>> {
+  const tools = (await broker.listTools()).filter((tool) => tool.source === 'builtin');
+  const seen = new Set<string>(['miniapp_tools', 'miniapp_skill', 'miniapp_call']);
+  const out: Array<{ unregister: () => Promise<void> }> = [];
+  for (const tool of tools) {
+    const name = directToolName(tool.tool);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const write = tool.access !== 'read';
+    const schema = isObject(tool.input) ? tool.input as Record<string, unknown> : { type: 'object', properties: {} };
+    try {
+      out.push(await registry.register({
+        name,
+        description: `${tool.appName} (built into this app): ${tool.description}${write ? ' Changes data; the app asks the user first.' : ''} Use it directly when the user asks about their ${tool.appName.toLowerCase()} (e.g. today's events, add a class).`.slice(0, 1000),
+        inputSchema: schema,
+        execute: async (args, context) => {
+          const result = await broker.call(tool.appId, tool.tool, args ?? {}, { sessionKey: context?.sessionKey });
+          if (!result.ok) return { content: [{ type: 'text', text: `${result.code}: ${result.error}` }], structuredContent: result, isError: true };
+          return result;
+        },
+      }));
+    } catch { /* one refused tool must not hide the others */ }
+  }
+  return out;
 }

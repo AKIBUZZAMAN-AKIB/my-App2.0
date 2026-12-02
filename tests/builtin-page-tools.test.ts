@@ -580,4 +580,14 @@ describe('built-in pages beside installed mini apps', () => {
     expect(listed.tools[0]).toMatchObject({ appId: PROFIT, source: 'builtin', page: 'profit.html' });
     expect(listed.skipped).toHaveLength(1);
   });
+
+  it('registers built-in page tools directly with valid function names (calendar_read works without discovery)', async () => {
+    const t = setup({});
+    const registered = new Map<string, any>();
+    await registerAgentTools({ register: async (tool: any) => { registered.set(tool.name, tool); return { unregister: async () => {} }; } } as any, t.broker);
+    for (const name of registered.keys()) expect(name).toMatch(/^[a-zA-Z0-9_-]{1,44}$/);
+    expect([...registered.keys()]).toEqual(expect.arrayContaining(['calendar_read', 'calendar_addEvent', 'calendar_removeEvent', 'calendar_listSubjects']));
+    const read = await registered.get('calendar_read').execute({}, { sessionKey: 's' });
+    expect(read.isError).not.toBe(true);
+  });
 });
