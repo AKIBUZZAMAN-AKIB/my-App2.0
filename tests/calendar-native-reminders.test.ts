@@ -188,7 +188,12 @@ describe("native reminder plumbing (source checks)", () => {
 		const s = read(`${JAVA}AlarmScheduler.java`);
 		expect(s).toContain("setAlarmClock");
 		expect(s).toContain("setExactAndAllowWhileIdle");
-		expect(s).toContain("ReminderNotifier.post(context, alarm.getString(\"id\"), alarm)");
+		// A missed one-shot reminder is shown late, at most once (claimFire dedupes it against the
+		// receiver and the backup alarm), and app start re-arms everything through restoreAll().
+		const restore = s.slice(s.indexOf("void restoreAll()"), s.indexOf("List<JSONObject> list()"));
+		expect(restore).toContain("ReminderNotifier.claimFire(context, id, at)");
+		expect(restore).toContain("ReminderNotifier.post(context, id, alarm)");
+		expect(restore.indexOf("claimFire")).toBeLessThan(restore.indexOf("ReminderNotifier.post"));
 		const boot = read(`${JAVA}BootReceiver.java`);
 		expect(boot).toContain("restoreAll()");
 		expect(boot).toContain("ACTION_TIMEZONE_CHANGED");
