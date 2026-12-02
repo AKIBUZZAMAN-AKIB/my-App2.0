@@ -1,9 +1,9 @@
 /* ==========================================================================
    My App — shared runtime styles, injected at build time into every page.
 
-   Only keyboard-driven adjustments live here; the apps keep their own look.
    --keyboard-height / .nk-keyboard are published by MainActivity from the real
-   WindowInsets IME value, so nothing here guesses.
+   WindowInsets IME value, so nothing here guesses. The keyboard never resizes
+   the WebView or moves the bar; runtime.js only scrolls the focused field up.
    ========================================================================== */
 
 /* The bar is docked: its height plus the real system-bar inset is exactly the
@@ -27,18 +27,6 @@ input, textarea, [contenteditable="true"], [contenteditable=""] {
   scroll-margin-bottom: 3.5rem;
 }
 
-/* While typing, the bar slides away and MainActivity has shrunk the WebView so
-   it ends at the top of the keyboard: there is no bar and no system inset left
-   to clear, so the composer sits right on the keyboard. */
-html.nk-keyboard {
-  --mn-safe-bottom: 0px;
-}
-
-/* Pages that centre a sheet on the shorter viewport stay centred while typing. */
-html.nk-keyboard {
-  --app-visible-height: 100dvh; /* the WebView itself is already above the keyboard */
-}
-
 /* ==========================================================================
    System navigation area (the phone's own back/home buttons under the bottom
    bar). This build is edge-to-edge, so that strip used to be fully transparent:
@@ -59,21 +47,12 @@ html.nk-keyboard {
   transition: background-color 200ms ease;
 }
 
-/* While the keyboard is up the system bar is covered by it; the strip would
-   only steal height from the app, so it collapses to nothing. */
-html.nk-keyboard .mn-base {
-  height: 0;
-}
-
 /* Fixed-height pages with a control behind the bar (see nav.js): the body ends
-   above the bar (--mn-reserve is the bar's measured height). While typing the
-   bar is hidden, so the field sits right on the keyboard. */
+   above the bar (--mn-reserve is the bar's measured height). The keyboard does
+   not change any of this: it covers the bar and the layout stays put. */
 html.mn-reserve-bottom body {
   box-sizing: border-box;
   padding-bottom: var(--mn-reserve, var(--mn-safe-bottom)) !important;
-}
-html.mn-reserve-bottom.nk-keyboard body {
-  padding-bottom: 0px !important;
 }
 
 /* Full-screen frames (height: 100dvh, inset: 0 …) that hold the app's whole
@@ -86,9 +65,6 @@ html.mn-reserve-bottom.nk-keyboard body {
   padding-bottom: calc(var(--mn-frame-pad, 0px) + var(--mn-frame-extra, var(--mn-reserve, var(--mn-bar-space)))) !important;
   scroll-padding-bottom: var(--mn-reserve, var(--mn-bar-space));
 }
-html.nk-keyboard [data-mn-frame] {
-  padding-bottom: var(--mn-frame-pad, 0px) !important;
-}
 
 /* Floating controls placed against the bottom of the screen (a + button, a
    toast) are lifted by the bar's height, keeping the gap they were designed
@@ -97,9 +73,6 @@ html.nk-keyboard [data-mn-frame] {
 [data-mn-lift] {
   translate: 0 calc(-1 * var(--mn-reserve, var(--mn-bar-space))) !important;
   transition: translate 220ms cubic-bezier(0.22, 0.7, 0.28, 1);
-}
-html.nk-keyboard [data-mn-lift] {
-  translate: none !important;
 }
 
 /* Inert spacer for document-scrolled pages: keeps the last line of content

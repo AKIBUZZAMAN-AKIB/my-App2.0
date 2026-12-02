@@ -11,9 +11,9 @@
       --safe-area-inset-* CSS variables on <html>; this script rewrites the
       pages' own inline styles so those variables are used (with env() kept as
       the fallback for the plain web target).
-   2. KEYBOARD. MainActivity publishes --keyboard-height and resizes the
-      WebView, and this script makes sure the field being typed into is always
-      scrolled into the visible part of that (now smaller) viewport.
+   2. KEYBOARD. MainActivity publishes --keyboard-height and does NOT resize
+      the WebView: the keyboard covers the bottom of the page like in a phone
+      browser, and this script scrolls the field being typed into above it.
    3. NATIVE GLUE. Deep links (myapp://…), the hardware back button, and one
       consistent way to open an https: page in the in-app browser instead of
       the dead target="_blank" that the Android WebView silently drops.
@@ -77,40 +77,139 @@
   } catch { /* observation is a nicety, never a hard dependency */ }
 
   /* ------------------------------------------------------------------ *
-   * 2. Keyboard: keep the focused field inside the visible viewport
+   * 2. Keyboard: the keyboard COVERS the page, the field is scrolled above it
+   *
+   * The WebView never changes size for the keyboard (so the bottom bar and
+   * every 100dvh layout stay put, like in a phone browser). The keyboard just
+   * covers the bottom --keyboard-height px. When the focused field would be
+   * under it, scroll the nearest scrollers; if the page cannot scroll far
+   * enough (a fixed sheet, a full-screen frame), lift that layer by the missing
+   * distance with `translate` and put it back when the keyboard closes.
    * ------------------------------------------------------------------ */
 
   const isTextField = (el) => !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+  const KEYBOARD_GAP = 16;     // air between the field and the keyboard, px
+  const TOP_GAP = 8;           // never push the field off the top, px
+  const root = document.documentElement;
 
-  function scrollFieldIntoView(field) {
-    if (!isTextField(field)) return;
-    try {
-      // 'nearest' moves the page the shortest distance that keeps the field
-      // visible: centring used to yank the whole page up whenever the keyboard
-      // opened, leaving a blank band in the middle of the app.
-      field.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-    } catch {
-      try { field.scrollIntoView(); } catch { /* nothing else to do */ }
+  function keyboardHeight() {
+    if (!root.classList.contains('nk-keyboard')) return 0;
+    return parseFloat(getComputedStyle(root).getPropertyValue('--keyboard-height')) || 0;
+  }
+
+  // What was moved for the keyboard, so it can be put back exactly.
+  const lifted = [];   // { el, inline, priority }
+
+  function restoreLifted() {
+    while (lifted.length) {
+      const { el, inline, priority } = lifted.pop();
+      if (inline) el.style.setProperty('translate', inline, priority);
+      else el.style.removeProperty('translate');
+    }
+    if (root.dataset.nkKbPad) {
+      root.style.removeProperty('padding-bottom');
+      delete root.dataset.nkKbPad;
     }
   }
 
-  document.addEventListener('focusin', (event) => {
-    const field = event.target;
+  function liftLayer(layer, distance) {
+    const known = lifted.find((entry) => entry.el === layer);
+    const base = known ? known.distance : 0;
+    if (!known) {
+      lifted.push({
+        el: layer,
+        inline: layer.style.getPropertyValue('translate'),
+        priority: layer.style.getPropertyPriority('translate'),
+        distance: 0,
+      });
+    }
+    const entry = lifted.find((item) => item.el === layer);
+    entry.distance = base + distance;
+    // A layer the bar already lifts (data-mn-lift) keeps that lift on top.
+    const bar = layer.hasAttribute('data-mn-lift') ? 'var(--mn-reserve, 0px) + ' : '0px + ';
+    layer.style.setProperty('translate', `0 calc(-1 * (${bar}${entry.distance}px))`, 'important');
+  }
+
+  function revealField(field) {
     if (!isTextField(field)) return;
-    // Once immediately (the keyboard animation already started) and once after
-    // it settles, because the first attempt runs against the old viewport.
-    window.setTimeout(() => scrollFieldIntoView(field), 60);
-    window.setTimeout(() => scrollFieldIntoView(field), 380);
+    const keyboard = keyboardHeight();
+    if (keyboard <= 0) return;   // no keyboard over the page: the browser handles it
+    const limit = window.innerHeight - keyboard - KEYBOARD_GAP;
+    let rect = field.getBoundingClientRect();
+    let missing = rect.bottom - limit;
+    if (missing <= 0.5) return;
+    // A field taller than the free space keeps its top visible.
+    missing = Math.min(missing, Math.max(0, rect.top - TOP_GAP));
+    if (missing <= 0.5) return;
+
+    let fixedLayer = null;
+    for (let el = field.parentElement; el && missing > 0.5; el = el.parentElement) {
+      const isRoot = el === document.body || el === root;
+      const style = getComputedStyle(el);
+      if (!isRoot && style.position === 'fixed' && !fixedLayer) fixedLayer = el;
+      const scrollsY = /(auto|scroll|overlay)/.test(style.overflowY);
+      if (!isRoot && !scrollsY) continue;
+      const scroller = isRoot ? document.scrollingElement : el;
+      if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) continue;
+      const before = scroller.scrollTop;
+      scroller.scrollTop = before + missing;
+      missing -= scroller.scrollTop - before;
+    }
+    if (missing <= 0.5) return;
+
+    // The page could not scroll far enough. A fixed layer (a sheet or dialog)
+    // is lifted; any other page gets room at its end so it CAN scroll.
+    if (fixedLayer) {
+      liftLayer(fixedLayer, missing);
+      return;
+    }
+    const scroller = document.scrollingElement;
+    if (scroller) {
+      root.dataset.nkKbPad = '1';
+      root.style.setProperty('padding-bottom', `${keyboard}px`, 'important');
+      const before = scroller.scrollTop;
+      scroller.scrollTop = before + missing;
+    }
+  }
+
+  let revealTimer = 0;
+  function scheduleReveal(delay) {
+    window.clearTimeout(revealTimer);
+    revealTimer = window.setTimeout(() => {
+      revealTimer = 0;
+      const field = document.activeElement;
+      if (keyboardHeight() > 0) revealField(field);
+      else if (!isTextField(field)) restoreLifted();
+    }, delay);
+  }
+
+  document.addEventListener('focusin', (event) => {
+    if (!isTextField(event.target)) return;
+    // The keyboard animates in after focus, and --keyboard-height is published
+    // once the inset arrives: try early and again once it has settled.
+    scheduleReveal(80);
+    window.setTimeout(() => scheduleReveal(0), 400);
   }, true);
 
-  // The native side flips this class whenever the IME inset changes.
+  document.addEventListener('focusout', () => {
+    window.setTimeout(() => {
+      if (!isTextField(document.activeElement)) restoreLifted();
+    }, 150);
+  }, true);
+
+  // MainActivity flips the class and the --keyboard-height variable whenever
+  // the keyboard opens, closes or changes height (suggestion strip, split view).
   try {
     new MutationObserver(() => {
-      if (!document.documentElement.classList.contains('nk-keyboard')) return;
-      const field = document.activeElement;
-      if (isTextField(field)) window.setTimeout(() => scrollFieldIntoView(field), 120);
-    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      if (!root.classList.contains('nk-keyboard')) { restoreLifted(); return; }
+      scheduleReveal(60);
+    }).observe(root, { attributes: true, attributeFilter: ['class', 'style'] });
   } catch { /* optional */ }
+
+  // Back from another app: nothing may stay lifted for a keyboard that is gone.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && keyboardHeight() <= 0) restoreLifted();
+  });
 
   /* ------------------------------------------------------------------ *
    * 3. Native glue

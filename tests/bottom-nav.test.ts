@@ -24,9 +24,18 @@ describe('bottom bar — always there', () => {
     expect(navJs).toContain('if (mounted || !document.body) return;');
   });
 
-  it('hides only for the keyboard, never while switching apps', () => {
+  it('never hides or moves: not for the keyboard, not while switching apps', () => {
     expect(navCss).not.toMatch(/mnLeaving|data-mn-leaving/);
-    expect(navCss).toContain('.mn-nav[data-hidden="true"]');
+    expect(navCss).not.toContain('data-hidden');
+    expect(navJs).not.toMatch(/conceal\(|setHidden\(true\)/);
+    // coming back from another app repairs stale state
+    expect(navJs).toContain("document.addEventListener('visibilitychange'");
+    expect(navJs).toContain("window.addEventListener('focus', repair)");
+  });
+
+  it('is not lifted by the keyboard: no keyboard-only layout overrides remain', () => {
+    expect(runtimeCss).not.toMatch(/html\.nk-keyboard[^{]*\{[^}]*(padding-bottom|translate|height)/);
+    expect(runtimeCss).not.toMatch(/--mn-safe-bottom: 0px/);
   });
 });
 
@@ -76,8 +85,6 @@ describe('bottom bar — apps stay above it', () => {
   it('pads screen-tall frames and lifts floating buttons by the bar height', () => {
     expect(runtimeCss).toMatch(/\[data-mn-frame\] \{[^}]*padding-bottom: calc\(var\(--mn-frame-pad, 0px\) \+ var\(--mn-frame-extra, var\(--mn-reserve/);
     expect(runtimeCss).toMatch(/\[data-mn-lift\] \{[^}]*translate: 0 calc\(-1 \* var\(--mn-reserve/);
-    expect(runtimeCss).toMatch(/html\.nk-keyboard \[data-mn-frame\]/);
-    expect(runtimeCss).toMatch(/html\.nk-keyboard \[data-mn-lift\]/);
   });
 
   it('never pads the same frame twice and lets a page opt out', () => {
@@ -88,5 +95,32 @@ describe('bottom bar — apps stay above it', () => {
   it('remembers the bottom inset so the first frame already clears the phone buttons', () => {
     expect(navJs).toContain("localStorage.setItem('mn:inset-bottom', bottom)");
     expect(themeBoot).toContain("localStorage.getItem('mn:inset-bottom')");
+  });
+});
+
+describe('keyboard covers the page instead of resizing it', () => {
+  const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+  const activity = read('android/app/src/main/java/com/myapp/suite/MainActivity.java');
+  const configure = read('scripts/configure-native.mjs');
+  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  const runtimeJs = read('www/shell/runtime.js');
+
+  it('never shrinks the WebView and keeps the bottom inset constant', () => {
+    expect(activity).not.toContain('available < full');
+    expect(activity).toContain('SOFT_INPUT_ADJUST_NOTHING');
+    expect(activity).toMatch(/int bottom = Math\.round\(lastInsetBottom \/ density\);/);
+    expect(manifest).toContain('windowSoftInputMode="adjustNothing"');
+    expect(configure).toContain('windowSoftInputMode="adjustNothing"');
+    expect(configure).toContain('SOFT_INPUT_ADJUST_NOTHING');
+  });
+
+  it('re-measures when the app comes back to the front', () => {
+    expect(activity).toMatch(/onResume\(\)[\s\S]*appliedImeHeight = -1;[\s\S]*requestApplyInsets/);
+  });
+
+  it('scrolls the focused field above the keyboard and restores what it lifted', () => {
+    expect(runtimeJs).toContain('function revealField');
+    expect(runtimeJs).toContain('function restoreLifted');
+    expect(runtimeJs).toContain('--keyboard-height');
   });
 });

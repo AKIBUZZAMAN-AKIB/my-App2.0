@@ -563,66 +563,22 @@
     nav.addEventListener('pointerover', warm, { passive: true, capture: true });
   }
 
-  /* The bar is permanent: scrolling never hides it, so it always sits right
-     above the phone's system buttons. Only the on-screen keyboard moves it out
-     of the way, because the app's composer needs that space. */
+  /* The bar is permanent and never moves: not for scrolling, not for the
+     keyboard, not for an app switch. The WebView keeps one fixed size and the
+     on-screen keyboard simply covers the bottom of the page, like in a browser.
+     Nothing here hides or shifts the bar any more. What stays is a repair for
+     stale state: whenever the app comes back to the front, the bar is shown
+     again and the layout measurements are taken fresh. */
   function wireAutoHide(nav) {
-    let hidden = false;
-    let typed = false;
-
-    const reveal = () => { if (hidden) { hidden = false; setHidden(false); } };
-    const conceal = () => { if (!hidden) { hidden = true; setHidden(true); } };
-
-    // Never sit on top of the on-screen keyboard or a focused field.
-    document.addEventListener('focusin', (event) => {
-      const el = event.target;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
-        typed = true;
-        conceal();
-      }
-    });
-    document.addEventListener('focusout', () => {
-      window.setTimeout(() => {
-        const active = document.activeElement;
-        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
-        typed = false;
-        reveal();
-      }, 120);
-    });
-
-    // The native shell marks <html> with nk-keyboard while the keyboard is up.
-    // It shrinks the WebView itself, so innerHeight and visualViewport shrink
-    // together and the size check below cannot see the keyboard: this class is
-    // the reliable signal on the phone.
-    const root = document.documentElement;
-    const nativeKeyboard = () => root.classList.contains('nk-keyboard');
-    if (typeof MutationObserver === 'function') {
-      let wasOpen = nativeKeyboard();
-      if (wasOpen) conceal();
-      new MutationObserver(() => {
-        const open = nativeKeyboard();
-        if (open === wasOpen) return;
-        wasOpen = open;
-        if (open) conceal();
-        else if (!typed) reveal();
-      }).observe(root, { attributes: true, attributeFilter: ['class'] });
-    }
-
-    // In a plain browser visualViewport shrinks when the keyboard opens, even
-    // when no field is focused.
-    const vv = window.visualViewport;
-    if (vv) {
-      const onResize = () => {
-        const shrunk = window.innerHeight - vv.height > 140;
-        if (shrunk || nativeKeyboard()) conceal();
-        else if (!typed) reveal();
-      };
-      vv.addEventListener('resize', onResize, { passive: true });
-    }
-
-    // A double tap on the very bottom edge re-opens a hidden bar (no app content
-    // is stolen: the listener only reacts inside the bar's own hit area).
-    nav.addEventListener('touchstart', reveal, { passive: true });
+    const repair = () => {
+      setHidden(false);
+      nav.style.transform = '';
+      scheduleClearance(60);
+    };
+    repair();
+    window.addEventListener('pageshow', repair);
+    window.addEventListener('focus', repair);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) repair(); });
   }
 
   let mounted = false;

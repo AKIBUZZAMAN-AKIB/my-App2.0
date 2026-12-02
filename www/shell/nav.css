@@ -6,7 +6,8 @@
    exists), so it is in the very first frame of every app and never blinks out
    while switching apps. The active pill slides to the new tab with a spring,
    and the slide carries on across the page change (see nav.js).
-   Only the on-screen keyboard may push the bar out of the way.
+   The bar never moves: the on-screen keyboard just covers it (the WebView keeps
+   one fixed size), so it is always in the same place.
    ========================================================================== */
 
 :root {
@@ -129,12 +130,6 @@ html[data-mn-tone="dark"] {
   pointer-events: none;
   background: linear-gradient(to top, var(--mn-glass-shadow), transparent);
   opacity: 0.55;
-}
-
-/* Only the keyboard may push the bar away — never a scroll, never an app switch. */
-.mn-nav[data-hidden="true"] {
-  transform: translateY(100%);
-  opacity: 0;
 }
 
 @media (prefers-contrast: more) {
@@ -262,7 +257,7 @@ html { scroll-padding-bottom: var(--mn-bar-space, 3.5rem); }
   ::view-transition-new(*) {
     animation: none !important;
   }
-  .mn-nav, .mn-nav[data-hidden="true"] { transition-duration: 1ms; }
+  .mn-nav { transition-duration: 1ms; }
   .mn-pill, .mn-pill::before, .mn-tab, .mn-ico { transition-duration: 1ms !important; }
   .mn-tab[aria-current="page"] .mn-ico { transform: none; }
 }

@@ -56,6 +56,16 @@ public class MainActivity extends BridgeActivity {
         // dark windowBackground showed through the transparent bars — users saw a
         // permanent dark strip instead of the page.
         applyBlendWindow();
+        // KEYBOARD = COVER, NEVER RESIZE. The window is never resized or panned
+        // for the keyboard (API 30+): the WebView keeps one fixed size, the
+        // keyboard simply covers the bottom of it, exactly like a phone browser
+        // with interactive-widget=resizes-visual. The IME inset is still
+        // delivered to the insets listener below, so the page can scroll the
+        // focused field above the keyboard. Before API 30 the IME inset is only
+        // delivered with adjustResize, so those devices keep it.
+        getWindow().setSoftInputMode(android.os.Build.VERSION.SDK_INT >= 30
+                ? android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                : android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         installFullscreenImmersiveWatcher();
         installImmersiveJsBridge();
         installImeFallback();
@@ -72,11 +82,9 @@ public class MainActivity extends BridgeActivity {
             lastInsetRight = bars.right;
             lastInsetBottom = bars.bottom;
             lastInsetLeft = bars.left;
-            // KEYBOARD: edge-to-edge means the system never resizes the window
-            // for the IME, so the WebView itself is shrunk to end at the top of
-            // the keyboard (applyImeInset): fixed composers and 100dvh layouts
-            // follow it like in a phone browser. The manifest asks for
-            // adjustResize so this inset is dispatched on every Android version.
+            // KEYBOARD: only measured here and published as --keyboard-height.
+            // Nothing is resized or moved for it (see applyImeInset), so the
+            // bottom bar and every 100dvh layout keep their size and place.
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0;
             if (imeVisible) imeInsetsSeen = true;
@@ -174,6 +182,12 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         applyBlendWindow(); // re-apply if the theme/system reset bar colors
         applyBarsTone();    // and keep the icon tone the page asked for
+        // Coming back from another app: forget any size or inset remembered
+        // from before and measure everything again, so nothing stale survives.
+        appliedImeHeight = -1;
+        applyImeInset();
+        ViewCompat.requestApplyInsets(getWindow().getDecorView());
+        injectSafeAreaCss();
     }
 
     // FULLSCREEN IMMERSIVE: when HTML content (e.g. a video) calls the HTML5
@@ -403,38 +417,26 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Edge-to-edge (targetSdk 35+) stops the system from resizing the window for
-     * the keyboard, so the WebView itself has to shrink: the same reflow a phone
-     * browser does. The new height ends exactly at the top of the keyboard,
-     * measured in window coordinates, so if a system ever does resize the window
-     * itself, nothing is covered and the WebView simply stays match_parent
-     * (no double lift).
+     * The keyboard never changes the WebView's size. It always fills its parent
+     * (below the status bar strip): the bottom bar and 100dvh layouts therefore
+     * stay exactly where they are after an app switch or a keyboard open/close,
+     * and the keyboard just covers the bottom of the page like in a browser.
+     * Only the keyboard's height is kept, for the page to scroll fields into view.
      */
     private void applyImeInset() {
         WebView webView = getBridge() == null ? null : getBridge().getWebView();
         if (webView == null) return;
-        android.view.ViewParent rawParent = webView.getParent();
-        if (!(rawParent instanceof View)) return;
-        View parent = (View) rawParent;
         android.view.ViewGroup.LayoutParams params = webView.getLayoutParams();
         if (params == null) return;
 
         int topMargin = currentTopMargin();
         int imeBottom = Math.max(0, currentImeBottom());
-        lastKeyboardHeight = imeBottom > 0 ? Math.max(0, imeBottom - lastInsetBottom) : 0;
+        // Full height the keyboard covers, from the bottom edge of the screen:
+        // the WebView ends at the screen's bottom edge, so this is what the page needs.
+        lastKeyboardHeight = imeBottom;
         int height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-        if (imeBottom > 0) {
-            int full = parent.getHeight();
-            int windowHeight = getWindow().getDecorView().getHeight();
-            if (full <= 0 || windowHeight <= 0) return;   // not laid out yet; the next pass fixes it
-            int[] at = new int[2];
-            parent.getLocationInWindow(at);
-            // The WebView starts topMargin below the parent's top edge.
-            int available = (windowHeight - imeBottom) - at[1] - topMargin;
-            if (available <= 0) return;
-            if (available < full - topMargin) height = available;
-        }
-        if (appliedImeHeight == height && appliedTopMargin == topMargin) return;
+        if (appliedImeHeight == height && appliedTopMargin == topMargin
+                && params.height == height) return;
         appliedImeHeight = height;
         appliedTopMargin = topMargin;
         if (params instanceof ViewGroup.MarginLayoutParams) {
@@ -476,9 +478,9 @@ public class MainActivity extends BridgeActivity {
         int top = edgeToEdgePage ? Math.round(lastInsetTop / density) : 0;
         int right = Math.round(lastInsetRight / density);
         boolean keyboardOpen = currentImeBottom() > 0;
-        // While the keyboard is open the WebView ends at its top edge, far above
-        // the navigation bar, so there is no bottom inset left to clear.
-        int bottom = keyboardOpen ? 0 : Math.round(lastInsetBottom / density);
+        // The bottom inset never changes with the keyboard: the bar keeps its
+        // exact height, the keyboard just covers it.
+        int bottom = Math.round(lastInsetBottom / density);
         int left = Math.round(lastInsetLeft / density);
         int keyboard = keyboardOpen ? Math.max(1, Math.round(lastKeyboardHeight / density)) : 0;
         String script = String.format(Locale.US,
