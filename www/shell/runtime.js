@@ -303,6 +303,7 @@
 
   // Deep links: myapp://agent, myapp://store … resolve to the real page.
   (async () => {
+    if (window.__MN_CHILD__ || window.__MN_SHELL__) return; // the shell (host.js) owns deep links
     const app = nativeKit()?.app;
     if (!app?.onUrlOpen) return;
     try {
@@ -321,6 +322,7 @@
   // Hardware back: apps may cancel it with a `myapp:back` listener; otherwise
   // the shell goes home first and only then lets the app close.
   (async () => {
+    if (window.__MN_CHILD__ || window.__MN_SHELL__) return; // the shell (host.js) owns the back button
     const app = nativeKit()?.app;
     if (!app?.onBackButton) return;
     try {

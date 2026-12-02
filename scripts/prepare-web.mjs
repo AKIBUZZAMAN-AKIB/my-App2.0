@@ -7,14 +7,17 @@ import { pathToFileURL } from 'node:url';
 import { rootDir, resolveInsideRoot, validateConfig } from './config-lib.mjs';
 
 const BRIDGE_MARKER = 'data-nativekit-bridge';
-const BRIDGE_TAG = '<script src="./nativekit.js" data-nativekit-bridge></script>';
+// In a frame of the shell the native side answers plugin calls on the TOP window's Capacitor object
+// only, so the frame uses that very object (same origin). Runs before the bridge, which reads it.
+const CAP_ALIAS = '<script src="./shell/capalias.js" data-nativekit-bridge></script>';
+const BRIDGE_TAG = CAP_ALIAS + '<script src="./nativekit.js" data-nativekit-bridge></script>';
 // A page that opts in with <meta name="nativekit-bridge" content="defer"> gets the bridge as a
 // deferred script: the HTML (and an inline first-paint skeleton) is painted before the ~650 KB
 // bridge is parsed, instead of a blank screen. Deferred scripts still run in document order,
 // before the page's own deferred/module scripts and before DOMContentLoaded, so code that
 // runs from those (and from the shell's deferred nav/runtime scripts) still finds NativeKit.
 // Only for pages whose inline/sync scripts never touch NativeKit at parse time.
-const BRIDGE_TAG_DEFER = '<script defer src="./nativekit.js" data-nativekit-bridge></script>';
+const BRIDGE_TAG_DEFER = CAP_ALIAS + '<script defer src="./nativekit.js" data-nativekit-bridge></script>';
 const wantsDeferredBridge = (html) => /<meta[^>]+name=["']nativekit-bridge["'][^>]+content=["']defer["']/i.test(html);
 const bridgeTagFor = (html) => (wantsDeferredBridge(html) ? BRIDGE_TAG_DEFER : BRIDGE_TAG);
 // The 5-button bottom bar lives in the shared shell and is injected at build time,
@@ -37,6 +40,9 @@ const NAV_TAGS = [
   // Blocking, last in the head: mounts the bar the instant <body> exists, so it
   // is in the first frame of every app and never blinks while switching apps.
   '<script src="./shell/nav.js" data-myapp-nav></script>',
+  // Inside the persistent shell (index.html) the page is a kept-alive frame:
+  // hands tab links to the shell and reports its colour. Does nothing standalone.
+  '<script defer src="./shell/child.js" data-myapp-nav></script>',
 ].join('\n    ');
 
 /** Insert tags just before </head>. The bridge is injected right after <head>, so it

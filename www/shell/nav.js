@@ -15,6 +15,8 @@
   'use strict';
   if (window.__MYAPP_NAV__) return;
   window.__MYAPP_NAV__ = true;
+  // Inside the shell the ONE bar belongs to the shell page (shell/host.js).
+  if (window.__MN_CHILD__ || window.__MN_REDIRECTING__) return;
   // A hidden copy of a page that answers one agent tool request (bridge/builtin-page-tools.ts)
   // gets no bar and no native glue (back button, deep links): those belong to the visible page.
   if (window !== window.top && /[?&]nkAgentHidden=1(?:&|$)/.test(window.location.search)) return;

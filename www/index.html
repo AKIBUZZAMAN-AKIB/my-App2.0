@@ -2,51 +2,48 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
 <meta name="theme-color" content="#060b16" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+<!-- The shell page itself is edge-to-edge: the apps inside it are placed by shell/host.js
+     (a normal app starts below the status bar, Home starts at the very top). -->
+<meta name="nk-edge-to-edge" content="on">
 <title>My App</title>
 <style>
   :root { color-scheme: light dark; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    display: grid; place-items: center; gap: 0.75rem; justify-items: center;
-    background: #060b16; color: #f4f5f7;
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif;
-  }
-  @media (prefers-color-scheme: light) { body { background: #f6f7f9; color: #1b1f27; } }
-  .mark {
-    width: 4.25rem; height: 4.25rem; display: grid; place-items: center;
-    border-radius: 1.375rem; color: #fff;
-    background: linear-gradient(160deg, #5B4CE8, #8B44E8);
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
-  }
-  .mark svg { width: 2.6rem; height: 2.6rem; }
-  .name { font-size: 1rem; font-weight: 640; letter-spacing: -0.01em; }
-  .hint { font-size: 0.75rem; opacity: 0.6; }
-  .bar { width: 5rem; height: 0.1875rem; border-radius: 999px; background: rgba(127, 127, 127, 0.3); overflow: hidden; }
-  .bar i { display: block; width: 40%; height: 100%; border-radius: 999px; background: currentColor; opacity: 0.6; animation: slide 900ms ease-in-out infinite; }
-  @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
-  @media (prefers-reduced-motion: reduce) { .bar i { animation: none; width: 100%; } }
+  html { background: #060b16; }
+  @media (prefers-color-scheme: light) { html { background: #f6f7f9; } }
 </style>
-<noscript><meta http-equiv="refresh" content="0; url=./home.html"></noscript>
 <script>
-  /* The launcher start page. Every main app is a real top-level page, so the
-     native bridge (window.Capacitor / NativeKit / safe-area variables) is
-     injected into the frame that actually runs the app — never into an iframe. */
-  location.replace('./home.html');
+  /* The persistent shell: ONE bottom bar, every main app in its own kept-alive frame
+     (shell/host.js). Settled before the first frame: the marker the shell scripts read,
+     the last known insets and the last page colour. `localStorage['mn:shell']='off'`
+     (or ?shell=off) switches back to separate pages. */
+  window.__MN_SHELL__ = true;
+  (function () {
+    try {
+      var ls = window.localStorage, r = document.documentElement;
+      if (/[?&]shell=off(?:&|$)/.test(location.search)) ls.setItem('mn:shell', 'off');
+      if (/[?&]shell=on(?:&|$)/.test(location.search)) ls.removeItem('mn:shell');
+      if (ls.getItem('mn:shell') === 'off') { location.replace('./home.html'); return; }
+      var ok = /^\d+(\.\d+)?px$/;
+      var top = ls.getItem('mn:inset-top'), bottom = ls.getItem('mn:inset-bottom'), color = ls.getItem('mn:color');
+      if (top && ok.test(top)) r.style.setProperty('--safe-area-inset-top', top);
+      if (bottom && ok.test(bottom)) r.style.setProperty('--safe-area-inset-bottom', bottom);
+      if (color) { r.style.backgroundColor = color; r.style.setProperty('--mn-page-color', color); }
+    } catch (e) { /* no storage: the native values arrive a moment later */ }
+  })();
 </script>
+<link rel="stylesheet" href="./shell/runtime.css">
+<link rel="stylesheet" href="./shell/nav.css">
+<link rel="stylesheet" href="./shell/host.css">
+<script defer src="./shell/runtime.js"></script>
+<script defer src="./shell/host.js"></script>
+<noscript><meta http-equiv="refresh" content="0; url=./home.html?shell=off"></noscript>
 </head>
 <body>
-  <div class="mark" aria-hidden="true">
-    <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M20 44V24l12 10 12-10v20"/>
-      <circle cx="32" cy="50" r="2.8" fill="currentColor" stroke="none"/>
-    </svg>
-  </div>
-  <p class="name">My App</p>
-  <div class="bar" aria-hidden="true"><i></i></div>
-  <p class="hint">Opening Home…</p>
-  <a href="./home.html" style="font-size:.75rem;color:inherit;opacity:.7">Continue</a>
+  <div id="mnTopStrip" aria-hidden="true"></div>
+  <div id="mnStage"></div>
+  <!-- the bar is created by shell/host.js -->
 </body>
 </html>

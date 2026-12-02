@@ -1,0 +1,47 @@
+/* The persistent shell's layout. Sizes are fixed: see shell/nav.css for the bar. */
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--mn-page-color, #060b16);
+}
+#mnStage {
+  position: fixed;
+  inset: 0;
+  contain: strict;
+}
+/* Every frame ends exactly where the bar begins, so a bottom sheet inside an
+   app rests ON the bar and never goes under it. */
+.mn-frame {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--safe-area-inset-top, 0px);
+  bottom: var(--mn-bar-space, 56px);
+  width: 100%;
+  height: auto;
+  border: 0;
+  margin: 0;
+  background: transparent;
+  color-scheme: normal;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.mn-frame[data-edge="true"] { top: 0; }
+.mn-frame.is-active {
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 1;
+}
+/* The band above a normal app shows that app's top colour (status bar area). */
+#mnTopStrip {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--safe-area-inset-top, 0px);
+  z-index: 0;
+  pointer-events: none;
+}

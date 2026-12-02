@@ -13,6 +13,53 @@
 
 (() => {
   'use strict';
+
+  /* ------------------------------------------------------------------------
+     SHELL ROUTING. Every main app now lives as a kept-alive frame inside the
+     persistent shell page (index.html, shell/host.js), which owns the single
+     bottom bar. Two cases are settled here, before anything else runs:
+       - this page IS such a frame (its parent is the shell): register with the shell, which hands over
+         the insets, the visibility state and the page colour, and stop;
+       - this page was opened on its own (an old shortcut, a cold deep link):
+         send it into the shell, which opens the right tab.
+     `localStorage['mn:shell'] = 'off'` (or ?shell=off once) switches the shell
+     off again: every page is then a normal top-level page with its own bar.
+     ------------------------------------------------------------------------ */
+  const MAIN_PAGES = /^(home|academic|agent|calendar|more|browser|Bluetooth|my-note|openshelf|reminder|store|profit)\.html$/;
+  let shellApi = null;
+  let hiddenFrame = false;
+  try {
+    hiddenFrame = window !== window.top && /[?&]nkAgentHidden=1(?:&|$)/.test(window.location.search);
+    if (window !== window.top && window.parent.__MYAPP_SHELL__) { shellApi = window.parent.__MYAPP_SHELL__; window.__MN_CHILD__ = true; }
+  } catch { /* cross-origin parent: not our shell */ }
+  try {
+    if (/[?&]shell=off(?:&|$)/.test(window.location.search)) window.localStorage.setItem('mn:shell', 'off');
+    if (/[?&]shell=on(?:&|$)/.test(window.location.search)) window.localStorage.removeItem('mn:shell');
+    const shellOff = window.localStorage.getItem('mn:shell') === 'off';
+    const file = window.location.pathname.split('/').pop() || '';
+    if (!shellApi && !hiddenFrame && !shellOff && window === window.top && MAIN_PAGES.test(file)) {
+      window.__MN_REDIRECTING__ = true;
+      window.location.replace('./index.html?go=' + encodeURIComponent('./' + file + window.location.search + window.location.hash));
+      return;
+    }
+  } catch { /* plain navigation continues */ }
+  if (shellApi) {
+    const root = document.documentElement;
+    root.dataset.mnEmbedded = 'true';
+    root.dataset.mnShellChild = 'true';
+    try {
+      const meta = document.querySelector('meta[name="nk-edge-to-edge"]');
+      const edge = !!meta && !/^(off|false|no|0)$/i.test((meta.getAttribute('content') || '').trim());
+      if (edge) root.dataset.mnEdge = 'true';
+      const info = shellApi.attach(window, { edge }) || {};
+      if (info.color) {
+        root.style.backgroundColor = info.color;
+        root.style.setProperty('--mn-page-color', info.color);
+      }
+    } catch { /* the shell is gone: the page keeps its own defaults */ }
+    return;
+  }
+
   try {
     const meta = document.querySelector('meta[name="nk-edge-to-edge"]');
     const edge = !!meta && !/^(off|false|no|0)$/i.test((meta.getAttribute('content') || '').trim());

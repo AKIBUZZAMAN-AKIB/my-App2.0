@@ -29,7 +29,7 @@ describe('native web staging', () => {
       expect(bridgeIndex, `${page} must load the generated bridge`).toBeGreaterThan(-1);
 
       // The bridge must come before every other script the page loads or inlines.
-      const otherScripts = [...html.matchAll(/<script\b(?![^>]*nativekit\.js)[^>]*>/gi)].map((match) => match.index ?? -1);
+      const otherScripts = [...html.matchAll(/<script\b(?![^>]*(?:nativekit|capalias)\.js)[^>]*>/gi)].map((match) => match.index ?? -1);
       for (const scriptIndex of otherScripts) {
         expect(scriptIndex, `${page}: bridge must precede every other script`).toBeGreaterThan(bridgeIndex);
       }
