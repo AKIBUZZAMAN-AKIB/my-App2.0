@@ -267,7 +267,7 @@
   position: fixed; z-index: 60; inset: auto;
   display: flex; flex-direction: column;
   box-sizing: border-box; max-width: calc(100vw - 16px); min-height: 0;
-  max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - 16px - var(--mn-safe-top, env(safe-area-inset-top, 0px)) - env(safe-area-inset-bottom, 0px));
   border: 1px solid var(--border); border-radius: 14px;
   background: var(--popover, var(--card, var(--background))); color: var(--foreground);
   box-shadow: 0 12px 32px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.18);
