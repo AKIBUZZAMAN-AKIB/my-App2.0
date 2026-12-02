@@ -30,15 +30,13 @@ final class AlarmScheduler {
         String id = alarm.getString("id");
         long at = alarm.getLong("scheduledAt");
         if (at <= System.currentTimeMillis()) throw new IllegalArgumentException("Alarm time must be in the future");
-        boolean exact = canScheduleExact();
+        // setAlarmClock() needs no exact-alarm permission, so it is always tried first. Gating it on
+        // canScheduleExactAlarms() used to push every alarm to an inexact (Doze-delayed) fallback
+        // whenever "Alarms & reminders" was off.
         PendingIntent fire = fireIntent(id);
-        String mode;
-        if (exact) {
-            mode = armExact(at, fire, id);
-            if (mode == null) { exact = false; mode = armInexact(at, fire); }
-        } else {
-            mode = armInexact(at, fire);
-        }
+        String mode = armExact(at, fire, id);
+        boolean exact = mode != null;
+        if (!exact) mode = armInexact(at, fire);
         alarm.put("exact", exact);
         alarm.put("platformMode", mode);
         if (persist) put(alarm);

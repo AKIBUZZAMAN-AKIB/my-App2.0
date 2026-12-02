@@ -27,6 +27,8 @@ public class AlarmService extends Service {
     private Vibrator vibrator;
     private PowerManager.WakeLock wakeLock;
     private String activeId;
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable autoStop = this::stopRinging;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -42,10 +44,24 @@ public class AlarmService extends Service {
         String title = intent.getStringExtra("title");
         String body = intent.getStringExtra("body");
         boolean fullScreen = intent.getBooleanExtra("fullScreen", false);
-        Notification notification = createNotification(title == null ? "Alarm" : title, body == null ? "" : body, fullScreen);
-        if (Build.VERSION.SDK_INT >= 29) startForeground(AlarmScheduler.requestCode(activeId, 41), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        else startForeground(AlarmScheduler.requestCode(activeId, 41), notification);
+        try {
+            Notification notification = createNotification(title == null ? "Alarm" : title, body == null ? "" : body, fullScreen);
+            if (Build.VERSION.SDK_INT >= 29) startForeground(AlarmScheduler.requestCode(activeId, 41), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            else startForeground(AlarmScheduler.requestCode(activeId, 41), notification);
+        } catch (RuntimeException error) {
+            // Android 12+ can refuse startForeground() here (ForegroundServiceStartNotAllowedException,
+            // or a missing foreground-service permission). The receiver's try/catch cannot see this
+            // because it happens inside the service, so the alarm used to be silent. Ring from a
+            // high-priority alarm notification instead.
+            org.json.JSONObject alarm = new AlarmScheduler(this).get(activeId == null ? "" : activeId);
+            if (alarm != null) AlarmReceiver.postFallbackNotification(this, activeId, alarm);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         beginRinging();
+        // Like a clock app, stop ringing by itself after 10 minutes (the wake lock ends then too).
+        handler.removeCallbacks(autoStop);
+        handler.postDelayed(autoStop, 10 * 60_000L);
         return START_NOT_STICKY;
     }
 
@@ -148,6 +164,7 @@ public class AlarmService extends Service {
     }
 
     private void stopRinging() {
+        handler.removeCallbacks(autoStop);
         if (player != null) { try { player.stop(); } catch (Exception ignored) {} player.release(); player = null; }
         if (vibrator != null) vibrator.cancel();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();

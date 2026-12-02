@@ -56,6 +56,8 @@ export interface ReminderReport {
 	/** Android: "alarm-clock" (AlarmManager.setAlarmClock) or "inexact-fallback". */
 	alarmMode?: string | null;
 	platform?: string | null;
+	/** Alarms newly set that ring within 24 hours (the phone's Clock app can also take these). */
+	alarmsSoon?: { eventId: string; title: string; at: number }[];
 	errors: string[];
 }
 
@@ -216,14 +218,14 @@ export function canSetSystemAlarm(): boolean {
  * is offered only for events within the next 24 hours. The Clock app owns the alarm afterwards:
  * editing or deleting the event does not change it.
  */
-export async function setSystemAlarm(event: { title: string; startDate: string }) {
+export async function setSystemAlarm(event: { title: string; startDate: string }, skipUi = false) {
 	const nk = nativeKit();
 	const at = new Date(event.startDate);
 	return nk.alarms.setSystemAlarm({
 		hour: at.getHours(),
 		minute: at.getMinutes(),
 		message: event.title.slice(0, 60),
-		skipUi: false,
+		skipUi,
 		vibrate: true,
 	});
 }

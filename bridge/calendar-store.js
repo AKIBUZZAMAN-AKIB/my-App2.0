@@ -375,7 +375,7 @@
   function reconcile(options) {
     var nk = options.nk;
     var nowMs = (options.now || Date.now)();
-    var report = { scheduled: 0, cancelled: 0, kept: 0, permission: 'unknown', exact: null, batteryOptimized: null, alarmMode: null, platform: null, errors: [] };
+    var report = { scheduled: 0, cancelled: 0, kept: 0, permission: 'unknown', exact: null, batteryOptimized: null, alarmMode: null, platform: null, alarmsSoon: [], errors: [] };
     if (!nk || !nk.notifications || !nk.alarms) { report.errors.push('native reminders are not available here'); return Promise.resolve(report); }
     var want = plan(options.doc, nowMs);
     var wantNotif = want.filter(function (w) { return w.kind === 'reminder'; });
@@ -510,7 +510,11 @@
                 sound: 'default',
                 extra: { nkSourceApp: APP_ID, nkSourceName: APP_NAME, nkSetAt: setAt, calendarEventId: w.eventId, calendarAt: w.at, calendarSig: sigOf(w), route: 'calendar.html' },
               });
-            }).then(function () { report.scheduled += 1; });
+            }).then(function () {
+              report.scheduled += 1;
+              // The phone's Clock app only takes an hour and minute, so it is offered for alarms in the next 24 hours.
+              if (w.at - nowMs < 24 * 60 * 60 * 1000 && !have) report.alarmsSoon.push({ eventId: w.eventId, title: w.title, at: w.at });
+            });
           });
           return steps;
         });

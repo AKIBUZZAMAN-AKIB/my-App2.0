@@ -13,8 +13,13 @@ import android.widget.TextView;
 public class AlarmActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        setShowWhenLocked(true);
-        setTurnScreenOn(true);
+        // setShowWhenLocked / setTurnScreenOn exist from API 27; minSdk is 24 (older phones need window flags).
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON);
 
         int padding = (int) (32 * getResources().getDisplayMetrics().density);

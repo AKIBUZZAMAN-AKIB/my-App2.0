@@ -204,6 +204,23 @@ export function CalendarProvider({
         action: { label: "Allow", onClick: () => void mod.requestBatteryExemption() },
       });
     } else if (report.errors.length) toast.error("Could not set every reminder on this device");
+
+    // The phone's own Clock app keeps an alarm even if this app is stopped by the phone. It only
+    // takes an hour and minute, so it is offered for alarms within the next 24 hours.
+    if (mod?.canSetSystemAlarm() && report.alarmsSoon?.length) {
+      const soon = report.alarmsSoon[0];
+      toast.message("Also set this alarm in the phone's Clock app?", {
+        duration: 15000,
+        action: {
+          label: "Set in Clock",
+          onClick: () =>
+            void mod
+              .setSystemAlarm({ title: soon.title, startDate: new Date(soon.at).toISOString() }, true)
+              .then(() => toast.success("Alarm added to the Clock app"))
+              .catch(() => toast.error("Could not set it in the Clock app")),
+        },
+      });
+    }
   };
 
   useEffect(() => {

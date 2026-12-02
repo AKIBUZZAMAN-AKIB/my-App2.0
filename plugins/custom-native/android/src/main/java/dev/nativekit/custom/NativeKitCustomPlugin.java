@@ -233,8 +233,8 @@ public class NativeKitCustomPlugin extends Plugin {
         result.put("exact", scheduler.canScheduleExact());
         result.put("fullScreen", fullScreen);
         result.put("alarmKit", false);
-        result.put("fallback", scheduler.canScheduleExact() ? "none" : "inexact-native-alarm");
-        result.put("mode", scheduler.canScheduleExact() ? "alarm-clock" : "inexact-fallback");
+        result.put("fallback", "none");
+        result.put("mode", "alarm-clock"); // setAlarmClock() needs no exact-alarm permission
         result.put("batteryOptimized", isBatteryOptimized());
         result.put("manufacturer", Build.MANUFACTURER);
         result.put("sdk", Build.VERSION.SDK_INT);

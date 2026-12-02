@@ -42,7 +42,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         scheduler.onFired(id);
     }
 
-    private static void postFallbackNotification(Context context, String id, JSONObject alarm) {
+    static void postFallbackNotification(Context context, String id, JSONObject alarm) {
         try {
             String channelId = AlarmService.ensureRingChannel(context);
             String title = alarm.optString("title", "Alarm");
