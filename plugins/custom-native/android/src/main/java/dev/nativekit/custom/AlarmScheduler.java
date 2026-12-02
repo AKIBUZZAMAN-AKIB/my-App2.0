@@ -44,6 +44,7 @@ final class AlarmScheduler {
         alarm.put("exact", exact);
         alarm.put("platformMode", mode);
         if (persist) put(alarm);
+        if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM))) ReminderNotifier.markScheduled(context, id, at, mode);
         return alarm;
     }
 

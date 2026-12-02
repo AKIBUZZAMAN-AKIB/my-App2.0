@@ -38,6 +38,23 @@ final class ReminderNotifier {
         } catch (Throwable ignored) { /* diagnostics only */ }
     }
 
+    /** The receiver started (proves AlarmManager delivered the broadcast, before anything can fail). */
+    static void markReceiver(Context context, String id) {
+        try {
+            context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("receiverId", id).putLong("receiverAt", System.currentTimeMillis()).commit();
+        } catch (Throwable ignored) { /* diagnostics only */ }
+    }
+
+    /** A reminder was handed to AlarmManager (what mode, for when). */
+    static void markScheduled(Context context, String id, long at, String mode) {
+        try {
+            context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("schedId", id).putLong("schedAt", at).putString("schedMode", mode)
+                .putLong("schedMadeAt", System.currentTimeMillis()).commit();
+        } catch (Throwable ignored) { /* diagnostics only */ }
+    }
+
     static JSONObject lastResult(Context context) {
         JSONObject out = new JSONObject();
         try {
@@ -45,6 +62,12 @@ final class ReminderNotifier {
             out.put("result", prefs.getString("lastResult", ""));
             out.put("id", prefs.getString("lastId", ""));
             out.put("at", prefs.getLong("lastAt", 0L));
+            out.put("receiverId", prefs.getString("receiverId", ""));
+            out.put("receiverAt", prefs.getLong("receiverAt", 0L));
+            out.put("schedId", prefs.getString("schedId", ""));
+            out.put("schedAt", prefs.getLong("schedAt", 0L));
+            out.put("schedMode", prefs.getString("schedMode", ""));
+            out.put("schedMadeAt", prefs.getLong("schedMadeAt", 0L));
         } catch (Throwable ignored) { /* empty */ }
         return out;
     }

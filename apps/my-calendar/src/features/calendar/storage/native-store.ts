@@ -181,7 +181,17 @@ export interface NativeReminderStatus {
 	batteryOptimized: boolean;
 	manufacturer?: string;
 	sdk?: number;
-	last?: { result?: string; id?: string; at?: number };
+	last?: {
+		result?: string;
+		id?: string;
+		at?: number;
+		receiverId?: string;
+		receiverAt?: number;
+		schedId?: string;
+		schedAt?: number;
+		schedMode?: string;
+		schedMadeAt?: number;
+	};
 	reminders: { id: string; title: string; at: number; mode?: string }[];
 }
 
@@ -232,6 +242,13 @@ export async function scheduleTestReminder(): Promise<number> {
 		extra: { route: "calendar.html" },
 	});
 	return at;
+}
+
+/** Posts the notification immediately via the native ReminderNotifier (separates notification bugs from alarm bugs). */
+export async function fireReminderNow() {
+	const nk = nativeKit();
+	if (typeof nk?.alarms?.fireReminderNow !== "function") throw new Error("Not available in this app build");
+	return nk.alarms.fireReminderNow();
 }
 
 /** Opens Android's "Alarms & reminders" page for this app (exact alarms). */

@@ -58,8 +58,13 @@ export function ReminderStatus({ active }: { active: boolean }) {
       if (document.visibilityState === "visible" && storeRef.current) void refresh(storeRef.current);
     };
     document.addEventListener("visibilitychange", onVisible);
+    // keep the panel live: a reminder that fires while this page is open must show up
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible" && storeRef.current) void refresh(storeRef.current);
+    }, 2000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [active, refresh]);
@@ -97,22 +102,57 @@ export function ReminderStatus({ active }: { active: boolean }) {
             ok={!status.batteryOptimized}
             action={{ label: "Allow", run: after(store.requestBatteryExemption) }}
           />
-          {status.last?.result ? (
-            <span className="text-xs text-muted-foreground" data-reminder-last>
-              Last reminder: {status.last.result}
-              {status.last.at ? ` (${time(status.last.at)})` : ""}
-            </span>
-          ) : null}
+          <span className="text-xs text-muted-foreground" data-reminder-last>
+            Last reminder:{" "}
+            {status.last?.result
+              ? `${status.last.result}${status.last.at ? ` (${time(status.last.at)})` : ""}`
+              : "never fired"}
+          </span>
+          <span className="text-xs text-muted-foreground" data-reminder-receiver>
+            Alarm receiver last ran:{" "}
+            {status.last?.receiverAt
+              ? `${time(status.last.receiverAt)} (${status.last.receiverId ?? ""})`
+              : "never"}
+          </span>
+          <span className="text-xs text-muted-foreground" data-reminder-sched>
+            Last scheduled:{" "}
+            {status.last?.schedAt
+              ? `${status.last.schedId ?? ""} for ${time(status.last.schedAt)} via ${status.last.schedMode ?? "?"}`
+              : "never"}
+          </span>
           <div className="mt-1 flex flex-col gap-1" data-reminder-list>
             <span className="text-xs text-muted-foreground">
               Scheduled native reminders: {status.reminders.length}
             </span>
-            {status.reminders.map((r) => (
-              <span key={r.id} className="truncate text-xs">
-                {r.id} · {r.title} · {time(r.at)}
-              </span>
-            ))}
+            {status.reminders.map((r) => {
+              const late = r.at <= Date.now();
+              return (
+                <span key={r.id} className="truncate text-xs">
+                  {r.id} · {r.title} · {time(r.at)} ·{" "}
+                  <b className={late ? "text-red-600" : "text-green-600"}>
+                    {late ? "overdue: alarm was not delivered" : `waiting (${r.mode ?? "?"})`}
+                  </b>
+                </span>
+              );
+            })}
           </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-1 h-9 self-start"
+            data-fire-now
+            onClick={() =>
+              void store
+                .fireReminderNow()
+                .then(() => {
+                  toast.success("Immediate test reminder sent. Check the notification shade.");
+                  void refresh(store);
+                })
+                .catch((error) => toast.error(`Could not post the reminder: ${error?.message ?? error}`))
+            }
+          >
+            Fire test reminder now (0 seconds)
+          </Button>
           <Button
             variant="outline"
             size="sm"

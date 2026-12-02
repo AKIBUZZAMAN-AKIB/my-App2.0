@@ -16,6 +16,7 @@ public class AlarmReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         String id = intent.getStringExtra("alarmId");
         if (id == null) return;
+        ReminderNotifier.markReceiver(context, id);
         AlarmScheduler scheduler = new AlarmScheduler(context);
         JSONObject alarm = scheduler.get(id);
         if (alarm == null) {
