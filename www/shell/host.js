@@ -95,7 +95,7 @@
       const win = fr.win;
       win.document.dispatchEvent(new win.Event('visibilitychange'));
       win.dispatchEvent(new win.CustomEvent(show ? 'mn:tabshow' : 'mn:tabhide'));
-      if (show) win.dispatchEvent(new win.Event('focus'));
+      if (show) { win.dispatchEvent(new win.Event('resize')); win.dispatchEvent(new win.Event('focus')); }
     } catch { /* a page that is mid-navigation */ }
   }
 

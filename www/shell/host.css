@@ -20,7 +20,9 @@ html, body {
   top: var(--safe-area-inset-top, 0px);
   bottom: var(--mn-bar-space, 56px);
   width: 100%;
-  height: auto;
+  /* An iframe is a replaced element: top+bottom do NOT stretch it (height:auto
+     gives 150px). So the height is explicit: the stage minus the top gap and bar. */
+  height: calc(100% - var(--safe-area-inset-top, 0px) - var(--mn-bar-space, 56px));
   border: 0;
   margin: 0;
   background: transparent;
@@ -29,7 +31,7 @@ html, body {
   pointer-events: none;
   z-index: 0;
 }
-.mn-frame[data-edge="true"] { top: 0; }
+.mn-frame[data-edge="true"] { top: 0; height: calc(100% - var(--mn-bar-space, 56px)); }
 .mn-frame.is-active {
   visibility: visible;
   pointer-events: auto;

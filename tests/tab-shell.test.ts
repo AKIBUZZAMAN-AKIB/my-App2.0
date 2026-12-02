@@ -17,6 +17,10 @@ describe('bottom bar has one fixed size', () => {
     const stripped = navCss.replace(/\/\*[\s\S]*?\*\//g, '');
     expect(stripped.match(/\d(rem|em|vh|dvh|svh|lvh)\b/g) ?? []).toEqual([]);
   });
+  it('gives each frame an explicit height (an iframe does not stretch with top+bottom)', () => {
+    expect(hostCss).toMatch(/\.mn-frame\s*\{[^}]*height:\s*calc\(100%/);
+  });
+
   it('is 56px plus the bottom inset, in the bar and in the space the apps keep', () => {
     expect(navCss).toMatch(/--mn-h:\s*56px/);
     expect(read('www/shell/runtime.css')).toMatch(/--mn-bar-h:\s*56px/);
