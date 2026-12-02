@@ -42,8 +42,17 @@ final class ReminderNotifier {
     static void markReceiver(Context context, String id) {
         try {
             context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit()
-                .putString("receiverId", id).putLong("receiverAt", System.currentTimeMillis()).commit();
+                .putLong("receiverAt", System.currentTimeMillis()).putString("receiverId", id == null ? "(no id)" : id).commit();
         } catch (Throwable ignored) { /* diagnostics only */ }
+    }
+
+    /** True only the first time for this id + scheduled time (dedupes primary/backup/late restore). */
+    static synchronized boolean claimFire(Context context, String id, long at) {
+        SharedPreferences prefs = context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE);
+        String key = "fired:" + id;
+        if (prefs.getLong(key, Long.MIN_VALUE) == at) return false;
+        prefs.edit().putLong(key, at).commit();
+        return true;
     }
 
     /** A reminder was handed to AlarmManager (what mode, for when). */

@@ -5,6 +5,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
@@ -12,6 +13,13 @@ import java.util.Iterator;
 import java.util.List;
 
 final class AlarmScheduler {
+    static final String TAG = "NKAlarm";
+    static final String ACTION_FIRE = "dev.nativekit.ALARM_FIRE";
+    static final String ACTION_FIRE_BACKUP = "dev.nativekit.ALARM_FIRE_BACKUP";
+    private static final int SALT_FIRE = 17;
+    private static final int SALT_BACKUP = 18;
+    /** The backup alarm fires shortly after the primary; the receiver drops it when the primary already ran. */
+    private static final long BACKUP_DELAY_MS = 10_000L;
     private static final String PREFS = "nativekit_alarm_store";
     private static final String KEY = "alarms";
     static final String KIND_ALARM = "alarm";
@@ -37,20 +45,34 @@ final class AlarmScheduler {
         // setAlarmClock() needs no exact-alarm permission, so it is always tried first. Gating it on
         // canScheduleExactAlarms() used to push every alarm to an inexact (Doze-delayed) fallback
         // whenever "Alarms & reminders" was off.
-        PendingIntent fire = fireIntent(id);
+        String kind = alarm.optString("kind", KIND_ALARM);
+        // Alarms and reminders use exactly the same path; only the stored "kind" differs.
+        PendingIntent fire = fireIntent(id, at);
         String mode = armExact(at, fire, id);
         boolean exact = mode != null;
         if (!exact) mode = armInexact(at, fire);
+        // Backup: a second alarm (own request code + action) via setExactAndAllowWhileIdle, deduped in the receiver.
+        armBackup(at + BACKUP_DELAY_MS, backupIntent(id, at));
         alarm.put("exact", exact);
         alarm.put("platformMode", mode);
         if (persist) put(alarm);
-        if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM))) ReminderNotifier.markScheduled(context, id, at, mode);
+        if (KIND_REMINDER.equals(kind)) ReminderNotifier.markScheduled(context, id, at, mode);
+        Log.i(TAG, "scheduled id=" + id + " kind=" + kind + " at=" + at + " inMs=" + (at - System.currentTimeMillis()) + " mode=" + mode);
         return alarm;
     }
 
     void cancel(String id) {
-        alarmManager.cancel(fireIntent(id));
+        PendingIntent p = existing(ACTION_FIRE, SALT_FIRE, id);
+        if (p != null) { alarmManager.cancel(p); p.cancel(); }
+        PendingIntent b = existing(ACTION_FIRE_BACKUP, SALT_BACKUP, id);
+        if (b != null) { alarmManager.cancel(b); b.cancel(); }
         remove(id);
+        Log.i(TAG, "cancelled id=" + id);
+    }
+
+    /** False after a force stop / OEM "clean": Android drops the app's PendingIntents together with its alarms. */
+    boolean isArmed(String id) {
+        return existing(ACTION_FIRE, SALT_FIRE, id) != null;
     }
 
     void onFired(String id) {
@@ -69,6 +91,7 @@ final class AlarmScheduler {
         }
     }
 
+    /** Re-arms every stored item. Called on boot, package replace, time change AND every app start. */
     void restoreAll() {
         long now = System.currentTimeMillis();
         for (JSONObject alarm : list()) {
@@ -84,12 +107,15 @@ final class AlarmScheduler {
                 } else {
                     // A one-shot reminder that came due while the phone was off (or the app was
                     // updated): show it now, late, instead of silently losing it.
-                    if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM)) && now - at <= MISSED_REMINDER_WINDOW_MS) {
-                        ReminderNotifier.post(context, alarm.getString("id"), alarm);
+                    String id = alarm.getString("id");
+                    if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM)) && now - at <= MISSED_REMINDER_WINDOW_MS
+                            && ReminderNotifier.claimFire(context, id, at)) {
+                        Log.w(TAG, "missed reminder " + id + " (due " + (now - at) + " ms ago): showing it late");
+                        ReminderNotifier.post(context, id, alarm);
                     }
-                    remove(alarm.getString("id"));
+                    remove(id);
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception error) { Log.e(TAG, "restore failed", error); }
         }
     }
 
@@ -106,7 +132,10 @@ final class AlarmScheduler {
 
     JSONArray listJson() {
         JSONArray result = new JSONArray();
-        for (JSONObject alarm : list()) result.put(alarm);
+        for (JSONObject alarm : list()) {
+            try { alarm.put("armed", isArmed(alarm.optString("id"))); } catch (Exception ignored) {}
+            result.put(alarm);
+        }
         return result;
     }
 
@@ -116,6 +145,7 @@ final class AlarmScheduler {
 
     private void put(JSONObject alarm) throws Exception {
         JSONObject root = readRoot();
+        alarm.remove("armed");
         root.put(alarm.getString("id"), alarm);
         writeRoot(root);
     }
@@ -148,14 +178,16 @@ final class AlarmScheduler {
         try {
             alarmManager.setAlarmClock(new AlarmManager.AlarmClockInfo(at, showIntent(id)), fire);
             return "alarm-clock";
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException error) {
             // SecurityException or an OEM quirk: fall through to setExactAndAllowWhileIdle
+            Log.w(TAG, "setAlarmClock refused", error);
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
             else alarmManager.setExact(AlarmManager.RTC_WAKEUP, at, fire);
             return "exact-and-allow-while-idle";
-        } catch (SecurityException ignored) {
+        } catch (SecurityException error) {
+            Log.w(TAG, "exact alarm refused", error);
             return null;
         }
     }
@@ -166,6 +198,16 @@ final class AlarmScheduler {
         return "inexact-fallback";
     }
 
+    private void armBackup(long at, PendingIntent backup) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, backup);
+            else alarmManager.setExact(AlarmManager.RTC_WAKEUP, at, backup);
+        } catch (SecurityException e) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, backup);
+            else alarmManager.set(AlarmManager.RTC_WAKEUP, at, backup);
+        }
+    }
+
     /** What opens when the user taps the alarm shown on the lock screen / in quick settings. */
     private PendingIntent showIntent(String id) {
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
@@ -174,9 +216,20 @@ final class AlarmScheduler {
         return PendingIntent.getActivity(context, requestCode(id, 53), launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private PendingIntent fireIntent(String id) {
-        Intent intent = new Intent(context, AlarmReceiver.class).setAction("dev.nativekit.ALARM_FIRE").putExtra("alarmId", id);
-        return PendingIntent.getBroadcast(context, requestCode(id, 17), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    private PendingIntent fireIntent(String id, long at) {
+        Intent intent = new Intent(context, AlarmReceiver.class).setAction(ACTION_FIRE).putExtra("alarmId", id).putExtra("at", at);
+        return PendingIntent.getBroadcast(context, requestCode(id, SALT_FIRE), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private PendingIntent backupIntent(String id, long at) {
+        Intent intent = new Intent(context, AlarmReceiver.class).setAction(ACTION_FIRE_BACKUP).putExtra("alarmId", id).putExtra("at", at);
+        return PendingIntent.getBroadcast(context, requestCode(id, SALT_BACKUP), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** PendingIntent matching ignores extras, so action + component + request code find it. */
+    private PendingIntent existing(String action, int salt, String id) {
+        Intent intent = new Intent(context, AlarmReceiver.class).setAction(action);
+        return PendingIntent.getBroadcast(context, requestCode(id, salt), intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
     }
 
     static int requestCode(String id, int salt) {

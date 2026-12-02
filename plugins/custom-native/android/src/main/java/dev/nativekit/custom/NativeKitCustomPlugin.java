@@ -110,6 +110,8 @@ public class NativeKitCustomPlugin extends Plugin {
         filter.addAction(LocationTrackingService.LOCATION_BROADCAST);
         if (Build.VERSION.SDK_INT >= 33) getContext().registerReceiver(eventReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else getContext().registerReceiver(eventReceiver, filter);
+        // OEM swipe-away / force stop wipes AlarmManager but not our store: re-arm on every app start.
+        try { new AlarmScheduler(getContext()).restoreAll(); } catch (Throwable t) { android.util.Log.e("NKAlarm", "restore on start failed", t); }
     }
 
     @Override public Boolean shouldOverrideLoad(Uri url) {
@@ -269,7 +271,19 @@ public class NativeKitCustomPlugin extends Plugin {
                 row.put("title", item.optString("title"));
                 row.put("at", item.optLong("scheduledAt"));
                 row.put("mode", item.optString("platformMode"));
+                row.put("armed", scheduler.isArmed(item.optString("id")));
                 reminders.put(row);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    android.app.ActivityManager am = (android.app.ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+                    java.util.List<android.app.ApplicationExitInfo> exits = am.getHistoricalProcessExitReasons(null, 0, 1);
+                    if (!exits.isEmpty()) {
+                        result.put("lastExitReason", exits.get(0).getReason()); // 10 = REASON_USER_REQUESTED (force stop)
+                        result.put("lastExitDescription", String.valueOf(exits.get(0).getDescription()));
+                        result.put("lastExitAt", exits.get(0).getTimestamp());
+                    }
+                } catch (Throwable ignored) {}
             }
             result.put("reminders", reminders);
             call.resolve(result);

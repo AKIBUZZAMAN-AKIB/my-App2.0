@@ -532,8 +532,10 @@
               var have = mine[w.eventId];
               // Re-arm an item that was set while exact access was missing (inexact fallback), or
               // one set before the switch to AlarmManager.setAlarmClock(), once it can be exact.
-              var stale = have && report.exact === true && (have.exact === false
-                || (report.platform === 'android' && have.platformMode && have.platformMode !== 'alarm-clock'));
+              // Also re-arm when the native side reports the alarm is gone from AlarmManager
+              // (force stop / OEM cleaner wipes alarms but keeps the store).
+              var stale = have && (have.armed === false || (report.exact === true && (have.exact === false
+                || (report.platform === 'android' && have.platformMode && have.platformMode !== 'alarm-clock'))));
               if (have && ownExtra(have).calendarSig === sigOf(w) && !stale) { report.kept += 1; return; }
               var setAt = have && typeof ownExtra(have).nkSetAt === 'number' ? ownExtra(have).nkSetAt : (w.setAt ? new Date(w.setAt).getTime() : nowMs);
               steps = steps.then(function () {

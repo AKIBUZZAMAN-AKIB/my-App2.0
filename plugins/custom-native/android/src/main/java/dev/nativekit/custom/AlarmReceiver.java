@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.util.Log;
 import org.json.JSONObject;
 
 public class AlarmReceiver extends BroadcastReceiver {
@@ -14,15 +15,22 @@ public class AlarmReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        String id = intent.getStringExtra("alarmId");
+        // FIRST statement: prove AlarmManager delivered the broadcast, before any parsing or condition.
+        ReminderNotifier.markReceiver(context, intent == null ? null : intent.getStringExtra("alarmId"));
+        String id = intent == null ? null : intent.getStringExtra("alarmId");
+        long firedFor = intent == null ? 0L : intent.getLongExtra("at", 0L);
+        Log.i(AlarmScheduler.TAG, "onReceive action=" + (intent == null ? null : intent.getAction()) + " id=" + id + " at=" + firedFor + " now=" + System.currentTimeMillis());
         if (id == null) return;
-        ReminderNotifier.markReceiver(context, id);
         AlarmScheduler scheduler = new AlarmScheduler(context);
         JSONObject alarm = scheduler.get(id);
         if (alarm == null) {
-            android.util.Log.w("NKReminder", "fired " + id + " but no stored item was found");
+            Log.i(AlarmScheduler.TAG, "no stored item for " + id + " (already handled by primary/backup, or cancelled)");
             return;
         }
+        long storedAt = alarm.optLong("scheduledAt", 0L);
+        if (firedFor != 0L && storedAt != 0L && firedFor != storedAt) { Log.i(AlarmScheduler.TAG, "stale fire for " + id); return; }
+        // Primary and backup alarm: only the first one for this id + time does anything.
+        if (!ReminderNotifier.claimFire(context, id, storedAt)) { Log.i(AlarmScheduler.TAG, "duplicate fire dropped " + id); return; }
 
         // A calendar "Reminder": same exact AlarmManager path as an alarm, but only a normal
         // high-importance notification (no ringing service, no full-screen activity).
@@ -31,7 +39,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 ReminderNotifier.post(context, id, alarm);
                 context.sendBroadcast(new Intent(FIRED_BROADCAST).setPackage(context.getPackageName()).putExtra("alarmId", id));
             } catch (Throwable error) {
-                android.util.Log.e("NKReminder", "reminder receiver failed", error);
+                Log.e("NKReminder", "reminder receiver failed", error);
             }
             scheduler.onFired(id);
             return;
@@ -47,11 +55,7 @@ public class AlarmReceiver extends BroadcastReceiver {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(service);
             else context.startService(service);
         } catch (RuntimeException error) {
-            // Android 12+ refuses a foreground-service start from the background
-            // when the alarm was not exact (the user has not allowed "Alarms &
-            // reminders"): ForegroundServiceStartNotAllowedException. Without this
-            // catch the receiver crashed, nothing rang and a repeating alarm was
-            // never rescheduled. Post a high-priority alarm notification instead.
+            // Android 12+ may refuse a foreground-service start from the background: post a notification instead.
             postFallbackNotification(context, id, alarm);
         }
 
