@@ -1,0 +1,1 @@
+"use client";import{a,b}from"./chunk-PFBML3LY.js";import"./chunk-QI3YTZLV.js";import"./chunk-RZQ2EZCQ.js";import"./chunk-GAE6HJQV.js";import"./chunk-OOJM4CTU.js";export{b as ManageSubjectsDialog,a as openManageSubjects};
