@@ -21,11 +21,18 @@ html{background:#fff}html.dark{background:#0b1220}
 body{margin:0}
 #boot{display:flex;flex-direction:column;height:100dvh;box-sizing:border-box;padding:calc(env(safe-area-inset-top,0px) + 12px) 12px 12px;gap:10px;font-family:system-ui,sans-serif}
 #boot .r{display:flex;gap:8px;align-items:center}
-#boot .b{border-radius:8px;background:#eef0f4;animation:bootp 1.2s ease-in-out infinite}
+#boot .b{border-radius:8px;background:#eef0f4}
 html.dark #boot .b{background:#1c2638}
 #boot .g{flex:1;display:grid;grid-template-columns:repeat(7,1fr);grid-template-rows:repeat(6,1fr);gap:4px}
-@keyframes bootp{50%{opacity:.55}}
-@media (prefers-reduced-motion:reduce){#boot .b{animation:none}}
+#boot .m{flex:1;display:flex;flex-direction:column;min-height:0;color:#0f172a}
+html.dark #boot .m{color:#e5e7eb}
+#boot .w{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:12px;opacity:.7;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.25)}
+#boot .d{flex:1;display:grid;grid-template-columns:repeat(7,1fr)}
+#boot .c{border-right:1px solid rgba(128,128,128,.2);border-bottom:1px solid rgba(128,128,128,.2);padding:3px;font-size:12px;overflow:hidden}
+#boot .c.o{opacity:.4}
+#boot .c i{display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 1px;vertical-align:middle}
+#boot .t{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%}
+#boot .c.n .t{background:#2563eb;color:#fff}
 </style>
 __PRELOAD__
 <link rel="stylesheet" href="__CSS_HREF__">
@@ -37,6 +44,10 @@ __PRELOAD__
 <div class="r"><div class="b" style="flex:1;height:36px"></div></div>
 <div class="g">__BOOT_CELLS__</div>
 </div></div>
-<script type="module" src="__JS_SRC__"></script>
+<script>__BOOT_MONTH_SCRIPT__</script>
+<!-- async: the entry runs as soon as it is downloaded instead of waiting for the 650 KB deferred
+     NativeKit bridge to be parsed first. The calendar context waits for DOMContentLoaded (after
+     every deferred script, so after the bridge) before it opens the native store. -->
+<script type="module" async src="__JS_SRC__"></script>
 </body>
 </html>

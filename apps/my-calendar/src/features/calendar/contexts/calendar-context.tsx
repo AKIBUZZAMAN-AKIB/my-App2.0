@@ -12,7 +12,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import type { IEvent, ISubject } from "@/features/calendar/interfaces";
-import { flushBootCache, readBootCache, writeBootCache, type BootCache } from "@/features/calendar/storage/boot-cache";
+import { bootCacheRaw, flushBootCache, readBootCache, writeBootCache, type BootCache } from "@/features/calendar/storage/boot-cache";
 import type { TCalendarView, TEventColor } from "@/features/calendar/types";
 
 interface ICalendarContext {
@@ -163,12 +163,27 @@ export function CalendarProvider({
   /** The debounced save waiting in saveTimerRef, so it can run at once when the page is hidden. */
   const pendingSaveRef = useRef<(() => void) | null>(null);
   const bootCacheRef = useRef<BootCache | null>(null);
+  /** The first document read is compared with the first-paint cache once. */
+  const bootCheckedRef = useRef(false);
 
   const applyDoc = (mod: StoreModule, doc: import("@/features/calendar/storage/native-store").CalendarDoc) => {
     lastSavedRef.current = JSON.stringify(doc);
+    const events = doc.events.map((e) => mod.toViewEvent(e, doc.subjects));
+    // First read after start: when the native document is exactly what the first-paint cache
+    // already put on screen, keep the current state. Replacing it with equal-but-new objects
+    // would re-render every view for nothing right after the first paint.
+    if (!bootCheckedRef.current) {
+      bootCheckedRef.current = true;
+      const cached = bootCacheRaw();
+      const next: BootCache = { settings: doc.settings as BootCache["settings"], subjects: doc.subjects, events };
+      if (cached && cached === JSON.stringify(next)) {
+        subjectsRef.current = doc.subjects;
+                bootCacheRef.current = next;
+        return;
+      }
+    }
     subjectsRef.current = doc.subjects;
     setSubjects(doc.subjects);
-    const events = doc.events.map((e) => mod.toViewEvent(e, doc.subjects));
     allEventsRef.current = events;
     setAllEvents(events);
     const s = doc.settings;
@@ -228,6 +243,11 @@ export function CalendarProvider({
     (async () => {
       try {
         const mod = await import("@/features/calendar/storage/native-store");
+        // The entry script is async, so it can run before the deferred NativeKit bridge. All
+        // deferred scripts have run by DOMContentLoaded: open the native store only then.
+        if (document.readyState === "loading") {
+          await new Promise<void>((resolve) => document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }));
+        }
         if (cancelled) return;
         storeRef.current = mod;
         const result = await mod.openCalendarStore(events || []);

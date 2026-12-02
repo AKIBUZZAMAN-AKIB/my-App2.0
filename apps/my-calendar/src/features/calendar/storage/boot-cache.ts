@@ -27,6 +27,9 @@ const isHiddenAgentCopy = () =>
 	!!(globalThis as unknown as { NKBuiltinAgent?: { hidden?: boolean } }).NKBuiltinAgent?.hidden;
 
 let memo: BootCache | null | undefined;
+/** The text the cache was read from, to tell whether the native document changed anything. */
+let rawText: string | null = null;
+export const bootCacheRaw = () => rawText;
 
 export function readBootCache(): BootCache | null {
 	if (memo !== undefined) return memo;
@@ -35,6 +38,7 @@ export function readBootCache(): BootCache | null {
 		if (isHiddenAgentCopy()) return memo;
 		const raw = localStorage.getItem(KEY);
 		if (!raw) return memo;
+		rawText = raw;
 		const data = JSON.parse(raw) as Partial<BootCache>;
 		if (!data || !Array.isArray(data.events) || !Array.isArray(data.subjects)) return memo;
 		const events = data.events.filter(

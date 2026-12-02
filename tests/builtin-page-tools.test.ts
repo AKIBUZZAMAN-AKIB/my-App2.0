@@ -121,7 +121,7 @@ describe('built-in page registry', () => {
   it('the Calendar page is built as separate minified files and uses the native store', () => {
     const html = readFileSync('www/calendar.html', 'utf8');
     expect(html).not.toMatch(/\n\s/);
-    const entry = /<script type="module" src="(calendar-app\/main-[A-Z0-9]+\.js)"><\/script>/.exec(html);
+    const entry = /<script type="module" async src="(calendar-app\/main-[A-Z0-9]+\.js)"><\/script>/.exec(html);
     expect(entry).not.toBeNull();
     expect(html).toMatch(/<link rel="stylesheet" href="calendar-app\/calendar-[A-Z0-9]+\.css">/);
     const chunks = readdirSync('www/calendar-app').filter((file) => file.endsWith('.js'));
