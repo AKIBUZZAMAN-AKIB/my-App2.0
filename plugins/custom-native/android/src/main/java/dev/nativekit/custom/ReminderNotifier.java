@@ -9,7 +9,9 @@ import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
+import android.content.SharedPreferences;
 import android.os.Build;
+import android.util.Log;
 import org.json.JSONObject;
 
 /**
@@ -22,7 +24,48 @@ final class ReminderNotifier {
     static final String EXTRA_ROUTE = "nkRoute";
     static final String EXTRA_EVENT_ID = "nkEventId";
 
+    private static final String TAG = "NKReminder";
+    private static final String DIAG_PREFS = "nativekit_reminder_diag";
+
     private ReminderNotifier() {}
+
+    /** What happened the last time a reminder fired, so the Reminder status panel can show it. */
+    private static void record(Context context, String id, String result) {
+        Log.i(TAG, "reminder " + id + ": " + result);
+        try {
+            SharedPreferences.Editor edit = context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit();
+            edit.putString("lastResult", result).putString("lastId", id).putLong("lastAt", System.currentTimeMillis()).commit();
+        } catch (Throwable ignored) { /* diagnostics only */ }
+    }
+
+    static JSONObject lastResult(Context context) {
+        JSONObject out = new JSONObject();
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE);
+            out.put("result", prefs.getString("lastResult", ""));
+            out.put("id", prefs.getString("lastId", ""));
+            out.put("at", prefs.getLong("lastAt", 0L));
+        } catch (Throwable ignored) { /* empty */ }
+        return out;
+    }
+
+    /** Notifications allowed for the app (the Android 13+ permission, or the app switch before) and the channel not blocked. */
+    static boolean notificationsAllowed(Context context) {
+        try {
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            return manager != null && manager.areNotificationsEnabled();
+        } catch (Throwable error) { return true; }
+    }
+
+    static boolean channelEnabled(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        try {
+            ensureChannel(context);
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            NotificationChannel channel = manager == null ? null : manager.getNotificationChannel(CHANNEL_ID);
+            return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+        } catch (Throwable error) { return false; }
+    }
 
     static void ensureChannel(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -49,6 +92,15 @@ final class ReminderNotifier {
     static void post(Context context, String id, JSONObject reminder) {
         try {
             ensureChannel(context);
+            if (!notificationsAllowed(context)) {
+                // POST_NOTIFICATIONS denied (Android 13+) or notifications switched off for the app: notify() would be dropped silently.
+                record(context, id, "blocked: notifications are off for this app");
+                return;
+            }
+            if (!channelEnabled(context)) {
+                record(context, id, "blocked: the Event reminders channel is off");
+                return;
+            }
             String title = reminder.optString("title", "Reminder");
             String body = reminder.optString("body", "");
             JSONObject extra = reminder.optJSONObject("extra");
@@ -80,9 +132,12 @@ final class ReminderNotifier {
                 builder.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
             }
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) manager.notify(notificationId(id), builder.build());
-        } catch (RuntimeException ignored) {
-            // Notifications blocked (POST_NOTIFICATIONS denied): nothing more a receiver can do.
+            if (manager == null) { record(context, id, "failed: no NotificationManager"); return; }
+            manager.notify(notificationId(id), builder.build());
+            record(context, id, "shown");
+        } catch (Throwable error) {
+            Log.e(TAG, "reminder notification failed", error);
+            record(context, id, "failed: " + error);
         }
     }
 

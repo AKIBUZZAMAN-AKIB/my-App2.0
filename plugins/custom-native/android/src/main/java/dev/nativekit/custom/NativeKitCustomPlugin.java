@@ -71,7 +71,8 @@ import java.util.concurrent.TimeUnit;
 
 @CapacitorPlugin(name = "NativeKitCustom", permissions = {
     @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "recordAudio"),
-    @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera")
+    @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera"),
+    @Permission(strings = { "android.permission.POST_NOTIFICATIONS" }, alias = "postNotifications")
 })
 public class NativeKitCustomPlugin extends Plugin {
     private final Map<String, Call> streams = new ConcurrentHashMap<>();
@@ -244,6 +245,67 @@ public class NativeKitCustomPlugin extends Plugin {
         result.put("systemAlarmApp", canSetSystemAlarm());
         result.put("nativeReminders", true); // scheduleAlarm({ kind: "reminder" }) is supported
         call.resolve(result);
+    }
+
+    /** Everything the Reminder status panel shows, in one call. */
+    @PluginMethod public void getReminderStatus(PluginCall call) {
+        try {
+            Context context = getContext();
+            AlarmScheduler scheduler = new AlarmScheduler(context);
+            JSObject result = new JSObject();
+            result.put("nativeReminders", true);
+            result.put("sdk", Build.VERSION.SDK_INT);
+            result.put("notificationsEnabled", ReminderNotifier.notificationsAllowed(context));
+            result.put("channelEnabled", ReminderNotifier.channelEnabled(context));
+            result.put("exact", scheduler.canScheduleExact());
+            result.put("batteryOptimized", isBatteryOptimized());
+            result.put("manufacturer", Build.MANUFACTURER);
+            result.put("last", new JSObject(ReminderNotifier.lastResult(context).toString()));
+            JSArray reminders = new JSArray();
+            for (JSONObject item : scheduler.list()) {
+                if (!AlarmScheduler.KIND_REMINDER.equals(item.optString("kind", AlarmScheduler.KIND_ALARM))) continue;
+                JSONObject row = new JSONObject();
+                row.put("id", item.optString("id"));
+                row.put("title", item.optString("title"));
+                row.put("at", item.optLong("scheduledAt"));
+                row.put("mode", item.optString("platformMode"));
+                reminders.put(row);
+            }
+            result.put("reminders", reminders);
+            call.resolve(result);
+        } catch (Throwable error) { call.reject("Reminder status could not be read: " + error); }
+    }
+
+    /** Android 13+: shows the system "allow notifications" prompt (the native reminder path needs it itself). */
+    @PluginMethod public void requestNotificationAccess(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 33 || ReminderNotifier.notificationsAllowed(getContext())) { call.resolve(); return; }
+        try {
+            requestPermissionForAlias("postNotifications", call, "notificationAccessResult");
+        } catch (Throwable error) {
+            if (Boolean.TRUE.equals(call.getBoolean("settingsFallback", false))) openNotificationSettingsInternal(call, false); else call.resolve();
+        }
+    }
+
+    @PermissionCallback
+    private void notificationAccessResult(PluginCall call) {
+        // Denied twice: the system prompt no longer appears, so send the user to the settings page.
+        if (!ReminderNotifier.notificationsAllowed(getContext()) && Boolean.TRUE.equals(call.getBoolean("settingsFallback", false))) { openNotificationSettingsInternal(call, false); return; }
+        call.resolve();
+    }
+
+    /** Opens the app's notification settings, or the Event reminders channel page when channel is true. */
+    @PluginMethod public void openNotificationSettings(PluginCall call) {
+        openNotificationSettingsInternal(call, Boolean.TRUE.equals(call.getBoolean("channel", false)));
+    }
+
+    private void openNotificationSettingsInternal(PluginCall call, boolean channel) {
+        try {
+            Intent intent = new Intent(channel && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS : Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            if (channel && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) intent.putExtra(Settings.EXTRA_CHANNEL_ID, ReminderNotifier.CHANNEL_ID);
+            getActivity().startActivity(intent);
+            call.resolve();
+        } catch (Exception error) { call.reject("Unable to open notification settings", error); }
     }
 
     /** True while Android may put the app to sleep (Doze / OEM battery saver). */

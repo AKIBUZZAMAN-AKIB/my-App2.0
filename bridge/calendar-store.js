@@ -395,7 +395,23 @@
           return Promise.resolve(nk.notifications.request()).then(function (q) { return q && q.display; });
         }
         return state;
-      }).then(function (state) { report.permission = state || 'unknown'; });
+      }).then(function (state) {
+        report.permission = state || 'unknown';
+        // The native reminder path posts the notification itself (not Capacitor), so it needs the
+        // Android 13+ POST_NOTIFICATIONS permission on its own: ask for it here (at app start and
+        // when an event is saved), and report a denial instead of failing silently later.
+        if (!nk.alarms || typeof nk.alarms.reminderStatus !== 'function') return null;
+        return Promise.resolve(nk.alarms.reminderStatus()).then(function (st) {
+          if (!st) return null;
+          if (st.notificationsEnabled === false && (options.interactive || options.askNotifications) && typeof nk.alarms.requestNotificationAccess === 'function') {
+            return Promise.resolve(nk.alarms.requestNotificationAccess({ settingsFallback: !!options.interactive })).then(function () { return nk.alarms.reminderStatus(); });
+          }
+          return st;
+        }).then(function (st) {
+          if (st && st.notificationsEnabled === false) report.permission = 'denied';
+          else if (st && st.notificationsEnabled === true && report.permission !== 'granted') report.permission = 'granted';
+        });
+      });
     });
 
     // Exact-alarm access matters for BOTH kinds: reminders (Capacitor local notifications) and

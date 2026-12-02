@@ -273,7 +273,7 @@ export function CalendarProvider({
         if (result.unreadable) console.warn("Some old saved events could not be read; the old copy was kept");
         setEventsLoaded(true);
         // reminders set while the page was closed (by the AI, or before a reinstall) are re-checked
-        mod.syncReminders(result.data, false).catch((error) => console.warn("Reminder sync failed", error));
+        mod.syncReminders(result.data, false, true).catch((error) => console.warn("Reminder sync failed", error));
       } catch (error) {
         console.warn("Could not open the calendar storage", error);
         toast.error("Could not open the calendar storage on this device");

@@ -18,13 +18,20 @@ public class AlarmReceiver extends BroadcastReceiver {
         if (id == null) return;
         AlarmScheduler scheduler = new AlarmScheduler(context);
         JSONObject alarm = scheduler.get(id);
-        if (alarm == null) return;
+        if (alarm == null) {
+            android.util.Log.w("NKReminder", "fired " + id + " but no stored item was found");
+            return;
+        }
 
         // A calendar "Reminder": same exact AlarmManager path as an alarm, but only a normal
         // high-importance notification (no ringing service, no full-screen activity).
         if (AlarmScheduler.KIND_REMINDER.equals(alarm.optString("kind", AlarmScheduler.KIND_ALARM))) {
-            ReminderNotifier.post(context, id, alarm);
-            context.sendBroadcast(new Intent(FIRED_BROADCAST).setPackage(context.getPackageName()).putExtra("alarmId", id));
+            try {
+                ReminderNotifier.post(context, id, alarm);
+                context.sendBroadcast(new Intent(FIRED_BROADCAST).setPackage(context.getPackageName()).putExtra("alarmId", id));
+            } catch (Throwable error) {
+                android.util.Log.e("NKReminder", "reminder receiver failed", error);
+            }
             scheduler.onFired(id);
             return;
         }

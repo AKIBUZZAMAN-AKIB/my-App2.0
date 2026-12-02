@@ -6,6 +6,9 @@ export interface NativeKitCustomPlugin extends Plugin {
   requestFullScreenIntentAccess(): Promise<void>;
   scheduleAlarm(options: Record<string, any>): Promise<Record<string, any>>;
   cancelAlarm(options: { id: string }): Promise<void>;
+  getReminderStatus(): Promise<Record<string, any>>;
+  requestNotificationAccess(options?: { settingsFallback?: boolean }): Promise<void>;
+  openNotificationSettings(options?: { channel?: boolean }): Promise<void>;
   listAlarms(): Promise<{ alarms: any[] }>;
   /** Android: is the app subject to battery optimisation (Doze / OEM sleep)? */
   checkBatteryOptimization(): Promise<{ optimized: boolean; manufacturer?: string }>;

@@ -75,6 +75,7 @@ interface CalendarStoreApi {
 		native: boolean;
 		readonly readOnly: boolean;
 	};
+	REMINDER_PREFIX: string;
 	reconcile: (options: { nk: unknown; doc: CalendarDoc; interactive: boolean }) => Promise<ReminderReport>;
 }
 
@@ -162,10 +163,75 @@ export async function saveCalendarDoc(doc: CalendarDoc) {
 }
 
 /** Makes the device's reminders and alarms match the events (asks for permission when needed). */
-export async function syncReminders(doc: CalendarDoc, interactive: boolean): Promise<ReminderReport | null> {
+export async function syncReminders(
+	doc: CalendarDoc,
+	interactive: boolean,
+	askNotifications = false,
+): Promise<ReminderReport | null> {
 	const nk = nativeKit();
 	if (!nk) return null;
-	return api.reconcile({ nk, doc, interactive });
+	return api.reconcile({ nk, doc, interactive, askNotifications } as Parameters<CalendarStoreApi["reconcile"]>[0]);
+}
+
+export interface NativeReminderStatus {
+	nativeReminders: boolean;
+	notificationsEnabled: boolean;
+	channelEnabled: boolean;
+	exact: boolean;
+	batteryOptimized: boolean;
+	manufacturer?: string;
+	sdk?: number;
+	last?: { result?: string; id?: string; at?: number };
+	reminders: { id: string; title: string; at: number; mode?: string }[];
+}
+
+/** Android: what the Reminder status panel shows. null = the native reminder path is not there (browser, iOS, old build). */
+export async function readReminderStatus(): Promise<NativeReminderStatus | null> {
+	try {
+		const nk = nativeKit();
+		if (typeof nk?.alarms?.reminderStatus !== "function") return null;
+		const status = await nk.alarms.reminderStatus();
+		if (!status || status.nativeReminders !== true) return null;
+		return { ...status, reminders: Array.isArray(status.reminders) ? status.reminders : [] };
+	} catch (error) {
+		console.warn("Could not read the reminder status", error);
+		return null;
+	}
+}
+
+export async function requestNotificationPermission() {
+	try {
+		await nativeKit()?.alarms?.requestNotificationAccess?.({ settingsFallback: true });
+	} catch (error) {
+		console.warn("Could not ask for the notification permission", error);
+	}
+}
+
+export async function openNotificationSettings(channel = false) {
+	try {
+		await nativeKit()?.alarms?.openNotificationSettings?.({ channel });
+	} catch (error) {
+		console.warn("Could not open the notification settings", error);
+	}
+}
+
+/** A native reminder one minute from now (not tied to any event): the quickest end-to-end check. */
+export async function scheduleTestReminder(): Promise<number> {
+	const nk = nativeKit();
+	if (typeof nk?.alarms?.schedule !== "function") throw new Error("Native reminders are not available here");
+	const at = Date.now() + 60_000;
+	await nk.alarms.schedule({
+		id: `${api.REMINDER_PREFIX}test`,
+		title: "Test reminder",
+		body: "If you can read this, reminders work while the app is closed.",
+		at,
+		kind: "reminder",
+		repeatIntervalMinutes: 0,
+		fullScreen: false,
+		sound: "default",
+		extra: { route: "calendar.html" },
+	});
+	return at;
 }
 
 /** Opens Android's "Alarms & reminders" page for this app (exact alarms). */
