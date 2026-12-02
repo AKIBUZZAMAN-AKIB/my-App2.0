@@ -23,8 +23,9 @@
  * calendar-topics, calendar-settings). The first load moves it into native storage, reads it
  * back to check it, and keeps the old keys untouched as a backup (marked as migrated).
  *
- * Reminders: an event's `reminder` is "off", "reminder" (a local notification at the event's
- * start) or "alarm" (a native alarm at the event's start, rings even in Doze). reconcile()
+ * Reminders: an event's `reminder` is "off", "reminder" (a notification at the event's start:
+ * on Android a native AlarmManager.setAlarmClock item that survives the app being closed, killed
+ * or the phone rebooting; Capacitor local notifications only as a fallback) or "alarm" (a native alarm at the event's start, rings even in Doze). reconcile()
  * makes the device's scheduled items match the events: it is idempotent, so the page (after
  * each save and on open) and the host (after each agent change) can both run it.
  */
@@ -59,6 +60,8 @@
   var NOTIF_BASE = 1100000000;
   var NOTIF_SPAN = 300000000;
   var ALARM_PREFIX = 'calendar-evt:';
+  /** Native (AlarmManager) calendar reminders: same store as alarms, kind "reminder", their own id prefix. */
+  var REMINDER_PREFIX = 'calendar-rem:';
 
   function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
   function toIso(value) {
@@ -375,7 +378,7 @@
   function reconcile(options) {
     var nk = options.nk;
     var nowMs = (options.now || Date.now)();
-    var report = { scheduled: 0, cancelled: 0, kept: 0, permission: 'unknown', exact: null, batteryOptimized: null, alarmMode: null, platform: null, alarmsSoon: [], errors: [] };
+    var report = { scheduled: 0, cancelled: 0, kept: 0, permission: 'unknown', exact: null, batteryOptimized: null, alarmMode: null, platform: null, nativeReminders: false, alarmsSoon: [], errors: [] };
     if (!nk || !nk.notifications || !nk.alarms) { report.errors.push('native reminders are not available here'); return Promise.resolve(report); }
     var want = plan(options.doc, nowMs);
     var wantNotif = want.filter(function (w) { return w.kind === 'reminder'; });
@@ -399,13 +402,14 @@
     // alarms (NativeKit AlarmManager) are each scheduled exactly only while it is granted, and
     // otherwise fall back to an inexact alarm that Doze can delay for a long time.
     var exactAccess = attempt('alarm access', function () {
-      if (!want.length) return null;
+      // Also read when nothing is wanted: native reminders left on the device must still be cancelled.
       return Promise.resolve(nk.alarms.capabilities()).then(function (c) {
-        report.exact = !!(c && c.exact);
+        report.exact = want.length ? !!(c && c.exact) : null;
         report.platform = (c && c.platform) || null;
         report.alarmMode = (c && c.mode) || null;
+        report.nativeReminders = !!(c && c.platform === 'android' && c.nativeReminders === true);
         if (c && typeof c.batteryOptimized === 'boolean') report.batteryOptimized = c.batteryOptimized;
-        if (!report.exact && options.interactive && typeof nk.alarms.requestExactAccess === 'function') {
+        if (want.length && !report.exact && options.interactive && typeof nk.alarms.requestExactAccess === 'function') {
           return Promise.resolve(nk.alarms.requestExactAccess()).then(function (c2) { report.exact = !!(c2 && c2.exact); });
         }
         return null;
@@ -426,7 +430,18 @@
       // once access is granted (calendarExact false below).
       var exactNotif = report.exact === true || (report.exact == null && !!options.interactive);
       var reminderChannel = report.channel || null;
-      var notifStep = attempt('reminders', function () {
+      var alarmStep = nativeStep('alarms', 'alarm', ALARM_PREFIX, wantAlarm);
+      // Android: reminders use the same AlarmManager infrastructure as alarms. When the native
+      // list/schedule is not usable, nativeStep reports every event as failed so the Capacitor
+      // path below still schedules them (never both: Capacitor first cancels what native holds).
+      var nativeRemStep = report.nativeReminders
+        ? alarmStep.then(function () { return nativeStep('native reminders', 'reminder', REMINDER_PREFIX, wantNotif); })
+        : Promise.resolve(null);
+
+      var notifStep = nativeRemStep.then(function (nativeFailed) {
+      // Native reminders took every event they could; Capacitor only gets the rest (or all of them off Android).
+      var capWant = nativeFailed === null ? wantNotif : wantNotif.filter(function (w) { return nativeFailed.indexOf(w.eventId) >= 0; });
+      return attempt('reminders', function () {
         return Promise.resolve(nk.notifications.pending()).then(function (res) {
           var pending = res && Array.isArray(res.notifications) ? res.notifications : [];
           var mine = {};
@@ -435,10 +450,10 @@
           var toCancel = [];
           var toSchedule = [];
           Object.keys(mine).forEach(function (eventId) {
-            var keep = wantNotif.filter(function (w) { return w.eventId === eventId; })[0];
+            var keep = capWant.filter(function (w) { return w.eventId === eventId; })[0];
             if (!keep || ownExtra(mine[eventId]).calendarSig !== sigOf(keep)) toCancel.push(mine[eventId].id);
           });
-          wantNotif.forEach(function (w) {
+          capWant.forEach(function (w) {
             var have = mine[w.eventId];
             var haveExtra = have ? ownExtra(have) : null;
             var upToDate = haveExtra && haveExtra.calendarSig === sigOf(w)
@@ -473,52 +488,66 @@
           return steps;
         });
       });
-
-      var alarmStep = attempt('alarms', function () {
-        return Promise.resolve(nk.alarms.list()).then(function (res) {
-          var alarms = res && Array.isArray(res.alarms) ? res.alarms : [];
-          var mine = {};
-          alarms.forEach(function (a) { var ex = ownExtra(a); if (ex) mine[ex.calendarEventId] = a; });
-          var steps = Promise.resolve();
-          var events = {};
-          (options.doc && options.doc.events || []).forEach(function (e) { events[e.id] = e; });
-          Object.keys(mine).forEach(function (eventId) {
-            var keep = wantAlarm.filter(function (w) { return w.eventId === eventId; })[0];
-            if (keep) return;
-            // An alarm whose time has come may be ringing now: leave it while its event still wants it.
-            var ex = ownExtra(mine[eventId]);
-            var ev = events[eventId];
-            if (ex.calendarAt <= nowMs && ev && ev.reminder === 'alarm' && new Date(ev.startDate).getTime() === ex.calendarAt) return;
-            steps = steps.then(function () { return nk.alarms.cancel(mine[eventId].id); }).then(function () { report.cancelled += 1; });
-          });
-          wantAlarm.forEach(function (w) {
-            var have = mine[w.eventId];
-            // Re-arm an alarm that was set while exact access was missing (inexact fallback), or
-            // one set before the switch to AlarmManager.setAlarmClock(), once it can be exact.
-            var stale = have && report.exact === true && (have.exact === false
-              || (report.platform === 'android' && have.platformMode && have.platformMode !== 'alarm-clock'));
-            if (have && ownExtra(have).calendarSig === sigOf(w) && !stale) { report.kept += 1; return; }
-            var setAt = have && typeof ownExtra(have).nkSetAt === 'number' ? ownExtra(have).nkSetAt : (w.setAt ? new Date(w.setAt).getTime() : nowMs);
-            steps = steps.then(function () {
-              return nk.alarms.schedule({
-                id: ALARM_PREFIX + w.eventId,
-                title: w.title,
-                body: w.body,
-                at: w.at,
-                repeatIntervalMinutes: 0,
-                fullScreen: true,
-                sound: 'default',
-                extra: { nkSourceApp: APP_ID, nkSourceName: APP_NAME, nkSetAt: setAt, calendarEventId: w.eventId, calendarAt: w.at, calendarSig: sigOf(w), route: 'calendar.html' },
-              });
-            }).then(function () {
-              report.scheduled += 1;
-              // The phone's Clock app only takes an hour and minute, so it is offered for alarms in the next 24 hours.
-              if (w.at - nowMs < 24 * 60 * 60 * 1000 && !have) report.alarmsSoon.push({ eventId: w.eventId, title: w.title, at: w.at });
-            });
-          });
-          return steps;
-        });
       });
+
+      // Alarms and (on Android) reminders both live in NativeKit's AlarmManager store; `kind`
+      // tells them apart. Resolves with the event ids that could not be scheduled natively.
+      function nativeStep(label, kind, prefix, wanted) {
+        var failed = [];
+        var ok = false;
+        var done = attempt(label, function () {
+          return Promise.resolve(nk.alarms.list()).then(function (res) {
+            var alarms = res && Array.isArray(res.alarms) ? res.alarms : [];
+            var mine = {};
+            alarms.forEach(function (a) { var ex = ownExtra(a); if (ex && (a.kind || 'alarm') === kind) mine[ex.calendarEventId] = a; });
+            var steps = Promise.resolve();
+            var events = {};
+            (options.doc && options.doc.events || []).forEach(function (e) { events[e.id] = e; });
+            Object.keys(mine).forEach(function (eventId) {
+              var keep = wanted.filter(function (w) { return w.eventId === eventId; })[0];
+              if (keep) return;
+              // An item whose time has come may be ringing / just shown: leave it while its event still wants it.
+              var ex = ownExtra(mine[eventId]);
+              var ev = events[eventId];
+              if (ex.calendarAt <= nowMs && ev && ev.reminder === kind && new Date(ev.startDate).getTime() === ex.calendarAt) return;
+              steps = steps.then(function () { return nk.alarms.cancel(mine[eventId].id); }).then(function () { report.cancelled += 1; });
+            });
+            wanted.forEach(function (w) {
+              var have = mine[w.eventId];
+              // Re-arm an item that was set while exact access was missing (inexact fallback), or
+              // one set before the switch to AlarmManager.setAlarmClock(), once it can be exact.
+              var stale = have && report.exact === true && (have.exact === false
+                || (report.platform === 'android' && have.platformMode && have.platformMode !== 'alarm-clock'));
+              if (have && ownExtra(have).calendarSig === sigOf(w) && !stale) { report.kept += 1; return; }
+              var setAt = have && typeof ownExtra(have).nkSetAt === 'number' ? ownExtra(have).nkSetAt : (w.setAt ? new Date(w.setAt).getTime() : nowMs);
+              steps = steps.then(function () {
+                var item = {
+                  id: prefix + w.eventId,
+                  title: w.title,
+                  body: w.body,
+                  at: w.at,
+                  repeatIntervalMinutes: 0,
+                  fullScreen: kind === 'alarm',
+                  sound: 'default',
+                  extra: { nkSourceApp: APP_ID, nkSourceName: APP_NAME, nkSetAt: setAt, calendarEventId: w.eventId, calendarAt: w.at, calendarSig: sigOf(w), route: 'calendar.html' },
+                };
+                if (kind === 'reminder') item.kind = 'reminder';
+                return nk.alarms.schedule(item);
+              }).then(function () {
+                report.scheduled += 1;
+                // The phone's Clock app only takes an hour and minute, so it is offered for alarms in the next 24 hours.
+                if (kind === 'alarm' && w.at - nowMs < 24 * 60 * 60 * 1000 && !have) report.alarmsSoon.push({ eventId: w.eventId, title: w.title, at: w.at });
+              }, function (error) {
+                // Keep going with the other events; a reminder that failed falls back to Capacitor.
+                failed.push(w.eventId);
+                report.errors.push(label + ': ' + errorText(error));
+              });
+            });
+            return steps.then(function () { ok = true; });
+          });
+        });
+        return done.then(function () { return ok ? failed : wanted.map(function (w) { return w.eventId; }); });
+      }
 
       return Promise.all([notifStep, alarmStep]).then(function () { return report; });
     });
@@ -536,6 +565,7 @@
     NO_SUBJECT: NO_SUBJECT,
     DEFAULT_SUBJECTS: DEFAULT_SUBJECTS,
     ALARM_PREFIX: ALARM_PREFIX,
+    REMINDER_PREFIX: REMINDER_PREFIX,
     newEventId: newEventId,
     normalizeEvent: normalizeEvent,
     normalizeDoc: normalizeDoc,

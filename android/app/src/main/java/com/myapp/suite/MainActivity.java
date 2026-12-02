@@ -46,10 +46,40 @@ public class MainActivity extends BridgeActivity {
     private int topStripColor = 0xFF060B16;
     private int appliedTopMargin = -1;
 
+    /**
+     * A calendar reminder notification carries nkRoute ("calendar.html") when tapped: open that
+     * page. Warm start: onNewIntent. Cold start: after the first page has had a moment to load.
+     */
+    private boolean reminderRouteReady = false;
+
+    private void openReminderRoute(android.content.Intent intent, long delayMs) {
+        if (intent == null) return;
+        final String route = intent.getStringExtra("nkRoute");
+        if (route == null || !route.matches("[A-Za-z0-9_-]+\\.html")) return;
+        intent.removeExtra("nkRoute");
+        getWindow().getDecorView().postDelayed(() -> {
+            try {
+                WebView web = getBridge().getWebView();
+                String current = web.getUrl();
+                if (current != null && current.contains("/" + route)) return;
+                web.loadUrl(getBridge().getLocalUrl() + "/" + route);
+            } catch (Throwable ignored) { /* bridge not ready: the app just opens normally */ }
+        }, delayMs);
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        // BridgeActivity.onCreate() calls this once itself: the cold start is handled in onCreate.
+        if (reminderRouteReady) openReminderRoute(intent, 0);
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         installCrashLogger();
         super.onCreate(savedInstanceState);
+        reminderRouteReady = true;
+        openReminderRoute(getIntent(), 900);
 
         // BLEND MODE (owner-tested): transparent system bars must carry the PAGE
         // colors, so the window is full edge-to-edge here. Without this the decor's

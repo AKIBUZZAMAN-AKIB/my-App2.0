@@ -20,6 +20,15 @@ public class AlarmReceiver extends BroadcastReceiver {
         JSONObject alarm = scheduler.get(id);
         if (alarm == null) return;
 
+        // A calendar "Reminder": same exact AlarmManager path as an alarm, but only a normal
+        // high-importance notification (no ringing service, no full-screen activity).
+        if (AlarmScheduler.KIND_REMINDER.equals(alarm.optString("kind", AlarmScheduler.KIND_ALARM))) {
+            ReminderNotifier.post(context, id, alarm);
+            context.sendBroadcast(new Intent(FIRED_BROADCAST).setPackage(context.getPackageName()).putExtra("alarmId", id));
+            scheduler.onFired(id);
+            return;
+        }
+
         Intent service = new Intent(context, AlarmService.class)
             .setAction(AlarmService.ACTION_START)
             .putExtra("alarmId", id)

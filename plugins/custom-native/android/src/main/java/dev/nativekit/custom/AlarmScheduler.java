@@ -14,6 +14,10 @@ import java.util.List;
 final class AlarmScheduler {
     private static final String PREFS = "nativekit_alarm_store";
     private static final String KEY = "alarms";
+    static final String KIND_ALARM = "alarm";
+    static final String KIND_REMINDER = "reminder";
+    /** A reminder whose time passed while the phone was off is still shown after boot if it is this recent. */
+    private static final long MISSED_REMINDER_WINDOW_MS = 6L * 60L * 60L * 1000L;
     private final Context context;
     private final AlarmManager alarmManager;
 
@@ -74,7 +78,16 @@ final class AlarmScheduler {
                     while (at <= now) at += repeat * 60_000L;
                     alarm.put("scheduledAt", at);
                 }
-                if (at > now) schedule(alarm, true); else remove(alarm.getString("id"));
+                if (at > now) {
+                    schedule(alarm, true);
+                } else {
+                    // A one-shot reminder that came due while the phone was off (or the app was
+                    // updated): show it now, late, instead of silently losing it.
+                    if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM)) && now - at <= MISSED_REMINDER_WINDOW_MS) {
+                        ReminderNotifier.post(context, alarm.getString("id"), alarm);
+                    }
+                    remove(alarm.getString("id"));
+                }
             } catch (Exception ignored) {}
         }
     }

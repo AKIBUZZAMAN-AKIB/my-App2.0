@@ -242,6 +242,7 @@ public class NativeKitCustomPlugin extends Plugin {
         try { notificationsEnabled = getContext().getSystemService(NotificationManager.class).areNotificationsEnabled(); } catch (Exception ignored) {}
         result.put("notificationsEnabled", notificationsEnabled);
         result.put("systemAlarmApp", canSetSystemAlarm());
+        result.put("nativeReminders", true); // scheduleAlarm({ kind: "reminder" }) is supported
         call.resolve(result);
     }
 
@@ -355,6 +356,8 @@ public class NativeKitCustomPlugin extends Plugin {
             alarm.put("repeatIntervalMinutes", call.getLong("repeatIntervalMinutes", 0L));
             alarm.put("fullScreen", call.getBoolean("fullScreen", false));
             alarm.put("sound", call.getString("sound", "default"));
+            // "reminder" = notification only (AlarmReceiver -> ReminderNotifier); anything else = a ringing alarm.
+            alarm.put("kind", AlarmScheduler.KIND_REMINDER.equals(call.getString("kind", AlarmScheduler.KIND_ALARM)) ? AlarmScheduler.KIND_REMINDER : AlarmScheduler.KIND_ALARM);
             JSObject extra = call.getObject("extra");
             if (extra != null) alarm.put("extra", extra);
             JSONObject result = new AlarmScheduler(getContext()).schedule(alarm, true);
