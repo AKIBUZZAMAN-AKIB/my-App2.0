@@ -12,7 +12,6 @@ import {
   useCalendar,
 } from "@/features/calendar/contexts/calendar-context";
 import { AdaptivePanel } from "@/features/calendar/header/adaptive-panel";
-import { ReminderStatus } from "@/features/calendar/settings/reminder-status";
 import { openManageSubjects } from "@/features/calendar/subjects/manage-subjects";
 import { cn } from "@/lib/utils";
 
@@ -193,7 +192,6 @@ export function Settings() {
             Manage
           </Button>
         </Row>
-        <ReminderStatus active={open} />
         {sampleEventCount > 0 && (
           <Row
             label="Sample events"

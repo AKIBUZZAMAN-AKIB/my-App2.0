@@ -893,10 +893,8 @@ const NativeKit: any = {
       return NativeKitCustom.scheduleAlarm({ ...options, at, extra: stampReminderSource(options.extra) });
     },
     cancel: (id: string) => { feature('advancedAlarms'); return NativeKitCustom.cancelAlarm({ id }); },
-    /** Android: everything the Reminder status panel shows (permissions, channel, battery, scheduled native reminders, last fire result). */
+    /** Android: reminder state (permissions, channel, battery, scheduled native reminders, last fire result). */
     reminderStatus: async () => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return null; return NativeKitCustom.getReminderStatus(); },
-    /** Android: posts a reminder notification immediately through ReminderNotifier (no AlarmManager). */
-    fireReminderNow: async () => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return null; return NativeKitCustom.fireReminderNow(); },
     /** Android 13+: the system "allow notifications" prompt (settings page when it can no longer be shown). */
     requestNotificationAccess: async (options: { settingsFallback?: boolean } = {}) => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return; return NativeKitCustom.requestNotificationAccess({ settingsFallback: !!options.settingsFallback }); },
     /** Android: the app's notification settings (or the Event reminders channel page). */

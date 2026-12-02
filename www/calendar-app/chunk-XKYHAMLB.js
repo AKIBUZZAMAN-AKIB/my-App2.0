@@ -1,1 +1,0 @@
-import{a as i,d as o}from"./chunk-X7E2EREX.js";function u(n){return t=>{let e=(n?Math[n]:Math.trunc)(t);return e===0?0:e}}function f(n,t){return+o(n)-+o(t)}function m(n,t,r){let e=f(n,t)/i;return u(r?.roundingMethod)(e)}export{m as a};

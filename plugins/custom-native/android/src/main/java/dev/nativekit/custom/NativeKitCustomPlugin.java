@@ -249,7 +249,7 @@ public class NativeKitCustomPlugin extends Plugin {
         call.resolve(result);
     }
 
-    /** Everything the Reminder status panel shows, in one call. */
+    /** Notification permission, channel, exact-alarm and battery state plus the scheduled native reminders (read by calendar-store reconcile). */
     @PluginMethod public void getReminderStatus(PluginCall call) {
         try {
             Context context = getContext();
@@ -288,20 +288,6 @@ public class NativeKitCustomPlugin extends Plugin {
             result.put("reminders", reminders);
             call.resolve(result);
         } catch (Throwable error) { call.reject("Reminder status could not be read: " + error); }
-    }
-
-    /** Posts a reminder notification right now through the same ReminderNotifier code, no AlarmManager involved. */
-    @PluginMethod public void fireReminderNow(PluginCall call) {
-        try {
-            JSONObject item = new JSONObject();
-            item.put("title", "Immediate test reminder");
-            item.put("body", "The notification code works. If the 1-minute test does not show, the problem is the alarm, not the notification.");
-            JSONObject extra = new JSONObject();
-            extra.put("route", "calendar.html");
-            item.put("extra", extra);
-            ReminderNotifier.post(getContext(), "calendar-rem:now", item);
-            call.resolve(new JSObject(ReminderNotifier.lastResult(getContext()).toString()));
-        } catch (Throwable error) { call.reject("Immediate reminder failed: " + error); }
     }
 
     /** Android 13+: shows the system "allow notifications" prompt (the native reminder path needs it itself). */

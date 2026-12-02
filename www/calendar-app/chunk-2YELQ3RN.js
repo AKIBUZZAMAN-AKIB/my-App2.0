@@ -1,1 +1,0 @@
-import{a as n,b as a}from"./chunk-I2MJVP3P.js";import{c as o}from"./chunk-OOJM4CTU.js";function v(t,[e,i]){return Math.min(i,Math.max(e,t))}var r=o(n(),1),c=o(a(),1),u=r.createContext(void 0);function x(t){let e=r.useContext(u);return t||e||"ltr"}export{v as a,x as b};
