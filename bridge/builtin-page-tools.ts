@@ -30,6 +30,7 @@ import { createLocalJsonStore, parseAgentManifest, shardedStoreApi } from './min
 import type { MessageReply, MessageTarget } from './mini-app-messaging';
 import './nk-sharded-store.js';
 import './profit-storage.js';
+import './calendar-store.js';
 import profitManifest from './builtin-pages/profit/nativekit.agent.json';
 import profitSkill from './builtin-pages/profit/SKILL.md';
 import calendarManifest from './builtin-pages/calendar/nativekit.agent.json';
@@ -46,6 +47,15 @@ export type BuiltinPrepareContext = {
   /** The main app's Data directory, unconfined (host code only, never handed to the agent). */
   dataFs: ShardedFs;
   now: () => number;
+  /** The main app's localStorage (pages that moved from localStorage to native storage migrate from it). */
+  localStorage?: LocalJsonStorage;
+};
+
+export type BuiltinChangeContext = BuiltinPrepareContext & {
+  /** Reads the page's storage as it is now (after the change). */
+  read: () => Promise<unknown>;
+  /** NativeKit of the host (notifications, alarms), when the host has it. */
+  nativeKit?: any;
 };
 
 export type BuiltinPageProvider = {
@@ -64,6 +74,8 @@ export type BuiltinPageProvider = {
   hiddenData?: string;
   /** Runs before each storage tool call and undo (inside the broker's per-app lock). */
   prepare?: (ctx: BuiltinPrepareContext) => Promise<void>;
+  /** Runs after each change the agent made (a write or an undo), before the page is told. */
+  afterChange?: (ctx: BuiltinChangeContext) => Promise<unknown>;
 };
 
 /** Message shape on the channel (both directions). */
@@ -93,6 +105,8 @@ export type BuiltinHostDeps = {
   /** appIds whose built-in tools are turned off (they are then listed as skipped). */
   disabled?: () => Promise<Iterable<string>> | Iterable<string>;
   readyTimeoutMs?: number;
+  /** The host's NativeKit (built-in pages that schedule reminders after a change). */
+  nativeKit?: () => any;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -104,6 +118,28 @@ async function prepareProfit(ctx: BuiltinPrepareContext): Promise<void> {
   if (!api || typeof api.importMiniAppCopy !== 'function') throw new Error('profit-storage.js is not loaded');
   const result = await api.importMiniAppCopy({ lib: shardedStoreApi(), fs: ctx.dataFs, now: ctx.now });
   if (result?.status === 'error') throw new Error(`could not take in the ProFit mini app data: ${result.error}`);
+}
+
+function calendarApi(): any {
+  const api = (globalThis as any).CalendarStore;
+  if (!api || typeof api.ensureStore !== 'function') throw new Error('calendar-store.js is not loaded');
+  return api;
+}
+
+/** Calendar: before every tool call, move what an older build left in localStorage into native storage. */
+async function prepareCalendar(ctx: BuiltinPrepareContext): Promise<void> {
+  const api = calendarApi();
+  const result = await api.ensureStore({ lib: shardedStoreApi(), fs: ctx.dataFs, now: ctx.now, localStorage: ctx.localStorage, seed: [] });
+  if (result?.status === 'corrupt') throw new Error('the saved calendar could not be read; open the Calendar page to recover it');
+}
+
+/** Calendar: after every change the agent made, make the device's reminders and alarms match the events. */
+async function calendarChanged(ctx: BuiltinChangeContext): Promise<unknown> {
+  const api = calendarApi();
+  const nk = ctx.nativeKit;
+  if (!nk) return { skipped: 'no NativeKit in this host' };
+  const doc = api.normalizeDoc(await ctx.read());
+  return api.reconcile({ nk, doc, now: ctx.now, interactive: false });
 }
 
 export const BUILTIN_PAGE_PROVIDERS: BuiltinPageProvider[] = [
@@ -123,7 +159,9 @@ export const BUILTIN_PAGE_PROVIDERS: BuiltinPageProvider[] = [
     page: 'calendar.html',
     manifest: calendarManifest,
     skill: calendarSkill,
-    localKeys: ['calendar-events', 'calendar-subjects'],
+    dataRoots: ['calendar/store'],
+    prepare: prepareCalendar,
+    afterChange: calendarChanged,
   },
   {
     appId: 'com.akib.academic',
@@ -255,11 +293,34 @@ export function createBuiltinPageTools(deps: BuiltinHostDeps) {
 
   async function prepare(appId: string): Promise<void> {
     const p = provider(appId);
-    if (p.prepare) await p.prepare({ appId, dataFs: deps.dataFs, now });
+    if (p.prepare) await p.prepare({ appId, dataFs: deps.dataFs, now, localStorage: deps.localStorage });
   }
 
   /** Tells every open copy of the page (live refresh) and stamps the change for pages shown later. */
+  async function runAfterChange(appId: string): Promise<void> {
+    const p = byId.get(appId);
+    if (!p?.afterChange) return;
+    const entry = parseAll().find((item) => item.provider.appId === appId)?.entry;
+    const decl = Object.values(entry?.manifest.storage ?? {})[0] as any;
+    const read = async () => {
+      if (!decl) return {};
+      if (decl.backend === 'local-storage-json') {
+        const text = localJson(appId).getItem(decl.key);
+        return text ? JSON.parse(text) : {};
+      }
+      const store = shardedStoreApi().createStore({ fs: sandboxFs(appId), dir: decl.path, shardBy: decl.shardBy ?? {}, now });
+      const loaded = await store.load();
+      return loaded.data ?? {};
+    };
+    try {
+      await p.afterChange({ appId, dataFs: deps.dataFs, now, localStorage: deps.localStorage, read, nativeKit: deps.nativeKit?.() });
+    } catch (error) {
+      console.warn(`[builtin-pages] ${p.name}: after-change step failed`, error);
+    }
+  }
+
   async function hostSend(appId: string, topic: string, payload: unknown): Promise<{ delivered: boolean }> {
+    await runAfterChange(appId);
     const stamp = now();
     try { deps.localStorage.setItem(BUILTIN_STAMP_PREFIX + appId, JSON.stringify({ topic, stamp })); } catch { /* storage full: the channel still carries it */ }
     let delivered = false;

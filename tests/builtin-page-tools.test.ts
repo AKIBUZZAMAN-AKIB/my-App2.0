@@ -3,7 +3,7 @@
 // to its own data, the ProFit store format and the take-in of the old mini-app copy, Calendar
 // and Academic over localStorage, live refresh, hidden tools, the permission steps, and the
 // precedence over a mini app with the same appId.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_PAGE_PROVIDERS, BUILTIN_STAMP_PREFIX, confinedFs, confinedLocalStorage, createBuiltinPageTools, withBuiltinPages,
@@ -58,7 +58,7 @@ const miniDeps = (overrides: Partial<AgentToolBrokerDeps> = {}): AgentToolBroker
   ...overrides,
 });
 
-function setup(options: { choice?: PermissionChoice; local?: Record<string, string>; mini?: Partial<AgentToolBrokerDeps>; providers?: BuiltinPageProvider[]; openHiddenFrame?: (url: string) => { close: () => void } } = {}) {
+function setup(options: { choice?: PermissionChoice; local?: Record<string, string>; mini?: Partial<AgentToolBrokerDeps>; providers?: BuiltinPageProvider[]; openHiddenFrame?: (url: string) => { close: () => void }; nativeKit?: any } = {}) {
   let clock = Date.UTC(2026, 11, 1, 12);
   let ids = 0;
   const mem = memoryFs({ now: () => clock });
@@ -75,6 +75,7 @@ function setup(options: { choice?: PermissionChoice; local?: Record<string, stri
     now: () => clock,
     randomId: () => `r${++ids}`,
     readyTimeoutMs: 200,
+    nativeKit: options.nativeKit ? () => options.nativeKit : undefined,
   });
   const deps = withBuiltinPages(miniDeps({
     ask: async (ask) => { asks.push(ask); return options.choice ?? 'allow_once'; },
@@ -117,30 +118,37 @@ describe('built-in page registry', () => {
     expect(builtin).toEqual(mini);
   });
 
-  it('the Calendar tools use the keys and format the Calendar page uses', () => {
+  it('the Calendar page is built as separate minified files and uses the native store', () => {
     const html = readFileSync('www/calendar.html', 'utf8');
-    expect(html).toContain('"calendar-events"');
-    expect(html).toContain('"calendar-subjects"');
-    expect(html).toMatch(/JSON\.stringify\(\{version:\w+,events:\w+\}\)/);
+    expect(html).not.toMatch(/\n\s/);
+    const entry = /<script type="module" src="(calendar-app\/main-[A-Z0-9]+\.js)"><\/script>/.exec(html);
+    expect(entry).not.toBeNull();
+    expect(html).toMatch(/<link rel="stylesheet" href="calendar-app\/calendar-[A-Z0-9]+\.css">/);
+    const chunks = readdirSync('www/calendar-app').filter((file) => file.endsWith('.js'));
+    expect(chunks.length).toBeGreaterThan(5);
+    const all = chunks.map((file) => readFileSync(`www/calendar-app/${file}`, 'utf8'));
+    expect(all.join('\n')).toContain('calendar/store');
+    expect(all.join('\n')).not.toContain('"calendar-events",JSON.stringify');
+    expect(readFileSync(`www/${entry![1]}`, 'utf8')).not.toContain('calendar/store');
     const academic = readFileSync('www/academic.html', 'utf8');
     expect(academic).toContain("'vuhub.prefs.v1'");
     expect(academic).toMatch(/rows: \[\{ id: 'r1', code: '', credits: 3, grade: 'A' \}\]/);
   });
 
   it('"local-storage-json" is only for built-in pages', () => {
-    const manifest = JSON.stringify(BUILTIN_PAGE_PROVIDERS[1].manifest);
-    expect(() => parseAgentManifest(manifest, CALENDAR, '')).toThrow(/only available to built-in pages/);
-    expect(parseAgentManifest(manifest, CALENDAR, '', undefined, { builtin: true }).storage['calendar.events']).toMatchObject({ backend: 'local-storage-json', key: 'calendar-events' });
+    const manifest = JSON.stringify(BUILTIN_PAGE_PROVIDERS[2].manifest);
+    expect(() => parseAgentManifest(manifest, ACADEMIC, '')).toThrow(/only available to built-in pages/);
+    expect(parseAgentManifest(manifest, ACADEMIC, '', undefined, { builtin: true }).storage['academic.prefs']).toMatchObject({ backend: 'local-storage-json', key: 'vuhub.prefs.v1' });
   });
 
   it('a provider whose storage leaves its declared data is skipped with the reason', async () => {
-    const bad: BuiltinPageProvider = { ...BUILTIN_PAGE_PROVIDERS[1], appId: CALENDAR, localKeys: ['calendar-events'] };
+    const bad: BuiltinPageProvider = { ...BUILTIN_PAGE_PROVIDERS[2], localKeys: ['other-key'] };
     const t = setup({ providers: [bad] });
     const tools = await t.broker.listTools();
     expect(tools).toEqual([]);
     const why = await t.broker.explainEmpty();
     expect(why).toMatchObject({ installedApps: 0, builtinPages: 1 });
-    expect(why.skipped).toEqual([{ appId: CALENDAR, name: 'Calendar', source: 'builtin', reason: expect.stringMatching(/calendar-subjects is not in the provider's localKeys/) }]);
+    expect(why.skipped).toEqual([{ appId: ACADEMIC, name: 'Academic (VU Hub)', source: 'builtin', reason: expect.stringMatching(/vuhub\.prefs\.v1 is not in the provider's localKeys/) }]);
     expect(why.hint).toMatch(/built-in pages could not offer their tools/);
   });
 
@@ -308,74 +316,169 @@ describe('ProFit as a built-in page', () => {
   });
 });
 
-describe('Calendar as a built-in page', () => {
-  const seed = () => ({
+describe('Calendar as a built-in page (native storage)', () => {
+  // what an older build of the page left in localStorage
+  const legacy = () => ({
     'calendar-events': JSON.stringify({ version: 1, events: [
       { id: 1, title: 'Demo', description: '', startDate: '2026-11-30T03:00:00.000Z', endDate: '2026-11-30T04:00:00.000Z', color: 'blue', subject: { id: 'subject-none', name: 'No subject' }, sample: true },
-      { id: 1764590000000, title: 'Exam', description: 'Room 4', startDate: '2026-12-03T04:00:00.000Z', endDate: '2026-12-05T06:00:00.000Z', color: 'red', subject: { id: 'subject-none', name: 'No subject' } },
+      { id: 1764590000000, title: 'Exam', description: 'Room 4', startDate: '2026-12-03T04:00:00.000Z', endDate: '2026-12-05T06:00:00.000Z', color: 'red', subject: { id: 'subject-study', name: 'Study' } },
     ] }),
-    'calendar-subjects': JSON.stringify({ version: 2, subjects: [{ id: 'subject-none', name: 'No subject' }] }),
+    'calendar-subjects': JSON.stringify({ version: 2, subjects: [{ id: 'subject-study', name: 'Study' }, { id: 'custom-x', name: 'Gym', custom: true }] }),
+    'calendar-settings': JSON.stringify({ view: 'week', use24HourFormat: false }),
+  });
+  const calStore = (t: ReturnType<typeof setup>) => shardedStoreApi().createStore({ fs: t.mem.fs, dir: 'calendar/store', shardBy: {}, now: t.now });
+  const stored = async (t: ReturnType<typeof setup>) => (await calStore(t).load()).data as any;
+
+  function fakeNativeKit(now: () => number) {
+    const pending: any[] = [];
+    const alarms: any[] = [];
+    const nk = {
+      notifications: {
+        check: vi.fn(async () => ({ display: 'granted' })),
+        request: vi.fn(async () => ({ display: 'granted' })),
+        pending: vi.fn(async () => ({ notifications: pending.map((n) => ({ ...n })) })),
+        schedule: vi.fn(async (list: any[]) => { for (const n of list) { const i = pending.findIndex((p) => p.id === n.id); if (i >= 0) pending.splice(i, 1); pending.push(n); } }),
+        cancel: vi.fn(async (ids: number[]) => { for (const id of ids) { const i = pending.findIndex((p) => p.id === id); if (i >= 0) pending.splice(i, 1); } }),
+      },
+      alarms: {
+        capabilities: vi.fn(async () => ({ exact: true })),
+        list: vi.fn(async () => ({ alarms: alarms.map((a) => ({ ...a })) })),
+        schedule: vi.fn(async (a: any) => { const i = alarms.findIndex((x) => x.id === a.id); if (i >= 0) alarms.splice(i, 1); alarms.push({ ...a, scheduledAt: a.at }); }),
+        cancel: vi.fn(async (id: string) => { const i = alarms.findIndex((x) => x.id === id); if (i >= 0) alarms.splice(i, 1); }),
+      },
+    };
+    return { nk, pending, alarms, now };
+  }
+
+  it('moves the old localStorage data into native storage before the first call, and keeps the old copy', async () => {
+    const t = setup({ local: legacy() });
+    const all: any = await t.broker.call(CALENDAR, 'calendar.read', {});
+    expect(all.ok).toBe(true);
+    expect(all.result.events.map((e: any) => [e.id, e.title, e.subjectId])).toEqual([['evt-1', 'Demo', 'subject-none'], ['evt-1764590000000', 'Exam', 'subject-study']]);
+    expect(all.result.events[1]).toMatchObject({ description: 'Room 4', color: 'red', reminder: 'off' });
+    expect(all.result.subjects).toEqual([{ id: 'subject-study', name: 'Study' }, { id: 'custom-x', name: 'Gym', custom: true }]);
+    const doc = await stored(t);
+    expect(doc.version).toBe(3);
+    expect(doc.settings).toEqual({ view: 'week', use24HourFormat: false });
+    expect(t.local.map.get('calendar-events')).toBe(legacy()['calendar-events']);
+    expect(JSON.parse(t.local.map.get('calendar-native-migrated')!)).toMatchObject({ to: 'native:calendar/store' });
+    const settings: any = await t.broker.call(CALENDAR, 'calendar.readSettings', {});
+    expect(settings.result.settings).toEqual({ view: 'week', use24HourFormat: false });
   });
 
   it('reads events by local day, including events that span the range', async () => {
-    const t = setup({ local: seed() });
-    const all = await t.broker.call(CALENDAR, 'calendar.read', {});
-    expect((all as any).result.events).toHaveLength(2);
-    expect((all as any).result.version).toBeUndefined();
-    const dec4 = await t.broker.call(CALENDAR, 'calendar.read', { from: '2026-12-04', to: '2026-12-04' });
-    expect((dec4 as any).result.events.map((e: any) => e.title)).toEqual(['Exam']);
-    const none = await t.broker.call(CALENDAR, 'calendar.read', { from: '2026-12-10', to: '2026-12-20' });
-    expect((none as any).result.events).toEqual([]);
-    const subjects = await t.broker.call(CALENDAR, 'calendar.listSubjects', {});
-    expect((subjects as any).result).toEqual({ subjects: [{ id: 'subject-none', name: 'No subject' }] });
+    const t = setup({ local: legacy() });
+    const dec4: any = await t.broker.call(CALENDAR, 'calendar.read', { from: '2026-12-04', to: '2026-12-04' });
+    expect(dec4.result.events.map((e: any) => e.title)).toEqual(['Exam']);
+    const none: any = await t.broker.call(CALENDAR, 'calendar.read', { from: '2026-12-10', to: '2026-12-20' });
+    expect(none.result.events).toEqual([]);
   });
 
-  it('adds, changes and removes events in the page\'s own format, and refreshes the page', async () => {
-    const t = setup({ local: seed() });
-    const added = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'Study', startDate: '2026-12-06T14:30', endDate: '2026-12-06T15:30:00Z' });
+  it('works on a fresh install with nothing saved anywhere', async () => {
+    const t = setup();
+    const added: any = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'X', startDate: '2026-12-06T15:30', endDate: '2026-12-06T16:30' });
     expect(added.ok).toBe(true);
-    let doc = JSON.parse(t.local.map.get('calendar-events')!);
-    expect(doc.version).toBe(1);
+    const doc = await stored(t);
+    expect(doc.events).toHaveLength(1);
+    expect(doc.subjects.map((s: any) => s.id)).toEqual(['subject-study', 'subject-work', 'subject-personal', 'subject-health']);
+  });
+
+  it('adds, changes and removes events with every field, refreshes the page, and can be undone', async () => {
+    const t = setup({ local: legacy() });
+    const added: any = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'Study', description: 'Chapter 3', startDate: '2026-12-06T14:30', endDate: '2026-12-06T15:30:00Z', color: 'purple', subjectId: 'custom-x', reminder: 'alarm' });
+    expect(added.ok).toBe(true);
+    let doc = await stored(t);
     const study = doc.events.at(-1);
-    expect(study).toEqual({
-      id: t.now(), title: 'Study', description: '', color: 'blue',
+    expect(study).toMatchObject({
+      title: 'Study', description: 'Chapter 3', color: 'purple', subjectId: 'custom-x', reminder: 'alarm',
       startDate: new Date('2026-12-06T14:30').toISOString(), endDate: '2026-12-06T15:30:00.000Z',
-      subject: { id: 'subject-none', name: 'No subject' },
     });
+    expect(study.id).toMatch(/^evt-/);
     expect(t.channel.posted.at(-1)).toMatchObject({ type: 'notify', appId: CALENDAR, topic: 'calendar.refresh' });
 
-    const changed = await t.broker.call(CALENDAR, 'calendar.updateEvent', { id: study.id, color: 'green' });
+    const changed = await t.broker.call(CALENDAR, 'calendar.updateEvent', { id: study.id, color: 'green', title: 'Study 2', reminder: 'off' });
     expect(changed.ok).toBe(true);
-    doc = JSON.parse(t.local.map.get('calendar-events')!);
-    expect(doc.events.at(-1)).toMatchObject({ title: 'Study', color: 'green' });
+    doc = await stored(t);
+    expect(doc.events.at(-1)).toMatchObject({ title: 'Study 2', color: 'green', description: 'Chapter 3', reminder: 'off', subjectId: 'custom-x' });
 
-    const removed = await t.broker.call(CALENDAR, 'calendar.removeEvent', { id: 1764590000000 });
+    const removed: any = await t.broker.call(CALENDAR, 'calendar.removeEvent', { id: 'evt-1764590000000' });
     expect(removed).toMatchObject({ ok: true, result: { removed: { title: 'Exam' } } });
-    doc = JSON.parse(t.local.map.get('calendar-events')!);
-    expect(doc.events.map((e: any) => e.title)).toEqual(['Demo', 'Study']);
+    doc = await stored(t);
+    expect(doc.events.map((e: any) => e.title)).toEqual(['Demo', 'Study 2']);
 
-    const undone = await t.broker.undo((removed as any).undoId);
+    const undone = await t.broker.undo(removed.undoId);
     expect(undone.ok).toBe(true);
-    doc = JSON.parse(t.local.map.get('calendar-events')!);
-    expect(doc.events.map((e: any) => e.title)).toEqual(['Demo', 'Exam', 'Study']);
+    doc = await stored(t);
+    expect(doc.events.map((e: any) => e.title)).toEqual(['Demo', 'Exam', 'Study 2']);
+  });
+
+  it('manages subjects', async () => {
+    const t = setup({ local: legacy() });
+    const added: any = await t.broker.call(CALENDAR, 'calendar.addSubject', { name: 'Lab' });
+    expect(added.ok).toBe(true);
+    let doc = await stored(t);
+    const lab = doc.subjects.at(-1);
+    expect(lab).toMatchObject({ name: 'Lab', custom: true });
+    expect(lab.id).toMatch(/^custom-/);
+    expect((await t.broker.call(CALENDAR, 'calendar.renameSubject', { id: lab.id, name: 'Lab work' })).ok).toBe(true);
+    doc = await stored(t);
+    expect(doc.subjects.at(-1).name).toBe('Lab work');
+    expect((await t.broker.call(CALENDAR, 'calendar.removeSubject', { id: lab.id })).ok).toBe(true);
+    doc = await stored(t);
+    expect(doc.subjects.map((s: any) => s.id)).not.toContain(lab.id);
   });
 
   it('rejects bad input before asking the user', async () => {
-    const t = setup({ local: seed() });
+    const t = setup({ local: legacy() });
     const bad = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'X', startDate: 'tomorrow', endDate: '2026-12-06T15:30' });
     expect(bad).toMatchObject({ ok: false, code: 'TOOL_INPUT_INVALID' });
     const color = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'X', startDate: '2026-12-06T15:30', endDate: '2026-12-06T15:30', color: 'pink' });
     expect(color).toMatchObject({ ok: false, code: 'TOOL_INPUT_INVALID' });
+    const reminder = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'X', startDate: '2026-12-06T15:30', endDate: '2026-12-06T15:30', reminder: 'loud' });
+    expect(reminder).toMatchObject({ ok: false, code: 'TOOL_INPUT_INVALID' });
     expect(t.asks).toEqual([]);
-    const missing = await t.broker.call(CALENDAR, 'calendar.removeEvent', { id: 42 });
+    const subject = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'X', startDate: '2026-12-06T15:30', endDate: '2026-12-06T15:30', subjectId: 'nope' });
+    expect(subject.ok).toBe(false);
+    const missing = await t.broker.call(CALENDAR, 'calendar.removeEvent', { id: 'evt-42' });
     expect(missing).toMatchObject({ ok: false, code: 'TOOL_NOT_FOUND' });
   });
 
-  it('is STORAGE_EMPTY before the Calendar page was ever opened', async () => {
-    const t = setup();
-    const result = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'X', startDate: '2026-12-06T15:30', endDate: '2026-12-06T16:30' });
-    expect(result).toMatchObject({ ok: false, code: 'STORAGE_EMPTY' });
-    expect(t.local.map.has('calendar-events')).toBe(false);
+  it('schedules, moves and cancels the native reminder or alarm after each agent change', async () => {
+    let fake: ReturnType<typeof fakeNativeKit>;
+    const t = setup({ local: legacy(), nativeKit: { get notifications() { return fake.nk.notifications; }, get alarms() { return fake.nk.alarms; } } });
+    fake = fakeNativeKit(t.now);
+    const added: any = await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'Viva', startDate: '2026-12-06T09:00:00Z', endDate: '2026-12-06T10:00:00Z', reminder: 'reminder' });
+    expect(added.ok).toBe(true);
+    const id = (await stored(t)).events.at(-1).id;
+    expect(fake.pending).toHaveLength(1);
+    expect(fake.pending[0]).toMatchObject({ title: 'Viva', schedule: { at: new Date('2026-12-06T09:00:00Z') }, extra: { nkSourceApp: CALENDAR, nkSourceName: 'Calendar', calendarEventId: id } });
+    expect(fake.pending[0].extra.nkSetAt).toBe(t.now());
+    const firstNotifId = fake.pending[0].id;
+
+    await t.broker.call(CALENDAR, 'calendar.updateEvent', { id, startDate: '2026-12-06T11:00:00Z', endDate: '2026-12-06T12:00:00Z' });
+    expect(fake.pending).toHaveLength(1);
+    expect(fake.pending[0]).toMatchObject({ id: firstNotifId, schedule: { at: new Date('2026-12-06T11:00:00Z') } });
+
+    await t.broker.call(CALENDAR, 'calendar.updateEvent', { id, reminder: 'alarm' });
+    expect(fake.pending).toHaveLength(0);
+    expect(fake.alarms).toHaveLength(1);
+    expect(fake.alarms[0]).toMatchObject({ id: `calendar-evt:${id}`, at: Date.parse('2026-12-06T11:00:00Z'), title: 'Viva', extra: { calendarEventId: id, nkSourceName: 'Calendar' } });
+
+    await t.broker.call(CALENDAR, 'calendar.removeEvent', { id });
+    expect(fake.alarms).toHaveLength(0);
+    expect(fake.pending).toHaveLength(0);
+  });
+
+  it('never rings for past events or demo events, and leaves other apps\' reminders alone', async () => {
+    let fake: ReturnType<typeof fakeNativeKit>;
+    const t = setup({ local: legacy(), nativeKit: { get notifications() { return fake.nk.notifications; }, get alarms() { return fake.nk.alarms; } } });
+    fake = fakeNativeKit(t.now);
+    fake.pending.push({ id: 1800000000, title: 'Other app', extra: { nkSourcePage: 'reminder.html' } });
+    fake.alarms.push({ id: 'water', title: 'Drink', at: t.now() + 1e6, extra: {} });
+    await t.broker.call(CALENDAR, 'calendar.addEvent', { title: 'Past', startDate: '2026-11-01T09:00:00Z', endDate: '2026-11-01T10:00:00Z', reminder: 'alarm' });
+    await t.broker.call(CALENDAR, 'calendar.updateEvent', { id: 'evt-1', startDate: '2026-12-20T09:00:00Z', endDate: '2026-12-20T10:00:00Z', reminder: 'reminder' });
+    expect(fake.pending.map((p) => p.title)).toEqual(['Other app']);
+    expect(fake.alarms.map((a) => a.id)).toEqual(['water']);
   });
 });
 
@@ -473,7 +576,7 @@ describe('built-in pages beside installed mini apps', () => {
     const registered = new Map<string, any>();
     await registerAgentTools({ register: async (tool: any) => { registered.set(tool.name, tool); return { unregister: async () => {} }; } } as any, t.broker);
     const listed = await registered.get('miniapp_tools').execute({}, {});
-    expect(listed.tools.length).toBe(15);
+    expect(listed.tools.length).toBe(19);
     expect(listed.tools[0]).toMatchObject({ appId: PROFIT, source: 'builtin', page: 'profit.html' });
     expect(listed.skipped).toHaveLength(1);
   });

@@ -1096,8 +1096,24 @@ function rememberOwner(item) {
   const extra = extraOf(item) || {};
   const appId = typeof extra.nativeKitAppBrowserId === 'string' ? extra.nativeKitAppBrowserId : null;
   const logicalId = extra.logicalId != null ? String(extra.logicalId) : null;
-  S.ownerMap[String(item.id)] = { appId, logicalId };
+  const source = sourceOf(extra);
+  S.ownerMap[String(item.id)] = { appId, logicalId, source, setAt: setAtOf(extra) };
 }
+/* Main-app pages that schedule reminders (NativeKit stamps nkSourcePage / an app names itself). */
+const PAGE_NAMES = {
+  'calendar.html': 'Calendar', 'reminder.html': 'Reminders', 'profit.html': 'ProFit Habits',
+  'academic.html': 'Academic', 'my-note.html': 'My Note', 'agent.html': 'Agent', 'home.html': 'Home',
+  'index.html': 'Home', 'store.html': 'Store', 'browser.html': 'Browser', 'openshelf.html': 'OpenShelf',
+  'Bluetooth.html': 'Bluetooth', 'more.html': 'More', 'apps.html': 'Apps',
+};
+function sourceOf(extra) {
+  if (!extra) return null;
+  if (typeof extra.nkSourceName === 'string' && extra.nkSourceName) return extra.nkSourceName;
+  if (typeof extra.nkSourcePage === 'string' && extra.nkSourcePage) return PAGE_NAMES[extra.nkSourcePage] || extra.nkSourcePage.replace(/\.html$/, '');
+  if (typeof extra.nkSourceApp === 'string' && extra.nkSourceApp) return extra.nkSourceApp;
+  return null;
+}
+function setAtOf(extra) { return extra && validTs(Number(extra.nkSetAt)) ? Number(extra.nkSetAt) : null; }
 function appName(appId) {
   if (!appId) return '';
   const found = S.apps.find((a) => a.id === appId);
@@ -1113,17 +1129,19 @@ function ownerOf(item, kind) {
     const candidate = item.id.slice(0, cut);
     if (candidate.includes('.')) { appId = candidate; logicalId = item.id.slice(cut + 1); }
   }
-  if (!appId && logicalId == null && item && item.id != null) {
+  let source = sourceOf(extra);
+  let setAt = setAtOf(extra);
+  if (!appId && logicalId == null && !source && item && item.id != null) {
     const known = S.ownerMap[String(item.id)];
-    if (known) { appId = known.appId || null; logicalId = known.logicalId ?? null; }
+    if (known) { appId = known.appId || null; logicalId = known.logicalId ?? null; source = known.source || null; setAt = setAt || known.setAt || null; }
     else if (kind === 'notif') {
       // Android delivered() drops extra and storage forgets one-shot items after they fire.
       // Calling that "Trusted layer" would be a guess, so it is reported as unknown.
-      return { type: 'unknown', appId: null, logicalId: null, label: 'Unknown source' };
+      return { type: 'unknown', appId: null, logicalId: null, label: 'Unknown source', setAt: null };
     }
   }
-  if (appId) return { type: 'mini', appId, logicalId, label: appName(appId) };
-  return { type: 'trusted', appId: null, logicalId, label: 'Trusted layer' };
+  if (appId) return { type: 'mini', appId, logicalId, label: appName(appId), setAt };
+  return { type: 'trusted', appId: null, logicalId, label: source || 'Trusted layer', source, setAt };
 }
 // Plugin semantics: `at` fires once (repeats:true repeats it); `every` ignores `on`; `on` alone behaves like cron.
 // Emulates the plugin's DateMatch.nextTrigger (Android): set only the given fields on "now",
@@ -1256,6 +1274,8 @@ const ownerChip = (o) => (o.type === 'mini'
     ? `<span class="chip" data-tone="wait" title="Android's delivered() returns no extra, so the owner cannot be read">${ic('info')}${esc(o.label)}</span>`
     : `<span class="chip">${ic('shield')}${esc(o.label)}</span>`);
 const chip = (icon, text, tone) => `<span class="chip" ${tone ? `data-tone="${tone}"` : ''}>${icon ? ic(icon) : ''}${esc(text)}</span>`;
+/* When the owning app set it (NativeKit stamps nkSetAt on every reminder and alarm). */
+const setChip = (o) => (o && o.setAt ? `<span class="chip" title="${esc(new Date(o.setAt).toLocaleString())}">${ic('history')}Set ${esc(fmtDateTime(o.setAt))} - ${esc(fmtAgo(o.setAt))}</span>` : '');
 
 function matches(item, kind) {
   const o = ownerOf(item, kind);
@@ -1267,7 +1287,7 @@ function matches(item, kind) {
     if (!rep) return false;
   }
   if (S.query) {
-    const hay = [item.title, item.body, o.label, o.logicalId, String(item.id)].join(' ').toLowerCase();
+    const hay = [item.title, item.body, o.label, o.source, o.logicalId, String(item.id)].join(' ').toLowerCase();
     if (!hay.includes(S.query.toLowerCase())) return false;
   }
   return true;
@@ -1277,7 +1297,7 @@ function reminderCard(p) {
   const o = ownerOf(p, 'notif'), sd = scheduleOf(p), id = esc(p.id);
   return `<article class="item">
     <div class="item-top"><div class="item-main"><h3 class="item-title">${esc(p.title || '(no title)')}</h3>${p.body ? `<p class="item-body">${esc(p.body)}</p>` : ''}</div><span class="item-id">#${id}</span></div>
-    <div class="chips">${ownerChip(o)}${chip(sd.repeating ? 'repeat' : 'clock', sd.text)}${sd.repeating && sd.at ? chip('clock', 'Next ' + fmtDateTime(sd.at) + ' - ' + fmtIn(sd.at)) : ''}${p.schedule?.allowWhileIdle ? chip('', 'Fires in Doze') : ''}${channelOf(p) !== 'default' ? chip('megaphone', channelOf(p)) : ''}</div>
+    <div class="chips">${ownerChip(o)}${setChip(o)}${chip(sd.repeating ? 'repeat' : 'clock', sd.text)}${sd.repeating && sd.at ? chip('clock', 'Next ' + fmtDateTime(sd.at) + ' - ' + fmtIn(sd.at)) : ''}${p.schedule?.allowWhileIdle ? chip('', 'Fires in Doze') : ''}${channelOf(p) !== 'default' ? chip('megaphone', channelOf(p)) : ''}</div>
     <div class="item-acts">
       <button class="btn btn-outline btn-sm" data-act="edit" data-kind="notif" data-id="${id}">${ic('pencil')}Edit</button>
       <button class="btn btn-ghost btn-sm" data-act="dup" data-id="${id}">${ic('copy')}Duplicate</button>
@@ -1290,7 +1310,7 @@ function alarmCard(a) {
   const stale = !(Number(a.scheduledAt) > Date.now()) && !(Number(a.repeatIntervalMinutes) > 0);
   return `<article class="item" ${ringing ? 'data-ringing' : ''}>
     <div class="item-top"><div class="item-main"><h3 class="item-title">${ringing ? ic('bell', 'pulse', 'display:inline;vertical-align:-2px;margin-inline-end:.375rem') : ''}${esc(a.title || '(no title)')}</h3>${a.body ? `<p class="item-body">${esc(a.body)}</p>` : ''}</div><span class="item-id">${id}</span></div>
-    <div class="chips">${ownerChip(o)}${chip('clock', fmtDateTime(a.scheduledAt) + ' - ' + fmtIn(a.scheduledAt))}${a.fullScreen ? chip('', 'Full-screen') : ''}${Number(a.repeatIntervalMinutes) > 0 ? chip('repeat', 'Every ' + plural(Number(a.repeatIntervalMinutes), 'minute', 'minutes')) : ''}${a.exact === false ? chip('', 'Inexact', 'wait') : ''}${a.platformMode ? chip('', MODE_LABEL[a.platformMode] || a.platformMode) : ''}${stale ? chip('clock', 'Time has passed - record left behind', 'wait') : ''}</div>
+    <div class="chips">${ownerChip(o)}${setChip(o)}${chip('clock', fmtDateTime(a.scheduledAt) + ' - ' + fmtIn(a.scheduledAt))}${a.fullScreen ? chip('', 'Full-screen') : ''}${Number(a.repeatIntervalMinutes) > 0 ? chip('repeat', 'Every ' + plural(Number(a.repeatIntervalMinutes), 'minute', 'minutes')) : ''}${a.exact === false ? chip('', 'Inexact', 'wait') : ''}${a.platformMode ? chip('', MODE_LABEL[a.platformMode] || a.platformMode) : ''}${stale ? chip('clock', 'Time has passed - record left behind', 'wait') : ''}</div>
     <div class="item-acts">
       ${ringing ? `<button class="btn btn-destructive btn-sm" data-act="stop" data-id="${id}">${ic('square')}Stop ringing</button>` : ''}
       <button class="btn btn-outline btn-sm" data-act="edit" data-kind="alarm" data-id="${id}">${ic('pencil')}Edit</button>
@@ -1302,7 +1322,7 @@ function deliveredCard(d) {
   const o = ownerOf(d, 'notif'), id = esc(d.id);
   return `<article class="item">
     <div class="item-top"><div class="item-main"><h3 class="item-title">${esc(d.title || '(no title)')}</h3>${d.body ? `<p class="item-body">${esc(d.body)}</p>` : ''}</div><span class="item-id">#${id}</span></div>
-    <div class="chips">${ownerChip(o)}${chip('inbox', 'In the tray')}</div>
+    <div class="chips">${ownerChip(o)}${setChip(o)}${chip('inbox', 'In the tray')}</div>
     <div class="item-acts"><button class="btn btn-destructive-outline btn-sm" data-act="remove-delivered" data-id="${id}">${ic('x')}Remove from tray</button></div></article>`;
 }
 

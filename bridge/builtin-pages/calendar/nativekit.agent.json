@@ -3,28 +3,26 @@
   "appId": "com.akib.calendar",
   "skill": "SKILL.md",
   "storage": {
-    "calendar.events": {
-      "backend": "local-storage-json",
-      "key": "calendar-events",
-      "description": "{ version: 1, events: [{ id: number, title, description, startDate: ISO date-time (UTC), endDate: ISO date-time (UTC), color: blue|green|red|yellow|purple|orange, subject: { id, name, custom? }, sample?: true }] }"
-    },
-    "calendar.subjects": {
-      "backend": "local-storage-json",
-      "key": "calendar-subjects",
-      "description": "{ version: 2, subjects: [{ id, name, custom? }] }"
+    "calendar.data": {
+      "backend": "sharded-json",
+      "directory": "Data",
+      "path": "calendar/store",
+      "shardBy": {},
+      "description": "Native storage (Data/calendar/store). { version: 3, events: [{ id: string, title, description, startDate: ISO UTC, endDate: ISO UTC, color: blue|green|red|yellow|purple|orange, subjectId, subjectName? (name kept for a deleted subject), reminder: off|reminder|alarm, reminderSetAt?, createdAt?, updatedAt?, sample?: true }], subjects: [{ id, name, custom? }], settings: { badgeVariant, view, use24HourFormat, startOfDayHour, agendaModeGroupBy } }"
     }
   },
   "tools": [
     {
       "name": "calendar.read",
-      "description": "Read the calendar events. Pass from/to (YYYY-MM-DD, the user's local days) to get only the events that touch those days. Times are ISO date-times in UTC; convert them to the user's local time when you speak. Events with sample: true are the page's demo events, not the user's.",
+      "description": "Read the calendar: events (with every field: id, title, description, startDate, endDate, color, subjectId, reminder, createdAt, updatedAt) and the subjects to name each event's subjectId. Pass from/to (YYYY-MM-DD, the user's local days) to get only the events that touch those days. Times are ISO date-times in UTC; convert them to the user's local time when you speak. Events with sample: true are the page's demo events, not the user's.",
       "access": "read",
       "execution": "storage",
-      "storage": "calendar.events",
+      "storage": "calendar.data",
       "operation": {
         "op": "read",
         "fields": [
-          "events"
+          "events",
+          "subjects"
         ],
         "filter": {
           "field": "events",
@@ -50,10 +48,10 @@
     },
     {
       "name": "calendar.listSubjects",
-      "description": "Read the calendar's subjects (categories) with their ids.",
+      "description": "Read the calendar's subjects (the groups events belong to, e.g. Study, Work) with their ids.",
       "access": "read",
       "execution": "storage",
-      "storage": "calendar.subjects",
+      "storage": "calendar.data",
       "operation": {
         "op": "read",
         "fields": [
@@ -66,11 +64,28 @@
       }
     },
     {
+      "name": "calendar.readSettings",
+      "description": "Read the calendar page's display settings (view, 24-hour clock, start of day, badge style, agenda grouping).",
+      "access": "read",
+      "execution": "storage",
+      "storage": "calendar.data",
+      "operation": {
+        "op": "read",
+        "fields": [
+          "settings"
+        ]
+      },
+      "input": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
       "name": "calendar.addEvent",
-      "description": "Add an event. startDate and endDate are date-times; give them in the user's local time without an offset (e.g. 2026-12-05T14:30) or with one. endDate must not be before startDate. The event gets no subject.",
+      "description": "Add an event. startDate and endDate are date-times; give them in the user's local time without an offset (e.g. 2026-12-05T14:30) or with one. endDate must not be before startDate. subjectId (optional) must be an id from calendar.listSubjects. reminder: off (default), reminder (a notification at the start time) or alarm (an alarm that rings at the start time); the device schedules it right after the change.",
       "access": "write",
       "execution": "storage",
-      "storage": "calendar.events",
+      "storage": "calendar.data",
       "notify": {
         "topic": "calendar.refresh"
       },
@@ -78,23 +93,34 @@
         "op": "append",
         "field": "events",
         "id": {
-          "prefix": "",
-          "style": "number"
+          "prefix": "evt-",
+          "style": "random"
         },
         "defaults": {
           "description": "",
-          "color": "blue"
+          "color": "blue",
+          "subjectId": "subject-none",
+          "reminder": "off"
         },
+        "require": [
+          {
+            "field": "subjects",
+            "match": "id",
+            "input": "subjectId",
+            "optional": true
+          }
+        ],
         "item": {
           "title": "{title}",
           "description": "{description}",
           "startDate": "{startDate}",
           "endDate": "{endDate}",
           "color": "{color}",
-          "subject": {
-            "id": "subject-none",
-            "name": "No subject"
-          }
+          "subjectId": "{subjectId}",
+          "reminder": "{reminder}",
+          "reminderSetAt": "{$now}",
+          "createdAt": "{$now}",
+          "updatedAt": "{$now}"
         }
       },
       "input": {
@@ -107,11 +133,13 @@
         "properties": {
           "title": {
             "type": "string",
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "the event's name"
           },
           "description": {
             "type": "string",
-            "maxLength": 2000
+            "maxLength": 2000,
+            "description": "details / notes"
           },
           "startDate": {
             "type": "string",
@@ -131,16 +159,30 @@
               "purple",
               "orange"
             ]
+          },
+          "subjectId": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "the subject (group) id from calendar.listSubjects; leave it out for no subject"
+          },
+          "reminder": {
+            "type": "string",
+            "enum": [
+              "off",
+              "reminder",
+              "alarm"
+            ],
+            "description": "off, reminder (a notification at the start time) or alarm (a ringing alarm at the start time)"
           }
         }
       }
     },
     {
       "name": "calendar.updateEvent",
-      "description": "Change an event by its id. Only the fields you give change.",
+      "description": "Change an event by its id. Only the fields you give change: title, description, startDate, endDate, color, subjectId (an id from calendar.listSubjects), reminder (off, reminder or alarm). The device's reminder or alarm follows the change.",
       "access": "write",
       "execution": "storage",
-      "storage": "calendar.events",
+      "storage": "calendar.data",
       "notify": {
         "topic": "calendar.refresh"
       },
@@ -151,12 +193,23 @@
           "key": "id",
           "input": "id"
         },
+        "require": [
+          {
+            "field": "subjects",
+            "match": "id",
+            "input": "subjectId",
+            "optional": true
+          }
+        ],
         "set": {
           "title": "{title}",
           "description": "{description}",
           "startDate": "{startDate}",
           "endDate": "{endDate}",
-          "color": "{color}"
+          "color": "{color}",
+          "subjectId": "{subjectId}",
+          "reminder": "{reminder}",
+          "updatedAt": "{$now}"
         }
       },
       "input": {
@@ -166,16 +219,19 @@
         ],
         "properties": {
           "id": {
-            "type": "integer",
+            "type": "string",
+            "maxLength": 80,
             "description": "the event's id from calendar.read"
           },
           "title": {
             "type": "string",
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "the event's name"
           },
           "description": {
             "type": "string",
-            "maxLength": 2000
+            "maxLength": 2000,
+            "description": "details / notes"
           },
           "startDate": {
             "type": "string",
@@ -195,16 +251,30 @@
               "purple",
               "orange"
             ]
+          },
+          "subjectId": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "the subject (group) id from calendar.listSubjects; leave it out for no subject"
+          },
+          "reminder": {
+            "type": "string",
+            "enum": [
+              "off",
+              "reminder",
+              "alarm"
+            ],
+            "description": "off, reminder (a notification at the start time) or alarm (a ringing alarm at the start time)"
           }
         }
       }
     },
     {
       "name": "calendar.removeEvent",
-      "description": "Delete an event by its id.",
+      "description": "Delete an event by its id. Its reminder or alarm is cancelled too.",
       "access": "write",
       "execution": "storage",
-      "storage": "calendar.events",
+      "storage": "calendar.data",
       "notify": {
         "topic": "calendar.refresh"
       },
@@ -223,8 +293,111 @@
         ],
         "properties": {
           "id": {
-            "type": "integer",
+            "type": "string",
+            "maxLength": 80,
             "description": "the event's id from calendar.read"
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar.addSubject",
+      "description": "Create a subject (group) that events can belong to. Returns its id.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "calendar.data",
+      "notify": {
+        "topic": "calendar.refresh"
+      },
+      "operation": {
+        "op": "append",
+        "field": "subjects",
+        "id": {
+          "prefix": "custom-",
+          "style": "random"
+        },
+        "item": {
+          "name": "{name}",
+          "custom": true
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 40
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar.renameSubject",
+      "description": "Rename a subject by its id. Every event in it shows the new name.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "calendar.data",
+      "notify": {
+        "topic": "calendar.refresh"
+      },
+      "operation": {
+        "op": "update-item",
+        "field": "subjects",
+        "match": {
+          "key": "id",
+          "input": "id"
+        },
+        "set": {
+          "name": "{name}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 40
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar.removeSubject",
+      "description": "Delete a subject by its id. Move its events to another subject first (calendar.updateEvent) when the user wants them kept in one; events left in a deleted subject show no subject.",
+      "access": "write",
+      "execution": "storage",
+      "storage": "calendar.data",
+      "notify": {
+        "topic": "calendar.refresh"
+      },
+      "operation": {
+        "op": "remove-item",
+        "field": "subjects",
+        "match": {
+          "key": "id",
+          "input": "id"
+        }
+      },
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 80
           }
         }
       }

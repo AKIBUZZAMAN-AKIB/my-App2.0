@@ -2054,6 +2054,8 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     openHiddenFrame: builtinTransport && typeof document !== 'undefined' ? browserHiddenFrame(document, builtinTransport) : undefined,
     // Tests (and a build that wants none) may pass their own list; default: BUILTIN_PAGE_PROVIDERS.
     providers: (config as any).builtinPageProviders,
+    // The calendar's agent tools schedule its reminders/alarms after a change.
+    nativeKit: () => nativeKit,
   });
   const agentTools = createAgentToolBroker(withBuiltinPages({
     listApps: async () => (await Promise.all((await idbGetAll<StoredInstalledApp>('apps')).map((app) => agentAppEntry(app.id).catch(() => undefined)))).filter((entry): entry is InstalledAgentApp => !!entry),

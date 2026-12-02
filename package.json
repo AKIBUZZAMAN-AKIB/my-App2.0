@@ -11,6 +11,7 @@
     "validate:config": "node scripts/validate-config.mjs",
     "configure:native": "node scripts/configure-native.mjs",
     "build:bridge": "node scripts/build-bridge.mjs",
+    "build:calendar": "npm --prefix apps/my-calendar run build:native",
     "prepare:native": "node scripts/prepare-web.mjs --target native",
     "prepare:web": "node scripts/prepare-web.mjs --target web",
     "native:init": "node scripts/native-projects.mjs init",

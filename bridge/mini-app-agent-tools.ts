@@ -99,7 +99,8 @@ export type StorageDecl =
   | { backend: 'sharded-json'; directory: 'Data'; path: string; shardBy: Record<string, 'month'>; description?: string }
   /** Built-in pages only: one JSON document under a localStorage key of the main app. */
   | { backend: 'local-storage-json'; key: string; description?: string };
-export type RequireRef = { field: string; match: string; input: string };
+/** optional: when the input was not given, the check is skipped (the reference is optional). */
+export type RequireRef = { field: string; match: string; input: string; optional?: boolean };
 export type Operation =
   /** filter: a map field keyed "..._YYYY-MM-DD", or a list field whose items carry a date or
    *  ISO date-time in itemKey (and optionally itemEndKey, for items that span days). */
@@ -202,7 +203,8 @@ function parseRequire(raw: unknown, input: JsonSchemaLite, where: string): Requi
   if (!Array.isArray(raw) || raw.length > 4) return fail('AGENT_MANIFEST_INVALID', `${where} must be a list`);
   return raw.map((item, index) => {
     if (!isObject(item) || !FIELD_RE.test(item.field) || !FIELD_RE.test(item.match) || typeof item.input !== 'string' || !input.properties?.[item.input]) fail('AGENT_MANIFEST_INVALID', `${where}[${index}] needs field, match and a declared input`);
-    return { field: item.field, match: item.match, input: item.input };
+    if (item.optional !== undefined && typeof item.optional !== 'boolean') fail('AGENT_MANIFEST_INVALID', `${where}[${index}].optional must be a boolean`);
+    return { field: item.field, match: item.match, input: item.input, ...(item.optional ? { optional: true } : {}) };
   });
 }
 
@@ -477,6 +479,7 @@ function checkRefs(doc: Record<string, any>, refs: RequireRef[] | undefined, inp
   for (const ref of refs ?? []) {
     const list = doc[ref.field];
     const wanted = input[ref.input];
+    if (wanted === undefined && ref.optional) continue;
     if (!Array.isArray(list) || !list.some((item) => isObject(item) && item[ref.match] === wanted)) {
       fail('TOOL_NOT_FOUND', `No ${ref.field} entry has ${ref.match} ${JSON.stringify(wanted)}`);
     }

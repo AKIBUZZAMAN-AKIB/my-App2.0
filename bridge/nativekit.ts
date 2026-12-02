@@ -747,6 +747,23 @@ function buildNativeFetch(): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
+/**
+ * Every reminder and alarm remembers who set it and when, so the Reminders page can show it:
+ *   nkSetAt      epoch ms when it was first scheduled (kept when an app edits it later)
+ *   nkSourcePage the main-app page that scheduled it ("calendar.html"), unless an app already
+ *                named itself (nkSourceApp / nkSourceName) or the App Browser stamped a mini app
+ */
+function stampReminderSource(extra: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = extra && typeof extra === 'object' && !Array.isArray(extra) ? { ...(extra as Record<string, unknown>) } : {};
+  if (typeof out.nkSetAt !== 'number' || !Number.isFinite(out.nkSetAt)) out.nkSetAt = Date.now();
+  if (typeof out.nkSourceApp !== 'string' && typeof out.nativeKitAppBrowserId !== 'string' && typeof out.nkSourcePage !== 'string') {
+    let page = 'index.html';
+    try { page = decodeURIComponent((globalThis.location?.pathname || '').split('/').filter(Boolean).pop() || 'index.html'); } catch { /* keep index.html */ }
+    out.nkSourcePage = page;
+  }
+  return out;
+}
+
 const NativeKit: any = {
   version: '1.0.0',
   config,
@@ -836,6 +853,7 @@ const NativeKit: any = {
     },
   },
   backgroundLocation: {
+
     start: async (options: Record<string, any> = {}) => { feature('backgroundLocation'); return NativeKitCustom.startBackgroundLocation(options); },
     stop: () => { feature('backgroundLocation'); return NativeKitCustom.stopBackgroundLocation(); },
     status: () => { feature('backgroundLocation'); return NativeKitCustom.getBackgroundLocationStatus(); },
@@ -851,7 +869,7 @@ const NativeKit: any = {
   notifications: {
     check: () => { feature('localNotifications'); return LocalNotifications.checkPermissions(); },
     request: () => { feature('localNotifications'); return LocalNotifications.requestPermissions(); },
-    schedule: async (notifications: any[]) => { feature('localNotifications'); return LocalNotifications.schedule({ notifications }); },
+    schedule: async (notifications: any[]) => { feature('localNotifications'); return LocalNotifications.schedule({ notifications: notifications.map((item) => (item && typeof item === 'object' ? { ...item, extra: stampReminderSource(item.extra) } : item)) }); },
     cancel: (ids: number[]) => { feature('localNotifications'); return LocalNotifications.cancel({ notifications: ids.map((id) => ({ id })) }); },
     pending: () => { feature('localNotifications'); return LocalNotifications.getPending(); },
     delivered: () => { feature('localNotifications'); return LocalNotifications.getDeliveredNotifications(); },
@@ -872,7 +890,7 @@ const NativeKit: any = {
       feature('advancedAlarms');
       const at = typeof options.at === 'number' ? options.at : new Date(options.at).getTime();
       if (!Number.isFinite(at)) throw new Error('Alarm at must be a valid ISO date or epoch milliseconds');
-      return NativeKitCustom.scheduleAlarm({ ...options, at });
+      return NativeKitCustom.scheduleAlarm({ ...options, at, extra: stampReminderSource(options.extra) });
     },
     cancel: (id: string) => { feature('advancedAlarms'); return NativeKitCustom.cancelAlarm({ id }); },
     list: () => { feature('advancedAlarms'); return NativeKitCustom.listAlarms(); },

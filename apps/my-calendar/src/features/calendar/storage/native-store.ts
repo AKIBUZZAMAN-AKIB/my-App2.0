@@ -1,0 +1,166 @@
+/*
+ * The calendar's storage on the device.
+ *
+ * Inside my-App2.0 the page runs with NativeKit, and every event, subject and setting lives in
+ * the app's native storage (Data/calendar/store), written by the same code the AI's calendar
+ * tools use (bridge/calendar-store.js on top of bridge/nk-sharded-store.js). In a plain browser
+ * (development) the same store format is kept in localStorage.
+ *
+ * This module is loaded on its own (a separate, lazily loaded chunk), so the first paint does
+ * not wait for it.
+ */
+import "@bridge/nk-sharded-store.js";
+import "@bridge/calendar-store.js";
+import type { IEvent, ISubject, TReminder } from "@/features/calendar/interfaces";
+import type { TCalendarView, TEventColor } from "@/features/calendar/types";
+
+export interface StoredEvent {
+	id: string;
+	title: string;
+	description: string;
+	startDate: string;
+	endDate: string;
+	color: TEventColor;
+	subjectId: string;
+	subjectName?: string;
+	reminder: TReminder;
+	reminderSetAt?: string;
+	createdAt?: string;
+	updatedAt?: string;
+	sample?: boolean;
+}
+
+export interface StoredSettings {
+	badgeVariant?: "dot" | "colored";
+	view?: TCalendarView;
+	use24HourFormat?: boolean;
+	startOfDayHour?: number;
+	agendaModeGroupBy?: "date" | "color";
+}
+
+export interface CalendarDoc {
+	version: number;
+	events: StoredEvent[];
+	subjects: ISubject[];
+	settings: StoredSettings;
+}
+
+export interface ReminderReport {
+	scheduled: number;
+	cancelled: number;
+	kept: number;
+	permission: string;
+	exact: boolean | null;
+	errors: string[];
+}
+
+interface CalendarStoreApi {
+	NO_SUBJECT: ISubject;
+	newEventId: () => string;
+	normalizeDoc: (raw: unknown) => CalendarDoc;
+	create: (options: {
+		nk: unknown;
+		localStorage: Storage | null;
+		seed: unknown[];
+	}) => {
+		load: () => Promise<{ status: string; data: CalendarDoc; native: boolean; unreadable?: boolean }>;
+		save: (doc: CalendarDoc) => Promise<{ data: CalendarDoc; merged: boolean }>;
+		native: boolean;
+		readonly readOnly: boolean;
+	};
+	reconcile: (options: { nk: unknown; doc: CalendarDoc; interactive: boolean }) => Promise<ReminderReport>;
+}
+
+const api = (globalThis as unknown as { CalendarStore: CalendarStoreApi }).CalendarStore;
+
+function nativeKit(): any {
+	return (globalThis as any).NativeKit ?? null;
+}
+
+function safeLocalStorage(): Storage | null {
+	try {
+		return window.localStorage;
+	} catch {
+		return null;
+	}
+}
+
+/** A stored event -> the event the views use (with its subject resolved by id). */
+export function toViewEvent(e: StoredEvent, subjects: ISubject[]): IEvent {
+	const subject =
+		subjects.find((s) => s.id === e.subjectId) ??
+		(e.subjectId !== api.NO_SUBJECT.id && e.subjectName
+			? { id: e.subjectId, name: e.subjectName }
+			: api.NO_SUBJECT);
+	return {
+		id: e.id,
+		title: e.title,
+		description: e.description,
+		startDate: e.startDate,
+		endDate: e.endDate,
+		color: e.color,
+		subject,
+		reminder: e.reminder,
+		...(e.reminderSetAt ? { reminderSetAt: e.reminderSetAt } : {}),
+		...(e.createdAt ? { createdAt: e.createdAt } : {}),
+		...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
+		...(e.sample ? { sample: true } : {}),
+	};
+}
+
+/** A view event -> what is stored (the subject by id; its name is kept for a deleted subject). */
+export function toStoredEvent(e: IEvent): StoredEvent {
+	const subjectId = e.subject?.id || api.NO_SUBJECT.id;
+	return {
+		id: e.id,
+		title: e.title,
+		description: e.description ?? "",
+		startDate: e.startDate,
+		endDate: e.endDate,
+		color: e.color,
+		subjectId,
+		...(subjectId !== api.NO_SUBJECT.id && e.subject?.name ? { subjectName: e.subject.name } : {}),
+		reminder: e.reminder ?? "off",
+		...(e.reminderSetAt && e.reminder && e.reminder !== "off" ? { reminderSetAt: e.reminderSetAt } : {}),
+		...(e.createdAt ? { createdAt: e.createdAt } : {}),
+		...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
+		...(e.sample ? { sample: true } : {}),
+	};
+}
+
+export const newEventId = (): string => api.newEventId();
+export const normalizeDoc = (raw: unknown): CalendarDoc => api.normalizeDoc(raw);
+
+let store: ReturnType<CalendarStoreApi["create"]> | null = null;
+
+/** Opens the store (moving an older build's localStorage data into native storage once). */
+export async function openCalendarStore(seed: IEvent[]) {
+	store = api.create({
+		nk: nativeKit(),
+		localStorage: safeLocalStorage(),
+		seed: seed.map(toStoredEvent),
+	});
+	return store.load();
+}
+
+/** Reads the store again (after the AI changed it). */
+export async function reloadCalendarStore() {
+	if (!store) throw new Error("The calendar store is not open");
+	return store.load();
+}
+
+export async function saveCalendarDoc(doc: CalendarDoc) {
+	if (!store) throw new Error("The calendar store is not open");
+	return store.save(doc);
+}
+
+/** Makes the device's reminders and alarms match the events (asks for permission when needed). */
+export async function syncReminders(doc: CalendarDoc, interactive: boolean): Promise<ReminderReport | null> {
+	const nk = nativeKit();
+	if (!nk) return null;
+	return api.reconcile({ nk, doc, interactive });
+}
+
+export function isNative(): boolean {
+	return !!nativeKit()?.filesystem;
+}
