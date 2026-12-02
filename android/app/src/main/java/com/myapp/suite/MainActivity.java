@@ -110,6 +110,9 @@ public class MainActivity extends BridgeActivity {
                         } catch (Throwable ignored) { /* type not settable on this API level */ }
                     }
                 }
+                // Chromium derives env(safe-area-inset-top) from the cutout as well:
+                // the WebView is already below it, so it must not see it again.
+                if (clearTop) try { out.setDisplayCutout(null); } catch (Throwable ignored) { /* older androidx */ }
                 return out.build();
             } catch (Throwable ignored) {
                 return insets;

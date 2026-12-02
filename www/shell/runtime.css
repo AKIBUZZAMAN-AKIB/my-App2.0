@@ -19,6 +19,14 @@
   --mn-bar-h: 3.5rem;
   --mn-bar-space: calc(var(--mn-bar-h) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   --mn-safe-bottom: var(--mn-bar-space);
+  /* THE one bottom reservation: the bar's height plus the system inset under
+     it. nav.js replaces --mn-reserve with the bar as it is really drawn.
+     Every page layer that sits against the bottom of the screen (sheet,
+     footer, FAB, toast, panel) keeps its lowest edge at or above this. */
+  --nav-height: var(--mn-reserve, var(--mn-bar-space));
+  /* The usable height between the status bar and the bar, stable: it does not
+     depend on the keyboard, which only covers the bottom of the page. */
+  --app-visible-height: calc(100dvh - var(--mn-safe-top) - var(--nav-height));
 }
 
 /* A focused field keeps a little air under it so the keyboard's suggestion strip
@@ -80,4 +88,14 @@ html.mn-reserve-bottom body {
 .mn-clearance {
   height: var(--mn-bar-space);
   pointer-events: none;
+}
+
+/* Overflow panels (menus, popovers, sheets, dialogs, portals). nav.js measures
+   every fixed panel against the bar and, when one reaches under it, moves it up
+   (top / bottom are rewritten inline) and, if it is still too tall, caps its
+   height. These rules only keep a capped panel scrollable and the bar above no
+   panel's backdrop. */
+[data-mn-overlay-clip] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }

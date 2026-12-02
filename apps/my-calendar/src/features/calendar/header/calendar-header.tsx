@@ -22,7 +22,7 @@ export function CalendarHeader() {
 
   return (
     <>
-      <header className="flex flex-col gap-2 border-b px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:px-4 lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:py-3">
+      <header className="flex flex-col gap-2 border-b px-2 pb-2 pt-[max(0.5rem,var(--mn-safe-top,env(safe-area-inset-top,0px)))] sm:px-4 lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:py-3">
         <div className="flex min-w-0 items-center gap-2">
           <TodayButton className="order-2 ml-auto lg:order-none lg:ml-0" />
           <div className="order-1 min-w-0 lg:order-none">

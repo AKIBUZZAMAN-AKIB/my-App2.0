@@ -349,7 +349,7 @@ kbd {
 .dialog-close:hover { color: var(--foreground); }
 .token-digits { text-align: center; font-family: var(--font-mono); font-size: 2.5rem; font-weight: 700; letter-spacing: 0.22em; color: var(--warning); padding-block: 0.5rem; }
 
-.toaster { position: fixed; z-index: 80; inset-inline: 0; top: calc(3.5rem + 0.5rem + env(safe-area-inset-top)); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 0 1rem; pointer-events: none; }
+.toaster { position: fixed; z-index: 80; inset-inline: 0; top: calc(3.5rem + 0.5rem + var(--mn-safe-top, env(safe-area-inset-top, 0px))); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 0 1rem; pointer-events: none; }
 .toast {
   display: flex; align-items: flex-start; gap: 0.625rem; max-width: min(26rem, 100%); padding: 0.75rem 1rem; border-radius: var(--radius);
   border: 1px solid var(--border); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-pop);

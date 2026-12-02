@@ -303,7 +303,7 @@ button:active:not(:disabled) { transform: scale(.97); }
 /* overlays */
 .sheet { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; opacity: 0; visibility: hidden; transform: translateY(16px); transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), visibility 0s linear var(--dur); }
 .sheet.open { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
-.sheet-head { display: flex; align-items: center; gap: .5rem; padding: calc(env(safe-area-inset-top, 0px) + .5rem) .5rem .5rem; }
+.sheet-head { display: flex; align-items: center; gap: .5rem; padding: calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + .5rem) .5rem .5rem; }
 .sheet-head h1 { flex: 1; font-size: 1.25rem; font-weight: 650; }
 
 #settingsSheet { background: var(--lav-1); }
@@ -327,7 +327,7 @@ button:active:not(:disabled) { transform: scale(.97); }
 /* tab switcher */
 #tabsSheet { background: linear-gradient(170deg, #7a6bff 0%, #5a45e6 55%, #3c2bb8 100%); color: #fff; }
 @media (prefers-color-scheme: dark) { #tabsSheet { background: linear-gradient(170deg, #4a3bb8 0%, #2b2178 55%, #17123d 100%); } }
-.tabs-top { display: flex; align-items: center; padding: calc(env(safe-area-inset-top, 0px) + .75rem) 1rem .25rem; gap: .5rem; }
+.tabs-top { display: flex; align-items: center; padding: calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + .75rem) 1rem .25rem; gap: .5rem; }
 .seg { display: flex; gap: 1.5rem; flex: 1; }
 .seg button { position: relative; font-size: 1.25rem; font-weight: 650; padding: .5rem 0; color: rgb(255 255 255 / .6); }
 .seg button[aria-selected="true"] { color: #fff; }
@@ -438,7 +438,7 @@ body { background: var(--bg); font-family: "Inter", "Poppins", system-ui, -apple
 .toast { pointer-events: auto; display: inline-flex; align-items: center; gap: .75rem; }
 .toast-act { color: var(--primary-2, #a592ee); font-weight: 650; min-height: 2rem; padding: 0 .25rem; }
 .wv { background: var(--bg); z-index: 55; transform: translateY(24px); }
-.wv-top { display: flex; align-items: center; gap: .25rem; padding: calc(env(safe-area-inset-top, 0px) + .5rem) .5rem .5rem; background: var(--bg); }
+.wv-top { display: flex; align-items: center; gap: .25rem; padding: calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + .5rem) .5rem .5rem; background: var(--bg); }
 .wv-form { flex: 1; min-width: 0; display: flex; align-items: center; gap: .5rem; height: 2.75rem; padding: 0 .875rem; border-radius: 999px; background: var(--surface-2); border: 1px solid transparent; transition: border-color var(--dur) var(--ease); }
 .wv-form:focus-within { border-color: var(--primary); background: var(--surface); }
 .wv-form .ico { width: 1rem; height: 1rem; color: var(--faint); flex: none; }

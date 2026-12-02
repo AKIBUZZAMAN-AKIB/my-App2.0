@@ -464,7 +464,7 @@ kbd {
 
 /* Top of the window, so a message never covers the composer the user is typing in. */
 .toaster {
-  position: fixed; z-index: 80; inset-inline: 0; top: max(0.75rem, env(safe-area-inset-top));
+  position: fixed; z-index: 80; inset-inline: 0; top: max(0.75rem, var(--mn-safe-top, env(safe-area-inset-top, 0px)));
   display: flex; flex-direction: column; align-items: center; gap: 0.5rem;
   padding: 0 1rem; pointer-events: none !important;
 }
@@ -1211,17 +1211,17 @@ html, body { overscroll-behavior-y: none; }
 
 /* Notches and rounded corners (viewport-fit=cover): portrait top and landscape sides. */
 .topbar {
-  height: calc(3.5rem + env(safe-area-inset-top));
-  padding-top: env(safe-area-inset-top);
+  height: calc(3.5rem + var(--mn-safe-top, env(safe-area-inset-top, 0px)));
+  padding-top: var(--mn-safe-top, env(safe-area-inset-top, 0px));
   padding-inline: max(0.75rem, env(safe-area-inset-left)) max(0.75rem, env(safe-area-inset-right));
 }
 .aui-thread-inner {
   padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
 }
-.sidebar-header { height: calc(3.5rem + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); padding-inline-start: max(0.75rem, env(safe-area-inset-left)); }
+.sidebar-header { height: calc(3.5rem + var(--mn-safe-top, env(safe-area-inset-top, 0px))); padding-top: var(--mn-safe-top, env(safe-area-inset-top, 0px)); padding-inline-start: max(0.75rem, env(safe-area-inset-left)); }
 .sidebar-footer { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); padding-inline-start: max(0.5rem, env(safe-area-inset-left)); }
 .dialog-overlay {
-  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: max(1rem, var(--mn-safe-top, env(safe-area-inset-top, 0px))) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
 }
 
 /* Horizontal scrollers: wide content scrolls sideways inside its own box, never the page.
@@ -1265,9 +1265,9 @@ html, body { overscroll-behavior-y: none; }
 
 /* Small phones: dialogs use nearly the whole screen with tighter padding. */
 @media (max-width: 480px) {
-  .dialog-overlay { padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left)); }
-  .dialog-overlay[data-align="top"] { padding-top: max(0.5rem, env(safe-area-inset-top)); }
-  .dialog, .dialog-overlay[data-align="top"] .dialog { max-height: calc(var(--app-height, 100dvh) - max(0.5rem, env(safe-area-inset-top)) - max(0.5rem, env(safe-area-inset-bottom))); }
+  .dialog-overlay { padding: max(0.5rem, var(--mn-safe-top, env(safe-area-inset-top, 0px))) max(0.5rem, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left)); }
+  .dialog-overlay[data-align="top"] { padding-top: max(0.5rem, var(--mn-safe-top, env(safe-area-inset-top, 0px))); }
+  .dialog, .dialog-overlay[data-align="top"] .dialog { max-height: calc(var(--app-height, 100dvh) - max(0.5rem, var(--mn-safe-top, env(safe-area-inset-top, 0px))) - max(0.5rem, env(safe-area-inset-bottom))); }
   .dialog-header { padding: 1rem 1rem 0; padding-inline-end: 3rem; }
   .dialog-body { padding: 1rem; }
   .dialog-footer { padding: 0 1rem 1rem; }
@@ -1284,16 +1284,16 @@ html, body { overscroll-behavior-y: none; }
 
 /* Short screens (phones in landscape, or with the keyboard up): reclaim vertical space. */
 @media (max-height: 520px) {
-  .topbar { height: calc(3rem + env(safe-area-inset-top)); }
-  .sidebar-header { height: calc(3rem + env(safe-area-inset-top)); }
+  .topbar { height: calc(3rem + var(--mn-safe-top, env(safe-area-inset-top, 0px))); }
+  .sidebar-header { height: calc(3rem + var(--mn-safe-top, env(safe-area-inset-top, 0px))); }
   .aui-thread-inner { padding-top: 0.5rem; }
   .aui-thread-viewport-footer, .aui-thread-inner[data-empty="false"] .aui-thread-viewport-footer { gap: 0.5rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
   .aui-composer-input { min-height: 2rem; max-height: 5.5rem; }
   .aui-message-group { margin-bottom: 1.5rem; }
   .aui-thread-welcome-root { margin-bottom: 0.75rem; }
   .aui-thread-welcome-message { font-size: 1.25rem; line-height: 1.75rem; }
-  .dialog-overlay, .dialog-overlay[data-align="top"] { place-items: start center; padding-block: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-bottom)); }
-  .dialog, .dialog-overlay[data-align="top"] .dialog { max-height: calc(var(--app-height, 100dvh) - max(0.5rem, env(safe-area-inset-top)) - max(0.5rem, env(safe-area-inset-bottom))); }
+  .dialog-overlay, .dialog-overlay[data-align="top"] { place-items: start center; padding-block: max(0.5rem, var(--mn-safe-top, env(safe-area-inset-top, 0px))) max(0.5rem, env(safe-area-inset-bottom)); }
+  .dialog, .dialog-overlay[data-align="top"] .dialog { max-height: calc(var(--app-height, 100dvh) - max(0.5rem, var(--mn-safe-top, env(safe-area-inset-top, 0px))) - max(0.5rem, env(safe-area-inset-bottom))); }
   .dialog-header { padding-top: 0.875rem; }
   .dialog-body { padding-block: 0.75rem 1rem; }
   .dialog-close { top: 0.625rem; }
@@ -4180,7 +4180,7 @@ ol.sw-group-order li::before { counter-increment: sw-ord; content: counter(sw-or
   position: fixed; z-index: 60; inset: auto;
   display: flex; flex-direction: column;
   box-sizing: border-box; max-width: calc(100vw - 16px); min-height: 0;
-  max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - 16px - var(--mn-safe-top, env(safe-area-inset-top, 0px)) - env(safe-area-inset-bottom, 0px));
   border: 1px solid var(--border); border-radius: 14px;
   background: var(--popover, var(--card, var(--background))); color: var(--foreground);
   box-shadow: 0 12px 32px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.18);
@@ -4843,7 +4843,7 @@ body, .appearance, .settings-body { font-family: var(--font-ui); }
    edge, one type scale (12 / 13 / 14 / 16 / 18), an 4px spacing grid, and text that
    wraps instead of being cut off.
    ========================================================================== */
-:root { --sheet-gap: max(1.5rem, calc(env(safe-area-inset-top) + 0.75rem)); --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); }
+:root { --sheet-gap: max(1.5rem, calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + 0.75rem)); --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
 
@@ -4960,7 +4960,7 @@ body, .appearance, .settings-body { font-family: var(--font-ui); }
 
 /* Docked agents panel on phones: below the status bar, with room around the header. */
 @media (max-width: 599.98px) {
-  .dialog.sa-docked { width: 100vw; border-left: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .dialog.sa-docked { width: 100vw; border-left: 0; padding-top: var(--mn-safe-top, env(safe-area-inset-top, 0px)); padding-bottom: env(safe-area-inset-bottom); }
   .dialog.sa-docked .dialog-header { padding: 1rem 1.25rem 0.25rem; padding-inline-end: 4.5rem; }
 }
 /* Compact status in the top bar on phones: the dot alone, the words stay for screen readers. */

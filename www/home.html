@@ -114,7 +114,7 @@
 :root[data-density="compact"] { --gap: 8px; --wpad: 13px; --r: 16px; }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
-body { min-height: 100dvh; padding: calc(env(safe-area-inset-top, 0px) + 20px) var(--pad) calc(var(--mn-bar-space, 4rem) + 28px); }
+body { min-height: 100dvh; padding: calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + 20px) var(--pad) calc(var(--mn-bar-space, 4rem) + 28px); }
 button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; padding: 0; }
 .wrap { max-width: 980px; margin: 0 auto; container-type: inline-size; }
 .ico { width: 1em; height: 1em; flex: none; }
@@ -258,7 +258,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .cat { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .cat button { text-align: left; background: var(--card); border-radius: 20px; padding: 14px; display: grid; gap: 8px; box-shadow: var(--shadow); }
 .cat b { font-size: 16px; } .cat small { color: var(--muted); font-size: 13px; line-height: 1.35; }
-.toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 14px); transform: translate(-50%, -150%); background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 16px; font-size: 15px; font-weight: 600; z-index: 60; transition: transform .25s; max-width: 90vw; }
+.toast { position: fixed; left: 50%; top: calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + 14px); transform: translate(-50%, -150%); background: var(--text); color: var(--bg); padding: 12px 18px; border-radius: 16px; font-size: 15px; font-weight: 600; z-index: 60; transition: transform .25s; max-width: 90vw; }
 .toast.show { transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { .edit .w { animation: none; } * { transition: none !important; } }
 
@@ -267,7 +267,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
    Every size is multiplied by --fs so the user (or the agent) can scale Home.
    ========================================================================== */
 html, body { font-size: calc(14px * var(--fs)); line-height: 1.5; }
-body { padding-top: calc(env(safe-area-inset-top, 0px) + 12px); }
+body { padding-top: calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + 12px); }
 .wrap { max-width: 44rem; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 /* Top bar: brand + agent status + actions, like the Agent app's topbar */

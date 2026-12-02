@@ -17,6 +17,29 @@
     const meta = document.querySelector('meta[name="nk-edge-to-edge"]');
     const edge = !!meta && !/^(off|false|no|0)$/i.test((meta.getAttribute('content') || '').trim());
     window.NativeKitImmersive?.setEdgeToEdge?.(edge);
+
+    /* THE STATUS BAR INSET IS APPLIED EXACTLY ONCE.
+       On the phone MainActivity places the WebView below the status bar, so the
+       page itself must add 0 at the top. MainActivity publishes that 0 only after
+       the page has loaded; until then every page that read
+       env(safe-area-inset-top) (or an unset variable) could add the inset a
+       second time. Settle it here, before the first frame:
+         - inside a frame (an embedded mini app): 0, the host page owns the inset;
+         - a normal page in the native shell: 0, the WebView is already below it;
+         - an edge-to-edge page (Home): the last real value, until native
+           overwrites it with the live one. */
+    const root = document.documentElement;
+    const native = !!window.NativeKitImmersive;
+    let embedded = false;
+    try { embedded = window.parent !== window; } catch { embedded = true; }
+    if (embedded) root.dataset.mnEmbedded = 'true';
+    if (embedded || (native && !edge)) {
+      root.style.setProperty('--safe-area-inset-top', '0px');
+    } else if (native && edge) {
+      const top = window.localStorage.getItem('mn:inset-top');
+      if (top && /^\d+(\.\d+)?px$/.test(top)) root.style.setProperty('--safe-area-inset-top', top);
+    }
+    if (edge) root.dataset.mnEdge = 'true';
   } catch { /* plain web target: no native shell */ }
   try {
     // The bottom inset the native shell published last time. It is only pushed

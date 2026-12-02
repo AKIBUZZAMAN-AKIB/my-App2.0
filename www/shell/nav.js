@@ -201,6 +201,14 @@
     const root = document.documentElement;
     const save = () => {
       if (root.classList.contains('nk-keyboard')) return;
+      // An edge-to-edge page (Home) is the only one that gets a real top inset:
+      // keep it for the next first frame (see shell/theme-boot.js).
+      if (root.dataset.mnEdge === 'true') {
+        const top = root.style.getPropertyValue('--safe-area-inset-top').trim();
+        if (/^[1-9]\d*(\.\d+)?px$/.test(top)) {
+          try { localStorage.setItem('mn:inset-top', top); } catch { /* private mode */ }
+        }
+      }
       const bottom = root.style.getPropertyValue('--safe-area-inset-bottom').trim();
       if (!bottom || root.dataset.mnInsetCached === bottom) return;
       try { localStorage.setItem('mn:inset-bottom', bottom); } catch { /* private mode */ }
@@ -426,6 +434,155 @@
     return null;
   }
 
+  /* ------------------------------------------------------------------ *
+   * Overflow panels
+   *
+   * A menu, popover, dropdown, sheet or dialog is a fixed layer, usually
+   * mounted in a portal on <body>. It is positioned against the whole screen,
+   * so its lower part could land behind the bar (which sits above every layer).
+   * Every such panel is measured against the top of the bar; when it reaches
+   * under it, it is moved up by the overlap (as far as the status bar allows)
+   * and, if it is still too tall, its height is capped so it scrolls inside.
+   * Only `top` / `bottom` change, never transform or translate, so the app's
+   * own animations and centring keep working. A panel that already ends above
+   * the bar is left exactly as it is, so a page that clears the bar itself is
+   * never lifted twice.
+   * ------------------------------------------------------------------ */
+  const PANEL_SELECTOR = '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-mn-panel]';
+  const panelOriginals = new WeakMap();
+  const guarded = new Set();
+
+  function saveOriginal(el, names) {
+    if (panelOriginals.has(el)) return;
+    const saved = {};
+    for (const name of names) saved[name] = [el.style.getPropertyValue(name), el.style.getPropertyPriority(name)];
+    panelOriginals.set(el, saved);
+  }
+
+  function restorePanel(el) {
+    const saved = panelOriginals.get(el);
+    if (saved) {
+      for (const name of Object.keys(saved)) {
+        const [value, priority] = saved[name];
+        if (value) el.style.setProperty(name, value, priority); else el.style.removeProperty(name);
+      }
+      panelOriginals.delete(el);
+    }
+    el.removeAttribute('data-mn-overlay');
+    el.removeAttribute('data-mn-overlay-clip');
+    guarded.delete(el);
+  }
+
+  function isOverlayCandidate(el, vh) {
+    if (!el || el.nodeType !== 1 || el.closest('#mnNav, #mnBase, #mnClearance')) return false;
+    if (el.hasAttribute('data-mn-lift') || el.hasAttribute('data-mn-frame')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.position !== 'fixed') return false;
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.height > 0 && r.width > 0 && r.height < vh * 0.95;
+  }
+
+  function guardPanels() {
+    const nav = document.getElementById('mnNav');
+    const vh = window.innerHeight;
+    const navTop = nav && nav.dataset.hidden !== 'true' ? nav.getBoundingClientRect().top : 0;
+    const active = navTop > 0 && navTop < vh;
+    const root = document.documentElement;
+    if (active) root.style.setProperty('--mn-reserve', Math.ceil(vh - navTop) + 'px');
+
+    const found = new Set();
+    if (active && document.body) {
+      for (const child of document.body.children) {
+        if (isOverlayCandidate(child, vh)) { found.add(child); continue; }
+        // a portal host that is not itself a layer: its children are
+        if (child.id !== 'mnNav' && window.getComputedStyle(child).position !== 'fixed') {
+          for (const inner of child.children) if (isOverlayCandidate(inner, vh)) found.add(inner);
+        }
+      }
+      document.querySelectorAll(PANEL_SELECTOR).forEach((el) => { if (isOverlayCandidate(el, vh)) found.add(el); });
+    }
+    for (const el of [...guarded]) if (!found.has(el) || !el.isConnected) restorePanel(el);
+
+    const style = (el) => window.getComputedStyle(el);
+    const topLimit = (parseFloat(style(root).getPropertyValue('--mn-safe-top')) || 0) + 8;
+    for (const el of found) {
+      // A running slide / zoom animation distorts the box: measure when it ends.
+      try { if (typeof el.getAnimations === 'function' && el.getAnimations().some((a) => a.playState === 'running')) continue; } catch { /* no WAAPI */ }
+      const panel = el.matches('[data-radix-popper-content-wrapper]') && el.firstElementChild ? el.firstElementChild : el;
+      // Measure the panel as the page placed it.
+      if (panelOriginals.has(el)) restorePanel(el);
+      if (panel !== el && panelOriginals.has(panel)) restorePanel(panel);
+      const rect = el.getBoundingClientRect();
+      const overlap = rect.bottom - navTop;
+      if (overlap <= 0.5) continue;
+
+      const cs = style(el);
+      const bottomPx = parseFloat(cs.bottom);
+      const topPx = parseFloat(cs.top);
+      const shift = Math.min(overlap, Math.max(0, rect.top - topLimit));
+      if (shift > 0.5) {
+        saveOriginal(el, ['top', 'bottom']);
+        el.setAttribute('data-mn-overlay', '');
+        if (cs.bottom !== 'auto' && !Number.isNaN(bottomPx) && (cs.top === 'auto' || bottomPx <= topPx || el.style.bottom)) {
+          el.style.setProperty('bottom', `${bottomPx + shift}px`, 'important');
+        } else if (!Number.isNaN(topPx)) {
+          el.style.setProperty('top', `${topPx - shift}px`, 'important');
+        }
+        guarded.add(el);
+      }
+      const remaining = overlap - shift;
+      if (remaining > 0.5) {
+        // Still too tall: cap the panel and let it scroll inside.
+        saveOriginal(panel, ['max-height']);
+        panel.setAttribute('data-mn-overlay-clip', '');
+        panel.style.setProperty('max-height', `${Math.max(96, Math.floor(panel.getBoundingClientRect().height - remaining))}px`, 'important');
+        guarded.add(panel);
+      }
+    }
+  }
+
+  let panelTimer = 0;
+  let panelObserver = null;
+  function schedulePanels(delay = 90) {
+    if (panelTimer) return;
+    panelTimer = window.setTimeout(() => {
+      panelTimer = 0;
+      try { guardPanels(); } catch { /* never break the page for a layout nicety */ }
+      // our own style writes are not page changes
+      if (panelObserver) panelObserver.takeRecords();
+    }, delay);
+  }
+
+  function watchPanels() {
+    try {
+      panelObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          const target = record.target;
+          if (!target || !target.closest || target.closest('#mnNav, #mnBase')) continue;
+          // Only changes at the top of the tree or inside a panel can move a panel:
+          // an animated list somewhere in the page must not wake this up.
+          const parent = target.parentElement;
+          const near = target === document.body || parent === document.body
+            || (parent && parent.parentElement === document.body) || !!target.closest(PANEL_SELECTOR);
+          if (!near) continue;
+          schedulePanels();
+          // panels animate in: measure again once the animation has settled
+          window.setTimeout(() => schedulePanels(0), 360);
+          return;
+        }
+      });
+      panelObserver.observe(document.body, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ['class', 'data-state', 'hidden', 'open', 'aria-hidden', 'style'],
+      });
+    } catch { /* the resize and timers below still run it */ }
+    window.addEventListener('resize', () => schedulePanels(120), { passive: true });
+    window.addEventListener('orientationchange', () => schedulePanels(250));
+    document.addEventListener('scroll', () => schedulePanels(160), { passive: true, capture: true });
+    window.setTimeout(() => schedulePanels(0), 500);
+  }
+
   /* Layouts change after load (an SPA renders late, opens a view, the window
      turns): look again, cheaply, whenever the page settles. */
   let clearanceTimer = 0;
@@ -595,6 +752,7 @@
     wirePrefetch(nav);
     rememberInsets();
     watchLayout();
+    watchPanels();
   }
 
   /* Mount the moment <body> exists — before the page's content has parsed and
