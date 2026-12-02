@@ -7,6 +7,12 @@ export interface NativeKitCustomPlugin extends Plugin {
   scheduleAlarm(options: Record<string, any>): Promise<Record<string, any>>;
   cancelAlarm(options: { id: string }): Promise<void>;
   listAlarms(): Promise<{ alarms: any[] }>;
+  /** Android: is the app subject to battery optimisation (Doze / OEM sleep)? */
+  checkBatteryOptimization(): Promise<{ optimized: boolean; manufacturer?: string }>;
+  /** Android: asks to exempt the app from battery optimisation (system dialog or settings list). */
+  requestIgnoreBatteryOptimizations(): Promise<void>;
+  /** Android: sets an alarm in the phone's own Clock app (AlarmClock.ACTION_SET_ALARM). */
+  setSystemAlarm(options: { hour: number; minute: number; message?: string; days?: number[]; skipUi?: boolean; vibrate?: boolean }): Promise<{ opened: boolean }>;
   stopRinging(options: { id?: string }): Promise<void>;
   startSSE(options: Record<string, any> & { streamId: string; url: string }): Promise<void>;
   stopSSE(options: { streamId: string }): Promise<void>;

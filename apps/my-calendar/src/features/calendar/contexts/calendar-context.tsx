@@ -12,6 +12,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import type { IEvent, ISubject } from "@/features/calendar/interfaces";
+import { flushBootCache, readBootCache, writeBootCache, type BootCache } from "@/features/calendar/storage/boot-cache";
 import type { TCalendarView, TEventColor } from "@/features/calendar/types";
 
 interface ICalendarContext {
@@ -102,8 +103,15 @@ export function CalendarProvider({
   badge?: "dot" | "colored";
 }) {
 
+  // What was on screen last time (localStorage, read synchronously): shown on the first render
+  // so the calendar appears immediately instead of empty-then-everything-at-once. Display only;
+  // replaced by the native document as soon as it is read. See storage/boot-cache.ts.
+  const [boot] = useState(readBootCache);
+
   // Settings are part of the calendar's native document (read with the events).
-  const [rawSettings, setSettings] = useState<Partial<CalendarSettings>>({});
+  const [rawSettings, setSettings] = useState<Partial<CalendarSettings>>(
+    () => (boot?.settings as Partial<CalendarSettings> | undefined) ?? {},
+  );
 
   const settings: CalendarSettings = {
     ...DEFAULT_SETTINGS,
@@ -136,10 +144,12 @@ export function CalendarProvider({
 
   // Events, subjects and settings live in the app's native storage (see storage/native-store.ts,
   // a separate lazily loaded chunk). Until they are read the calendar is empty.
-  const [allEvents, setAllEvents] = useState<IEvent[]>([]);
+  const [allEvents, setAllEvents] = useState<IEvent[]>(() => boot?.events ?? []);
   const [eventsLoaded, setEventsLoaded] = useState(false);
   const [nativeStorage, setNativeStorage] = useState(false);
-  const [subjects, setSubjects] = useState<ISubject[]>(defaultSubjects);
+  const [subjects, setSubjects] = useState<ISubject[]>(() =>
+    boot?.subjects?.length ? boot.subjects : defaultSubjects,
+  );
   const subjectsRef = useRef(subjects);
   subjectsRef.current = subjects;
   const allEventsRef = useRef(allEvents);
@@ -150,6 +160,9 @@ export function CalendarProvider({
   /** true after the user turned a reminder or alarm on: the next sync may ask for permission. */
   const askPermissionRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The debounced save waiting in saveTimerRef, so it can run at once when the page is hidden. */
+  const pendingSaveRef = useRef<(() => void) | null>(null);
+  const bootCacheRef = useRef<BootCache | null>(null);
 
   const applyDoc = (mod: StoreModule, doc: import("@/features/calendar/storage/native-store").CalendarDoc) => {
     lastSavedRef.current = JSON.stringify(doc);
@@ -165,13 +178,32 @@ export function CalendarProvider({
     if (typeof s.use24HourFormat === "boolean") setUse24HourFormatState(s.use24HourFormat);
     if (typeof s.startOfDayHour === "number") setStartOfDayHourState(s.startOfDayHour);
     if (s.agendaModeGroupBy) setAgendaModeGroupByState(s.agendaModeGroupBy);
+    bootCacheRef.current = { settings: s as BootCache["settings"], subjects: doc.subjects, events };
+    writeBootCache(bootCacheRef.current);
   };
 
   const reportReminders = (report: Awaited<ReturnType<StoreModule["syncReminders"]>>, interactive: boolean) => {
     if (!report || !interactive) return;
-    if (report.permission === "denied") toast.error("Notifications are off for this app, so reminders cannot show");
-    else if (report.exact === false) toast.warning("Exact alarms are not allowed, so an alarm may ring a little late");
-    else if (report.errors.length) toast.error("Could not set every reminder on this device");
+    const mod = storeRef.current;
+    if (report.permission === "denied") {
+      toast.error("Notifications are off for this app, so reminders and alarms cannot ring", {
+        action: mod ? { label: "Settings", onClick: () => void mod.openAppSettings() } : undefined,
+      });
+    } else if (report.exact === false) {
+      toast.warning("Allow \"Alarms & reminders\" for this app, or alarms may ring late or not at all while the app is closed", {
+        duration: 10000,
+        action: mod ? { label: "Allow", onClick: () => void mod.requestExactAlarms() } : undefined,
+      });
+    } else if (report.batteryOptimized && mod?.shouldAskBattery()) {
+      // Phones from Xiaomi, Oppo, Vivo, Realme, Samsung… stop a "battery optimised" app when it is
+      // swiped away, and a stopped app's alarms are dropped. Asked once per install, after the
+      // user set a reminder; the button opens Android's own "allow background" dialog.
+      mod.markBatteryAsked();
+      toast.message("So alarms ring while the app is closed, let it run in the background", {
+        duration: 12000,
+        action: { label: "Allow", onClick: () => void mod.requestBatteryExemption() },
+      });
+    } else if (report.errors.length) toast.error("Could not set every reminder on this device");
   };
 
   useEffect(() => {
@@ -223,8 +255,11 @@ export function CalendarProvider({
     });
     if (JSON.stringify(doc) === lastSavedRef.current) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
+    bootCacheRef.current = { settings: rawSettings as BootCache["settings"], subjects, events: allEvents };
+    writeBootCache(bootCacheRef.current);
+    const run = () => {
       saveTimerRef.current = null;
+      pendingSaveRef.current = null;
       const interactive = askPermissionRef.current;
       askPermissionRef.current = false;
       mod.saveCalendarDoc(doc).then((result) => {
@@ -236,8 +271,32 @@ export function CalendarProvider({
         console.warn("Could not save the calendar", error);
         toast.error("Could not save the calendar on this device");
       });
-    }, 150);
+    };
+    pendingSaveRef.current = run;
+    saveTimerRef.current = setTimeout(run, 150);
   }, [allEvents, subjects, rawSettings, eventsLoaded]);
+
+  // Leaving the page (switching app, the bottom nav, closing it) right after setting an alarm:
+  // write and schedule now instead of after the debounce, so the alarm is on the device before
+  // the WebView can be paused or killed.
+  useEffect(() => {
+    const flush = () => {
+      if (saveTimerRef.current && pendingSaveRef.current) {
+        clearTimeout(saveTimerRef.current);
+        pendingSaveRef.current();
+      }
+      flushBootCache(bootCacheRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, []);
 
   const saveSubjects = (next: ISubject[]) => {
     subjectsRef.current = next;

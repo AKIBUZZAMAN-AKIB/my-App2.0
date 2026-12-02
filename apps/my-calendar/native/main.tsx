@@ -2,7 +2,9 @@ import { ThemeProvider } from "next-themes";
 import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
-import { CalendarBody } from "@/features/calendar/calendar-body";
+import { CalendarBody, preloadView } from "@/features/calendar/calendar-body";
+import { prefetchEventForm } from "@/features/calendar/dialogs/add-edit-event-dialog";
+import { readBootCache } from "@/features/calendar/storage/boot-cache";
 import { CalendarProvider } from "@/features/calendar/contexts/calendar-context";
 import { DndProvider } from "@/features/calendar/contexts/dnd-context";
 import { CalendarHeader } from "@/features/calendar/header/calendar-header";
@@ -42,6 +44,22 @@ function App() {
 		</ThemeProvider>
 	);
 }
+
+// Start the work the first screen needs before React renders, in parallel:
+// - the native storage chunk (reads the saved calendar; its file is also <link rel=modulepreload>ed),
+// - the chunk of the view that was open last time (from the first-paint cache), so its skeleton
+//   is replaced by the real view without one more round trip.
+void import("@/features/calendar/storage/native-store").catch(() => {});
+preloadView(readBootCache()?.settings?.view ?? "month");
+
+// Non-critical work after the first paint, when the browser is idle: the add/edit form chunk.
+const whenIdle = (fn: () => void) => {
+	const ric = (globalThis as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void })
+		.requestIdleCallback;
+	if (ric) ric(fn, { timeout: 3000 });
+	else setTimeout(fn, 1200);
+};
+window.addEventListener("load", () => whenIdle(prefetchEventForm), { once: true });
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

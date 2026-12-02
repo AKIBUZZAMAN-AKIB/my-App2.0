@@ -122,12 +122,26 @@ const result = await esbuild.build({
 	plugins: [zodEnglishOnly],
 });
 
+if (process.env.CALENDAR_METAFILE) fs.writeFileSync(process.env.CALENDAR_METAFILE, JSON.stringify(result.metafile));
 const outputs = result.metafile.outputs;
 const rel = (abs) => path.relative(wwwDir, path.resolve(abs)).split(path.sep).join("/");
-const entryOut = Object.keys(outputs).find((file) => outputs[file].entryPoint && file.endsWith(".js"));
+// The page entry is native/main.tsx. Lazily imported modules (views, dialogs, the storage chunk)
+// have an entryPoint too, so match the entry by name, not by "the first output with one".
+const entryOut =
+	Object.keys(outputs).find((file) => file.endsWith(".js") && /(^|[\\/])native[\\/]main\.tsx$/.test(outputs[file].entryPoint || "")) ||
+	Object.keys(outputs).find((file) => file.endsWith(".js") && /[\\/]main-[A-Z0-9]+\.js$/.test(file));
 if (!entryOut) throw new Error("esbuild produced no entry file");
 // chunks the entry needs at once (static imports), preloaded in parallel with the entry
 const staticChunks = outputs[entryOut].imports.filter((i) => i.kind === "import-statement").map((i) => i.path);
+// The native storage chunk is always needed right after start (the saved events are read from
+// it), so it is preloaded too, with the chunks it imports: it then downloads and compiles in
+// parallel with the entry instead of after React's first render (one less network waterfall step).
+const earlyEntries = Object.keys(outputs).filter((file) => /storage[\\/]native-store\.ts$/.test(outputs[file].entryPoint || ""));
+for (const file of earlyEntries) {
+	for (const dep of [file, ...outputs[file].imports.filter((i) => i.kind === "import-statement").map((i) => i.path)]) {
+		if (dep !== entryOut && !staticChunks.includes(dep)) staticChunks.push(dep);
+	}
+}
 
 // ---------- 4. the HTML shell (minified) ----------
 const themeScript =
@@ -137,7 +151,8 @@ const template = fs.readFileSync(r("native/template.html"), "utf8")
 	.split("__THEME_SCRIPT__").join(themeScript)
 	.split("__PRELOAD__").join(preload)
 	.split("__CSS_HREF__").join(`${ASSET_DIR}/${cssName}`)
-	.split("__JS_SRC__").join(rel(entryOut));
+	.split("__JS_SRC__").join(rel(entryOut))
+	.split("__BOOT_CELLS__").join('<div class="b"></div>'.repeat(42));
 const html = await minify(template, {
 	collapseWhitespace: true,
 	removeComments: true,

@@ -63,8 +63,19 @@ function androidPermissions() {
     permissions.add('android.permission.RECEIVE_BOOT_COMPLETED');
     permissions.add('android.permission.FOREGROUND_SERVICE');
     permissions.add('android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK');
-    if (a.exactAlarmPermissionMode === 'schedule') permissions.add('android.permission.SCHEDULE_EXACT_ALARM');
-    if (a.exactAlarmPermissionMode === 'use') permissions.add('android.permission.USE_EXACT_ALARM');
+    // Exact alarms. Since Android 14, SCHEDULE_EXACT_ALARM is DENIED by default for fresh installs
+    // of apps that target API 33+, so with 'schedule' alone canScheduleExactAlarms() is false and
+    // every alarm/reminder silently fell back to an inexact alarm (delayed by Doze, and an inexact
+    // alarm may not start the ringing foreground service). USE_EXACT_ALARM (API 33+) is granted
+    // at install for alarm/calendar apps. 'both' declares USE_EXACT_ALARM for 33+ and
+    // SCHEDULE_EXACT_ALARM for Android 12/12L (31-32), where USE_EXACT_ALARM does not exist and
+    // SCHEDULE_EXACT_ALARM is still granted at install.
+    if (a.exactAlarmPermissionMode === 'schedule' || a.exactAlarmPermissionMode === 'both') permissions.add('android.permission.SCHEDULE_EXACT_ALARM');
+    if (a.exactAlarmPermissionMode === 'use' || a.exactAlarmPermissionMode === 'both') permissions.add('android.permission.USE_EXACT_ALARM');
+    // "Allow the app to run in the background" prompt (battery optimisation exemption) and
+    // AlarmClock.ACTION_SET_ALARM (set an alarm in the phone's own Clock app).
+    permissions.add('android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS');
+    permissions.add('com.android.alarm.permission.SET_ALARM');
     if (a.fullScreenAlarm) permissions.add('android.permission.USE_FULL_SCREEN_INTENT');
   }
   if (f.backgroundLocation && a.backgroundLocationForegroundService) {

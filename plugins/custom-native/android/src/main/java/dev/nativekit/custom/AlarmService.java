@@ -94,6 +94,35 @@ public class AlarmService extends Service {
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
+    /**
+     * Channel for the notification posted when the ringing service could not be started
+     * (AlarmReceiver's fallback). The main alarm channel is silent on purpose (the service's
+     * MediaPlayer plays the alarm), so a fallback posted there made no sound at all. This one
+     * plays the phone's alarm tone itself, on the alarm audio stream, so it rings even with the
+     * ringer on silent / vibrate (like the Clock app). Channel sound cannot be changed after a
+     * channel exists, which is why this is a separate id.
+     */
+    static String ensureRingChannel(Context context) {
+        String id = NativeConfig.alarmChannel(context) + "_ring";
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager.getNotificationChannel(id) != null) return id;
+        NotificationChannel channel = new NotificationChannel(id, context.getString(R.string.nativekit_alarm_channel_name) + " (sound)", NotificationManager.IMPORTANCE_HIGH);
+        channel.setDescription("Alarms that ring from a notification");
+        channel.enableVibration(true);
+        channel.setVibrationPattern(new long[]{0, 700, 350, 700});
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        channel.setBypassDnd(true);
+        Uri sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if (sound == null) sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        channel.setSound(sound, new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build());
+        manager.createNotificationChannel(channel);
+        return id;
+    }
+
     private void beginRinging() {
         try {
             PowerManager manager = (PowerManager) getSystemService(POWER_SERVICE);

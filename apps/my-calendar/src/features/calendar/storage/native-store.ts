@@ -51,6 +51,11 @@ export interface ReminderReport {
 	kept: number;
 	permission: string;
 	exact: boolean | null;
+	/** Android: the app may be put to sleep / stopped by the battery saver (alarms then get dropped). */
+	batteryOptimized?: boolean | null;
+	/** Android: "alarm-clock" (AlarmManager.setAlarmClock) or "inexact-fallback". */
+	alarmMode?: string | null;
+	platform?: string | null;
 	errors: string[];
 }
 
@@ -159,6 +164,68 @@ export async function syncReminders(doc: CalendarDoc, interactive: boolean): Pro
 	const nk = nativeKit();
 	if (!nk) return null;
 	return api.reconcile({ nk, doc, interactive });
+}
+
+/** Opens Android's "Alarms & reminders" page for this app (exact alarms). */
+export async function requestExactAlarms() {
+	try {
+		await nativeKit()?.alarms?.requestExactAccess?.();
+	} catch (error) {
+		console.warn("Could not open the exact alarm settings", error);
+	}
+}
+
+/** Shows Android's "let the app run in the background" dialog (battery optimisation). */
+export async function requestBatteryExemption() {
+	try {
+		await nativeKit()?.alarms?.requestBatteryExemption?.();
+	} catch (error) {
+		console.warn("Could not open the battery settings", error);
+	}
+}
+
+export async function openAppSettings() {
+	try {
+		await nativeKit()?.permissions?.openAppSettings?.();
+	} catch (error) {
+		console.warn("Could not open the app settings", error);
+	}
+}
+
+const BATTERY_ASKED_KEY = "myapp.calendar.batteryAsked.v1";
+export function shouldAskBattery(): boolean {
+	return safeLocalStorage()?.getItem(BATTERY_ASKED_KEY) !== "1";
+}
+export function markBatteryAsked() {
+	try {
+		safeLocalStorage()?.setItem(BATTERY_ASKED_KEY, "1");
+	} catch {
+		// ignore
+	}
+}
+
+/** Whether this device can add an alarm to the phone's own Clock app (Android). */
+export function canSetSystemAlarm(): boolean {
+	const nk = nativeKit();
+	return typeof nk?.alarms?.setSystemAlarm === "function" && /android/i.test(navigator.userAgent);
+}
+
+/**
+ * Adds the event as an alarm in the phone's Clock app (Android AlarmClock.ACTION_SET_ALARM).
+ * The Clock app only takes an hour and minute and rings the next time that hour comes, so this
+ * is offered only for events within the next 24 hours. The Clock app owns the alarm afterwards:
+ * editing or deleting the event does not change it.
+ */
+export async function setSystemAlarm(event: { title: string; startDate: string }) {
+	const nk = nativeKit();
+	const at = new Date(event.startDate);
+	return nk.alarms.setSystemAlarm({
+		hour: at.getHours(),
+		minute: at.getMinutes(),
+		message: event.title.slice(0, 60),
+		skipUi: false,
+		vibrate: true,
+	});
 }
 
 export function isNative(): boolean {

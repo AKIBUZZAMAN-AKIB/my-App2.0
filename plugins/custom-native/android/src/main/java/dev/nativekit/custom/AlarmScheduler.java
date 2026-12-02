@@ -32,15 +32,15 @@ final class AlarmScheduler {
         if (at <= System.currentTimeMillis()) throw new IllegalArgumentException("Alarm time must be in the future");
         boolean exact = canScheduleExact();
         PendingIntent fire = fireIntent(id);
+        String mode;
         if (exact) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
-            else alarmManager.setExact(AlarmManager.RTC_WAKEUP, at, fire);
+            mode = armExact(at, fire, id);
+            if (mode == null) { exact = false; mode = armInexact(at, fire); }
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
-            else alarmManager.set(AlarmManager.RTC_WAKEUP, at, fire);
+            mode = armInexact(at, fire);
         }
         alarm.put("exact", exact);
-        alarm.put("platformMode", exact ? "exact-and-allow-while-idle" : "inexact-fallback");
+        alarm.put("platformMode", mode);
         if (persist) put(alarm);
         return alarm;
     }
@@ -120,7 +120,46 @@ final class AlarmScheduler {
     }
 
     private void writeRoot(JSONObject root) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, root.toString()).apply();
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, root.toString()).commit(); // commit: the process may be killed right after an alarm fires
+    }
+
+    /**
+     * The real "alarm clock" path. setAlarmClock() is the AlarmManager API meant for alarms the
+     * user set: it is never deferred by Doze or App Standby (the device leaves idle shortly before
+     * it), it shows the alarm icon in the status bar and the next alarm on the lock screen, OEM
+     * battery savers leave it alone far more often than setExactAndAllowWhileIdle(), and its
+     * broadcast may start the ringing foreground service from the background. Falls back to
+     * setExactAndAllowWhileIdle() if the OEM build refuses it. Returns null when no exact
+     * alarm could be set (permission revoked meanwhile).
+     */
+    private String armExact(long at, PendingIntent fire, String id) {
+        try {
+            alarmManager.setAlarmClock(new AlarmManager.AlarmClockInfo(at, showIntent(id)), fire);
+            return "alarm-clock";
+        } catch (RuntimeException ignored) {
+            // SecurityException or an OEM quirk: fall through to setExactAndAllowWhileIdle
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
+            else alarmManager.setExact(AlarmManager.RTC_WAKEUP, at, fire);
+            return "exact-and-allow-while-idle";
+        } catch (SecurityException ignored) {
+            return null;
+        }
+    }
+
+    private String armInexact(long at, PendingIntent fire) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
+        else alarmManager.set(AlarmManager.RTC_WAKEUP, at, fire);
+        return "inexact-fallback";
+    }
+
+    /** What opens when the user taps the alarm shown on the lock screen / in quick settings. */
+    private PendingIntent showIntent(String id) {
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (launch == null) launch = new Intent(context, AlarmActivity.class);
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(context, requestCode(id, 53), launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     private PendingIntent fireIntent(String id) {

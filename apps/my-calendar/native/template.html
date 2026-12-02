@@ -5,16 +5,38 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a">
+<!-- my-App2.0 prepare-web: load the 650 KB NativeKit bridge with `defer` on this page.
+     Nothing here needs NativeKit before the (deferred) module entry runs, so the HTML,
+     the CSS and the inline skeleton below paint first instead of a blank white screen. -->
+<meta name="nativekit-bridge" content="defer">
 <title>Full Calendar</title>
 <link rel="icon" href="data:,">
 <!-- theme class before first paint, so dark mode does not flash -->
 <script>__THEME_SCRIPT__</script>
+<!-- First-paint shell: the page background and a skeleton of the calendar are painted from
+     this inline CSS immediately, before any JS has loaded. React replaces #root's content
+     on its first render. -->
+<style>
+html{background:#fff}html.dark{background:#0b1220}
+body{margin:0}
+#boot{display:flex;flex-direction:column;height:100dvh;box-sizing:border-box;padding:calc(env(safe-area-inset-top,0px) + 12px) 12px 12px;gap:10px;font-family:system-ui,sans-serif}
+#boot .r{display:flex;gap:8px;align-items:center}
+#boot .b{border-radius:8px;background:#eef0f4;animation:bootp 1.2s ease-in-out infinite}
+html.dark #boot .b{background:#1c2638}
+#boot .g{flex:1;display:grid;grid-template-columns:repeat(7,1fr);grid-template-rows:repeat(6,1fr);gap:4px}
+@keyframes bootp{50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){#boot .b{animation:none}}
+</style>
 __PRELOAD__
 <link rel="stylesheet" href="__CSS_HREF__">
 <script src="builtin-agent-channel.js" data-app-id="com.akib.calendar"></script>
 </head>
 <body class="antialiased">
-<div id="root"></div>
+<div id="root"><div id="boot" aria-busy="true" aria-label="Loading calendar">
+<div class="r"><div class="b" style="width:44px;height:44px"></div><div class="b" style="flex:1;height:22px"></div><div class="b" style="width:80px;height:36px"></div></div>
+<div class="r"><div class="b" style="flex:1;height:36px"></div></div>
+<div class="g">__BOOT_CELLS__</div>
+</div></div>
 <script type="module" src="__JS_SRC__"></script>
 </body>
 </html>

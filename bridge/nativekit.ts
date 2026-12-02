@@ -895,6 +895,28 @@ const NativeKit: any = {
     cancel: (id: string) => { feature('advancedAlarms'); return NativeKitCustom.cancelAlarm({ id }); },
     list: () => { feature('advancedAlarms'); return NativeKitCustom.listAlarms(); },
     stop: (id?: string) => { feature('advancedAlarms'); return NativeKitCustom.stopRinging({ id }); },
+    /** Android: { optimized } — true while Doze / the OEM battery saver may stop the app (and drop its alarms). */
+    batteryStatus: async (): Promise<{ optimized: boolean; manufacturer?: string }> => {
+      feature('advancedAlarms');
+      if (Capacitor.getPlatform() !== 'android') return { optimized: false };
+      return NativeKitCustom.checkBatteryOptimization();
+    },
+    /** Android: shows the "let the app run in the background" prompt (no-op elsewhere). */
+    requestBatteryExemption: async (): Promise<void> => {
+      feature('advancedAlarms');
+      if (Capacitor.getPlatform() !== 'android') return;
+      return NativeKitCustom.requestIgnoreBatteryOptimizations();
+    },
+    /**
+     * Android: adds an alarm to the phone's own Clock app (AlarmClock.ACTION_SET_ALARM). Hour and
+     * minute only (the Clock app rings at the next such time), optional weekdays 1=Sun..7=Sat.
+     * The Clock app owns it afterwards; it cannot be changed or removed from here.
+     */
+    setSystemAlarm: async (options: { hour: number; minute: number; message?: string; days?: number[]; skipUi?: boolean; vibrate?: boolean }) => {
+      feature('advancedAlarms');
+      if (Capacitor.getPlatform() !== 'android') throw new Error('Setting an alarm in the Clock app is only available on Android');
+      return NativeKitCustom.setSystemAlarm(options);
+    },
     onFired: (callback: (event: { id: string }) => void): Promise<Remove> => { feature('advancedAlarms'); return NativeKitCustom.addListener('nativeAlarmFired', callback); },
   },
   background: {

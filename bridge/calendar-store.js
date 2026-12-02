@@ -346,6 +346,22 @@
     return out;
   }
 
+  /**
+   * Android notification channel for calendar reminders: high importance (heads-up banner,
+   * sound, vibration, shown on the lock screen). Without it reminders went to Capacitor's
+   * "default" channel (normal importance: no banner, easy to miss).
+   */
+  var REMINDER_CHANNEL = 'calendar_reminders';
+  var REMINDER_CHANNEL_SPEC = {
+    id: REMINDER_CHANNEL,
+    name: 'Calendar reminders',
+    description: 'Reminders for your calendar events',
+    importance: 4,
+    visibility: 1,
+    vibration: true,
+    lights: true,
+  };
+
   function sigOf(item) { return String(hashText(item.kind + '|' + item.at + '|' + item.title + '|' + item.body)); }
   function ownExtra(x) { var e = x && x.extra; return isObj(e) && e.calendarEventId && e.nkSourceApp === APP_ID ? e : null; }
 
@@ -354,12 +370,12 @@
    *   nk           NativeKit
    *   doc          the calendar document
    *   interactive  true on the page: may ask for notification / exact-alarm permission
-   * -> { scheduled, cancelled, kept, permission, exact, errors }
+   * -> { scheduled, cancelled, kept, permission, exact, batteryOptimized, alarmMode, errors }
    */
   function reconcile(options) {
     var nk = options.nk;
     var nowMs = (options.now || Date.now)();
-    var report = { scheduled: 0, cancelled: 0, kept: 0, permission: 'unknown', exact: null, errors: [] };
+    var report = { scheduled: 0, cancelled: 0, kept: 0, permission: 'unknown', exact: null, batteryOptimized: null, alarmMode: null, platform: null, errors: [] };
     if (!nk || !nk.notifications || !nk.alarms) { report.errors.push('native reminders are not available here'); return Promise.resolve(report); }
     var want = plan(options.doc, nowMs);
     var wantNotif = want.filter(function (w) { return w.kind === 'reminder'; });
@@ -379,10 +395,16 @@
       }).then(function (state) { report.permission = state || 'unknown'; });
     });
 
+    // Exact-alarm access matters for BOTH kinds: reminders (Capacitor local notifications) and
+    // alarms (NativeKit AlarmManager) are each scheduled exactly only while it is granted, and
+    // otherwise fall back to an inexact alarm that Doze can delay for a long time.
     var exactAccess = attempt('alarm access', function () {
-      if (!wantAlarm.length) return null;
+      if (!want.length) return null;
       return Promise.resolve(nk.alarms.capabilities()).then(function (c) {
         report.exact = !!(c && c.exact);
+        report.platform = (c && c.platform) || null;
+        report.alarmMode = (c && c.mode) || null;
+        if (c && typeof c.batteryOptimized === 'boolean') report.batteryOptimized = c.batteryOptimized;
         if (!report.exact && options.interactive && typeof nk.alarms.requestExactAccess === 'function') {
           return Promise.resolve(nk.alarms.requestExactAccess()).then(function (c2) { report.exact = !!(c2 && c2.exact); });
         }
@@ -390,7 +412,20 @@
       });
     });
 
-    return Promise.all([permission, exactAccess]).then(function () {
+    var channel = attempt('reminder channel', function () {
+      if (!wantNotif.length || typeof nk.notifications.createChannel !== 'function') return null;
+      // Android only (createChannel is not implemented on iOS / web: that rejection is ignored).
+      return Promise.resolve(nk.notifications.createChannel(REMINDER_CHANNEL_SPEC)).then(function () { report.channel = REMINDER_CHANNEL; }, function () { return null; });
+    });
+
+    return Promise.all([permission, exactAccess, channel]).then(function () {
+      // Ask the notification plugin for an exact alarm only when one can be set. When access
+      // is missing, Capacitor's schedule() opens the "Alarms & reminders" settings screen by
+      // itself, which must not happen on a plain page load (and the interactive path already
+      // opened it above). Items scheduled inexactly are re-armed exactly by a later reconcile
+      // once access is granted (calendarExact false below).
+      var exactNotif = report.exact === true || (report.exact == null && !!options.interactive);
+      var reminderChannel = report.channel || null;
       var notifStep = attempt('reminders', function () {
         return Promise.resolve(nk.notifications.pending()).then(function (res) {
           var pending = res && Array.isArray(res.notifications) ? res.notifications : [];
@@ -405,7 +440,11 @@
           });
           wantNotif.forEach(function (w) {
             var have = mine[w.eventId];
-            if (have && ownExtra(have).calendarSig === sigOf(w)) { report.kept += 1; return; }
+            var haveExtra = have ? ownExtra(have) : null;
+            var upToDate = haveExtra && haveExtra.calendarSig === sigOf(w)
+              && !(haveExtra.calendarExact === false && exactNotif)
+              && (!reminderChannel || haveExtra.calendarChannel === reminderChannel);
+            if (upToDate) { report.kept += 1; return; }
             var id = have ? have.id : null;
             if (id == null) {
               var candidate = NOTIF_BASE + (hashText(w.eventId) % NOTIF_SPAN);
@@ -415,13 +454,17 @@
               usedIds[id] = w.eventId;
             }
             var setAt = have && typeof ownExtra(have).nkSetAt === 'number' ? ownExtra(have).nkSetAt : (w.setAt ? new Date(w.setAt).getTime() : nowMs);
-            toSchedule.push({
+            var item = {
               id: id,
               title: w.title,
               body: w.body,
+              // allowWhileIdle + exact -> AlarmManager.setExactAndAllowWhileIdle (fires in Doze)
               schedule: { at: new Date(w.at), allowWhileIdle: true },
-              extra: { nkSourceApp: APP_ID, nkSourceName: APP_NAME, nkSetAt: setAt, calendarEventId: w.eventId, calendarAt: w.at, calendarSig: sigOf(w), route: 'calendar.html' },
-            });
+              isExactNotification: exactNotif,
+              extra: { nkSourceApp: APP_ID, nkSourceName: APP_NAME, nkSetAt: setAt, calendarEventId: w.eventId, calendarAt: w.at, calendarSig: sigOf(w), calendarExact: exactNotif, calendarChannel: reminderChannel, route: 'calendar.html' },
+            };
+            if (reminderChannel) item.channelId = reminderChannel;
+            toSchedule.push(item);
           });
           var cancelIds = toCancel.filter(function (id) { return !toSchedule.some(function (s) { return s.id === id; }); });
           var steps = Promise.resolve();
@@ -450,7 +493,11 @@
           });
           wantAlarm.forEach(function (w) {
             var have = mine[w.eventId];
-            if (have && ownExtra(have).calendarSig === sigOf(w)) { report.kept += 1; return; }
+            // Re-arm an alarm that was set while exact access was missing (inexact fallback), or
+            // one set before the switch to AlarmManager.setAlarmClock(), once it can be exact.
+            var stale = have && report.exact === true && (have.exact === false
+              || (report.platform === 'android' && have.platformMode && have.platformMode !== 'alarm-clock'));
+            if (have && ownExtra(have).calendarSig === sigOf(w) && !stale) { report.kept += 1; return; }
             var setAt = have && typeof ownExtra(have).nkSetAt === 'number' ? ownExtra(have).nkSetAt : (w.setAt ? new Date(w.setAt).getTime() : nowMs);
             steps = steps.then(function () {
               return nk.alarms.schedule({

@@ -234,7 +234,93 @@ public class NativeKitCustomPlugin extends Plugin {
         result.put("fullScreen", fullScreen);
         result.put("alarmKit", false);
         result.put("fallback", scheduler.canScheduleExact() ? "none" : "inexact-native-alarm");
+        result.put("mode", scheduler.canScheduleExact() ? "alarm-clock" : "inexact-fallback");
+        result.put("batteryOptimized", isBatteryOptimized());
+        result.put("manufacturer", Build.MANUFACTURER);
+        result.put("sdk", Build.VERSION.SDK_INT);
+        boolean notificationsEnabled = true;
+        try { notificationsEnabled = getContext().getSystemService(NotificationManager.class).areNotificationsEnabled(); } catch (Exception ignored) {}
+        result.put("notificationsEnabled", notificationsEnabled);
+        result.put("systemAlarmApp", canSetSystemAlarm());
         call.resolve(result);
+    }
+
+    /** True while Android may put the app to sleep (Doze / OEM battery saver). */
+    private boolean isBatteryOptimized() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
+        try {
+            android.os.PowerManager power = (android.os.PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            return power != null && !power.isIgnoringBatteryOptimizations(getContext().getPackageName());
+        } catch (Exception ignored) { return false; }
+    }
+
+    @PluginMethod public void checkBatteryOptimization(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("optimized", isBatteryOptimized());
+        result.put("manufacturer", Build.MANUFACTURER);
+        call.resolve(result);
+    }
+
+    /**
+     * Asks Android to stop putting the app to sleep ("Allow app to always run in background?").
+     * Some phones (Xiaomi, Oppo, Vivo, Realme, Samsung with "deep sleeping apps"...) otherwise
+     * stop the app when it is swiped away, and a stopped app's alarms are dropped. Falls back to
+     * the battery-optimisation list when the direct prompt is not available.
+     */
+    @PluginMethod public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !isBatteryOptimized()) { call.resolve(); return; }
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getContext().getPackageName()));
+            getActivity().startActivity(intent);
+            call.resolve();
+            return;
+        } catch (Exception ignored) {}
+        try {
+            getActivity().startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            call.resolve();
+        } catch (Exception error) { call.reject("Unable to open battery optimisation settings", error); }
+    }
+
+    private boolean canSetSystemAlarm() {
+        try {
+            return new Intent(android.provider.AlarmClock.ACTION_SET_ALARM).resolveActivity(getContext().getPackageManager()) != null;
+        } catch (Exception ignored) { return false; }
+    }
+
+    /**
+     * Sets an alarm in the phone's own Clock app (AlarmClock.ACTION_SET_ALARM). The Clock app
+     * owns it from then on: it rings even if this app is stopped or uninstalled. The intent only
+     * carries an hour and minute (the Clock app picks the next time that hour comes round), plus
+     * optional weekdays for a repeating alarm (Calendar.SUNDAY = 1 ... SATURDAY = 7). This app
+     * cannot cancel or edit it afterwards. skipUi=true sets it without opening the Clock app.
+     */
+    @PluginMethod public void setSystemAlarm(PluginCall call) {
+        Integer hour = call.getInt("hour");
+        Integer minute = call.getInt("minute");
+        if (hour == null || minute == null || hour < 0 || hour > 23 || minute < 0 || minute > 59) { call.reject("hour (0-23) and minute (0-59) are required"); return; }
+        Intent intent = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+            .putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, call.getBoolean("skipUi", false))
+            .putExtra(android.provider.AlarmClock.EXTRA_VIBRATE, call.getBoolean("vibrate", true));
+        String message = call.getString("message");
+        if (message != null && !message.isEmpty()) intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, message);
+        JSArray days = call.getArray("days");
+        if (days != null && days.length() > 0) {
+            java.util.ArrayList<Integer> list = new java.util.ArrayList<>();
+            for (int i = 0; i < days.length(); i++) {
+                int d = days.optInt(i, 0);
+                if (d >= 1 && d <= 7 && !list.contains(d)) list.add(d);
+            }
+            if (!list.isEmpty()) intent.putExtra(android.provider.AlarmClock.EXTRA_DAYS, list);
+        }
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) { call.reject("No clock app on this phone accepts alarms", "NO_CLOCK_APP"); return; }
+        try {
+            getActivity().startActivity(intent);
+            JSObject result = new JSObject();
+            result.put("opened", true);
+            call.resolve(result);
+        } catch (Exception error) { call.reject("The clock app could not be opened", error); }
     }
 
     @PluginMethod public void requestExactAlarmAccess(PluginCall call) {

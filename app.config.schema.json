@@ -523,6 +523,7 @@
           "enum": [
             "schedule",
             "use",
+            "both",
             "none"
           ]
         },

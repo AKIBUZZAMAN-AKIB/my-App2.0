@@ -44,7 +44,7 @@ public class AlarmReceiver extends BroadcastReceiver {
 
     private static void postFallbackNotification(Context context, String id, JSONObject alarm) {
         try {
-            AlarmService.ensureChannel(context);
+            String channelId = AlarmService.ensureRingChannel(context);
             String title = alarm.optString("title", "Alarm");
             String body = alarm.optString("body", "");
             Intent launch = new Intent(context, AlarmActivity.class).putExtra("alarmId", id).putExtra("title", title).putExtra("body", body)
@@ -52,21 +52,29 @@ public class AlarmReceiver extends BroadcastReceiver {
             PendingIntent launchPending = PendingIntent.getActivity(context, AlarmScheduler.requestCode(id, 31), launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(context, NativeConfig.alarmChannel(context))
+                ? new Notification.Builder(context, channelId)
                 : new Notification.Builder(context);
+            Intent stop = new Intent(context, AlarmActionReceiver.class).setAction(AlarmService.ACTION_STOP).putExtra("alarmId", id);
+            PendingIntent stopPending = PendingIntent.getBroadcast(context, AlarmScheduler.requestCode(id, 23), stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             builder.setSmallIcon(context.getApplicationInfo().icon)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .setContentIntent(launchPending);
+                .setContentIntent(launchPending)
+                .setDeleteIntent(stopPending)
+                .addAction(new Notification.Action.Builder(null, context.getString(R.string.nativekit_alarm_stop), stopPending).build());
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 builder.setPriority(Notification.PRIORITY_MAX).setDefaults(Notification.DEFAULT_ALL);
             }
             if (alarm.optBoolean("fullScreen", false)) builder.setFullScreenIntent(launchPending, true);
+            Notification notification = builder.build();
+            // Repeat the alarm sound until the user opens or dismisses it, like a real alarm.
+            notification.flags |= Notification.FLAG_INSISTENT;
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) manager.notify(AlarmScheduler.requestCode(id, 41), builder.build());
+            if (manager != null) manager.notify(AlarmScheduler.requestCode(id, 41), notification);
         } catch (RuntimeException ignored) {
             // Notifications blocked: nothing more a receiver can do.
         }

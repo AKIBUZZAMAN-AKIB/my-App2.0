@@ -1,7 +1,7 @@
 "use client";
 
 import { format, parseISO } from "date-fns";
-import { Calendar, Clock, Tag, Text } from "lucide-react";
+import { AlarmClock, Calendar, Clock, Tag, Text } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,27 @@ export function EventDetailsDialog({ event, children }: IProps) {
   useEffect(() => {
     if (!open) setConfirmDelete(false);
   }, [open]);
+
+  // "Also set in the Clock app": hands the alarm to the phone's own Clock app
+  // (Android AlarmClock.ACTION_SET_ALARM). The Clock app only takes an hour and minute and rings
+  // the next time that comes round, so it is offered for alarm events in the next 24 hours.
+  const startMs = startDate.getTime();
+  const clockAppOffered =
+    event.reminder === "alarm" &&
+    startMs > Date.now() &&
+    startMs - Date.now() < 24 * 60 * 60 * 1000 &&
+    typeof (globalThis as unknown as { NativeKit?: { alarms?: { setSystemAlarm?: unknown } } }).NativeKit?.alarms
+      ?.setSystemAlarm === "function" &&
+    /android/i.test(navigator.userAgent);
+  const addToClockApp = async () => {
+    try {
+      const mod = await import("@/features/calendar/storage/native-store");
+      await mod.setSystemAlarm(event);
+    } catch (error) {
+      console.warn("Could not open the Clock app", error);
+      toast.error("Could not open the phone's Clock app");
+    }
+  };
 
   const deleteEvent = (eventId: string) => {
     try {
@@ -123,6 +144,12 @@ export function EventDetailsDialog({ event, children }: IProps) {
             </div>
           </div>
         </div>
+        {clockAppOffered && (
+          <Button variant="secondary" className="h-11 shrink-0 sm:h-9" onClick={addToClockApp} data-detail-clock-app>
+            <AlarmClock className="size-4" />
+            Also set in the phone's Clock app
+          </Button>
+        )}
         <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:justify-end">
           <AddEditEventDialog event={event}>
             <Button variant="outline" className="h-11 sm:h-9">Edit</Button>

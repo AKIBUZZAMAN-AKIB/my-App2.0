@@ -134,7 +134,7 @@ export async function validateConfig({ throwOnError = true } = {}) {
     if (security.allowNavigation.length > 0) {
       warnings.push('allowNavigation non-empty: remote page-কে native bridge দেওয়ার ঝুঁকি আছে। শুধু audited origin ব্যবহার করুন।');
     }
-    if (android.exactAlarmPermissionMode === 'use') {
+    if (android.exactAlarmPermissionMode === 'use' || android.exactAlarmPermissionMode === 'both') {
       warnings.push('USE_EXACT_ALARM কেবল core alarm/calendar app ও store-policy eligibility থাকলে ব্যবহারযোগ্য। সাধারণ app-এর জন্য schedule বেছে নিন।');
     }
     if (android.fullScreenAlarm) {

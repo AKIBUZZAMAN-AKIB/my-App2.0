@@ -8,9 +8,8 @@ import {
   startOfWeek,
 } from "date-fns";
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DayPicker } from "@/components/ui/day-picker";
 import {
   Popover,
   PopoverContent,
@@ -20,6 +19,10 @@ import { useCalendar } from "@/features/calendar/contexts/calendar-context";
 import { getEventsCount, navigateDate } from "@/features/calendar/helpers";
 import type { IEvent } from "@/features/calendar/interfaces";
 import type { TCalendarView } from "@/features/calendar/types";
+
+// react-day-picker (~45 KB) is only needed once the date popover opens: its own chunk.
+const loadDayPicker = () => import("@/components/ui/day-picker");
+const DayPicker = lazy(() => loadDayPicker().then((m) => ({ default: m.DayPicker })));
 
 interface IProps {
   view: TCalendarView;
@@ -86,6 +89,7 @@ export function DateNavigator({ view, events }: IProps) {
             type="button"
             data-nav="title"
             aria-label="Pick a date"
+            onPointerDown={() => void loadDayPicker().catch(() => {})}
             className="flex min-w-0 flex-col items-start rounded-md px-1.5 py-0.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="flex max-w-full items-center gap-1 text-base font-semibold leading-tight lg:text-lg">
@@ -99,16 +103,18 @@ export function DateNavigator({ view, events }: IProps) {
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-0">
-          <DayPicker
-            mode="single"
-            selected={selectedDate}
-            month={month}
-            onMonthChange={setMonth}
-            onSelect={(d) => {
-              if (d) setSelectedDate(d);
-              setOpen(false);
-            }}
-          />
+          <Suspense fallback={<div className="h-[300px] w-[280px] animate-pulse bg-muted/40" aria-busy="true" />}>
+            <DayPicker
+              mode="single"
+              selected={selectedDate}
+              month={month}
+              onMonthChange={setMonth}
+              onSelect={(d) => {
+                if (d) setSelectedDate(d);
+                setOpen(false);
+              }}
+            />
+          </Suspense>
           <div className="flex justify-end border-t p-2">
             <Button
               size="sm"

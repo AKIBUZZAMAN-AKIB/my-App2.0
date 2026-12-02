@@ -1,0 +1,1 @@
+import{c as n,d as i}from"./chunk-ABANXE3K.js";function u(f,c){let t,o=c?.in;return f.forEach(r=>{!o&&typeof r=="object"&&(o=n.bind(null,r));let e=i(r,o);(!t||t>e||isNaN(+e))&&(t=e)}),n(o,t||NaN)}export{u as a};
