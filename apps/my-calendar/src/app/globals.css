@@ -229,9 +229,21 @@
     bottom: var(--nav-height, 0px) !important;
     max-height: calc(100dvh - var(--nav-height, 0px) - var(--mn-safe-top, var(--safe-area-inset-top, 0px)) - 8px) !important;
     padding-bottom: 1rem !important;
-    overflow-y: auto;
+    overflow: hidden;
   }
   [data-mn-sheet="bottom"] [data-event-form-scroll], [data-mn-sheet="bottom"] form {
     min-height: 0;
+  }
+}
+
+/* Backdrop behind sheets and dialogs: a light dim with a slight blur, so the calendar
+   stays visible behind. WebViews without backdrop-filter get the dim alone. */
+.mc-sheet-backdrop {
+  background-color: rgb(0 0 0 / 0.25);
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .mc-sheet-backdrop {
+    -webkit-backdrop-filter: blur(3px);
+    backdrop-filter: blur(3px);
   }
 }
