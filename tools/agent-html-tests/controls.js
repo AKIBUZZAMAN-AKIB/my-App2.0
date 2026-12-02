@@ -87,6 +87,10 @@ async function dropdownChecks(page, tag, touch, vw, vh) {
 
   await page.click(`#${t.id}`);
   await page.waitForTimeout(320);
+  // The shell (nav.js) lifts a sheet above the bottom bar once its slide-in animation has
+  // ended (debounced ~90 ms): measure after that, so the result does not depend on timing.
+  await page.waitForFunction(() => { const p = document.querySelector('.mc-pop'); return !p || typeof p.getAnimations !== 'function' || p.getAnimations().every((a) => a.playState !== 'running'); }, null, { timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(250);
   const pop = await page.evaluate((id) => {
     const t = document.getElementById(id);
     const sel = t.previousElementSibling;
@@ -105,11 +109,15 @@ async function dropdownChecks(page, tag, touch, vw, vh) {
       cr: __textCr(o.querySelector('.mc-option-label'), p),
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       focusIn: p.contains(document.activeElement),
+      // Where the sheet's lowest edge belongs. The shell (nav.js) either lifts a panel above
+      // the bottom bar, or, for a panel it treats as a frame (data-mn-frame), lets it reach the
+      // screen's edge and pads its content clear of the bar. No bar shown: the screen's edge.
+      edge: (() => { if (p.hasAttribute('data-mn-frame')) return innerHeight; const n = document.getElementById('mnNav'); const top = n && n.dataset.hidden !== 'true' ? n.getBoundingClientRect().top : 0; return top > 0 && top < innerHeight ? top : innerHeight; })(),
     };
   }, t.id);
   ck(`${tag} popup opens`, !!pop);
   if (pop) {
-    if (touch && vw < 640) ck(`${tag} phone: bottom sheet, full width, on the bottom edge`, pop.sheet && Math.abs(pop.r.w - vw) < 1 && Math.abs(pop.r.b - vh) < 1.5, JSON.stringify(pop.r));
+    if (touch && vw < 640) ck(`${tag} phone: bottom sheet, full width, on the bottom edge (above the bottom bar)`, pop.sheet && Math.abs(pop.r.w - vw) < 1 && Math.abs(pop.r.b - pop.edge) < 1.5, JSON.stringify({ ...pop.r, edge: pop.edge }));
     else ck(`${tag} popover clamped 8px inside the viewport`, !pop.sheet && pop.r.l >= 7.5 && pop.r.r <= vw - 7.5 && pop.r.t >= 7.5 && pop.r.b <= vh - 7.5, JSON.stringify(pop.r));
     ck(`${tag} aria-expanded + aria-controls`, pop.expanded === 'true' && pop.controls);
     ck(`${tag} one option per <option>, current one selected with a tick`, pop.count === pop.options && pop.selected === 1 && pop.selIdx === pop.selIndex && pop.tick, JSON.stringify(pop));
@@ -247,7 +255,8 @@ async function controlChecks(page, tag, touch) {
         const page = await ctx.newPage();
         page.on('pageerror', (e) => errors.push(`${pageName}: ${e.message}`));
         await page.addInitScript(HELPERS);
-        await page.goto(`file://${DIST}/${pageName}.html`);
+        // ?shell=off: test the page itself, not the persistent tab shell it would redirect into.
+        await page.goto(`file://${DIST}/${pageName}.html?shell=off`);
         await page.waitForTimeout(900);
         await setTheme(page, scheme);
         const tag = `[${pageName} ${vw} ${scheme}]`;
@@ -262,7 +271,7 @@ async function controlChecks(page, tag, touch) {
   const ctx = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
   const page = await ctx.newPage();
   await page.addInitScript(HELPERS);
-  await page.goto(`file://${DIST}/openshelf.html`);
+  await page.goto(`file://${DIST}/openshelf.html?shell=off`);
   await page.waitForTimeout(700);
   await page.evaluate(FIXTURE);
   const rm = await page.evaluate(() => ({ cb: getComputedStyle(document.getElementById('fx-cb')).transitionDuration, tick: getComputedStyle(document.getElementById('fx-cb'), '::before').transitionDuration, sw: getComputedStyle(document.getElementById('fx-sw'), '::after').transitionDuration }));
