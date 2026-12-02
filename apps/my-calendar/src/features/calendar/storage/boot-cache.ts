@@ -86,3 +86,39 @@ export function flushBootCache(data: BootCache | null) {
 		// ignore
 	}
 }
+
+/**
+ * The view that was open last time, in its own tiny key. It is written synchronously on every view
+ * change (the first-paint cache above is written later, when the browser is idle, and could be lost
+ * if the app is killed right after a switch), and read by the inline first-paint script in
+ * calendar.html (native/boot-first-paint.js) and by React's first render, so both start with the
+ * same view.
+ */
+const VIEW_KEY = "myapp.calendar.lastView";
+const VIEWS: readonly TCalendarView[] = ["day", "week", "month", "year", "agenda"];
+const isView = (v: unknown): v is TCalendarView => typeof v === "string" && (VIEWS as readonly string[]).includes(v);
+
+export function readLastView(): TCalendarView | null {
+	try {
+		if (isHiddenAgentCopy()) return null;
+		const v = localStorage.getItem(VIEW_KEY);
+		return isView(v) ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+export function writeLastView(view: TCalendarView) {
+	if (isHiddenAgentCopy()) return;
+	try {
+		localStorage.setItem(VIEW_KEY, view);
+	} catch {
+		// private mode: only the first-paint optimisation is lost
+	}
+}
+
+/** The view to open with: last used, else what the cache saved, else the given default. */
+export function initialView(fallback: TCalendarView): TCalendarView {
+	const cached = readBootCache()?.settings?.view;
+	return readLastView() ?? (isView(cached) ? cached : fallback);
+}

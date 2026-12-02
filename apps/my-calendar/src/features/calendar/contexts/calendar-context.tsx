@@ -12,7 +12,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import type { IEvent, ISubject } from "@/features/calendar/interfaces";
-import { bootCacheRaw, flushBootCache, readBootCache, writeBootCache, type BootCache } from "@/features/calendar/storage/boot-cache";
+import { bootCacheRaw, flushBootCache, initialView, readBootCache, readLastView, writeBootCache, writeLastView, type BootCache } from "@/features/calendar/storage/boot-cache";
 import type { TCalendarView, TEventColor } from "@/features/calendar/types";
 
 interface ICalendarContext {
@@ -123,8 +123,10 @@ export function CalendarProvider({
   const [badgeVariant, setBadgeVariantState] = useState<"dot" | "colored">(
     settings.badgeVariant,
   );
+  // Starts with the view that was open last time (same value the inline first-paint script drew),
+  // so nothing switches after hydration.
   const [currentView, setCurrentViewState] = useState<TCalendarView>(
-    settings.view,
+    () => initialView(settings.view),
   );
   const [use24HourFormat, setUse24HourFormatState] = useState<boolean>(
     settings.use24HourFormat,
@@ -165,6 +167,7 @@ export function CalendarProvider({
   const bootCacheRef = useRef<BootCache | null>(null);
   /** The first document read is compared with the first-paint cache once. */
   const bootCheckedRef = useRef(false);
+  const viewAppliedRef = useRef(false);
 
   const applyDoc = (mod: StoreModule, doc: import("@/features/calendar/storage/native-store").CalendarDoc) => {
     lastSavedRef.current = JSON.stringify(doc);
@@ -178,7 +181,8 @@ export function CalendarProvider({
       const next: BootCache = { settings: doc.settings as BootCache["settings"], subjects: doc.subjects, events };
       if (cached && cached === JSON.stringify(next)) {
         subjectsRef.current = doc.subjects;
-                bootCacheRef.current = next;
+        bootCacheRef.current = next;
+        viewAppliedRef.current = true;
         return;
       }
     }
@@ -189,7 +193,18 @@ export function CalendarProvider({
     const s = doc.settings;
     setSettings(s);
     if (s.badgeVariant) setBadgeVariantState(s.badgeVariant);
-    if (s.view) setCurrentViewState(s.view);
+    // The first read after start keeps the view that was open last time (it is written at once on
+    // every switch; the native document may still hold the previous one if the app was killed
+    // right after a switch). Later reads (the AI changed something) follow the document.
+    const firstRead = !viewAppliedRef.current;
+    viewAppliedRef.current = true;
+    const last = firstRead ? readLastView() : null;
+    if (last && last !== s.view) setSettings({ ...s, view: last });
+    if (last) setCurrentViewState(last);
+    else if (s.view) {
+      setCurrentViewState(s.view);
+      writeLastView(s.view);
+    }
     if (typeof s.use24HourFormat === "boolean") setUse24HourFormatState(s.use24HourFormat);
     if (typeof s.startOfDayHour === "number") setStartOfDayHourState(s.startOfDayHour);
     if (s.agendaModeGroupBy) setAgendaModeGroupByState(s.agendaModeGroupBy);
@@ -450,6 +465,7 @@ export function CalendarProvider({
   // A view switch is a transition: React renders the new view without
   // blocking input, and the tabs show the choice at once (see view-tabs.tsx).
   const setView = (newView: TCalendarView) => {
+    writeLastView(newView);
     startTransition(() => {
       setCurrentViewState(newView);
       updateSettings({ view: newView });

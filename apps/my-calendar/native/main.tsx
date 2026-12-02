@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
 import { CalendarBody, preloadView } from "@/features/calendar/calendar-body";
 import { prefetchEventForm } from "@/features/calendar/dialogs/add-edit-event-dialog";
-import { readBootCache } from "@/features/calendar/storage/boot-cache";
+import { initialView } from "@/features/calendar/storage/boot-cache";
 import { CalendarProvider } from "@/features/calendar/contexts/calendar-context";
 import { DndProvider } from "@/features/calendar/contexts/dnd-context";
 import { CalendarHeader } from "@/features/calendar/header/calendar-header";
@@ -50,7 +50,7 @@ function App() {
 // - the chunk of the view that was open last time (from the first-paint cache), so its skeleton
 //   is replaced by the real view without one more round trip.
 void import("@/features/calendar/storage/native-store").catch(() => {});
-preloadView(readBootCache()?.settings?.view ?? "month");
+preloadView(initialView("month"));
 
 // Non-critical work after the first paint, when the browser is idle: the add/edit form chunk.
 const whenIdle = (fn: () => void) => {

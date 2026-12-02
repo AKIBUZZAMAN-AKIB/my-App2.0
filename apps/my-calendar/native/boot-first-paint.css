@@ -1,0 +1,27 @@
+#boot .v{flex:1;display:flex;flex-direction:column;min-height:0;color:#0f172a}
+html.dark #boot .v{color:#e5e7eb}
+#boot .v>.m{flex:1}
+#boot .tg{flex:1;display:flex;flex-direction:column;min-height:0}
+#boot .th{display:flex;border-bottom:1px solid rgba(128,128,128,.25);padding-right:0}
+#boot .hc{width:44px;flex:none}
+#boot .hd{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:12px;opacity:.9}
+#boot .hd span{opacity:.7}
+#boot .hd.n .t{background:#2563eb;color:#fff}
+#boot .sc{flex:1;overflow:hidden;min-height:0}
+#boot .tb{display:flex;height:1152px}
+#boot .hl{height:48px;box-sizing:border-box;border-bottom:1px solid rgba(128,128,128,.2);position:relative;text-align:right;padding-right:6px;font-size:10px;opacity:.7}
+#boot .hl span{position:absolute;top:-7px;right:6px}
+#boot .cl{flex:1;position:relative;border-left:1px solid rgba(128,128,128,.2);background:repeating-linear-gradient(to bottom,transparent 0,transparent 47px,rgba(128,128,128,.2) 47px,rgba(128,128,128,.2) 48px)}
+#boot .ev{position:absolute;left:2px;right:2px;box-sizing:border-box;border-radius:6px;padding:2px 4px;font-size:11px;color:#fff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#boot .yv{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;overflow:hidden;align-content:start}
+#boot .yt{font-size:12px;font-weight:600;padding:2px 0}
+#boot .yg{display:grid;grid-template-columns:repeat(7,1fr);font-size:9px;text-align:center;gap:1px 0}
+#boot .yg span{border-radius:50%}
+#boot .yg .h{text-decoration:underline}
+#boot .yg .n{background:#2563eb;color:#fff}
+#boot .av{flex:1;overflow:hidden}
+#boot .ag{font-size:12px;font-weight:600;padding:10px 0 4px;opacity:.8}
+#boot .ai{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid rgba(128,128,128,.25);border-radius:8px;margin-bottom:6px;font-size:13px}
+#boot .ai i{width:8px;height:8px;border-radius:50%;flex:none}
+#boot .ai b{flex:1;font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#boot .ai span{opacity:.7;font-size:12px}

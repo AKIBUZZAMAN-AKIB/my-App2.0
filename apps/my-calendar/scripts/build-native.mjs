@@ -146,26 +146,20 @@ for (const file of earlyEntries) {
 // ---------- 4. the HTML shell (minified) ----------
 const themeScript =
 	"try{var t=localStorage.getItem('theme')||'system';if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.classList.add(t);document.documentElement.style.colorScheme=t}catch(e){}";
-// First paint of the month view from the same first-paint cache React reads: the real month grid
-// (day numbers, today, a dot for each cached event) instead of grey placeholder boxes, so the page
-// looks like the calendar from the first frame. React replaces #root once it renders. For any
-// other saved view the neutral placeholder stays.
-const bootMonthScript = `try{(function(){var g=document.querySelector('#boot .g');if(!g)return;var c=null;try{c=JSON.parse(localStorage.getItem('myapp.calendar.bootCache.v1')||'null')}catch(e){}
-var v=c&&c.settings&&c.settings.view;if(v&&v!=='month')return;
-var ev=c&&Array.isArray(c.events)?c.events:[],col={blue:'#3b82f6',green:'#22c55e',red:'#ef4444',yellow:'#eab308',purple:'#a855f7',orange:'#f97316'};
-var n=new Date(),y=n.getFullYear(),m=n.getMonth(),first=new Date(y,m,1),lead=first.getDay(),dim=new Date(y,m+1,0).getDate(),rows=Math.ceil((lead+dim)/7),h='';
-var w=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(function(d){return'<div>'+d+'</div>'}).join('');
-for(var i=0;i<rows*7;i++){var d=new Date(y,m,1-lead+i),inm=d.getMonth()===m,s=new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime(),e=s+864e5,dots='';
-for(var k=0;k<ev.length&&dots.length<400;k++){var a=Date.parse(ev[k].startDate),b=Date.parse(ev[k].endDate);if(a<e&&b>=s)dots+='<i style="background:'+(col[ev[k].color]||col.blue)+'"></i>'}
-h+='<div class="c'+(inm?'':' o')+(d.toDateString()===n.toDateString()?' n':'')+'"><span class="t">'+d.getDate()+'</span><div>'+dots+'</div></div>'}
-g.outerHTML='<div class="m"><div class="w">'+w+'</div><div class="d" style="grid-template-rows:repeat('+rows+',1fr)">'+h+'</div></div>'})()}catch(e){}`;
+// First paint of the view that was open last time (day, week, month, year or agenda), drawn from
+// the first-paint cache in localStorage before any other script runs: native/boot-first-paint.js
+// (its CSS: native/boot-first-paint.css). React replaces #root once it renders and starts with the
+// same stored view ('myapp.calendar.lastView'), so the view does not change after hydration.
+const bootViewScript = fs.readFileSync(r("native/boot-first-paint.js"), "utf8");
+const bootViewCss = fs.readFileSync(r("native/boot-first-paint.css"), "utf8");
 const preload = staticChunks.map((file) => `<link rel="modulepreload" href="${rel(file)}">`).join("");
 const template = fs.readFileSync(r("native/template.html"), "utf8")
 	.split("__THEME_SCRIPT__").join(themeScript)
 	.split("__PRELOAD__").join(preload)
 	.split("__CSS_HREF__").join(`${ASSET_DIR}/${cssName}`)
 	.split("__JS_SRC__").join(rel(entryOut))
-	.split("__BOOT_MONTH_SCRIPT__").join(bootMonthScript)
+	.split("__BOOT_VIEW_SCRIPT__").join(bootViewScript)
+	.split("__BOOT_VIEW_CSS__").join(bootViewCss)
 	.split("__BOOT_CELLS__").join('<div class="b"></div>'.repeat(42));
 const html = await minify(template, {
 	collapseWhitespace: true,
