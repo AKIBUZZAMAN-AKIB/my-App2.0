@@ -76,6 +76,32 @@ html.mn-reserve-bottom.nk-keyboard body {
   padding-bottom: 0px !important;
 }
 
+/* Full-screen frames (height: 100dvh, inset: 0 …) that hold the app's whole
+   layout — found by nav.js, or named by the app with data-mn-frame. The frame
+   keeps its size and its background still runs under the glass bar, but
+   everything inside it is laid out above the bar. --mn-frame-pad is the
+   frame's own bottom padding, kept on top. */
+[data-mn-frame] {
+  box-sizing: border-box !important;
+  padding-bottom: calc(var(--mn-frame-pad, 0px) + var(--mn-frame-extra, var(--mn-reserve, var(--mn-bar-space)))) !important;
+  scroll-padding-bottom: var(--mn-reserve, var(--mn-bar-space));
+}
+html.nk-keyboard [data-mn-frame] {
+  padding-bottom: var(--mn-frame-pad, 0px) !important;
+}
+
+/* Floating controls placed against the bottom of the screen (a + button, a
+   toast) are lifted by the bar's height, keeping the gap they were designed
+   with. `translate` is separate from `transform`, so the app's own animations
+   on the same element keep working. */
+[data-mn-lift] {
+  translate: 0 calc(-1 * var(--mn-reserve, var(--mn-bar-space))) !important;
+  transition: translate 220ms cubic-bezier(0.22, 0.7, 0.28, 1);
+}
+html.nk-keyboard [data-mn-lift] {
+  translate: none !important;
+}
+
 /* Inert spacer for document-scrolled pages: keeps the last line of content
    above the floating bar instead of behind it. */
 .mn-clearance {

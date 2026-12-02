@@ -4,6 +4,11 @@
    This file is injected at build time (scripts/prepare-web.mjs) into every
    root page, so the shipped HTML files stay untouched while each one still
    runs as a real top-level page with a live native bridge.
+
+   It runs BLOCKING at the end of <head> (not deferred): the bar is mounted the
+   instant <body> exists, so it is part of the page's very first frame. A
+   deferred bar used to appear only after the whole page had parsed, which is
+   why the buttons vanished and came back on every app switch.
    ========================================================================== */
 
 (() => {
@@ -41,18 +46,100 @@
   })();
   const activeTab = (TABS.find((tab) => tab.files.includes(currentFile)) || TABS[0]).id;
 
+  const activeIndex = Math.max(0, TABS.findIndex((tab) => tab.id === activeTab));
+
+  /* ------------------------------------------------------------------ *
+   * The sliding pill
+   *
+   * Each app is its own page, so a tab switch is a real navigation and the
+   * new page builds a new bar. To make the pill glide anyway, the leaving
+   * page starts the slide and writes down when it started (sessionStorage);
+   * the arriving page picks the same slide up at the same point in time, so
+   * the motion carries on across the page change instead of restarting.
+   * ------------------------------------------------------------------ */
+  const SLIDE_KEY = 'mn:slide';
+  const SLIDE_MS = 620;
+  // Same curve as --mn-spring in nav.css (a damped spring, ~5% overshoot).
+  const SPRING = 'linear(0, 0.029, 0.104, 0.207, 0.323, 0.443, 0.558, 0.664, 0.757, 0.837, 0.902, 0.953, 0.991, 1.019, 1.038, 1.049, 1.054, 1.054, 1.051, 1.047, 1.041, 1.034, 1.028, 1.022, 1.016, 1.011, 1.007, 1.004, 1.002, 1, 0.999, 0.998, 0.997, 0.997, 0.997, 0.997, 1)';
+  const SPRING_FALLBACK = 'cubic-bezier(0.34, 1.3, 0.5, 1)';
+  let slideWritten = false;
+
+  const reducedMotion = () => {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+  };
+
+  function writeSlide(from, to, startedAt) {
+    try { sessionStorage.setItem(SLIDE_KEY, JSON.stringify({ from, to, t: startedAt })); } catch { /* storage off */ }
+    slideWritten = true;
+  }
+
+  function readSlide() {
+    try {
+      const raw = sessionStorage.getItem(SLIDE_KEY);
+      sessionStorage.removeItem(SLIDE_KEY);
+      if (!raw) return null;
+      const slide = JSON.parse(raw);
+      if (!slide || typeof slide.from !== 'number' || typeof slide.t !== 'number') return null;
+      return slide;
+    } catch { return null; }
+  }
+
+  function setPill(nav, index) {
+    nav.style.setProperty('--mn-i', String(index));
+    nav.querySelectorAll('.mn-tab').forEach((tab, i) => {
+      if (i === index) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
+    });
+  }
+
+  /* Continue a slide that the previous page started. */
+  function continueSlide(nav) {
+    const slide = readSlide();
+    if (!slide || slide.from === activeIndex || slide.from < 0 || slide.from >= TABS.length) return;
+    const elapsed = Math.max(0, Date.now() - slide.t);
+    if (elapsed >= SLIDE_MS || reducedMotion()) return;
+    const pill = nav.querySelector('.mn-pill');
+    if (!pill || typeof pill.animate !== 'function') return;
+    const frames = [
+      { transform: `translateX(${slide.from * 100}%)` },
+      { transform: `translateX(${activeIndex * 100}%)` },
+    ];
+    const timing = { duration: SLIDE_MS, delay: -elapsed, fill: 'backwards' };
+    try {
+      pill.animate(frames, { ...timing, easing: SPRING });
+    } catch {
+      try { pill.animate(frames, { ...timing, easing: SPRING_FALLBACK }); } catch { /* no WAAPI */ }
+    }
+    // The icon/label colours cross over in step with the pill.
+    const tabs = nav.querySelectorAll('.mn-tab');
+    const colour = { duration: 280, delay: -Math.min(elapsed, 279), easing: 'ease', fill: 'backwards' };
+    try {
+      tabs[slide.from]?.animate([{ color: 'var(--mn-ink-active)' }, { color: 'var(--mn-ink)' }], colour);
+      tabs[activeIndex]?.animate([{ color: 'var(--mn-ink)' }, { color: 'var(--mn-ink-active)' }], colour);
+    } catch { /* colours simply land */ }
+  }
+
   function build() {
     const nav = document.createElement('nav');
     nav.className = 'mn-nav';
     nav.id = 'mnNav';
     nav.setAttribute('aria-label', 'Main navigation');
-    nav.innerHTML = TABS.map((tab) => `
+    nav.dataset.ready = 'false';
+    nav.style.setProperty('--mn-count', String(TABS.length));
+    nav.style.setProperty('--mn-i', String(activeIndex));
+    nav.innerHTML = `<div class="mn-track"><span class="mn-pill" aria-hidden="true"></span>${TABS.map((tab) => `
       <a class="mn-tab" href="${tab.href}" data-tab="${tab.id}"
          ${tab.id === activeTab ? 'aria-current="page"' : ''}>
         ${icon(tab.icon)}
         <span class="mn-label">${tab.label}</span>
-      </a>`).join('');
+      </a>`).join('')}</div>`;
     document.body.append(nav);
+
+    continueSlide(nav);
+    // From the next frames on, a change of --mn-i animates (not the first paint).
+    const ready = () => { nav.dataset.ready = 'true'; };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(ready));
+    else window.setTimeout(ready, 32);
 
     nav.addEventListener('click', (event) => {
       const link = event.target.closest('.mn-tab');
@@ -69,11 +156,59 @@
         return;
       }
       event.preventDefault();
+      // The pill starts gliding right away, in this page; the next page carries
+      // the same slide on from where it is by then.
+      const tabs = [...nav.querySelectorAll('.mn-tab')];
+      const to = tabs.indexOf(link);
+      const from = Number(nav.style.getPropertyValue('--mn-i')) || 0;
+      if (to >= 0 && to !== from) {
+        writeSlide(from, to, Date.now());
+        setPill(nav, to);
+      }
       document.documentElement.dataset.mnLeaving = 'true';
       location.href = link.getAttribute('href');
     });
 
+    // Any other way of leaving (hardware back, a link inside the app, the agent
+    // opening an app) still lets the next page slide in from this tab.
+    window.addEventListener('pagehide', () => {
+      if (!slideWritten) writeSlide(activeIndex, -1, Date.now());
+    });
+    // Coming back from the back/forward cache: this page is shown again exactly
+    // as it was left (pill already on the other tab), so put it back.
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted) return;
+      slideWritten = false;
+      delete document.documentElement.dataset.mnLeaving;
+      nav.dataset.ready = 'false';
+      setPill(nav, activeIndex);
+      continueSlide(nav);
+      requestAnimationFrame(() => requestAnimationFrame(ready));
+    });
+
     return nav;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * The system inset, remembered
+   *
+   * MainActivity publishes --safe-area-inset-bottom only after the page has
+   * loaded, so the bar used to start at the very bottom and then jump up by
+   * the height of the phone's own buttons. The last real value is kept, and
+   * shell/theme-boot.js puts it back before the first frame.
+   * ------------------------------------------------------------------ */
+  function rememberInsets() {
+    const root = document.documentElement;
+    const save = () => {
+      if (root.classList.contains('nk-keyboard')) return;
+      const bottom = root.style.getPropertyValue('--safe-area-inset-bottom').trim();
+      if (!bottom || root.dataset.mnInsetCached === bottom) return;
+      try { localStorage.setItem('mn:inset-bottom', bottom); } catch { /* private mode */ }
+    };
+    save();
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(save).observe(root, { attributes: true, attributeFilter: ['style', 'class'] });
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -124,39 +259,206 @@
     document.body.append(spacer);
   }
 
-  /* A page with a fixed-height layout (height: 100vh, a flex column, a composer
-     docked at the bottom) does not scroll, so the spacer above cannot help: its
-     bottom controls would sit behind the bar. When a visible control is found
-     there, the body is given the bar's height as bottom padding, so a new page
-     needs no code for it. Pages that already end above the bar are untouched. */
-  function ensureBottomControls() {
-    const root = document.documentElement;
-    if (root.classList.contains('nk-keyboard')) return;
-    const nav = document.getElementById('mnNav');
-    if (!nav || nav.dataset.hidden === 'true') return;
-    if (root.classList.contains('mn-reserve-bottom')) {
-      // Keep the reserved band equal to the bar as it is really drawn.
-      const top = nav.getBoundingClientRect().top;
-      if (top > 0 && top < window.innerHeight) root.style.setProperty('--mn-reserve', Math.ceil(window.innerHeight - top) + 'px');
-      return;
+  /* ------------------------------------------------------------------ *
+   * Bottom clearance for full-screen layouts
+   *
+   * Many apps are one screen tall: a frame of height 100dvh (or inset: 0) that
+   * lays its content out inside itself, with its own scroller — the Calendar
+   * is one. 100dvh is the WHOLE screen, so the last row of such a layout
+   * always ended behind the bar. The old fix padded <body>, which cannot
+   * shrink a 100dvh child, so it never helped those apps.
+   *
+   * This finds what really sits behind the bar (hit-testing a few points in
+   * the bar's band, so content clipped away inside a scroller does not count),
+   * walks up from it to the full-screen frame it belongs to, and gives THAT
+   * frame the bar's height as bottom padding: the frame keeps its size, its
+   * background still reaches under the glass, and everything inside is laid
+   * out above the bar. Each try is measured: a frame that grows instead of
+   * shrinking its content is put back and the next one inward is tried.
+   * Pages that already end above the bar are untouched; a page can opt out
+   * with <meta name="mn-bottom-clearance" content="off">, or name its frame
+   * itself with a data-mn-frame attribute.
+   * ------------------------------------------------------------------ */
+  const CONTENT_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'IMG', 'SVG', 'CANVAS', 'VIDEO', 'LABEL', 'svg']);
+  const clearanceOff = () => {
+    const meta = document.querySelector('meta[name="mn-bottom-clearance"]');
+    return !!meta && /^(off|false|no|0)$/i.test((meta.getAttribute('content') || '').trim());
+  };
+
+  function isChrome(el) {
+    return !el || el === document.documentElement || el === document.body
+      || !!(el.closest && el.closest('#mnNav, #mnBase, #mnClearance'));
+  }
+
+  /* Something a person would miss if it hid behind the bar: text, a control,
+     an image, anything tappable, or a box edge (a grid line of a calendar row). */
+  function looksLikeContent(el) {
+    if (isChrome(el)) return false;
+    if (CONTENT_TAGS.has(el.tagName) || el.isContentEditable || el.getAttribute('role') === 'button') return true;
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3 && node.textContent.trim()) return true;
     }
-    const scroller = document.scrollingElement || root;
-    if (scroller.scrollHeight - scroller.clientHeight > 4) return; // the spacer covers it
-    const barTop = nav.getBoundingClientRect().top;
-    if (!(barTop > 0 && barTop < window.innerHeight)) return;
-    const controls = document.querySelectorAll('input:not([type=hidden]), textarea, select, button, [contenteditable="true"], [contenteditable=""], a[href]');
-    for (const el of controls) {
-      if (nav.contains(el) || el.closest('.mn-base')) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || r.top >= window.innerHeight) continue;
-      if (r.bottom > barTop + 2) {
-        const style = window.getComputedStyle(el);
-        if (style.visibility === 'hidden' || style.pointerEvents === 'none') continue;
-        root.style.setProperty('--mn-reserve', Math.ceil(window.innerHeight - barTop) + 'px');
-        root.classList.add('mn-reserve-bottom');
-        return;
+    const style = window.getComputedStyle(el);
+    if (style.cursor === 'pointer') return true;   // something to tap
+    return parseFloat(style.borderLeftWidth) > 0 || parseFloat(style.borderRightWidth) > 0
+      || parseFloat(style.borderTopWidth) > 0;
+  }
+
+  /* The topmost real content under the bar's band, or null. */
+  function contentUnderBar(nav, barTop) {
+    if (typeof document.elementsFromPoint !== 'function') return null;
+    const width = window.innerWidth;
+    const band = window.innerHeight - barTop;
+    const ys = [barTop + Math.min(8, band / 4), barTop + band / 2];
+    // Denser on the right, where floating action buttons live.
+    const xs = [0.08, 0.22, 0.36, 0.5, 0.64, 0.76, 0.84, 0.9, 0.95].map((f) => Math.round(width * f));
+    for (const y of ys) {
+      for (const x of xs) {
+        const stack = document.elementsFromPoint(x, y);
+        for (const el of stack) {
+          if (nav.contains(el) || el.id === 'mnBase') continue;
+          if (el === document.body || el === document.documentElement) break;
+          if (looksLikeContent(el)) return el;
+        }
       }
     }
+    return null;
+  }
+
+  function applyFrame(el, gapBelow) {
+    const style = window.getComputedStyle(el);
+    el.style.setProperty('--mn-frame-pad', style.paddingBottom || '0px');
+    // A frame that already stops short of the screen's edge needs only the rest.
+    if (gapBelow > 1) el.style.setProperty('--mn-frame-extra', `max(0px, calc(var(--mn-reserve, 0px) - ${Math.round(gapBelow)}px))`);
+    el.dataset.mnFrame = 'auto';
+  }
+
+  function clearFrame(el) {
+    delete el.dataset.mnFrame;
+    el.style.removeProperty('--mn-frame-pad');
+    el.style.removeProperty('--mn-frame-extra');
+  }
+
+  /* Pad the outermost full-screen frame that really shrinks its content. */
+  function clearFrameFor(target, barTop) {
+    const vh = window.innerHeight;
+    const candidates = [];
+    for (let el = target.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.hasAttribute('data-mn-frame')) return false;   // already clear: never pad twice
+      const r = el.getBoundingClientRect();
+      if (r.bottom > barTop + 2 && r.bottom <= vh + 2 && r.height >= vh * 0.4) candidates.unshift(el);
+    }
+    for (const el of candidates) {
+      const before = el.getBoundingClientRect();
+      const position = window.getComputedStyle(el).position;
+      applyFrame(el, vh - before.bottom);
+      const after = el.getBoundingClientRect();
+      const grew = after.height > before.height + 1;
+      const overflowY = window.getComputedStyle(el).overflowY;
+      const scrolls = overflowY === 'auto' || overflowY === 'scroll';
+      // Content that no longer fits pokes out under the bar again, unless the
+      // frame itself scrolls (then the padding is just more room at the end).
+      const spills = !scrolls && el.scrollHeight > el.clientHeight + 1;
+      if (!grew && !spills) return true;
+      clearFrame(el);
+      if (position === 'fixed') break;   // nothing above a fixed layer moves it
+    }
+    return false;
+  }
+
+  function ensureBottomControls() {
+    const root = document.documentElement;
+    if (root.classList.contains('nk-keyboard') || clearanceOff()) return;
+    const nav = document.getElementById('mnNav');
+    if (!nav || nav.dataset.hidden === 'true') return;
+    const barTop = nav.getBoundingClientRect().top;
+    if (!(barTop > 0 && barTop < window.innerHeight)) return;
+    // Keep the band equal to the bar as it is really drawn.
+    root.style.setProperty('--mn-reserve', Math.ceil(window.innerHeight - barTop) + 'px');
+
+    // Frames an app named itself.
+    document.querySelectorAll('[data-mn-frame]:not([data-mn-frame="auto"])').forEach((el) => {
+      if (!el.style.getPropertyValue('--mn-frame-pad')) {
+        el.style.setProperty('--mn-frame-pad', window.getComputedStyle(el).paddingBottom || '0px');
+      }
+    });
+
+    const scroller = document.scrollingElement || root;
+    const documentScrolls = scroller.scrollHeight - scroller.clientHeight > 4;
+    const tried = new Set();
+    for (let round = 0; round < 6; round += 1) {
+      const target = contentUnderBar(nav, barTop);
+      if (!target || tried.has(target)) return;
+      tried.add(target);
+      // A floating button or a docked footer is placed against the screen, so
+      // padding cannot move it: it is lifted by the bar's height instead.
+      const floating = floatingLayerOf(target);
+      if (floating) {
+        if (floating.hasAttribute('data-mn-lift')) return;
+        floating.setAttribute('data-mn-lift', '');
+        continue;
+      }
+      if (clearFrameFor(target, barTop)) continue;
+      // A plain page that flows in the document: the spacer (when it scrolls)
+      // or a padded body (when it does not) keeps its end above the bar.
+      if (!documentScrolls && !root.classList.contains('mn-reserve-bottom')) {
+        root.classList.add('mn-reserve-bottom');
+        continue;
+      }
+      return;
+    }
+  }
+
+  /* The fixed / absolutely placed layer the target belongs to, when that layer
+     is small enough to be a floating control (a FAB, a toast, a footer) rather
+     than a whole screen. */
+  function floatingLayerOf(target) {
+    const vh = window.innerHeight;
+    for (let el = target; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.hasAttribute('data-mn-frame')) return null;
+      const position = window.getComputedStyle(el).position;
+      if (position !== 'fixed' && position !== 'absolute') continue;
+      const r = el.getBoundingClientRect();
+      if (r.height >= vh * 0.6) return null;
+      // Placed against the bottom of the screen (or of a screen-tall frame).
+      return r.bottom > vh - (vh * 0.35) ? el : null;
+    }
+    return null;
+  }
+
+  /* Layouts change after load (an SPA renders late, opens a view, the window
+     turns): look again, cheaply, whenever the page settles. */
+  let clearanceTimer = 0;
+  function scheduleClearance(delay = 180) {
+    if (clearanceTimer) return;
+    clearanceTimer = window.setTimeout(() => {
+      clearanceTimer = 0;
+      ensureContentClearance();
+      ensureBottomControls();
+    }, delay);
+  }
+
+  function watchLayout() {
+    try {
+      new MutationObserver((records) => {
+        // A page that rebuilds its body must not take the bar with it.
+        const nav = document.getElementById('mnNav');
+        if (!nav && navEl && !navEl.isConnected) document.body.append(navEl);
+        for (const record of records) {
+          const node = record.target;
+          if (node && node.closest && node.closest('#mnNav, #mnBase')) continue;
+          scheduleClearance();
+          return;
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    } catch { /* timers below still cover it */ }
+    try {
+      new ResizeObserver(() => scheduleClearance(120)).observe(document.body);
+    } catch { /* older WebView */ }
+    window.addEventListener('resize', () => scheduleClearance(160), { passive: true });
+    window.addEventListener('load', () => scheduleClearance(60));
+    window.setTimeout(() => scheduleClearance(0), 400);
+    window.setTimeout(() => scheduleClearance(0), 1500);
   }
 
   /**
@@ -225,12 +527,6 @@
     // after its first frame) or change with the system theme / orientation.
     window.setTimeout(paintBase, 250);
     window.setTimeout(paintBase, 1200);
-    window.setTimeout(ensureContentClearance, 300);
-    window.setTimeout(ensureContentClearance, 1400);
-    window.addEventListener('resize', () => window.setTimeout(ensureContentClearance, 120), { passive: true });
-    window.setTimeout(ensureBottomControls, 400);
-    window.setTimeout(ensureBottomControls, 1500);
-    window.addEventListener('resize', () => window.setTimeout(ensureBottomControls, 160), { passive: true });
     window.addEventListener('resize', paintBase, { passive: true });
     window.addEventListener('pageshow', paintBase);
     document.addEventListener('visibilitychange', paintBase);
@@ -329,14 +625,39 @@
     nav.addEventListener('touchstart', reveal, { passive: true });
   }
 
+  let mounted = false;
+  let navEl = null;
   function mount() {
-    if (!document.body) { document.addEventListener('DOMContentLoaded', mount, { once: true }); return; }
+    if (mounted || !document.body) return;
+    mounted = true;
     mountBaseGuard();
     const nav = build();
+    navEl = nav;
+    document.addEventListener('DOMContentLoaded', paintBase, { once: true });
     document.documentElement.dataset.mnNav = activeTab;
     wireAutoHide(nav);
     wirePrefetch(nav);
+    rememberInsets();
+    watchLayout();
   }
 
-  mount();
+  /* Mount the moment <body> exists — before the page's content has parsed and
+     before the first frame — so the bar never blinks while switching apps. */
+  if (document.body) {
+    mount();
+  } else {
+    let watcher = null;
+    try {
+      watcher = new MutationObserver(() => {
+        if (!document.body) return;
+        watcher.disconnect();
+        mount();
+      });
+      watcher.observe(document.documentElement, { childList: true });
+    } catch { /* no MutationObserver: DOMContentLoaded below */ }
+    document.addEventListener('DOMContentLoaded', () => {
+      if (watcher) watcher.disconnect();
+      mount();
+    }, { once: true });
+  }
 })();

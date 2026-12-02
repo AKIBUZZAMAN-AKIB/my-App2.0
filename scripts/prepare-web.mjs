@@ -34,7 +34,9 @@ const NAV_TAGS = [
   '<link rel="stylesheet" href="./shell/controls.css" data-myapp-nav>',
   '<script defer src="./shell/controls.js" data-myapp-nav></script>',
   '<script defer src="./shell/runtime.js" data-myapp-nav></script>',
-  '<script defer src="./shell/nav.js" data-myapp-nav></script>',
+  // Blocking, last in the head: mounts the bar the instant <body> exists, so it
+  // is in the first frame of every app and never blinks while switching apps.
+  '<script src="./shell/nav.js" data-myapp-nav></script>',
 ].join('\n    ');
 
 /** Insert tags just before </head>. The bridge is injected right after <head>, so it
