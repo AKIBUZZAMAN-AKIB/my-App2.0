@@ -146,21 +146,12 @@ for (const file of earlyEntries) {
 // ---------- 4. the HTML shell (minified) ----------
 const themeScript =
 	"try{var t=localStorage.getItem('theme')||'system';if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.classList.add(t);document.documentElement.style.colorScheme=t}catch(e){}";
-// First paint of the view that was open last time (day, week, month, year or agenda), drawn from
-// the first-paint cache in localStorage before any other script runs: native/boot-first-paint.js
-// (its CSS: native/boot-first-paint.css). React replaces #root once it renders and starts with the
-// same stored view ('myapp.calendar.lastView'), so the view does not change after hydration.
-const bootViewScript = fs.readFileSync(r("native/boot-first-paint.js"), "utf8");
-const bootViewCss = fs.readFileSync(r("native/boot-first-paint.css"), "utf8");
 const preload = staticChunks.map((file) => `<link rel="modulepreload" href="${rel(file)}">`).join("");
 const template = fs.readFileSync(r("native/template.html"), "utf8")
 	.split("__THEME_SCRIPT__").join(themeScript)
 	.split("__PRELOAD__").join(preload)
 	.split("__CSS_HREF__").join(`${ASSET_DIR}/${cssName}`)
-	.split("__JS_SRC__").join(rel(entryOut))
-	.split("__BOOT_VIEW_SCRIPT__").join(bootViewScript)
-	.split("__BOOT_VIEW_CSS__").join(bootViewCss)
-	.split("__BOOT_CELLS__").join('<div class="b"></div>'.repeat(42));
+	.split("__JS_SRC__").join(rel(entryOut));
 const html = await minify(template, {
 	collapseWhitespace: true,
 	removeComments: true,

@@ -66,6 +66,7 @@ const ModalContent = ({
 		<ModalPortal>
 			<ModalOverlay />
 			<DialogPrimitive.Content
+				data-mn-sheet={side ?? "bottom"}
 				{...props}
 				aria-describedby="responsive-modal-description"
 				className={cn(ModalVariants({ side }), className)}

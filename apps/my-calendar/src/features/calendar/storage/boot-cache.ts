@@ -90,9 +90,8 @@ export function flushBootCache(data: BootCache | null) {
 /**
  * The view that was open last time, in its own tiny key. It is written synchronously on every view
  * change (the first-paint cache above is written later, when the browser is idle, and could be lost
- * if the app is killed right after a switch), and read by the inline first-paint script in
- * calendar.html (native/boot-first-paint.js) and by React's first render, so both start with the
- * same view.
+ * if the app is killed right after a switch), and read by React's first render, so the calendar starts on
+ * the same view as last time.
  */
 const VIEW_KEY = "myapp.calendar.lastView";
 const VIEWS: readonly TCalendarView[] = ["day", "week", "month", "year", "agenda"];

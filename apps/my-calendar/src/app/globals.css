@@ -218,3 +218,20 @@
 		animation: none;
 	}
 }
+
+/* Bottom sheets rest ON the tab bar and never go under it.
+   In the shell every app frame already ends where the bar begins (--nav-height is 0 there),
+   so this changes nothing; when the page runs on its own (shell off, plain browser) it lifts
+   the sheet by the bar's height, caps its height to the space left, and the content scrolls
+   inside, so the footer buttons (Cancel / Save) stay visible and tappable. */
+@media (max-width: 1023.98px) {
+  [data-mn-sheet="bottom"] {
+    bottom: var(--nav-height, 0px) !important;
+    max-height: calc(100dvh - var(--nav-height, 0px) - var(--mn-safe-top, var(--safe-area-inset-top, 0px)) - 8px) !important;
+    padding-bottom: 1rem !important;
+    overflow-y: auto;
+  }
+  [data-mn-sheet="bottom"] [data-event-form-scroll], [data-mn-sheet="bottom"] form {
+    min-height: 0;
+  }
+}

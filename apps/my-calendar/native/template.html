@@ -6,46 +6,26 @@
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a">
 <!-- my-App2.0 prepare-web: load the 650 KB NativeKit bridge with `defer` on this page.
-     Nothing here needs NativeKit before the (deferred) module entry runs, so the HTML,
-     the CSS and the inline skeleton below paint first instead of a blank white screen. -->
+     Nothing here needs NativeKit before the (deferred) module entry runs, so the HTML
+     and the CSS paint first. -->
 <meta name="nativekit-bridge" content="defer">
 <title>Full Calendar</title>
 <link rel="icon" href="data:,">
 <!-- theme class before first paint, so dark mode does not flash -->
 <script>__THEME_SCRIPT__</script>
-<!-- First-paint shell: the page background and a skeleton of the calendar are painted from
-     this inline CSS immediately, before any JS has loaded. React replaces #root's content
-     on its first render. -->
+<!-- Plain themed background only: no placeholder, no demo grid, no animation. The real calendar
+     (React, hydrated from the saved cache, on the last-used view) is the first thing drawn in #root.
+     With the kept-alive shell the Calendar is usually already rendered before it is shown. -->
 <style>
 html{background:#fff}html.dark{background:#0b1220}
 body{margin:0}
-#boot{display:flex;flex-direction:column;height:100dvh;box-sizing:border-box;padding:calc(var(--mn-safe-top, env(safe-area-inset-top, 0px)) + 12px) 12px 12px;gap:10px;font-family:system-ui,sans-serif}
-#boot .r{display:flex;gap:8px;align-items:center}
-#boot .b{border-radius:8px;background:#eef0f4}
-html.dark #boot .b{background:#1c2638}
-#boot .g{flex:1;display:grid;grid-template-columns:repeat(7,1fr);grid-template-rows:repeat(6,1fr);gap:4px}
-#boot .m{flex:1;display:flex;flex-direction:column;min-height:0;color:#0f172a}
-html.dark #boot .m{color:#e5e7eb}
-#boot .w{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:12px;opacity:.7;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.25)}
-#boot .d{flex:1;display:grid;grid-template-columns:repeat(7,1fr)}
-#boot .c{border-right:1px solid rgba(128,128,128,.2);border-bottom:1px solid rgba(128,128,128,.2);padding:3px;font-size:12px;overflow:hidden}
-#boot .c.o{opacity:.4}
-#boot .c i{display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 1px;vertical-align:middle}
-#boot .t{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%}
-#boot .c.n .t{background:#2563eb;color:#fff}
-__BOOT_VIEW_CSS__
 </style>
 __PRELOAD__
 <link rel="stylesheet" href="__CSS_HREF__">
 <script src="builtin-agent-channel.js" data-app-id="com.akib.calendar"></script>
 </head>
 <body class="antialiased">
-<div id="root"><div id="boot" aria-busy="true" aria-label="Loading calendar">
-<div class="r"><div class="b" style="width:44px;height:44px"></div><div class="b" style="flex:1;height:22px"></div><div class="b" style="width:80px;height:36px"></div></div>
-<div class="r"><div class="b" style="flex:1;height:36px"></div></div>
-<div class="g">__BOOT_CELLS__</div>
-</div></div>
-<script>__BOOT_VIEW_SCRIPT__</script>
+<div id="root"></div>
 <!-- async: the entry runs as soon as it is downloaded instead of waiting for the 650 KB deferred
      NativeKit bridge to be parsed first. The calendar context waits for DOMContentLoaded (after
      every deferred script, so after the bridge) before it opens the native store. -->
