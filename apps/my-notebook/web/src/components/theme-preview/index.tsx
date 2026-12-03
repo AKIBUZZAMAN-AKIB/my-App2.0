@@ -154,16 +154,6 @@ export function ThemePreview(props: ThemePreviewProps) {
           borderTop: `1px solid ${theme.previewColors.border}`
         }}
       >
-        <Circle color={theme.previewColors.statusBar.icon} size={3} />
-        <Text
-          variant="subBody"
-          sx={{
-            fontSize: 5,
-            color: theme.previewColors.statusBar.paragraph
-          }}
-        >
-          johndoe@email.com
-        </Text>
       </Flex>
     </Flex>
   );
