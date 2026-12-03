@@ -11,7 +11,7 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Share } from '@capacitor/share';
 import { Network } from '@capacitor/network';
 import { BackgroundRunner } from '@capacitor/background-runner';
-import { CapacitorSQLite, SQLiteConnection } from '@capacitor-community/sqlite';
+import { CapacitorSQLite, SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
 import { NearbyConnections } from '@capacitor-trancee/nearby-connections';
 import { NativeKitCustom } from '@nativekit/custom-native';
 import { Widget } from '@nativekit/widget';
@@ -704,15 +704,78 @@ async function ensureDirectory(pathValue: string, directoryName = 'Data'): Promi
   }
 }
 
+const openingDatabases = new Map<string, Promise<any>>();
+
+function isAlreadyExists(error: unknown): boolean {
+  return /already exists/i.test(String((error as any)?.message ?? error));
+}
+
+/**
+ * Opens (or reuses) a native SQLite connection. Idempotent and safe to call
+ * concurrently. The native plugin keeps its connections alive across WebView
+ * reloads and page re-entry, while this JS bridge starts empty on every page
+ * load, so a blind createConnection() fails with "Connection <name> already
+ * exists" the second time a page opens its database. The surviving native
+ * connection is adopted instead (only this database is touched; connections
+ * other pages hold stay open), opened if needed, and recreated only when it
+ * cannot be used.
+ */
 async function openDatabase(name: string, options: { version?: number; encrypted?: boolean; mode?: string } = {}): Promise<any> {
   feature('sqlite');
   if (!isNative) throw new Error('SQLite web adapter is not bundled. Use preferences on web or add jeep-sqlite for a separately hosted PWA.');
-  if (databases.has(name)) return databases.get(name);
-  sqlite ??= new SQLiteConnection(CapacitorSQLite);
-  const db = await sqlite.createConnection(name, !!options.encrypted, options.mode ?? 'no-encryption', options.version ?? 1, false);
-  await db.open();
-  databases.set(name, db);
-  return db;
+  const known = databases.get(name);
+  if (known) return known;
+  const pending = openingDatabases.get(name);
+  if (pending) return pending;
+  const opening = (async () => {
+    sqlite ??= new SQLiteConnection(CapacitorSQLite);
+    const conn = sqlite;
+    const encrypted = !!options.encrypted;
+    const mode = options.mode ?? 'no-encryption';
+    const version = options.version ?? 1;
+    const create = () => conn.createConnection(name, encrypted, mode, version, false);
+    const ensureOpen = async (db: any) => {
+      const isOpen = (await db.isDBOpen().catch(() => ({ result: false })))?.result === true;
+      if (!isOpen) await db.open();
+      return db;
+    };
+    let db: any;
+    if ((await conn.isConnection(name, false).catch(() => ({ result: false })))?.result === true) {
+      db = await conn.retrieveConnection(name, false);
+    } else {
+      try {
+        db = await create();
+      } catch (error) {
+        if (!isAlreadyExists(error)) throw error;
+        // Left over from an earlier page load: adopt it in this JS instance.
+        db = new SQLiteDBConnection(name, false, CapacitorSQLite);
+        (conn as any)._connectionDict?.set?.(`RW_${name}`, db);
+      }
+    }
+    try {
+      await ensureOpen(db);
+    } catch (error) {
+      // The adopted connection is unusable: close it natively and start fresh.
+      await CapacitorSQLite.closeConnection({ database: name, readonly: false }).catch(() => undefined);
+      (conn as any)._connectionDict?.delete?.(`RW_${name}`);
+      db = await ensureOpen(await create());
+    }
+    databases.set(name, db);
+    return db;
+  })();
+  openingDatabases.set(name, opening);
+  try {
+    return await opening;
+  } finally {
+    openingDatabases.delete(name);
+  }
+}
+
+async function closeDatabase(name: string): Promise<void> {
+  const pending = openingDatabases.get(name);
+  if (pending) await pending.catch(() => undefined);
+  if (databases.has(name)) await sqlite?.closeConnection(name, false).catch(() => undefined);
+  databases.delete(name);
 }
 
 /**
@@ -961,13 +1024,11 @@ const NativeKit: any = {
     query: async (name: string, statement: string, values: any[] = []) => (await openDatabase(name)).query(statement, values),
     close: async (name: string) => {
       feature('sqlite');
-      if (databases.has(name)) await sqlite?.closeConnection(name, false);
-      databases.delete(name);
+      await closeDatabase(name);
     },
     delete: async (name: string) => {
       feature('sqlite');
-      if (databases.has(name)) await sqlite?.closeConnection(name, false);
-      databases.delete(name);
+      await closeDatabase(name);
       await CapacitorSQLite.deleteDatabase({ database: name });
     },
   },

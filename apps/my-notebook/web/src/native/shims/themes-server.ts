@@ -1,7 +1,7 @@
 /*
- * Types of the my-NoteBook themes server, inlined so the native build does
- * not depend on the server package. The theme store itself is reached over
- * HTTPS at runtime (common/themes-router.ts).
+ * Theme metadata types, inlined so the native build does not depend on the
+ * themes server package. All themes are bundled with the app
+ * (common/themes-router.ts); nothing is fetched at runtime.
  */
 import type { ThemeDefinition, PreviewColors } from "@notesnook/theme";
 

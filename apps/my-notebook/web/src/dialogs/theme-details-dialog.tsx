@@ -19,7 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { strings } from "@notesnook/intl";
 import { ThemeMetadata } from "../native/shims/themes-server";
-import { Flex, Link, Text } from "@theme-ui/components";
+import { Flex, Text } from "@theme-ui/components";
 import { BaseDialogProps, DialogManager } from "../common/dialog-manager";
 import Dialog from "../components/dialog";
 import { ThemePreview } from "../components/theme-preview";
@@ -69,28 +69,6 @@ export const ThemeDetailsDialog = DialogManager.register(
               {theme.totalInstalls} {strings.installs()}
             </Text>
           ) : null}
-          <Flex sx={{ gap: 1, mt: 1 }}>
-            {theme.homepage && (
-              <Link
-                href={theme.homepage}
-                target="_blank"
-                variant="text.subBody"
-                sx={{ fontSize: "subtitle", color: "accent" }}
-              >
-                {strings.website()}
-              </Link>
-            )}
-            {theme.sourceURL && (
-              <Link
-                href={theme.sourceURL}
-                target="_blank"
-                variant="text.subBody"
-                sx={{ fontSize: "subtitle", color: "accent" }}
-              >
-                {strings.source()}
-              </Link>
-            )}
-          </Flex>
         </Flex>
       </Dialog>
     );

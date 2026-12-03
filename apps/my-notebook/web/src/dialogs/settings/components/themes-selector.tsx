@@ -16,9 +16,7 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
-import { httpBatchLink } from "@trpc/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Box, Button, Flex, Input, Text } from "@theme-ui/components";
 import { CheckCircleOutline, Loading } from "../../../components/icons";
 import {
@@ -28,38 +26,19 @@ import {
 } from "@notesnook/theme";
 import { debounce } from "@notesnook/common";
 import { useStore as useThemeStore } from "../../../stores/theme-store";
-import { useStore as useUserStore } from "../../../stores/user-store";
-import {
-  ThemesRouter,
-  THEME_SERVER_URL,
-  ThemesTRPC
-} from "../../../common/themes-router";
+import { ThemesRouter, listThemes } from "../../../common/themes-router";
 import { ThemeMetadata } from "../../../native/shims/themes-server";
 import { ThemePreview } from "../../../components/theme-preview";
-import { Loader } from "../../../components/loader";
 import { showToast } from "../../../utils/toast";
 import { showFilePicker, readFile } from "../../../utils/file-picker";
 import { VirtualizedGrid } from "../../../components/virtualized-grid";
 import { ThemeDetailsDialog } from "../../theme-details-dialog";
 import { strings } from "@notesnook/intl";
 
-const ThemesClient = ThemesTRPC.createClient({
-  links: [
-    httpBatchLink({
-      url: THEME_SERVER_URL
-    })
-  ]
-});
-const ThemesQueryClient = new QueryClient();
-
+// my-App2.0: all themes are bundled with the app (common/themes-router.ts),
+// so the list works offline and nothing is fetched from a website.
 export function ThemesSelector() {
-  return (
-    <ThemesTRPC.Provider client={ThemesClient} queryClient={ThemesQueryClient}>
-      <QueryClientProvider client={ThemesQueryClient}>
-        <ThemesList />
-      </QueryClientProvider>
-    </ThemesTRPC.Provider>
-  );
+  return <ThemesList />;
 }
 
 const COLOR_SCHEMES = [
@@ -76,36 +55,18 @@ function ThemesList() {
 
   const [isApplying, setIsApplying] = useState(false);
   const setCurrentTheme = useThemeStore((store) => store.setTheme);
-  const user = useUserStore((store) => store.user);
   const darkTheme = useThemeStore((store) => store.darkTheme);
   const lightTheme = useThemeStore((store) => store.lightTheme);
   const isThemeCurrentlyApplied = useThemeStore(
     (store) => store.isThemeCurrentlyApplied
   );
-  const filters = [];
-  if (searchQuery) filters.push({ type: "term" as const, value: searchQuery });
-  if (colorScheme !== "all")
-    filters.push({ type: "colorScheme" as const, value: colorScheme });
-
-  const themes = ThemesTRPC.themes.useInfiniteQuery(
-    {
-      limit: 10,
-      compatibilityVersion: THEME_COMPATIBILITY_VERSION,
-      filters
-    },
-    {
-      keepPreviousData: true,
-      select: (themes) => ({
-        pageParams: themes.pageParams,
-        pages: themes.pages.map((page) => ({
-          nextCursor: page.nextCursor,
-          themes: page.themes.filter(
-            (theme) => !isThemeCurrentlyApplied(theme.id)
-          )
-        }))
-      }),
-      getNextPageParam: (lastPage) => lastPage.nextCursor
-    }
+  const themes = useMemo(
+    () =>
+      listThemes({
+        term: searchQuery,
+        colorScheme: colorScheme === "all" ? undefined : colorScheme
+      }).filter((theme) => !isThemeCurrentlyApplied(theme.id)),
+    [searchQuery, colorScheme, isThemeCurrentlyApplied, darkTheme, lightTheme]
   );
 
   const items = [
@@ -121,9 +82,8 @@ function ThemesList() {
       description: strings.defaultLightThemeDesc(),
       previewColors: getPreviewColors(lightTheme)
     },
-    ...(themes.data?.pages.flatMap((a) => a.themes) || [])
+    ...themes
   ].filter(
-    // The themes server can return the same theme on more than one page.
     // Duplicate ids become duplicate React/virtualizer keys, which breaks
     // measuring and reconciliation of the grid, so keep the first occurrence.
     (theme, index, all) => all.findIndex((t) => t.id === theme.id) === index
@@ -136,8 +96,7 @@ function ThemesList() {
       try {
         const fullTheme = await ThemesRouter.installTheme.query({
           id: theme.id,
-          compatibilityVersion: THEME_COMPATIBILITY_VERSION,
-          userId: user?.id
+          compatibilityVersion: THEME_COMPATIBILITY_VERSION
         });
         if (!fullTheme) return;
         setCurrentTheme(fullTheme);
@@ -152,7 +111,7 @@ function ThemesList() {
         setIsApplying(false);
       }
     },
-    [isThemeCurrentlyApplied, setCurrentTheme, user?.id]
+    [isThemeCurrentlyApplied, setCurrentTheme]
   );
 
   return (
@@ -225,32 +184,22 @@ function ThemesList() {
           mt: 2
         }}
       >
-        {themes.isInitialLoading ? (
-          <Loader title={strings.loadingThemes()} />
-        ) : (
-          <VirtualizedGrid
-            columns={2}
-            items={items}
-            getItemKey={(index) => items[index].id}
-            estimatedSize={285}
-            mode="dynamic"
-            onEndReached={() =>
-              themes.hasNextPage ? themes.fetchNextPage() : null
-            }
-            renderItem={({ item: theme }) => (
-              <ThemeItem
-                key={theme.id}
-                theme={theme}
-                isApplied={isThemeCurrentlyApplied(theme.id)}
-                isApplying={isApplying}
-                setTheme={setTheme}
-              />
-            )}
-          />
-        )}
-        {!themes.isInitialLoading && themes.isFetching ? (
-          <Loading color="accent" sx={{ mt: 2 }} />
-        ) : null}
+        <VirtualizedGrid
+          columns={2}
+          items={items}
+          getItemKey={(index) => items[index].id}
+          estimatedSize={285}
+          mode="dynamic"
+          renderItem={({ item: theme }) => (
+            <ThemeItem
+              key={theme.id}
+              theme={theme}
+              isApplied={isThemeCurrentlyApplied(theme.id)}
+              isApplying={isApplying}
+              setTheme={setTheme}
+            />
+          )}
+        />
       </Box>
     </>
   );

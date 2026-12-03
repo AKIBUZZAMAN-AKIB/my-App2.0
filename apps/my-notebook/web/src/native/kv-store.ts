@@ -21,14 +21,81 @@ function nk() {
   return kit;
 }
 
+let opened: Promise<void> | undefined;
+
+function isAlreadyExists(error: unknown) {
+  return /already exists/i.test(
+    String((error as { message?: unknown })?.message ?? error)
+  );
+}
+
+/**
+ * Opens the database once per page load. The native SQLite connection lives
+ * on after the notebook page is closed, so on the next visit an older
+ * NativeKit bridge would try to create it again and fail with "Connection
+ * my_notebook already exists". The bridge now adopts the live connection; as
+ * a fallback for an older bridge the stale native connection is closed and
+ * the open retried once.
+ */
+function openDatabase(): Promise<void> {
+  if (!opened) {
+    const attempt = async () => {
+      const kit = nk();
+      if (typeof kit.sqlite.open === "function") await kit.sqlite.open(DATABASE);
+      else await kit.sqlite.query(DATABASE, "SELECT 1", []);
+    };
+    opened = attempt()
+      .catch(async (error) => {
+        if (!isAlreadyExists(error)) throw error;
+        const plugin = globalThis.window?.Capacitor?.Plugins?.CapacitorSQLite;
+        await plugin
+          ?.closeConnection?.({ database: DATABASE, readonly: false })
+          .catch(() => undefined);
+        await attempt();
+      })
+      .catch((error) => {
+        opened = undefined;
+        throw error;
+      });
+  }
+  return opened;
+}
+
+/**
+ * Leaving the notebook page while my-App2.0 keeps running tears the page down
+ * but not the native SQLite plugin, so the connection is closed here. Pending
+ * writes are already awaited by the stores; if the close does not finish
+ * before the page is gone, the next open adopts the live connection.
+ */
+let closing: Promise<void> | undefined;
+function closeDatabase() {
+  if (!opened || closing) return;
+  const kit = getNativeKit();
+  opened = undefined;
+  ready.clear();
+  closing = Promise.resolve(kit?.sqlite?.close?.(DATABASE))
+    .catch(() => undefined)
+    .finally(() => {
+      closing = undefined;
+    });
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", closeDatabase);
+  window.addEventListener("beforeunload", closeDatabase);
+}
+
 async function ensure(name: string) {
+  if (closing) await closing;
   let promise = ready.get(name);
   if (!promise) {
-    const created: Promise<void> = nk()
-      .sqlite.execute(
-        DATABASE,
-        `CREATE TABLE IF NOT EXISTS ${table(name)} (k TEXT PRIMARY KEY NOT NULL, v TEXT);`,
-        false
+    const created: Promise<void> = openDatabase()
+      .then(() =>
+        nk().sqlite.execute(
+          DATABASE,
+          `CREATE TABLE IF NOT EXISTS ${table(name)} (k TEXT PRIMARY KEY NOT NULL, v TEXT);`,
+          false
+        )
       )
       .then(() => undefined);
     created.catch(() => ready.delete(name));
