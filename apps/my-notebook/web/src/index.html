@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!--
+      manifest.json provides metadata used when your web app is installed on a
+      user's mobile device or desktop. See https://developers.google.com/web/fundamentals/web-app-manifest/
+    -->
+    <!-- <link rel="manifest" href="/manifest.json" /> -->
+    <!--
+      Notice the use of  in the tags above.
+      It will be replaced with the URL of the `public` folder during the build.
+      Only files inside the `public` folder can be referenced from the HTML.
+
+      Unlike "/favicon.ico" or "favicon.ico", "/favicon.ico" will
+      work correctly both with client-side routing and a non-root public URL.
+      Learn how to configure a non-root public URL by running `npm run build`.
+    -->
+    <meta
+      name="description"
+      content="my-NoteBook: a private, encrypted notebook that keeps your notes on your device."
+    />
+    <meta name="application-name" content="my-NoteBook" />
+    <meta name="apple-mobile-web-app-title" content="my-NoteBook" />
+    <meta property="og:title" content="my-NoteBook" />
+    <meta
+      property="og:description"
+      content="A private, encrypted notebook that keeps your notes on your device."
+    />
+    <meta property="og:image" content="./android-chrome-192x192.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="my-NoteBook" />
+    <meta name="twitter:card" content="summary" />
+    <title>my-NoteBook</title>
+
+    <style id="theme-colors"></style>
+    <script type="module" src="./index.ts"></script>
+    <style>
+      html {
+        overscroll-behavior: none;
+      }
+
+      html[data-theme="light"] .react-loading-skeleton {
+        --base-color: var(--background-secondary);
+        --highlight-color: #var(--background-secondary);
+      }
+
+      html[data-theme="dark"] .react-loading-skeleton {
+        --base-color: var(--background-secondary);
+        --highlight-color: var(--background-secondary);
+      }
+
+      #splash {
+        background-color: var(--background);
+        height: 100%;
+        width: 100%;
+        position: absolute;
+        top: 0;
+        left: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+      }
+
+      #splash svg {
+        transform: scale(1);
+        animation: pulse 2s infinite;
+      }
+
+      @keyframes pulse {
+        0% {
+          transform: scale(0.9);
+        }
+
+        70% {
+          transform: scale(1);
+        }
+
+        100% {
+          transform: scale(0.9);
+        }
+      }
+
+      html,
+      body {
+        font-size: 16px;
+      }
+
+      @media only screen and (max-width: 480px) {
+        html,
+        body {
+          font-size: 18px;
+          background-color: var(--background);
+        }
+      }
+
+      :root,
+      body,
+      #root {
+        margin: 0 !important;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #root {
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* svg {
+  width: 1.5rem;
+} */
+      .ReactModal__Overlay {
+        opacity: 0;
+        transition: opacity 200ms ease-in-out;
+      }
+
+      .ReactModal__Overlay--after-open {
+        opacity: 1;
+      }
+
+      .ReactModal__Overlay--before-close {
+        opacity: 0;
+      }
+
+      .slide {
+        background-color: transparent !important;
+      }
+
+      .carousel.carousel-slider {
+        display: flex;
+        flex-direction: row;
+      }
+    </style>
+  </head>
+
+  <body class="theme-scope-base">
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <!--     <script src="https://cdn.jsdelivr.net/npm/highlightjs@9.16.2/highlight.pack.min.js"></script>
+ -->
+    <div id="root"></div>
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      style="height: 0; width: 0; z-index: -1; position: absolute"
+    >
+      <symbol id="full-logo" viewBox="0 0 1000 1000">
+  <defs>
+    <linearGradient id="mnb-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10b981"/>
+      <stop offset="1" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <rect width="1000" height="1000" rx="220" fill="url(#mnb-bg)"/>
+  <g>
+    <rect x="330" y="200" width="420" height="600" rx="48" fill="#ffffff"/>
+    <path d="M640 200h62v150l-31-26-31 26z" fill="#f59e0b"/>
+    <g fill="#a7f3d0">
+      <rect x="450" y="400" width="210" height="30" rx="15"/>
+      <rect x="450" y="490" width="210" height="30" rx="15"/>
+      <rect x="450" y="580" width="210" height="30" rx="15"/>
+      <rect x="450" y="670" width="130" height="30" rx="15"/>
+    </g>
+    <g fill="#064e3b">
+      <rect x="270" y="290" width="120" height="40" rx="20"/>
+      <rect x="270" y="420" width="120" height="40" rx="20"/>
+      <rect x="270" y="550" width="120" height="40" rx="20"/>
+      <rect x="270" y="680" width="120" height="40" rx="20"/>
+    </g>
+  </g>
+</symbol>
+      <symbol id="themed-logo" viewBox="0 0 1000 1000">
+        <rect x="330" y="200" width="420" height="600" rx="48" fill="none" stroke="var(--heading)" stroke-width="44"/>
+        <path d="M640 200h62v150l-31-26-31 26z" style="fill: var(--accent)"/>
+        <g style="fill: var(--heading)">
+          <rect x="450" y="400" width="210" height="30" rx="15"/>
+          <rect x="450" y="490" width="210" height="30" rx="15"/>
+          <rect x="450" y="580" width="210" height="30" rx="15"/>
+          <rect x="450" y="670" width="130" height="30" rx="15"/>
+          <rect x="270" y="290" width="120" height="40" rx="20"/>
+          <rect x="270" y="420" width="120" height="40" rx="20"/>
+          <rect x="270" y="550" width="120" height="40" rx="20"/>
+          <rect x="270" y="680" width="120" height="40" rx="20"/>
+        </g>
+      </symbol>
+    </svg>
+    <div id="splash" class="hidden">
+      <svg style="height: 120px">
+        <use href="#themed-logo" />
+      </svg>
+      <span
+        style="
+          margin-top: 10px;
+          font-family: Hack, Consolas, 'Andale Mono', 'Lucida Console',
+            'Liberation Mono', 'Courier New', Courier, monospace;
+          color: var(--paragraph);
+          font-size: 0.8rem;
+        "
+      >
+        Starting up the engines
+      </span>
+    </div>
+    <div id="dialogContainer"></div>
+    <div id="floatingViewContainer"></div>
+    <!--
+      This HTML file is a template.
+      If you open it directly in the browser, you will see an empty page.
+
+      You can add webfonts, meta tags, or analytics to this file.
+      The build step will place the bundled scripts into the <body> tag.
+
+      To begin the development, run `npm start` or `yarn start`.
+      To create a production bundle, use `npm run build` or `yarn build`.
+    -->
+  </body>
+</html>

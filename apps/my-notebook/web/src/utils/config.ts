@@ -1,0 +1,82 @@
+/*
+This file is part of the Notesnook project (https://notesnook.com/)
+
+Copyright (C) 2023 Streetwriters (Private) Limited
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+import { tryParse } from "./parse";
+import { preferences } from "../native/preferences";
+
+// my-App2.0: settings live in NativeKit.preferences (see native/preferences),
+// namespaced so the notebook never touches other pages' storage.
+function set<T>(key: string, value: T) {
+  preferences.setItem(key, JSON.stringify(value));
+  return value;
+}
+
+function get<T>(key: string, def?: T): T {
+  const value = preferences.getItem(key);
+  if (!value && def !== undefined) return def;
+  return value ? tryParse(value) : def;
+}
+
+function remove(key: string) {
+  preferences.removeItem(key);
+}
+
+function clear() {
+  preferences.clear();
+}
+
+function all<T>(): Record<string, T> {
+  const data: Record<string, T> = {};
+  for (const key of preferences.keys()) data[key] = get(key);
+  return data;
+}
+
+function has(predicate: (key: string) => boolean) {
+  return preferences.keys().some(predicate);
+}
+
+function logout() {
+  const toKeep = [
+    "editorConfig",
+    "backupStorageLocation",
+    "serverUrls",
+    "corsProxy",
+    "theme:light",
+    "theme:dark",
+    "colorScheme",
+    "followSystemTheme",
+    "doubleSpacedLines",
+    "appLanguage"
+  ];
+  const vals = {} as Record<string, any>;
+
+  for (const keep of toKeep) {
+    const val = get(keep);
+    if (val !== undefined) vals[keep] = val;
+  }
+
+  clear();
+
+  for (const key in vals) {
+    set(key, vals[key]);
+  }
+}
+
+const Config = { set, get, clear, all, has, remove, logout };
+export default Config;
