@@ -9,7 +9,7 @@ const agent = vi.hoisted(() => {
   const listeners: Array<(event: any) => void> = [];
   return {
     listeners,
-    features: ['subagents', 'subagentQueue', 'crossSession', 'contextTree', 'contextPolicy'] as string[],
+    features: ['subagents', 'subagentQueue', 'crossSession', 'contextTree', 'contextPolicy', 'subagentWorkflows'] as string[],
     getEngineFeatures: vi.fn(async function (this: any) { return { engineVersion: 'test', features: agent.features }; }),
     subagents: vi.fn(async ({ requestJson }: { requestJson: string }) => ({ echo: JSON.parse(requestJson) })),
     addListener: vi.fn(async (_name: string, cb: (event: any) => void) => {
@@ -181,6 +181,31 @@ describe('NativeKit.agent.subagents', () => {
     expect(router, 'NativeAgentHandle::subagents must route policy.* to memory_action').toContain('starts_with("policy.")');
   });
 
+  it('routes the Workflow view actions (workflows, workflowSave, workflowRun, ...) to the engine', async () => {
+    // Regression: Explorer > Workflow showed 'subagents: unknown action "workflows"'.
+    const wf = { id: 'wf_1', name: 'Research', nodes: [], edges: [] };
+    const requests: any[] = [
+      { action: 'workflows' }, { action: 'workflowList' }, { action: 'workflowGet', id: 'wf_1' },
+      { action: 'workflowValidate', workflow: wf }, { action: 'workflowSave', workflow: wf },
+      { action: 'workflowRun', id: 'wf_1', input: 'go' }, { action: 'workflowRuns', workflowId: 'wf_1', limit: 15 },
+      { action: 'workflowRunGet', runId: 'run_1' }, { action: 'workflowStop', runId: 'run_1' },
+      { action: 'workflowDelete', id: 'wf_1' },
+    ];
+    for (const r of requests) await NativeKit.agent.subagents(r);
+    const sent = agent.subagents.mock.calls.map((c: any) => JSON.parse(c[0].requestJson));
+    expect(sent).toEqual(requests);
+    // The bridge checks what the engine would refuse anyway, with a clear message.
+    await expect(NativeKit.agent.subagents({ action: 'workflowRun' })).rejects.toThrow('workflowRun needs a workflow id');
+    await expect(NativeKit.agent.subagents({ action: 'workflowStop' })).rejects.toThrow('workflowStop needs a runId');
+    await expect(NativeKit.agent.subagents({ action: 'workflowSave' })).rejects.toThrow('workflowSave needs a workflow');
+    expect(agent.subagents).toHaveBeenCalledTimes(requests.length);
+    // Gated on the feature the engine advertises for them (lib.rs) and the Workflow tab checks (10-subagents.js).
+    const bridgeSrc = readFileSync(path.resolve(__dirname, '../bridge/nativekit.ts'), 'utf8');
+    expect(bridgeSrc).toContain("requireEngineFeature('subagentWorkflows'");
+    const lib = readFileSync(path.resolve(__dirname, '../plugins/native-agent/rust/native-agent-ffi/src/lib.rs'), 'utf8');
+    expect(lib).toContain('"subagentWorkflows"');
+  });
+
   it('lets through every action the engine dispatches, and every action the page sends', async () => {
     const root = path.resolve(__dirname, '..');
     const ffi = path.join(root, 'plugins/native-agent/rust/native-agent-ffi/src');
@@ -204,6 +229,8 @@ describe('NativeKit.agent.subagents', () => {
       ...arms('subagents/channels.rs', /fn channels_app_request/),
       ...arms('subagents/comms.rs', /fn comms_app_request/),
       ...arms('subagents/advanced.rs', /fn advanced_app_request/),
+      // The Workflow view's actions (handle_app_request asks workflow_app_request before the others).
+      ...arms('subagents/workflows.rs', /fn workflow_app_request/),
       // memory_action answers every prefix NativeAgentHandle::subagents routes to it.
       ...arms('lib.rs', /pub\(crate\) fn memory_action/, ['memory.', 'ctx.', 'agents.', 'social.']),
       // memory_action hands every `policy.*` action to context_policy::bridge::action.
@@ -226,6 +253,11 @@ describe('NativeKit.agent.subagents', () => {
     const sentByPage = new Set<string>();
     for (const m of page.matchAll(/\b(?:call|csCall|run|act|subCall)\(\s*(?:ctx,\s*)?'([A-Za-z]+(?:\.[A-Za-z]+)?)'/g)) sentByPage.add(m[1]);
     for (const m of page.matchAll(/subagents\(\{\s*action:\s*'([A-Za-z.]+)'/g)) sentByPage.add(m[1]);
+    // These are sent as actions for certain, so the bridge must allow each one even when the
+    // engine scan above misses its dispatcher (the Workflow view's actions slipped through that way).
+    const calledByPage = [...sentByPage];
+    expect(sentByPage.has('workflows'), 'the Workflow view sends workflows').toBe(true);
+    expect(calledByPage.filter((a) => !bridge.has(a)).sort(), 'actions the page sends that the bridge rejects').toEqual([]);
     // Panels that pass the action in a variable (the Context panel's send('ctx.tree')) name it as a dotted literal.
     for (const m of page.matchAll(/'((?:memory|ctx|agents|social|policy|steer)\.[A-Za-z]+)'/g)) sentByPage.add(m[1]);
     // The Policy tab builds `policy.${a}` for approve / reject.

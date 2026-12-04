@@ -64,10 +64,21 @@ const AgentWorkflows = (() => {
     if (typeof r.resultJson === 'string') { try { return JSON.parse(r.resultJson); } catch { return {}; } }
     return r;
   };
+  /* The bridge's own refusals, in words the user can act on. A build whose bridge
+     does not list the workflow actions answered 'subagents: unknown action
+     "workflows"', and the view showed that raw text. */
+  function friendly(e) {
+    const msg = String((e && e.message) || e || '');
+    if (/unknown action|too old|missing 'subagentWorkflows'/i.test(msg)) return 'This app build cannot open workflows yet. Install the latest app build to use them.';
+    if (/still starting|not initiali[sz]ed/i.test(msg)) return 'The agent engine is still starting. Try again in a moment.';
+    return msg || 'Something went wrong.';
+  }
   async function call(action, extra = {}) {
     const k = kit();
     if (!k?.agent?.subagents) throw new Error('Workflows need a newer app engine.');
-    const out = parse(await k.agent.subagents({ action, ...extra }));
+    let raw;
+    try { raw = await k.agent.subagents({ action, ...extra }); } catch (e) { throw new Error(friendly(e)); }
+    const out = parse(raw);
     if (out && out.error && Object.keys(out).length === 1) throw new Error(out.error);
     return out;
   }
@@ -213,7 +224,14 @@ const AgentWorkflows = (() => {
     window.addEventListener('agent:workflow', onRunEvent);
 
     async function loadList() {
-      try { list = (await call('workflows')).workflows || []; } catch (e) { list = []; setChildren(root, h('p', { class: 'field-hint' }, String(e.message || e))); return; }
+      try { list = (await call('workflows')).workflows || []; } catch (e) {
+        list = [];
+        if (!alive) return;
+        setChildren(root, h('div', { class: 'wf-error', 'data-slot': 'wf-error' },
+          h('p', { class: 'field-hint' }, String(e.message || e)),
+          h('button', { type: 'button', class: 'btn btn-outline btn-sm', 'data-slot': 'wf-retry', onclick: () => loadList() }, 'Try again')));
+        return;
+      }
       if (!wf) paintList();
     }
 

@@ -297,6 +297,25 @@ const SUBAGENT_POLICY_ACTIONS = [
   'policy.get', 'policy.validate', 'policy.save', 'policy.pin', 'policy.unpin', 'policy.preview',
   'policy.metrics', 'policy.proposals', 'policy.approve', 'policy.reject',
 ] as const;
+/**
+ * Workflows (subagents/workflows.rs workflow_app_request, engine feature
+ * 'subagentWorkflows'): the Explorer's Workflow view lists, edits, validates,
+ * saves, deletes, runs and stops workflows, and reads their runs. The engine
+ * gained them in 0669ef7 and the page in 5c2769b / 524db89, but they were never
+ * added here, so opening the view failed in the bridge with 'subagents: unknown
+ * action "workflows"' before the request reached the engine.
+ * `workflowList` is the engine's other name for `workflows`.
+ */
+const SUBAGENT_WORKFLOW_ACTIONS = [
+  'workflows', 'workflowList', 'workflowGet', 'workflowValidate', 'workflowSave', 'workflowDelete',
+  'workflowRun', 'workflowRuns', 'workflowRunGet', 'workflowStop',
+] as const;
+/** Workflow actions that act on one workflow and need its id. */
+const WORKFLOW_ID_ACTIONS = ['workflowGet', 'workflowDelete', 'workflowRun'];
+/** Workflow actions that act on one run and need its runId. */
+const WORKFLOW_RUN_ID_ACTIONS = ['workflowRunGet', 'workflowStop'];
+/** Workflow actions that carry the workflow itself. */
+const WORKFLOW_BODY_ACTIONS = ['workflowSave', 'workflowValidate'];
 
 /** One steer as the UI sends it (see native steer::SteerEnvelope). */
 export interface SteerInput {
@@ -373,6 +392,7 @@ export const SUBAGENT_ACTIONS: readonly string[] = [
   ...SUBAGENT_CTX_ACTIONS,
   ...SUBAGENT_AGENTS_ACTIONS,
   ...SUBAGENT_POLICY_ACTIONS,
+  ...SUBAGENT_WORKFLOW_ACTIONS,
   ...STEER_ACTIONS,
 ];
 /** Actions that act on one agent and need its id. */
@@ -390,7 +410,9 @@ type SubagentAction =
   | (typeof SUBAGENT_MEMORY_ACTIONS)[number]
   | (typeof SUBAGENT_CTX_ACTIONS)[number]
   | (typeof SUBAGENT_POLICY_ACTIONS)[number]
-  | (typeof SUBAGENT_AGENTS_ACTIONS)[number];
+  | (typeof SUBAGENT_WORKFLOW_ACTIONS)[number]
+  | (typeof SUBAGENT_AGENTS_ACTIONS)[number]
+  | (typeof STEER_ACTIONS)[number];
 export type SubagentRequest = {
   action?: SubagentAction;
   /** memory.*: the chat whose memory is read or changed. swarmState: the chat whose swarm is shown. */
@@ -434,6 +456,16 @@ export type SubagentRequest = {
   /** ctx.checklist: the item ids to put on the list or take off it (create / add / remove). */
   items?: string[];
   key?: string;
+  /** workflowSave / workflowValidate: the workflow (id, name, nodes, edges, ...). */
+  workflow?: Record<string, unknown>;
+  /** workflowRuns: only the runs of this workflow. */
+  workflowId?: string;
+  /** workflowRunGet / workflowStop: the run. */
+  runId?: string;
+  /** workflowRun: the input handed to the first step. */
+  input?: string;
+  /** workflowRuns: the most runs to return (default 20). */
+  limit?: number;
   /** Sub-agent settings for 'settings', or a context-tree patch for 'ctx.settings' (enabled, threshold_percent, ...). */
   settings?: Record<string, unknown> & Partial<{ enabled: boolean; maxDepth: number; maxParallel: number; maxQueue: number; parallelReadTools: boolean; maxParallelTools: number; lockTimeoutSeconds: number; defaultTokenBudget: number; defaultMaxSteps: number; timeoutSeconds: number; defaultMemory: string; maxKept: number }>;
   [key: string]: unknown;
@@ -1500,6 +1532,12 @@ const NativeKit: any = {
       if (SESSION_ACTIONS.includes(action)) await requireEngineFeature('crossSession', `subagents.${action}`);
       if (action.startsWith('ctx.')) await requireEngineFeature('contextTree', `subagents.${action}`);
       if (action.startsWith('policy.')) await requireEngineFeature('contextPolicy', `subagents.${action}`);
+      if ((SUBAGENT_WORKFLOW_ACTIONS as readonly string[]).includes(action)) {
+        await requireEngineFeature('subagentWorkflows', `subagents.${action}`);
+        if (WORKFLOW_ID_ACTIONS.includes(action) && !(typeof request.id === 'string' && request.id.trim())) throw new Error(`subagents: ${action} needs a workflow id`);
+        if (WORKFLOW_RUN_ID_ACTIONS.includes(action) && !(typeof request.runId === 'string' && request.runId.trim())) throw new Error(`subagents: ${action} needs a runId`);
+        if (WORKFLOW_BODY_ACTIONS.includes(action) && !(request.workflow && typeof request.workflow === 'object')) throw new Error(`subagents: ${action} needs a workflow`);
+      }
       if (SUBAGENT_SESSION_KEY_ACTIONS.includes(action) && !(typeof request.sessionKey === 'string' && request.sessionKey.trim())) throw new Error(`subagents: ${action} needs a sessionKey`);
       if (action === 'ask' && !(request.targetSessionKey && typeof request.message === 'string' && request.message.trim())) throw new Error('subagents: ask needs targetSessionKey and message');
       if (SUBAGENT_ID_ACTIONS.includes(action) && !request.id) throw new Error(`subagents: ${action} needs an id`);
