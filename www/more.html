@@ -159,11 +159,13 @@ const ICONS = {
   habit: '<path d="M4 12.5 9 17.5 20 6.5"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="2.2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2.2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2.2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2.2"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.3 3.8 8.5S14.5 18.2 12 20.5C9.5 18.2 8.2 15.2 8.2 12S9.5 5.8 12 3.5z"/>',
+  terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/>',
 };
 const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.grid}</svg>`;
 
 /* Built-in: system tools that ship with the app. */
 const BUILTIN = [
+  { file: 'terminal.html', name: 'Code Runner', icon: 'terminal', tint: 'oklch(0.45 0.05 250)', desc: 'Terminal with Node-style JS, Python (Pyodide), npm and pip.' },
   { file: 'browser.html', name: 'Browser', icon: 'globe', tint: 'oklch(0.62 0.15 220)', desc: 'Web pages with the page agent in a side panel.' },
   { file: 'Bluetooth.html', name: 'Nearby Chat', icon: 'bluetooth', tint: 'oklch(0.6 0.14 255)', desc: 'Peer-to-peer messaging over Nearby Connections.' },
   { file: 'store.html', name: 'Store', icon: 'store', tint: 'oklch(0.6 0.15 285)', desc: 'Browse, install and publish mini apps.' },

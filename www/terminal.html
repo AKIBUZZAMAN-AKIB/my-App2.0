@@ -1,0 +1,34 @@
+<!doctype html>
+<!--
+  Code Runner: a full-screen terminal for the app's in-WebView runtimes.
+  JS runs in a Web Worker on the WebView's own engine with Node-style modules
+  (fs, path, process, Buffer, ESM + CommonJS, npm install); Python runs in
+  Pyodide in its own worker. Both share one workspace stored in IndexedDB.
+  The agent page uses the same runtime (www/code-runner/), so files the agent
+  writes are here too.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d1117">
+<title>Code Runner</title>
+<style>
+  html,body{margin:0;height:100%;background:#0d1117;overscroll-behavior:none}
+  .back{position:fixed;top:calc(8px + env(safe-area-inset-top));right:10px;z-index:2147483001;background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:8px;padding:6px 10px;font:600 12px system-ui,sans-serif;text-decoration:none}
+</style>
+</head>
+<body>
+<a class="back" href="./more.html" aria-label="Back">Back</a>
+<script type="module">
+  import { getPanel } from './code-runner/panel.js';
+  const panel = getPanel({ fullscreen: true });
+  window.__nkCodeRunnerPanel = panel;
+  const params = new URLSearchParams(location.search);
+  if (params.get('open')) panel.showHtml(params.get('open'));
+  if (params.get('run')) {
+    panel.runner.ready.then(() => { panel.terminal.input.value = params.get('run'); panel.terminal.submit(); });
+  }
+</script>
+</body>
+</html>
