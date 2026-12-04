@@ -13671,13 +13671,18 @@ function approvalEditor(part, respond) {
 const engine = {
   info: { engineVersion: '', features: [], limits: {} },
   _loading: null,
+  _seq: 0,
   load(force = false) {
     if (this._loading && !force) return this._loading;
+    // Only the newest read may set `info`: an early read that settles late must not
+    // overwrite the features that boot's load(true) got from the ready engine.
+    const seq = ++this._seq;
     this._loading = (async () => {
       try {
         const a = nativeKit()?.agent;
         if (!a || typeof a.getEngineFeatures !== 'function') return this.info;
         const r = await a.getEngineFeatures();
+        if (seq !== this._seq) return this.info;
         this.info = {
           engineVersion: String(r?.engineVersion || ''),
           features: Array.isArray(r?.features) ? r.features.map(String) : [],
@@ -13693,6 +13698,10 @@ const engine = {
   },
   has(name) { return this.info.features.includes(name); },
 };
+/* Settles once boot has read the features from the ready engine (or found none to ask).
+   A page loaded before the engine is up (the persistent shell preloads this one) waits
+   on it instead of asking an engine that is not initialized yet. */
+engine.booted = new Promise((resolve) => { engine._markBooted = () => resolve(engine.info); });
 if (typeof window !== 'undefined') window.__agentEngine = engine;
 /** For the browser checks: whole-file reads and the file canvas, as the screens use them. */
 if (typeof window !== 'undefined') window.__agentWorkspace = { readTextFile: (path, opts) => bridge.readTextFile(path, opts), openWorkspaceFile: (path, fallback) => Canvas.openWorkspaceFile(path, fallback) };
@@ -14721,8 +14730,9 @@ ChatRuntime.prototype.reconnectMcp = async function reconnectMcpV2(...args) {
 const legacyBoot = ChatRuntime.prototype.boot;
 ChatRuntime.prototype.boot = async function bootV2(...args) {
   await legacyBoot.apply(this, args);
-  if (!bridge.available || !this.ready) return;
+  if (!bridge.available || !this.ready) { engine._markBooted(); return; }
   await engine.load(true);
+  engine._markBooted();
   if (engine.has('imageInput')) {
     for (const input of doc.querySelectorAll('input[type="file"]')) {
       if (input.accept && input.accept.startsWith('text/') && !input.accept.includes('image/')) input.accept = `image/png,image/jpeg,image/gif,image/webp,${input.accept}`;
@@ -17461,8 +17471,13 @@ const Subagents = (() => {
       if (files) files.before(btn); else prependKids(footer, btn);
     }
     const sync = () => { for (const b of doc.querySelectorAll('.sa-open-screen')) b.hidden = !available(); };
-    engine.load().then(sync, sync);
     const runtime = app.chat;
+    // Read the engine's features only once the agent is ready. Before initialize() the
+    // native side has no engine and the read fails (the persistent shell preloads this
+    // page). Until then the pending load is boot's own read (engine.booted), so modules
+    // that wait on engine._loading (the context tree) wait for the real feature list.
+    if (!runtime || runtime.ready || !engine.booted) engine.load().then(sync, sync);
+    else { if (!engine._loading) engine._loading = engine.booted; engine.booted.then(sync, sync); }
     if (runtime && typeof runtime._onEvent === 'function' && !runtime._saWrapped) {
       const base = runtime._onEvent.bind(runtime);
       runtime._saWrapped = true;

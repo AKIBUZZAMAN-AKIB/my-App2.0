@@ -1921,8 +1921,13 @@ const Subagents = (() => {
       if (files) files.before(btn); else prependKids(footer, btn);
     }
     const sync = () => { for (const b of doc.querySelectorAll('.sa-open-screen')) b.hidden = !available(); };
-    engine.load().then(sync, sync);
     const runtime = app.chat;
+    // Read the engine's features only once the agent is ready. Before initialize() the
+    // native side has no engine and the read fails (the persistent shell preloads this
+    // page). Until then the pending load is boot's own read (engine.booted), so modules
+    // that wait on engine._loading (the context tree) wait for the real feature list.
+    if (!runtime || runtime.ready || !engine.booted) engine.load().then(sync, sync);
+    else { if (!engine._loading) engine._loading = engine.booted; engine.booted.then(sync, sync); }
     if (runtime && typeof runtime._onEvent === 'function' && !runtime._saWrapped) {
       const base = runtime._onEvent.bind(runtime);
       runtime._saWrapped = true;

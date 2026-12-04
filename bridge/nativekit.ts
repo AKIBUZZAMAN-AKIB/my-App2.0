@@ -178,25 +178,41 @@ function serializeAttachments(attachments: unknown, label: string): string | und
   return attachments.length ? JSON.stringify(attachments) : undefined;
 }
 
-/** Engine features, cached per page; older native builds report none. */
-let engineFeaturesPromise: Promise<{ engineVersion: string; features: string[]; limits?: Record<string, unknown> }> | null = null;
-function loadEngineFeatures() {
+/**
+ * Engine features, cached per page once the engine answered; older native builds report none.
+ * A failed read is NOT cached: before initialize() the plugin rejects ("NativeAgent not
+ * initialized"), and a page loaded early (the persistent shell preloads the agent frame and
+ * keeps it alive) would otherwise keep an empty list for good and report every gated API,
+ * sub-agents included, as "engine too old". The next call asks the engine again.
+ */
+type EngineFeatures = { engineVersion: string; features: string[]; limits?: Record<string, unknown> };
+let engineFeaturesPromise: Promise<EngineFeatures> | null = null;
+/** Why the last read failed, while no read has succeeded: "not initialized" is not "too old". */
+let engineFeaturesError = '';
+function loadEngineFeatures(): Promise<EngineFeatures> {
   if (!engineFeaturesPromise) {
-    engineFeaturesPromise = (async () => {
-      try {
-        const native = (await NativeAgent.getEngineFeatures()) as any;
-        const features = Array.isArray(native?.features) ? native.features.filter((f: unknown) => typeof f === 'string') : [];
-        return { engineVersion: String(native?.engineVersion ?? 'unknown'), features, ...(native?.limits ? { limits: native.limits } : {}) };
-      } catch {
+    engineFeaturesPromise = (async (): Promise<EngineFeatures> => {
+      const native = (await NativeAgent.getEngineFeatures()) as any;
+      const features = Array.isArray(native?.features) ? native.features.filter((f: unknown) => typeof f === 'string') : [];
+      return { engineVersion: String(native?.engineVersion ?? 'unknown'), features, ...(native?.limits ? { limits: native.limits } : {}) };
+    })().then(
+      (info) => { engineFeaturesError = ''; return info; },
+      (error) => {
+        // Not initialized yet, or a build without the method: answer "none" for now, ask again next time.
+        engineFeaturesError = failureMessage(error);
+        engineFeaturesPromise = null;
         return { engineVersion: '0.5.2-public', features: [] as string[] };
-      }
-    })();
+      },
+    );
   }
   return engineFeaturesPromise;
 }
 async function requireEngineFeature(name: string, method: string): Promise<void> {
   const { features } = await loadEngineFeatures();
   if (!features.includes(name)) {
+    if (/not initiali[sz]ed/i.test(engineFeaturesError)) {
+      throw new Error(`${method}: the native agent engine is still starting. Try again in a moment.`);
+    }
     throw new Error(`${method}: this app's native agent engine is too old (missing '${name}'). Update the app to use it.`);
   }
 }
