@@ -20,6 +20,7 @@
 | [`BUILTIN-PAGE-TOOLS.md`](./BUILTIN-PAGE-TOOLS.md) | **Built-in page agent tools** — মূল অ্যাপের পেজ (ProFit, Calendar, Academic) mini app ছাড়াই এজেন্টকে টুল দেয়; নতুন পেজ যোগ করার নিয়ম ও ProFit সিদ্ধান্ত |
 | [`WEB-DEV-GUIDE.md`](./WEB-DEV-GUIDE.md) | **Web developer guide (EN)** — "একটা web component upload করলেই চলবে" (`⚡ Quick Add`), tag auto-detect, manifest synthesize, native-API consent — হিরো flow |
 | [`MINI-APP-CREATOR-GUIDE.md`](./MINI-APP-CREATOR-GUIDE.md) | **Mini-app creator guide (EN)** — package formats, `nativekit.manifest.json` schema, capability/permission model, network modes, isolation, lifecycle, limits |
+| [`MINI-APP-WEB-RUNTIME.md`](./MINI-APP-WEB-RUNTIME.md) | **Mini-app web runtime (EN)** — service worker, COOP/COEP (`crossOriginIsolated`), host proxy, WebAssembly / WASM threads, workers, SharedWorker status, iOS limits |
 | [`QUICK-START.md`](./QUICK-START.md) | **Quick-start checklist (EN)** — clone → build → ship a web component → release, ধাপে ধাপে |
 | [`CAPACITOR-8-RESEARCH-AUDIT.bn.md`](./CAPACITOR-8-RESEARCH-AUDIT.bn.md) | Capacitor v8.5-এর গভীর audit |
 

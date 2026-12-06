@@ -175,6 +175,34 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Capability: `serial`; entry `serial.requestPort`, handle `serial.getPorts|open|write|close|setSignals|getInfo|forget`, handle event `serial.data`.
 - Accuracy: user activation; `NotFoundError` on cancel; `InvalidStateError` for double open / closed port; `NetworkError` on device loss; only CDC-ACM class devices (FTDI / CH340 / CP210x vendor protocols are not implemented).
 
+## WEB RUNTIME (isolated renderer; details in `docs/MINI-APP-WEB-RUNTIME.md`)
+
+### 20. Service worker (fetch + Cache Storage)
+- [x] `bridge/nativekit.ts` no longer unregisters every service worker on native; only the host's own generated `nativekit-sw.js` on the host origin is retired (`isStaleHostPwaWorker`). A mini app registers a real worker on `https://<app>.nativekit.app`.
+- [x] Android: `ServiceWorkerController` (profile controller when the app has its own profile) + `ServiceWorkerClient` route `sw.js`, `importScripts()` and every worker fetch through `routeRequest()` (bundle / host proxy / network mode). Without a routed client, `register()` rejects with `NotSupportedError`.
+- Gets: `fetch` event, Cache Storage, offline app. Not in WebView: `PushManager`, Background Sync, Periodic Sync, Background Fetch; `NativeKit.webPush` / `NativeKit.backgroundSync` unchanged.
+- iOS: not supported (documented).
+
+### 21. COOP + COEP (set by the host)
+- [x] Every bundle response: `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin`, next to the CSP. `crossOriginIsolated`, `SharedArrayBuffer`, `Atomics` enabled.
+- `require-corp` chosen over `credentialless`: the host proxy adds CORP to every external subresource, and `require-corp` works on every WebView version (reason in the doc).
+
+### 22. Host proxy for external resources
+- [x] `ExternalResourceProxy`: external GET subresources fetched from the device without cookies, answered with `Access-Control-Allow-Origin` (app origin), `Cross-Origin-Resource-Policy: cross-origin`, `nosniff`; https-only redirects, blocked hosts refused on every hop.
+- [x] CSP: images / fonts / media from any `https:` origin, scripts only from the app's allowed hosts (`hosts` and `full` modes); the proxy refuses a JavaScript response from any other host, and in `hosts` mode non-passive types from hosts outside `allowedHosts`.
+- [x] POST/PUT bodies: `NativeKit.http.fetch(input, init)` (fetch-shaped, real `Response`) over the `http` capability. WebSocket is not intercepted (documented).
+
+### 23. WebAssembly
+- [x] `'wasm-unsafe-eval'` (never `'unsafe-eval'`) in the mini-app CSP: Android, iOS and the iframe fallback. WASM threads work with shared memory on Android. Artifact mode unchanged.
+
+### 24. Workers and communication
+- [x] Dedicated Worker (classic, module, blob), MessageChannel / MessagePort worker-to-worker, BroadcastChannel, transferables, OffscreenCanvas run under the CSP (`worker-src 'self' blob:`). `NativeKit.webRuntime.capabilities()` reports real support.
+- [x] SharedWorker: reported only (`WEB_API_SHIM_SKIPPED`), never faked. Cross-app communication stays NativeKit messaging.
+
+### 25. Probe + tests
+- [x] Probe runtime rows: Worker, module Worker, blob Worker, SharedWorker, MessageChannel, BroadcastChannel, transferables, OffscreenCanvas, crossOriginIsolated, SharedArrayBuffer, Atomics.wait in a worker, WASM compile, WASM thread, SW register (`probe-worker.js`, `probe-module-worker.js`, `sw.js`).
+- [x] Tests: `tests/web-runtime.test.ts`.
+
 ## SKIP (documented in `WEB_API_SHIM_SKIPPED`)
 
-- [x] Web Payments (`PaymentRequest`), real service-worker Push (`PushManager`), WebHID (`navigator.hid`), WebGPU (`navigator.gpu`), WebUSB (`navigator.usb`), `navigator.serial`.
+- [x] Web Payments (`PaymentRequest`), real service-worker Push (`PushManager`), `SharedWorker` (reported, not faked), WebHID (`navigator.hid`), WebGPU (`navigator.gpu`), WebUSB (`navigator.usb`), `navigator.serial`.

@@ -10,7 +10,7 @@
     p { color: #9aa3b2; margin: 0 0 12px; }
     table { width: 100%; border-collapse: collapse; }
     td { padding: 6px 4px; border-bottom: 1px solid #222733; vertical-align: top; }
-    .ok { color: #5fd38d; } .shim { color: #f0c05a; } .missing { color: #ff7a7a; }
+    .ok, .works { color: #5fd38d; } .failed { color: #ff7a7a; } .shim { color: #f0c05a; } .missing { color: #ff7a7a; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
     button { background: #2a64f6; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; }
     pre { white-space: pre-wrap; background: #171a21; padding: 8px; border-radius: 8px; min-height: 2em; }
@@ -50,6 +50,7 @@
     <button id="sharein">Shared files</button>
     <button id="ble">Bluetooth device</button>
     <button id="serial">USB serial</button>
+    <button id="runtime">Runtime checks</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -124,6 +125,52 @@
       const cell = row.insertCell(); cell.textContent = s; cell.className = s;
     }
     window.__webApiProbe = results;
+
+    // Runtime rows (WEB_API_TODO.md items 20-25): these really run the feature (worker round trips,
+    // shared memory, WASM, service worker) and report "works" or "failed: <reason>".
+    const WASM_ADD = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b]);
+    // (import "env" "mem" (memory 1 1 shared)) (func (export "inc") (result i32) (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))
+    const WASM_ATOMIC_INC = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x0d, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x03, 0x01, 0x01, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x69, 0x6e, 0x63, 0x00, 0x00, 0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x41, 0x00, 0x41, 0x01, 0xfe, 0x1e, 0x02, 0x00, 0x0b]);
+    const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after ' + ms + ' ms')), ms))]);
+    // Resolves with the first worker message for which accept(data) is true.
+    const ask = (target, message, transfer, accept) => new Promise((resolve, reject) => {
+      const port = target.port || target;
+      port.onmessage = (event) => { if (!accept || accept(event.data)) { if (event.data && event.data.ok) resolve(event.data.value); else reject(new Error(event.data && event.data.value)); } };
+      if (target.onerror !== undefined) target.onerror = (event) => reject(new Error(event.message || 'worker error'));
+      port.postMessage(message, transfer || []);
+    });
+    const done = (worker, value) => { try { worker.terminate(); } catch {} return value; };
+    const runtimeProbes = [
+      ['Worker (classic)', async () => { const w = new Worker('probe-worker.js'); return done(w, await ask(w, { mode: 'ping' })); }],
+      ['Worker (module)', async () => { const w = new Worker('probe-module-worker.js', { type: 'module' }); return done(w, await ask(w, { mode: 'ping' })); }],
+      ['Worker (blob)', async () => { const url = URL.createObjectURL(new Blob(["onmessage = () => postMessage({ ok: true, value: 'pong from blob worker' });"], { type: 'text/javascript' })); const w = new Worker(url); try { return done(w, await ask(w, {})); } finally { URL.revokeObjectURL(url); } }],
+      ['SharedWorker', async () => { if (typeof SharedWorker !== 'function') throw new Error('not supported by this WebView (not faked)'); const s = new SharedWorker('probe-worker.js'); s.port.start(); return ask(s, { mode: 'ping' }); }],
+      ['MessageChannel (worker to worker)', async () => { const a = new Worker('probe-worker.js'); const b = new Worker('probe-worker.js'); const channel = new MessageChannel(); const got = ask(b, { mode: 'port-b', port: channel.port2 }, [channel.port2]); a.postMessage({ mode: 'port-a', port: channel.port1 }, [channel.port1]); const value = await got; a.terminate(); return done(b, value); }],
+      ['BroadcastChannel', async () => { const one = new BroadcastChannel('web-api-probe'); const two = new BroadcastChannel('web-api-probe'); const got = new Promise((resolve) => { two.onmessage = (event) => resolve('received ' + JSON.stringify(event.data)); }); one.postMessage('hi'); try { return await got; } finally { one.close(); two.close(); } }],
+      ['Transferable (ArrayBuffer)', async () => { const w = new Worker('probe-worker.js'); const buffer = new ArrayBuffer(1024); const value = await ask(w, { mode: 'transfer', buffer }, [buffer]); return done(w, 'moved ' + value + ' B, sender now ' + buffer.byteLength + ' B'); }],
+      ['OffscreenCanvas (worker)', async () => { const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32; const offscreen = canvas.transferControlToOffscreen(); const w = new Worker('probe-worker.js'); return done(w, await ask(w, { mode: 'offscreen', canvas: offscreen }, [offscreen])); }],
+      ['crossOriginIsolated', async () => { if (window.crossOriginIsolated !== true) throw new Error('crossOriginIsolated=' + window.crossOriginIsolated); return 'true'; }],
+      ['SharedArrayBuffer', async () => { const sab = new SharedArrayBuffer(16); const w = new Worker('probe-worker.js'); const echo = await ask(w, { mode: 'ping', sab }); return done(w, sab.byteLength + ' B shared (' + echo + ')'); }],
+      ['Atomics.wait in a worker', async () => { const sab = new SharedArrayBuffer(4); const cells = new Int32Array(sab); const w = new Worker('probe-worker.js'); await ask(w, { mode: 'atomics', sab }, [], (d) => d && d.value === 'waiting'); const final = new Promise((resolve, reject) => { w.onmessage = (event) => event.data.ok ? resolve(event.data.value) : reject(new Error(event.data.value)); }); setTimeout(() => { Atomics.store(cells, 0, 1); Atomics.notify(cells, 0); }, 50); return done(w, await final); }],
+      ['WASM compile', async () => { const { instance } = await WebAssembly.instantiate(await WebAssembly.compile(WASM_ADD)); return 'add(2, 3) = ' + instance.exports.add(2, 3); }],
+      ['WASM thread (shared memory)', async () => { const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }); const module = await WebAssembly.compile(WASM_ATOMIC_INC); const { exports } = await WebAssembly.instantiate(module, { env: { mem: memory } }); const w = new Worker('probe-worker.js'); const count = 1000; const fromWorker = ask(w, { mode: 'wasm-thread', bytes: WASM_ATOMIC_INC.buffer.slice(0), memory, count }); for (let i = 0; i < count; i++) exports.inc(); await fromWorker; const total = new Int32Array(memory.buffer)[0]; done(w); if (total < 2 * count) throw new Error('counter ' + total + ' < ' + 2 * count); return 'counter ' + total + ' after page + worker'; }],
+      ['SW register', async () => { const registration = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; const answer = navigator.serviceWorker.controller ? await (await fetch('__sw_probe')).text() : 'not controlling yet (reload)'; return 'scope ' + registration.scope + '; ' + answer; }],
+    ];
+    const runtimeRows = new Map();
+    const runRuntime = async () => {
+      for (const [name, probe] of runtimeProbes) {
+        let row = runtimeRows.get(name);
+        if (!row) { row = table.insertRow(); row.insertCell().textContent = 'runtime: ' + name; row.insertCell(); runtimeRows.set(name, row); }
+        let entry;
+        try { entry = { name: 'runtime: ' + name, state: 'works', detail: String(await withTimeout(probe(), 5000)) }; }
+        catch (error) { entry = { name: 'runtime: ' + name, state: 'failed', detail: (error && (error.name + ': ' + error.message)) || String(error) }; }
+        const cell = row.cells[1]; cell.textContent = entry.state + ' - ' + entry.detail; cell.className = entry.state;
+        const index = results.findIndex((item) => item.name === entry.name);
+        if (index >= 0) results[index] = entry; else results.push(entry);
+      }
+      return runtimeProbes.length + ' runtime checks done';
+    };
+    runRuntime();
     const log = (line) => { document.getElementById('log').textContent = line; };
     const run = (id, fn) => document.getElementById(id).addEventListener('click', async () => {
       try { log(id + ': ' + (await fn())); } catch (error) { log(id + ' failed: ' + (error && (error.name + ': ' + error.message))); }
@@ -157,6 +204,7 @@
     run('ble', async () => { const d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ['battery_service'] }); await d.gatt.connect(); let level = 'n/a'; try { const c = await (await d.gatt.getPrimaryService('battery_service')).getCharacteristic('battery_level'); level = (await c.readValue()).getUint8(0) + '%'; } catch (e) { level = e.name; } d.gatt.disconnect(); return (d.name || d.id) + ' battery ' + level; });
     run('serial', async () => { const p = await NativeKit.serial.requestPort(); await p.open({ baudRate: 115200 }); const w = p.writable.getWriter(); await w.write(new TextEncoder().encode('hello\r\n')); w.releaseLock(); const info = p.getInfo(); await p.close(); return 'wrote to ' + info.usbVendorId.toString(16) + ':' + info.usbProductId.toString(16); });
     run('barcode', async () => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const found = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); return 'formats: ' + (await BarcodeDetector.getSupportedFormats()).length + ', found ' + found.length; });
+    run('runtime', runRuntime);
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
   </script>
