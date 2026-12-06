@@ -40,6 +40,9 @@
     <button id="speak">Speak</button>
     <button id="wake">Wake lock</button>
     <button id="media">Media controls</button>
+    <button id="orient">Lock landscape</button>
+    <button id="pip">Picture-in-picture</button>
+    <button id="nfc">NFC scan</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -67,6 +70,9 @@
       ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
       ['navigator.wakeLock', () => navigator.wakeLock && navigator.wakeLock.request],
       ['navigator.mediaSession', () => navigator.mediaSession && navigator.mediaSession.setActionHandler],
+      ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
+      ['requestPictureInPicture', () => window.HTMLVideoElement && HTMLVideoElement.prototype.requestPictureInPicture],
+      ['NDEFReader', () => window.NDEFReader],
       ['navigator.setAppBadge', () => navigator.setAppBadge],
       ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
       ['PushManager', () => window.PushManager],
@@ -128,6 +134,9 @@
     run('speak', () => new Promise((resolve, reject) => { const u = new SpeechSynthesisUtterance('Hello from the Web API Probe'); u.onend = () => resolve('spoken'); u.onerror = (e) => reject(Object.assign(new Error(e.error), { name: 'SpeechSynthesisError' })); speechSynthesis.speak(u); }));
     run('wake', async () => { const s = await navigator.wakeLock.request('screen'); setTimeout(() => s.release(), 10000); return 'screen stays on for 10 s (released=' + s.released + ')'; });
     run('media', async () => { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Web API Probe', artist: 'NativeKit', album: 'Probe' }); navigator.mediaSession.playbackState = 'playing'; for (const a of ['play', 'pause', 'nexttrack', 'previoustrack']) navigator.mediaSession.setActionHandler(a, (d) => log('media action: ' + d.action)); return 'media controls shown'; });
+    run('orient', async () => { await screen.orientation.lock('landscape'); setTimeout(() => screen.orientation.unlock(), 5000); return 'locked to landscape for 5 s'; });
+    run('pip', async () => { const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = 'data:video/mp4;base64,'; document.body.append(v); await new Promise((r) => { v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 1500); }); const w = await v.requestPictureInPicture(); return 'pip window ' + w.width + 'x' + w.height; });
+    run('nfc', async () => { const r = new NDEFReader(); await r.scan(); r.onreading = (e) => log('nfc ' + e.serialNumber + ': ' + e.message.records.map((x) => x.recordType).join(',')); return 'hold a tag to the device'; });
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
   </script>

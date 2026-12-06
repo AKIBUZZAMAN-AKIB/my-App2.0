@@ -114,7 +114,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: supported actions `play`, `pause`, `stop`, `previoustrack`, `nexttrack`, `seekbackward`, `seekforward`, `seekto`; `setActionHandler` with an unknown action -> `TypeError`; `setPositionState` validation (`TypeError` for negative / position > duration). If WebView has a real `navigator.mediaSession`, it stays and is mirrored to the native session (WebView has no system UI of its own).
 
 ### 10. Screen Orientation lock
-- [ ] Standard API: `screen.orientation.lock(type)`, `screen.orientation.unlock()`.
+- [x] Standard API: `screen.orientation.lock(type)`, `screen.orientation.unlock()`.
 - Native backing: `setRequestedOrientation` on the slot activity via slot control.
 - Capability: `screenOrientation`; `screenOrientation.lock`, handle `screenOrientation.unlock`.
 - Accuracy: real `lock()` is tried first and only a `NotSupportedError` from it falls back; types `any`, `natural`, `landscape`, `portrait`, `portrait-primary`, `portrait-secondary`, `landscape-primary`, `landscape-secondary`; a new lock aborts the pending one with `AbortError`; `unlock()` is synchronous.
@@ -144,7 +144,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: real one wins; unknown format -> `TypeError`; empty formats -> `TypeError`; image sources: `ImageBitmap`, `HTMLImageElement`, `HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageData`, `Blob`; tainted canvas -> `SecurityError`; not-ready video -> resolves `[]`.
 
 ### 15. Picture-in-Picture
-- [ ] Standard API: `HTMLVideoElement.requestPictureInPicture()`, `document.exitPictureInPicture()`, `document.pictureInPictureElement`, `document.pictureInPictureEnabled`, `PictureInPictureWindow`, `enterpictureinpicture` / `leavepictureinpicture`.
+- [x] Standard API: `HTMLVideoElement.requestPictureInPicture()`, `document.exitPictureInPicture()`, `document.pictureInPictureElement`, `document.pictureInPictureEnabled`, `PictureInPictureWindow`, `enterpictureinpicture` / `leavepictureinpicture`.
 - Native backing: `enterPictureInPictureMode` on the slot activity (`supportsPictureInPicture` on slots), video shown full-window while in PiP.
 - Capability: `pictureInPicture`; `pictureInPicture.enter`, handle `pictureInPicture.exit`.
 - Accuracy: user activation; `InvalidStateError` for `readyState === HAVE_NOTHING` / `disablePictureInPicture`; `NotSupportedError` when the device has no PiP; leave event when the user closes / expands PiP.
@@ -164,7 +164,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: user activation; `TypeError` for empty filters; `NotFoundError` when the user cancels; `SecurityError` for services outside filters + `optionalServices` and for GATT blocklist UUIDs; `NetworkError` when not connected.
 
 ### 18. Web NFC
-- [ ] Standard API: `NDEFReader` (`scan({ signal })`, `write(message, { overwrite, signal })`, `makeReadOnly({ signal })`, `reading` / `readingerror`), `NDEFMessage`, `NDEFRecord` (`empty`, `text`, `url`, `absolute-url`, `mime`, `unknown`).
+- [x] Standard API: `NDEFReader` (`scan({ signal })`, `write(message, { overwrite, signal })`, `makeReadOnly({ signal })`, `reading` / `readingerror`), `NDEFMessage`, `NDEFRecord` (`empty`, `text`, `url`, `absolute-url`, `mime`, `unknown`).
 - Native backing: `NfcAdapter.enableReaderMode` on the slot activity (reader mode needs the foreground activity), `Ndef` / `NdefFormatable`.
 - Capability: `nfc`; entries event `nfc.scan`, `nfc.write`, `nfc.makeReadOnly`.
 - Accuracy: top-level browsing context + user activation for first use; `AbortSignal` support (`AbortError`); `NotSupportedError` without NFC hardware; `NotReadableError` when disabled; `permissions.query({name:'nfc'})`.

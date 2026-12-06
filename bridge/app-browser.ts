@@ -51,7 +51,7 @@ export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
   // Web-platform APIs (WEB_API_TODO.md): own capability each, prompt by default.
   'shareFiles', 'networkInformation', 'storageManager', 'fileSystemAccess', 'webPush', 'backgroundSync',
-  'speechRecognition', 'speechSynthesis', 'wakeLock', 'mediaSession',
+  'speechRecognition', 'speechSynthesis', 'wakeLock', 'mediaSession', 'screenOrientation', 'pictureInPicture', 'nfc',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];
@@ -3326,7 +3326,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     throwCleanupErrors(errors, `One or more subscriptions for ${appId} could not be revoked`);
   }
 
-  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message', 'events.networkInformation.change', 'events.webPush.message', 'events.backgroundSync.sync', 'events.speechRecognition.session', 'events.speechSynthesis.utterance', 'events.mediaSession.actions']);
+  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message', 'events.networkInformation.change', 'events.webPush.message', 'events.backgroundSync.sync', 'events.speechRecognition.session', 'events.speechSynthesis.utterance', 'events.mediaSession.actions', 'events.pictureInPicture.changes', 'events.nfc.scan']);
 
   function assertExposedMethod(method: string): void {
     if (parseMiniAppPolicyKey(method)) return; // identity:<service>, msg:<from>><to>:<topic> or share:<reader>><owner>:<key>

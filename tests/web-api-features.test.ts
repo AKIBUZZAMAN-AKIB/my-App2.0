@@ -15,7 +15,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 type Call = { method: string; args: any[] };
 /** Runs the page shims with a fake NativeKit. `results` maps a method to a value or a function of its args. */
-function page(options: { results?: Record<string, any>; active?: boolean; caps?: any; extra?: Record<string, unknown>; navigatorExtra?: Record<string, unknown> } = {}) {
+function page(options: { results?: Record<string, any>; active?: boolean; caps?: any; extra?: Record<string, unknown>; navigatorExtra?: Record<string, unknown>; screen?: any } = {}) {
   const calls: Call[] = [];
   const listeners: Record<string, Array<(data: any) => void>> = {};
   class Navigator {}
@@ -42,7 +42,7 @@ function page(options: { results?: Record<string, any>; active?: boolean; caps?:
     window, navigator, Navigator, EventTarget, Event, DOMException, URL, Promise, queueMicrotask, TextEncoder, TextDecoder,
     Blob, File, ArrayBuffer, Uint8Array, DataView, atob, btoa, setTimeout, clearTimeout, console, document,
     location: { href: 'https://demo.nativekit.app/', origin: 'https://demo.nativekit.app' },
-    screen: {},
+    screen: options.screen ?? {},
   };
   window.document = document;
   runInNewContext(webApiShimSource(), context);
@@ -450,5 +450,83 @@ describe('9. Media Session', () => {
     const { normalizeMediaUpdate } = await import('../bridge/web-api/media-session');
     expect(normalizeMediaUpdate({ playbackState: 'playing', actions: ['play', 'bogus'], position: { duration: 10, position: 20 } })).toMatchObject({ state: 'playing', actions: ['play'], position: 10 });
     expect(() => normalizeMediaUpdate({ playbackState: 'loading' })).toThrow();
+  });
+});
+
+describe('10. Screen Orientation lock', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('screenOrientation', 'screenOrientation.lock'));
+
+  function orientationPage(realError: string | null) {
+    const proto = { lock: (_type: string) => (realError ? Promise.reject(Object.assign(new Error(realError), { name: realError })) : Promise.resolve()), unlock() {} };
+    const orientation = Object.create(proto);
+    return page({ screen: { orientation }, results: { 'screenOrientation.lock': (o: any) => new Promise((r) => setTimeout(() => r(o), 5)), 'screenOrientation.unlock': {} } });
+  }
+
+  it('uses the real lock when it works and falls back only on NotSupportedError', async () => {
+    const real = orientationPage(null);
+    await real.context.screen.orientation.lock('portrait');
+    expect(real.calls).toEqual([]);
+    const fallback = orientationPage('NotSupportedError');
+    await fallback.context.screen.orientation.lock('landscape');
+    expect(fallback.calls[0]).toEqual({ method: 'screenOrientation.lock', args: [{ type: 'landscape' }] });
+    fallback.context.screen.orientation.unlock();
+    await flush();
+    expect(fallback.calls.at(-1)!.method).toBe('screenOrientation.unlock');
+    const other = orientationPage('SecurityError');
+    await expect(other.context.screen.orientation.lock('landscape')).rejects.toMatchObject({ name: 'SecurityError' });
+    expect(other.calls).toEqual([]);
+  });
+
+  it('rejects unknown types and aborts a pending lock', async () => {
+    const p = orientationPage('NotSupportedError');
+    await expect(p.context.screen.orientation.lock('sideways')).rejects.toMatchObject({ name: 'TypeError' });
+    const first = p.context.screen.orientation.lock('landscape');
+    const second = p.context.screen.orientation.lock('portrait');
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await second;
+  });
+});
+
+describe('15. Picture-in-Picture', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('pictureInPicture', 'pictureInPicture.enter'));
+});
+
+describe('18. Web NFC', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('nfc', 'nfc.scan'));
+
+  it('writes a text message as wire records', async () => {
+    const p = page({ results: { 'nfc.write': {} } });
+    const reader = new p.window.NDEFReader();
+    await reader.write('hello');
+    expect(p.calls.find((c) => c.method === 'nfc.write')!.args[0]).toEqual({ records: [{ recordType: 'text', data: 'aGVsbG8=', encoding: 'utf-8', lang: 'en' }], overwrite: true });
+    await expect(reader.write({ records: [{ recordType: 'bogus', data: new Uint8Array(1) }] })).rejects.toMatchObject({ name: 'TypeError' });
+  });
+
+  it('scans and fires reading events with NDEF records', async () => {
+    const p = page();
+    const reader = new p.window.NDEFReader();
+    const seen: any[] = [];
+    reader.onreading = (event: any) => seen.push(event);
+    await reader.scan();
+    await expect(reader.scan()).rejects.toMatchObject({ name: 'InvalidStateError' });
+    p.emit('nfc.scan', { type: 'reading', serialNumber: '04:a1', records: [{ recordType: 'url', data: btoa('https://x.test/') }] });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].serialNumber).toBe('04:a1');
+    expect(seen[0].message.records[0].recordType).toBe('url');
+    expect(new TextDecoder().decode(seen[0].message.records[0].data)).toBe('https://x.test/');
+  });
+
+  it('aborts a scan through its AbortSignal', async () => {
+    const p = page();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(new p.window.NDEFReader().scan({ signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('host validates records', async () => {
+    const { normalizeNdefRecords } = await import('../bridge/web-api/web-nfc');
+    expect(() => normalizeNdefRecords([])).toThrow();
+    expect(() => normalizeNdefRecords([{ recordType: 'nope', data: '' }])).toThrow();
+    expect(normalizeNdefRecords([{ recordType: 'example.com:t', data: 'AA==' }])).toEqual([{ recordType: 'example.com:t', data: 'AA==' }]);
   });
 });

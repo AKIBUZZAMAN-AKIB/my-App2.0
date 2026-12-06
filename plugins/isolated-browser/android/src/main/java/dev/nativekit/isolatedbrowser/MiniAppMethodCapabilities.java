@@ -46,6 +46,9 @@ final class MiniAppMethodCapabilities {
         "speechSynthesis",
         "wakeLock",
         "mediaSession",
+        "screenOrientation",
+        "pictureInPicture",
+        "nfc",
     };
 
     static final Map<String, String> METHODS;
@@ -158,6 +161,9 @@ final class MiniAppMethodCapabilities {
         methods.put("miniUI.publish", "miniUI");
         methods.put("miniUI.remove", "miniUI");
         methods.put("network.status", "networkStatus");
+        methods.put("nfc.cancel", "nfc");
+        methods.put("nfc.makeReadOnly", "nfc");
+        methods.put("nfc.write", "nfc");
         methods.put("notifications.cancel", "notifications");
         methods.put("notifications.check", "notifications");
         methods.put("notifications.request", "notifications");
@@ -167,11 +173,15 @@ final class MiniAppMethodCapabilities {
         methods.put("permissions.requestCamera", "permissions");
         methods.put("permissions.requestLocation", "permissions");
         methods.put("permissions.requestNotifications", "permissions");
+        methods.put("pictureInPicture.enter", "pictureInPicture");
+        methods.put("pictureInPicture.exit", "pictureInPicture");
         methods.put("preferences.get", "preferences");
         methods.put("preferences.getJSON", "preferences");
         methods.put("preferences.remove", "preferences");
         methods.put("preferences.set", "preferences");
         methods.put("preferences.setJSON", "preferences");
+        methods.put("screenOrientation.lock", "screenOrientation");
+        methods.put("screenOrientation.unlock", "screenOrientation");
         methods.put("secureStorage.get", "secureStorage");
         methods.put("secureStorage.remove", "secureStorage");
         methods.put("secureStorage.set", "secureStorage");
@@ -213,8 +223,10 @@ final class MiniAppMethodCapabilities {
         subscriptions.put("mediaSession.actions", "mediaSession");
         subscriptions.put("network.change", "networkStatus");
         subscriptions.put("networkInformation.change", "networkInformation");
+        subscriptions.put("nfc.scan", "nfc");
         subscriptions.put("notifications.action", "notifications");
         subscriptions.put("notifications.received", "notifications");
+        subscriptions.put("pictureInPicture.changes", "pictureInPicture");
         subscriptions.put("push.action", "pushNotifications");
         subscriptions.put("push.received", "pushNotifications");
         subscriptions.put("speechRecognition.session", "speechRecognition");
@@ -258,6 +270,9 @@ final class MiniAppMethodCapabilities {
         prompt.add("speechSynthesis");
         prompt.add("wakeLock");
         prompt.add("mediaSession");
+        prompt.add("screenOrientation");
+        prompt.add("pictureInPicture");
+        prompt.add("nfc");
         PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
         java.util.Set<String> webApi = new java.util.HashSet<>();
         webApi.add("shareFiles");
@@ -270,6 +285,9 @@ final class MiniAppMethodCapabilities {
         webApi.add("speechSynthesis");
         webApi.add("wakeLock");
         webApi.add("mediaSession");
+        webApi.add("screenOrientation");
+        webApi.add("pictureInPicture");
+        webApi.add("nfc");
         WEB_API = Collections.unmodifiableSet(webApi);
         java.util.Set<String> handle = new java.util.HashSet<>();
         handle.add("share.stage");
@@ -295,16 +313,25 @@ final class MiniAppMethodCapabilities {
         handle.add("speechSynthesis.resume");
         handle.add("wakeLock.release");
         handle.add("mediaSession.update");
+        handle.add("screenOrientation.unlock");
+        handle.add("pictureInPicture.exit");
+        handle.add("events.pictureInPicture.changes");
+        handle.add("nfc.cancel");
         HANDLE = Collections.unmodifiableSet(handle);
         Map<String, String> prompts = new HashMap<>();
         prompts.put("backgroundSync.register", "Finish tasks once your device is back online");
         prompts.put("events.mediaSession.actions", "Show media controls on your lock screen and notification shade");
         prompts.put("events.networkInformation.change", "See your connection type, estimated speed and data-saver setting");
+        prompts.put("events.nfc.scan", "Read NFC tags you hold to your device");
         prompts.put("events.speechRecognition.session", "Use the microphone to turn what you say into text");
         prompts.put("events.speechSynthesis.utterance", "Read text aloud with the device voice");
         prompts.put("fileSystem.showDirectoryPicker", "Open a folder you pick on this device, with everything in it");
         prompts.put("fileSystem.showOpenFilePicker", "Open files you pick on this device");
         prompts.put("fileSystem.showSaveFilePicker", "Save a file where you pick on this device");
+        prompts.put("nfc.makeReadOnly", "Make an NFC tag you hold to your device permanently read-only");
+        prompts.put("nfc.write", "Write to an NFC tag you hold to your device");
+        prompts.put("pictureInPicture.enter", "Play video in a floating picture-in-picture window");
+        prompts.put("screenOrientation.lock", "Lock your screen orientation while this app is open");
         prompts.put("share.files", "Share files from this app through the system share sheet");
         prompts.put("storageManager.persist", "Keep this app's data on this device until you remove it");
         prompts.put("wakeLock.request", "Keep your screen on while this app is open");

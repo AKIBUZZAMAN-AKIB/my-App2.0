@@ -20,6 +20,12 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <!-- Lets the trusted mini-app consent UI hide non-system overlays (Android 12+, normal permission). -->
   <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+  <!-- Web NFC (item 18), Web Bluetooth (item 17), USB serial (item 19). All optional hardware;
+       the Bluetooth runtime permissions are declared by the app (Nearby Chat). -->
+  <uses-permission android:name="android.permission.NFC" />
+  <uses-feature android:name="android.hardware.nfc" android:required="false" />
+  <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+  <uses-feature android:name="android.hardware.usb.host" android:required="false" />
   <application>
     <service
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserBrokerService"
@@ -103,6 +109,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot1"
@@ -112,6 +120,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot2"
@@ -121,6 +131,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot3"
@@ -130,6 +142,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot4"
@@ -139,6 +153,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot5"
@@ -148,6 +164,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <!-- Trusted consent UI: permission prompts and the mini-app control panel. No
          android:process, so it runs in the HOST process with the broker, never in a

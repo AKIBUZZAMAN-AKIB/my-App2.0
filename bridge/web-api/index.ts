@@ -16,6 +16,9 @@ import { storageManagerFeature } from './storage-manager';
 import { wakeLockFeature } from './wake-lock';
 import { mediaSessionFeature } from './media-session';
 import { dropSessionHandles, type WebApiEmit, type WebApiFeature, type WebApiListener, type WebApiMethod, type WebApiSession } from './types';
+import { screenOrientationFeature } from './screen-orientation';
+import { pictureInPictureFeature } from './picture-in-picture';
+import { webNfcFeature } from './web-nfc';
 
 export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   shareFilesFeature,
@@ -28,6 +31,9 @@ export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   speechSynthesisFeature,
   wakeLockFeature,
   mediaSessionFeature,
+  screenOrientationFeature,
+  pictureInPictureFeature,
+  webNfcFeature,
 ]);
 
 /** Every broker method of the web-platform features (also offered on window.NativeKit). */

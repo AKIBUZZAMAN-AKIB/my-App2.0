@@ -42,6 +42,9 @@ enum MiniAppMethodCapabilities {
         "speechSynthesis",
         "wakeLock",
         "mediaSession",
+        "screenOrientation",
+        "pictureInPicture",
+        "nfc",
     ]
 
     static let methods: [String: String] = [
@@ -137,6 +140,9 @@ enum MiniAppMethodCapabilities {
         "miniUI.publish": "miniUI",
         "miniUI.remove": "miniUI",
         "network.status": "networkStatus",
+        "nfc.cancel": "nfc",
+        "nfc.makeReadOnly": "nfc",
+        "nfc.write": "nfc",
         "notifications.cancel": "notifications",
         "notifications.check": "notifications",
         "notifications.request": "notifications",
@@ -146,11 +152,15 @@ enum MiniAppMethodCapabilities {
         "permissions.requestCamera": "permissions",
         "permissions.requestLocation": "permissions",
         "permissions.requestNotifications": "permissions",
+        "pictureInPicture.enter": "pictureInPicture",
+        "pictureInPicture.exit": "pictureInPicture",
         "preferences.get": "preferences",
         "preferences.getJSON": "preferences",
         "preferences.remove": "preferences",
         "preferences.set": "preferences",
         "preferences.setJSON": "preferences",
+        "screenOrientation.lock": "screenOrientation",
+        "screenOrientation.unlock": "screenOrientation",
         "secureStorage.get": "secureStorage",
         "secureStorage.remove": "secureStorage",
         "secureStorage.set": "secureStorage",
@@ -193,8 +203,10 @@ enum MiniAppMethodCapabilities {
         "mediaSession.actions": "mediaSession",
         "network.change": "networkStatus",
         "networkInformation.change": "networkInformation",
+        "nfc.scan": "nfc",
         "notifications.action": "notifications",
         "notifications.received": "notifications",
+        "pictureInPicture.changes": "pictureInPicture",
         "push.action": "pushNotifications",
         "push.received": "pushNotifications",
         "speechRecognition.session": "speechRecognition",
@@ -245,6 +257,9 @@ enum MiniAppMethodCapabilities {
         "speechSynthesis",
         "wakeLock",
         "mediaSession",
+        "screenOrientation",
+        "pictureInPicture",
+        "nfc",
     ]
 
     /// Web-platform API capabilities: own-origin only, prompt by default.
@@ -259,6 +274,9 @@ enum MiniAppMethodCapabilities {
         "speechSynthesis",
         "wakeLock",
         "mediaSession",
+        "screenOrientation",
+        "pictureInPicture",
+        "nfc",
     ]
 
     /// Handle policy keys: no prompt, but still refused when blocked or disabled.
@@ -286,6 +304,10 @@ enum MiniAppMethodCapabilities {
         "speechSynthesis.resume",
         "wakeLock.release",
         "mediaSession.update",
+        "screenOrientation.unlock",
+        "pictureInPicture.exit",
+        "events.pictureInPicture.changes",
+        "nfc.cancel",
     ]
 
     /// Trusted-prompt text for web-platform entry calls (policy key -> text).
@@ -293,11 +315,16 @@ enum MiniAppMethodCapabilities {
         "backgroundSync.register": "Finish tasks once your device is back online",
         "events.mediaSession.actions": "Show media controls on your lock screen and notification shade",
         "events.networkInformation.change": "See your connection type, estimated speed and data-saver setting",
+        "events.nfc.scan": "Read NFC tags you hold to your device",
         "events.speechRecognition.session": "Use the microphone to turn what you say into text",
         "events.speechSynthesis.utterance": "Read text aloud with the device voice",
         "fileSystem.showDirectoryPicker": "Open a folder you pick on this device, with everything in it",
         "fileSystem.showOpenFilePicker": "Open files you pick on this device",
         "fileSystem.showSaveFilePicker": "Save a file where you pick on this device",
+        "nfc.makeReadOnly": "Make an NFC tag you hold to your device permanently read-only",
+        "nfc.write": "Write to an NFC tag you hold to your device",
+        "pictureInPicture.enter": "Play video in a floating picture-in-picture window",
+        "screenOrientation.lock": "Lock your screen orientation while this app is open",
         "share.files": "Share files from this app through the system share sheet",
         "storageManager.persist": "Keep this app's data on this device until you remove it",
         "wakeLock.request": "Keep your screen on while this app is open",

@@ -21,7 +21,10 @@
     "speechRecognition",
     "speechSynthesis",
     "wakeLock",
-    "mediaSession"
+    "mediaSession",
+    "screenOrientation",
+    "pictureInPicture",
+    "nfc"
   ],
   "allowedHosts": []
 }

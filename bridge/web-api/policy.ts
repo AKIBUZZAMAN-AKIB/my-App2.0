@@ -113,6 +113,30 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
     methods: { 'mediaSession.update': { kind: 'handle', tier: 'light' } },
     events: { 'mediaSession.actions': { kind: 'entry', prompt: 'Show media controls on your lock screen and notification shade' } },
   },
+  {
+    capability: 'screenOrientation', label: 'Screen orientation', description: 'Lock the screen to portrait or landscape while the app is open (Screen Orientation)',
+    methods: {
+      'screenOrientation.lock': { kind: 'entry', tier: 'light', prompt: 'Lock your screen orientation while this app is open' },
+      'screenOrientation.unlock': { kind: 'handle', tier: 'light' },
+    },
+  },
+  {
+    capability: 'pictureInPicture', label: 'Picture-in-picture', description: 'Keep playing a video in a small floating window (Picture-in-Picture)',
+    methods: {
+      'pictureInPicture.enter': { kind: 'entry', tier: 'userVisible', prompt: 'Play video in a floating picture-in-picture window' },
+      'pictureInPicture.exit': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'pictureInPicture.changes': { kind: 'handle' } },
+  },
+  {
+    capability: 'nfc', label: 'NFC', description: 'Read and write NFC tags held to the device (Web NFC)',
+    methods: {
+      'nfc.write': { kind: 'entry', tier: 'userVisible', prompt: 'Write to an NFC tag you hold to your device' },
+      'nfc.makeReadOnly': { kind: 'entry', tier: 'userVisible', prompt: 'Make an NFC tag you hold to your device permanently read-only' },
+      'nfc.cancel': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'nfc.scan': { kind: 'entry', prompt: 'Read NFC tags you hold to your device' } },
+  },
 ]);
 
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */

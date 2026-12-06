@@ -1377,6 +1377,21 @@ public class IsolatedBrowserActivity extends Activity {
         if (slotControls != null) slotControls.onVisibilityChanged(true);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (slotControls != null) slotControls.onResumed(true);
+    }
+
+    @Override protected void onPause() {
+        if (slotControls != null) slotControls.onResumed(false);
+        super.onPause();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, android.content.res.Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (slotControls != null) slotControls.onPictureInPictureModeChanged(isInPictureInPictureMode);
+    }
+
     @Override protected void onStop() {
         applyForegroundPriority(false);
         if (slotControls != null) slotControls.onVisibilityChanged(false);
