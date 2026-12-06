@@ -144,8 +144,87 @@ export interface IsolatedBrowserSlotEvent {
  * mini app's call passed the native policy gate and the host's trusted prompt. Methods that
  * open system UI (pickers, choosers) show it above the mini app through a one-time trampoline.
  */
+export interface WebPlatformShareFile {
+  /** Plain file name, no path separators. */
+  name: string;
+  /** MIME type. */
+  type: string;
+  /** Base64 file bytes. */
+  data: string;
+}
+
+export type WebPlatformFsEntryKind = 'file' | 'directory';
+
+export interface WebPlatformFsPickedEntry {
+  /** SAF document (or tree document) URI. */
+  uri: string;
+  kind: WebPlatformFsEntryKind;
+  name: string;
+  writable: boolean;
+}
+
+export interface WebPlatformSpeechVoice {
+  voiceURI: string;
+  name: string;
+  lang: string;
+  localService: boolean;
+  default: boolean;
+}
+
+/** One `webPlatformEvent`: speech recognition / synthesis progress, routed by channel + id. */
+export interface WebPlatformEvent {
+  channel: string;
+  id: string;
+  type: string;
+  data?: any;
+}
+
 export interface NativeKitWebPlatformPlugin extends Plugin {
-  [method: string]: any;
+  info(): Promise<{ platform: 'android'; apiLevel: number }>;
+  /** Drops every native resource (file handles, writers, recognitions, utterances) of a closed session. */
+  releaseSession(options: { sessionId: string }): Promise<void>;
+
+  // 1. Web Share with files
+  /** Opens the system share sheet. `completed` is false when the user closed it without a target. */
+  shareFiles(options: { files: WebPlatformShareFile[]; title?: string; text?: string; url?: string }): Promise<{ completed: boolean }>;
+
+  // 2. Network Information
+  networkInfo(): Promise<{ type: 'none' | 'wifi' | 'ethernet' | 'cellular' | 'bluetooth' | 'unknown'; downlinkKbps?: number; saveData?: boolean }>;
+
+  // 3. StorageManager
+  /** Reads the app's persisted flag; with `persist` set, stores it first. */
+  storagePersist(options: { appId: string; persist?: boolean }): Promise<{ persisted: boolean }>;
+
+  // 4. File System Access (SAF)
+  /** `entries` is empty when the user canceled the picker. */
+  fsPick(options: { appId: string; sessionId: string; mode: 'open' | 'save' | 'directory'; multiple?: boolean; mimeTypes: string[]; suggestedName?: string }): Promise<{ entries: WebPlatformFsPickedEntry[] }>;
+  /** Reads at most 1 MiB from `offset`; `data` is Base64. */
+  fsRead(options: { uri: string; offset: number; length: number }): Promise<{ data: string; size: number; type: string; lastModified: number }>;
+  fsWriteBegin(options: { uri: string; keepExistingData?: boolean; maxBytes?: number }): Promise<{ writer: string; size: number }>;
+  /** `data` is Base64. */
+  fsWriteChunk(options: { writer: string; position: number; data: string; maxBytes?: number }): Promise<{ size: number }>;
+  fsWriteTruncate(options: { writer: string; size: number; maxBytes?: number }): Promise<void>;
+  fsWriteCommit(options: { writer: string }): Promise<void>;
+  fsWriteAbort(options: { writer: string }): Promise<void>;
+  fsList(options: { uri: string }): Promise<{ entries: Array<{ name: string; kind: WebPlatformFsEntryKind }> }>;
+  fsGetEntry(options: { uri: string; name: string; kind: WebPlatformFsEntryKind; create?: boolean }): Promise<{ uri: string; name: string; writable: boolean }>;
+  fsRemoveEntry(options: { uri: string; name: string; recursive?: boolean }): Promise<void>;
+  /** Releases persisted SAF URI grants. */
+  fsRelease(options: { uris: string[] }): Promise<void>;
+
+  // 6. SpeechRecognition (results arrive as webPlatformEvent, channel 'speechRecognition')
+  speechRecognitionStart(options: { id: string; sessionId: string; lang?: string; continuous?: boolean; interimResults?: boolean; maxAlternatives?: number }): Promise<void>;
+  speechRecognitionStop(options: { id: string }): Promise<void>;
+  speechRecognitionAbort(options: { id: string }): Promise<void>;
+
+  // 7. speechSynthesis (progress arrives as webPlatformEvent, channel 'speechSynthesis')
+  ttsVoices(): Promise<{ voices: WebPlatformSpeechVoice[] }>;
+  ttsSpeak(options: { id: string; text: string; lang?: string; voiceURI?: string; rate?: number; pitch?: number; volume?: number }): Promise<void>;
+  ttsStop(options: { id: string }): Promise<void>;
+  ttsPause(options: { id: string }): Promise<void>;
+  ttsResume(options: { id: string }): Promise<void>;
+
+  addListener(eventName: 'webPlatformEvent', listenerFunc: (event: WebPlatformEvent) => void): Promise<PluginListenerHandle>;
 }
 
 export declare const NativeKitWebPlatform: NativeKitWebPlatformPlugin;

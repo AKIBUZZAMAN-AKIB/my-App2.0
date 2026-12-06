@@ -13,7 +13,7 @@
  * come from one place; a test checks the two agree.
  */
 import { Capacitor } from '@capacitor/core';
-import { NativeKitIsolatedBrowser, NativeKitWebPlatform } from '@nativekit/isolated-browser';
+import { NativeKitIsolatedBrowser, NativeKitWebPlatform, type NativeKitWebPlatformPlugin } from '@nativekit/isolated-browser';
 
 export type WebApiSession = { id: string; app: { id: string; manifest?: any }; renderer: 'iframe' | 'isolated'; nativeOrigin?: string };
 export type WebApiContext = { app: { id: string; manifest?: any }; policy?: any; session?: WebApiSession; callId?: number };
@@ -58,7 +58,7 @@ export function requireSession(context: WebApiContext): WebApiSession {
 }
 
 /** The host-process web-platform plugin, or NotSupported when the build has none (web/dev). */
-export function webPlatformPlugin(): any {
+export function webPlatformPlugin(): NativeKitWebPlatformPlugin {
   if (!Capacitor.isPluginAvailable('NativeKitWebPlatform')) throw webApiError('NOT_SUPPORTED', 'This device does not support this web API');
   return NativeKitWebPlatform;
 }
