@@ -26,6 +26,7 @@ import { barcodeDetectorFeature } from './barcode-detector';
 import { shareTargetFeature } from './share-target';
 import { bluetoothFeature } from './bluetooth';
 import { serialFeature } from './serial';
+import { webRuntimeFeature } from './web-runtime';
 
 export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   shareFilesFeature,
@@ -48,6 +49,7 @@ export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   shareTargetFeature,
   bluetoothFeature,
   serialFeature,
+  webRuntimeFeature,
 ]);
 
 /** Every broker method of the web-platform features (also offered on window.NativeKit). */

@@ -21,7 +21,8 @@ export const WEB_API_SHIMS: readonly string[] = Object.freeze(['Notification', '
 
 export const WEB_API_SHIM_SKIPPED: Readonly<Record<string, string>> = Object.freeze({
   'PaymentRequest': 'Web Payments needs a payment app integration; not offered to mini apps.',
-  'PushManager': 'Needs a push service and service-worker wake-up that WebView does not provide; mini apps use NativeKit push (Push API item) instead.',
+  'PushManager': 'Mini apps can register a real service worker (fetch + Cache Storage), but WebView has no push service, Background Sync, Periodic Sync or Background Fetch for it; mini apps use NativeKit.webPush / NativeKit.backgroundSync instead.',
+  'SharedWorker': 'Android WebView does not ship SharedWorker; it is never faked. NativeKit.webRuntime.capabilities().sharedWorker reports whether the renderer has a real one.',
   'navigator.hid': 'WebHID is not available on Android.',
   'navigator.gpu': 'WebGPU is not exposed by Android WebView; no host GPU bridge.',
   'navigator.usb': 'WebUSB is not available in WebView; USB serial devices are offered through NativeKit.serial instead.',

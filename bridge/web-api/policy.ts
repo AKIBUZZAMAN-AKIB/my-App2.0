@@ -201,7 +201,8 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */
 export const WEB_API_SKIPPED: Readonly<Record<string, string>> = Object.freeze({
   PaymentRequest: 'Web Payments: no payment handler on Android WebView and no host payment backend; a fake sheet would mislead users.',
-  'ServiceWorkerRegistration.pushManager': 'Real service-worker Push: mini apps have no service worker in the isolated renderer; push is offered as NativeKit.webPush events instead.',
+  'ServiceWorkerRegistration.pushManager': 'Real service-worker Push: mini apps register a real service worker (fetch + Cache Storage, item 20), but WebView has no push service, Background Sync, Periodic Sync or Background Fetch; push and sync stay NativeKit.webPush / NativeKit.backgroundSync events.',
+  SharedWorker: 'SharedWorker: Android WebView does not ship it; not faked. NativeKit.webRuntime.capabilities().sharedWorker reports real support.',
   'navigator.hid': 'WebHID: Android exposes no HID host API to apps for arbitrary devices.',
   'navigator.gpu': 'WebGPU: needs GPU support inside WebView itself; it cannot be shimmed.',
   'navigator.usb': 'WebUSB: not offered; USB serial is exposed as NativeKit.serial only.',
