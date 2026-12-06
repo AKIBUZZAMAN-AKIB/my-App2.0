@@ -45,6 +45,7 @@ final class MiniAppMethodCapabilities {
         "speechRecognition",
         "speechSynthesis",
         "wakeLock",
+        "mediaSession",
     };
 
     static final Map<String, String> METHODS;
@@ -151,6 +152,7 @@ final class MiniAppMethodCapabilities {
         methods.put("identity.request", "identity");
         methods.put("identity.status", "identity");
         methods.put("location.current", "location");
+        methods.put("mediaSession.update", "mediaSession");
         methods.put("miniUI.get", "miniUI");
         methods.put("miniUI.list", "miniUI");
         methods.put("miniUI.publish", "miniUI");
@@ -208,6 +210,7 @@ final class MiniAppMethodCapabilities {
         subscriptions.put("backgroundSync.sync", "backgroundSync");
         subscriptions.put("http.stream", "http");
         subscriptions.put("location.watch", "location");
+        subscriptions.put("mediaSession.actions", "mediaSession");
         subscriptions.put("network.change", "networkStatus");
         subscriptions.put("networkInformation.change", "networkInformation");
         subscriptions.put("notifications.action", "notifications");
@@ -254,6 +257,7 @@ final class MiniAppMethodCapabilities {
         prompt.add("speechRecognition");
         prompt.add("speechSynthesis");
         prompt.add("wakeLock");
+        prompt.add("mediaSession");
         PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
         java.util.Set<String> webApi = new java.util.HashSet<>();
         webApi.add("shareFiles");
@@ -265,6 +269,7 @@ final class MiniAppMethodCapabilities {
         webApi.add("speechRecognition");
         webApi.add("speechSynthesis");
         webApi.add("wakeLock");
+        webApi.add("mediaSession");
         WEB_API = Collections.unmodifiableSet(webApi);
         java.util.Set<String> handle = new java.util.HashSet<>();
         handle.add("share.stage");
@@ -289,9 +294,11 @@ final class MiniAppMethodCapabilities {
         handle.add("speechSynthesis.pause");
         handle.add("speechSynthesis.resume");
         handle.add("wakeLock.release");
+        handle.add("mediaSession.update");
         HANDLE = Collections.unmodifiableSet(handle);
         Map<String, String> prompts = new HashMap<>();
         prompts.put("backgroundSync.register", "Finish tasks once your device is back online");
+        prompts.put("events.mediaSession.actions", "Show media controls on your lock screen and notification shade");
         prompts.put("events.networkInformation.change", "See your connection type, estimated speed and data-saver setting");
         prompts.put("events.speechRecognition.session", "Use the microphone to turn what you say into text");
         prompts.put("events.speechSynthesis.utterance", "Read text aloud with the device voice");

@@ -108,6 +108,11 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
       'wakeLock.release': { kind: 'handle', tier: 'light' },
     },
   },
+  {
+    capability: 'mediaSession', label: 'Media controls', description: 'Show playback controls on the lock screen and in the notification shade (Media Session)',
+    methods: { 'mediaSession.update': { kind: 'handle', tier: 'light' } },
+    events: { 'mediaSession.actions': { kind: 'entry', prompt: 'Show media controls on your lock screen and notification shade' } },
+  },
 ]);
 
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */

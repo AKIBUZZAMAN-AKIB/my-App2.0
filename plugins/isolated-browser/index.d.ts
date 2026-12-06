@@ -224,6 +224,12 @@ export interface NativeKitWebPlatformPlugin extends Plugin {
   ttsPause(options: { id: string }): Promise<void>;
   ttsResume(options: { id: string }): Promise<void>;
 
+  // 9. Media Session (presses arrive as webPlatformEvent, channel 'mediaSession', type 'action')
+  mediaSessionStart(options: { id: string; sessionId: string; appName: string }): Promise<void>;
+  /** `artwork` is Base64 image bytes; `actions` are the MediaSessionAction names the page handles. */
+  mediaSessionUpdate(options: { id: string; title: string; artist: string; album: string; artwork: string; artworkType: string; state: string; duration: number; position: number; rate: number; actions: string[] }): Promise<void>;
+  mediaSessionStop(options: { id: string }): Promise<void>;
+
   addListener(eventName: 'webPlatformEvent', listenerFunc: (event: WebPlatformEvent) => void): Promise<PluginListenerHandle>;
 }
 

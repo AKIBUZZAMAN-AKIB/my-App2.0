@@ -90,8 +90,14 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     @PluginMethod public void ttsPause(PluginCall call) { WebSpeech.pause(call, emitter); }
     @PluginMethod public void ttsResume(PluginCall call) { WebSpeech.resume(call, emitter); }
 
+    /** Item 9: navigator.mediaSession mirrored to a framework MediaSession + MediaStyle notification. */
+    @PluginMethod public void mediaSessionStart(PluginCall call) { WebMediaSession.start(getContext(), call, emitter); }
+    @PluginMethod public void mediaSessionUpdate(PluginCall call) { WebMediaSession.update(getContext(), call); }
+    @PluginMethod public void mediaSessionStop(PluginCall call) { WebMediaSession.stop(getContext(), call); }
+
     void releaseAll(String sessionId) {
         WebSpeech.release(sessionId, emitter);
+        WebMediaSession.release(getContext(), sessionId);
         if (sessionId == null) WebFileSystem.abortAll();
     }
 

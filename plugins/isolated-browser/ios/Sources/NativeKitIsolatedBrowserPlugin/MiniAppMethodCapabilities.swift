@@ -41,6 +41,7 @@ enum MiniAppMethodCapabilities {
         "speechRecognition",
         "speechSynthesis",
         "wakeLock",
+        "mediaSession",
     ]
 
     static let methods: [String: String] = [
@@ -130,6 +131,7 @@ enum MiniAppMethodCapabilities {
         "identity.request": "identity",
         "identity.status": "identity",
         "location.current": "location",
+        "mediaSession.update": "mediaSession",
         "miniUI.get": "miniUI",
         "miniUI.list": "miniUI",
         "miniUI.publish": "miniUI",
@@ -188,6 +190,7 @@ enum MiniAppMethodCapabilities {
         "backgroundSync.sync": "backgroundSync",
         "http.stream": "http",
         "location.watch": "location",
+        "mediaSession.actions": "mediaSession",
         "network.change": "networkStatus",
         "networkInformation.change": "networkInformation",
         "notifications.action": "notifications",
@@ -241,6 +244,7 @@ enum MiniAppMethodCapabilities {
         "speechRecognition",
         "speechSynthesis",
         "wakeLock",
+        "mediaSession",
     ]
 
     /// Web-platform API capabilities: own-origin only, prompt by default.
@@ -254,6 +258,7 @@ enum MiniAppMethodCapabilities {
         "speechRecognition",
         "speechSynthesis",
         "wakeLock",
+        "mediaSession",
     ]
 
     /// Handle policy keys: no prompt, but still refused when blocked or disabled.
@@ -280,11 +285,13 @@ enum MiniAppMethodCapabilities {
         "speechSynthesis.pause",
         "speechSynthesis.resume",
         "wakeLock.release",
+        "mediaSession.update",
     ]
 
     /// Trusted-prompt text for web-platform entry calls (policy key -> text).
     static let prompts: [String: String] = [
         "backgroundSync.register": "Finish tasks once your device is back online",
+        "events.mediaSession.actions": "Show media controls on your lock screen and notification shade",
         "events.networkInformation.change": "See your connection type, estimated speed and data-saver setting",
         "events.speechRecognition.session": "Use the microphone to turn what you say into text",
         "events.speechSynthesis.utterance": "Read text aloud with the device voice",

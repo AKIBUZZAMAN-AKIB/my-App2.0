@@ -108,7 +108,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: rejects `NotAllowedError` when the document is hidden or policy says no; sentinels auto-release on `visibilitychange` to hidden (spec); flag cleared when the last sentinel goes; `permissions.query({name:'screen-wake-lock'})`.
 
 ### 9. Media Session
-- [ ] Standard API: `navigator.mediaSession` (`metadata`, `playbackState`, `setActionHandler`, `setPositionState`), `MediaMetadata`.
+- [x] Standard API: `navigator.mediaSession` (`metadata`, `playbackState`, `setActionHandler`, `setPositionState`), `MediaMetadata`.
 - Native backing: framework `android.media.session.MediaSession` + `Notification.MediaStyle` notification (lock screen / shade), actions routed back as events.
 - Capability: `mediaSession`; event `mediaSession.actions` (entry, starts the native session), handle `mediaSession.update`.
 - Accuracy: supported actions `play`, `pause`, `stop`, `previoustrack`, `nexttrack`, `seekbackward`, `seekforward`, `seekto`; `setActionHandler` with an unknown action -> `TypeError`; `setPositionState` validation (`TypeError` for negative / position > duration). If WebView has a real `navigator.mediaSession`, it stays and is mirrored to the native session (WebView has no system UI of its own).

@@ -39,6 +39,7 @@
     <button id="listen">Listen</button>
     <button id="speak">Speak</button>
     <button id="wake">Wake lock</button>
+    <button id="media">Media controls</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -65,6 +66,7 @@
       ['Element.requestFullscreen', () => Element.prototype.requestFullscreen],
       ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
       ['navigator.wakeLock', () => navigator.wakeLock && navigator.wakeLock.request],
+      ['navigator.mediaSession', () => navigator.mediaSession && navigator.mediaSession.setActionHandler],
       ['navigator.setAppBadge', () => navigator.setAppBadge],
       ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
       ['PushManager', () => window.PushManager],
@@ -125,6 +127,7 @@
     run('listen', () => new Promise((resolve, reject) => { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const r = new R(); r.lang = 'en-US'; r.interimResults = true; let text = ''; r.onresult = (e) => { text = Array.from(e.results).map((x) => x[0].transcript).join(' '); log('listen: ' + text); }; r.onerror = (e) => reject(Object.assign(new Error(e.message || e.error), { name: e.error })); r.onend = () => resolve(text || '(nothing heard)'); r.start(); }));
     run('speak', () => new Promise((resolve, reject) => { const u = new SpeechSynthesisUtterance('Hello from the Web API Probe'); u.onend = () => resolve('spoken'); u.onerror = (e) => reject(Object.assign(new Error(e.error), { name: 'SpeechSynthesisError' })); speechSynthesis.speak(u); }));
     run('wake', async () => { const s = await navigator.wakeLock.request('screen'); setTimeout(() => s.release(), 10000); return 'screen stays on for 10 s (released=' + s.released + ')'; });
+    run('media', async () => { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Web API Probe', artist: 'NativeKit', album: 'Probe' }); navigator.mediaSession.playbackState = 'playing'; for (const a of ['play', 'pause', 'nexttrack', 'previoustrack']) navigator.mediaSession.setActionHandler(a, (d) => log('media action: ' + d.action)); return 'media controls shown'; });
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
   </script>

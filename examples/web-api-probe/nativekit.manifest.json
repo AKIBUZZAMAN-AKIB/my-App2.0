@@ -20,7 +20,8 @@
     "backgroundSync",
     "speechRecognition",
     "speechSynthesis",
-    "wakeLock"
+    "wakeLock",
+    "mediaSession"
   ],
   "allowedHosts": []
 }

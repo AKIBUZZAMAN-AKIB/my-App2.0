@@ -416,3 +416,39 @@ describe('8. Screen Wake Lock', () => {
     await expect(p.navigator.wakeLock.request('screen')).rejects.toMatchObject({ name: 'NotAllowedError' });
   });
 });
+
+describe('9. Media Session', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('mediaSession', 'mediaSession.actions'));
+
+  it('validates actions and position state like the spec', async () => {
+    const p = page();
+    const session = p.navigator.mediaSession;
+    expect(() => session.setActionHandler('rewind', () => {})).toThrow(/MediaSessionAction/);
+    expect(() => session.setPositionState({ duration: -1 })).toThrow(/less than zero/);
+    expect(() => session.setPositionState({ duration: 10, position: 11 })).toThrow(/greater than the duration/);
+    expect(() => session.setPositionState({ duration: 10, position: 1, playbackRate: 0 })).toThrow(/zero/);
+    session.setPositionState({ duration: 10, position: 5 });
+  });
+
+  it('starts the native session, pushes state and runs action handlers', async () => {
+    const p = page({ results: { 'mediaSession.update': {} } });
+    const session = p.navigator.mediaSession;
+    const seen: any[] = [];
+    session.setActionHandler('play', (details: any) => seen.push(details));
+    session.metadata = new p.window.MediaMetadata({ title: 'Song', artist: 'Band', artwork: [{ src: 'cover.png' }] });
+    session.playbackState = 'playing';
+    await flush();
+    p.emit('mediaSession.actions', { type: 'handle', handle: 'media_1' });
+    await new Promise((r) => setTimeout(r, 5));
+    const update = p.calls.filter((c) => c.method === 'mediaSession.update').at(-1)!;
+    expect(update.args[0]).toMatchObject({ handle: 'media_1', metadata: { title: 'Song', artist: 'Band' }, playbackState: 'playing', actions: ['play'] });
+    p.emit('mediaSession.actions', { type: 'action', action: 'play' });
+    expect(seen).toEqual([{ action: 'play' }]);
+  });
+
+  it('host validates updates', async () => {
+    const { normalizeMediaUpdate } = await import('../bridge/web-api/media-session');
+    expect(normalizeMediaUpdate({ playbackState: 'playing', actions: ['play', 'bogus'], position: { duration: 10, position: 20 } })).toMatchObject({ state: 'playing', actions: ['play'], position: 10 });
+    expect(() => normalizeMediaUpdate({ playbackState: 'loading' })).toThrow();
+  });
+});
