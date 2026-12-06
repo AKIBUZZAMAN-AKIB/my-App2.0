@@ -10,9 +10,9 @@
  * - navigator.share/canShare -> share.show (capability: sharing). Text and http(s) URLs only; files are rejected.
  * - navigator.vibrate     -> haptics.vibrate (capability: haptics), only when WebView lacks it.
  *
- * Not shimmed (no host backing, or not possible in a WebView): Push API / service-worker
- * notifications, Web Bluetooth, WebUSB, Web Serial, WebHID, Web NFC, Badging, Contact Picker,
- * Screen Wake Lock, Web Payments, Web Install, Background Sync. See WEB_API_SHIM_SKIPPED.
+ * The other standard APIs come from bridge/web-api (one feature module each, see WEB_API_TODO.md).
+ * Not shimmed (no host backing, or not possible in a WebView): Web Payments, service-worker
+ * Push, WebHID, WebGPU, WebUSB, Web Serial. See WEB_API_SHIM_SKIPPED.
  */
 
 import { WEB_API_FEATURE_SHIMS, webApiFeatureShimSource } from './web-api';
@@ -20,16 +20,12 @@ import { WEB_API_FEATURE_SHIMS, webApiFeatureShimSource } from './web-api';
 export const WEB_API_SHIMS: readonly string[] = Object.freeze(['Notification', 'navigator.share', 'navigator.canShare', 'navigator.vibrate', ...WEB_API_FEATURE_SHIMS]);
 
 export const WEB_API_SHIM_SKIPPED: Readonly<Record<string, string>> = Object.freeze({
-  'PushManager': 'Needs a push service and service-worker wake-up that WebView does not provide; no host push backend.',
-  'navigator.bluetooth': 'Web Bluetooth is not available in WebView; a native bridge would need its own device chooser and pairing UI.',
-  'navigator.usb': 'WebUSB is not available in WebView; no host USB plugin.',
-  'navigator.serial': 'Web Serial is not available on Android.',
-  'navigator.hid': 'WebHID is not available on Android.',
-  'NDEFReader': 'Web NFC is not available in WebView; no host NFC plugin.',
-  'navigator.setAppBadge': 'Badging has no host plugin (launcher badges are per app, not per mini app).',
-  'navigator.contacts': 'Contact Picker has no host plugin and would expose personal data; needs its own capability first.',
-  'navigator.wakeLock': 'Screen Wake Lock has no host plugin (needs FLAG_KEEP_SCREEN_ON in the slot, a separate capability).',
   'PaymentRequest': 'Web Payments needs a payment app integration; not offered to mini apps.',
+  'PushManager': 'Needs a push service and service-worker wake-up that WebView does not provide; mini apps use NativeKit push (Push API item) instead.',
+  'navigator.hid': 'WebHID is not available on Android.',
+  'navigator.gpu': 'WebGPU is not exposed by Android WebView; no host GPU bridge.',
+  'navigator.usb': 'WebUSB is not available in WebView; USB serial devices are offered through NativeKit.serial instead.',
+  'navigator.serial': 'Web Serial is not available on Android; CDC-ACM USB serial is offered as NativeKit.serial (not navigator.serial).',
 });
 
 /** Source of the shim script. It must run after the bootstrap that defines window.NativeKit. */

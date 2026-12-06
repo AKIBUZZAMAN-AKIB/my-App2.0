@@ -530,3 +530,57 @@ describe('18. Web NFC', () => {
     expect(normalizeNdefRecords([{ recordType: 'example.com:t', data: 'AA==' }])).toEqual([{ recordType: 'example.com:t', data: 'AA==' }]);
   });
 });
+
+describe('11. Clipboard read', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('clipboardRead', 'clipboardRead.read'));
+
+  it('falls back to the host only on NotAllowedError', async () => {
+    const reject = (name: string) => () => Promise.reject(Object.assign(new Error('no'), { name }));
+    const p = page({ results: { 'clipboardRead.read': { text: 'copied', html: '<b>copied</b>' } }, navigatorExtra: { clipboard: Object.create({ readText: reject('NotAllowedError'), read: reject('NotAllowedError') }) } });
+    expect(await p.navigator.clipboard.readText()).toBe('copied');
+    const items = await p.navigator.clipboard.read();
+    expect(items[0].types).toEqual(['text/plain', 'text/html']);
+    const other = page({ navigatorExtra: { clipboard: Object.create({ readText: reject('NotFoundError'), read: reject('NotFoundError') }) } });
+    await expect(other.navigator.clipboard.readText()).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(other.calls).toEqual([]);
+  });
+});
+
+describe('12. Contact Picker', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('contactPicker', 'contacts.select'));
+
+  it('rejects empty and unknown properties with TypeError', async () => {
+    const p = page();
+    expect(await p.navigator.contacts.getProperties()).toEqual(['name', 'email', 'tel', 'address']);
+    await expect(p.navigator.contacts.select([])).rejects.toMatchObject({ name: 'TypeError' });
+    await expect(p.navigator.contacts.select(['icon'])).rejects.toMatchObject({ name: 'TypeError' });
+  });
+
+  it('host keeps only requested properties and at most one contact', async () => {
+    const { normalizeContact } = await import('../bridge/web-api/contact-picker');
+    expect(normalizeContact({ name: ['Ann'], email: ['a@x.test'], tel: ['1'] }, ['name', 'tel'])).toEqual({ name: ['Ann'], tel: ['1'] });
+  });
+});
+
+describe('13. Badging', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('badging', 'badging.set'));
+
+  it('maps arguments to set / clear and rejects bad numbers', async () => {
+    const p = page({ results: { 'badging.set': {}, 'badging.clear': {} } });
+    await p.navigator.setAppBadge();
+    await p.navigator.setAppBadge(5);
+    await p.navigator.setAppBadge(0);
+    await p.navigator.clearAppBadge();
+    await expect(p.navigator.setAppBadge(-1)).rejects.toMatchObject({ name: 'TypeError' });
+    expect(p.calls.map((c) => [c.method, c.args[0]])).toEqual([['badging.set', { flag: true }], ['badging.set', { contents: 5 }], ['badging.clear', undefined], ['badging.clear', undefined]]);
+  });
+
+  it('host validates the badge value', async () => {
+    const { normalizeBadge } = await import('../bridge/web-api/badging');
+    expect(normalizeBadge(undefined)).toBe('flag');
+    expect(normalizeBadge(0)).toBe(null);
+    expect(normalizeBadge(7)).toBe(7);
+    expect(() => normalizeBadge(1.5)).toThrow();
+    expect(() => normalizeBadge(-2)).toThrow();
+  });
+});

@@ -137,6 +137,21 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
     },
     events: { 'nfc.scan': { kind: 'entry', prompt: 'Read NFC tags you hold to your device' } },
   },
+  {
+    capability: 'clipboardRead', label: 'Read clipboard', description: 'Read text you copied (Clipboard read)',
+    methods: { 'clipboardRead.read': { kind: 'entry', tier: 'userVisible', prompt: 'Read the text you copied to the clipboard' } },
+  },
+  {
+    capability: 'contactPicker', label: 'Contact picker', description: 'Let you pick a contact to share with the app (Contact Picker)',
+    methods: { 'contacts.select': { kind: 'entry', tier: 'userVisible', prompt: 'Let you pick a contact to share with this app' } },
+  },
+  {
+    capability: 'badging', label: 'App badge', description: 'Show a count or dot on the app icon in Home and More (Badging)',
+    methods: {
+      'badging.set': { kind: 'entry', tier: 'light', prompt: 'Show a badge on this app\'s icon' },
+      'badging.clear': { kind: 'handle', tier: 'light' },
+    },
+  },
 ]);
 
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */

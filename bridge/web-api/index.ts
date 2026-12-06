@@ -19,6 +19,9 @@ import { dropSessionHandles, type WebApiEmit, type WebApiFeature, type WebApiLis
 import { screenOrientationFeature } from './screen-orientation';
 import { pictureInPictureFeature } from './picture-in-picture';
 import { webNfcFeature } from './web-nfc';
+import { clipboardReadFeature } from './clipboard-read';
+import { contactPickerFeature } from './contact-picker';
+import { badgingFeature } from './badging';
 
 export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   shareFilesFeature,
@@ -34,6 +37,9 @@ export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   screenOrientationFeature,
   pictureInPictureFeature,
   webNfcFeature,
+  clipboardReadFeature,
+  contactPickerFeature,
+  badgingFeature,
 ]);
 
 /** Every broker method of the web-platform features (also offered on window.NativeKit). */

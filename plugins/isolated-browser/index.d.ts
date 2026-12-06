@@ -230,6 +230,11 @@ export interface NativeKitWebPlatformPlugin extends Plugin {
   mediaSessionUpdate(options: { id: string; title: string; artist: string; album: string; artwork: string; artworkType: string; state: string; duration: number; position: number; rate: number; actions: string[] }): Promise<void>;
   mediaSessionStop(options: { id: string }): Promise<void>;
 
+  // 11. Clipboard read
+  clipboardRead(): Promise<{ text?: string; html?: string }>;
+  // 12. Contact Picker (resolves { contacts: [] } on cancel)
+  contactsSelect(options: { properties: string[] }): Promise<{ contacts: Array<{ name?: string[]; email?: string[]; tel?: string[]; address?: Array<Record<string, unknown>> }> }>;
+
   addListener(eventName: 'webPlatformEvent', listenerFunc: (event: WebPlatformEvent) => void): Promise<PluginListenerHandle>;
 }
 

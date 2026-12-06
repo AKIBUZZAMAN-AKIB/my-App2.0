@@ -127,7 +127,8 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 describe('web API shims', () => {
   it('documents what it shims and what it skips', () => {
     expect(WEB_API_SHIMS).toContain('Notification');
-    expect(Object.keys(WEB_API_SHIM_SKIPPED)).toEqual(expect.arrayContaining(['PushManager', 'navigator.bluetooth', 'navigator.usb', 'NDEFReader']));
+    expect(Object.keys(WEB_API_SHIM_SKIPPED).sort()).toEqual(['PaymentRequest', 'PushManager', 'navigator.gpu', 'navigator.hid', 'navigator.serial', 'navigator.usb']);
+    for (const name of Object.keys(WEB_API_SHIM_SKIPPED)) expect(WEB_API_SHIMS).not.toContain(name);
   });
 
   it('is part of the mini-app bootstrap', () => {

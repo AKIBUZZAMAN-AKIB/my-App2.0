@@ -45,6 +45,9 @@ enum MiniAppMethodCapabilities {
         "screenOrientation",
         "pictureInPicture",
         "nfc",
+        "clipboardRead",
+        "contactPicker",
+        "badging",
     ]
 
     static let methods: [String: String] = [
@@ -70,9 +73,13 @@ enum MiniAppMethodCapabilities {
         "backgroundSync.getTags": "backgroundSync",
         "backgroundSync.register": "backgroundSync",
         "backgroundSync.unregister": "backgroundSync",
+        "badging.clear": "badging",
+        "badging.set": "badging",
         "browser.open": "browser",
         "camera.getPhoto": "camera",
         "camera.pickImages": "camera",
+        "clipboardRead.read": "clipboardRead",
+        "contacts.select": "contactPicker",
         "data.createKey": "dataSharing",
         "data.listGrants": "dataSharing",
         "data.listKeys": "dataSharing",
@@ -260,6 +267,9 @@ enum MiniAppMethodCapabilities {
         "screenOrientation",
         "pictureInPicture",
         "nfc",
+        "clipboardRead",
+        "contactPicker",
+        "badging",
     ]
 
     /// Web-platform API capabilities: own-origin only, prompt by default.
@@ -277,6 +287,9 @@ enum MiniAppMethodCapabilities {
         "screenOrientation",
         "pictureInPicture",
         "nfc",
+        "clipboardRead",
+        "contactPicker",
+        "badging",
     ]
 
     /// Handle policy keys: no prompt, but still refused when blocked or disabled.
@@ -308,11 +321,15 @@ enum MiniAppMethodCapabilities {
         "pictureInPicture.exit",
         "events.pictureInPicture.changes",
         "nfc.cancel",
+        "badging.clear",
     ]
 
     /// Trusted-prompt text for web-platform entry calls (policy key -> text).
     static let prompts: [String: String] = [
         "backgroundSync.register": "Finish tasks once your device is back online",
+        "badging.set": "Show a badge on this app's icon",
+        "clipboardRead.read": "Read the text you copied to the clipboard",
+        "contacts.select": "Let you pick a contact to share with this app",
         "events.mediaSession.actions": "Show media controls on your lock screen and notification shade",
         "events.networkInformation.change": "See your connection type, estimated speed and data-saver setting",
         "events.nfc.scan": "Read NFC tags you hold to your device",

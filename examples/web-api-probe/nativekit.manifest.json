@@ -24,7 +24,10 @@
     "mediaSession",
     "screenOrientation",
     "pictureInPicture",
-    "nfc"
+    "nfc",
+    "clipboardRead",
+    "contactPicker",
+    "badging"
   ],
   "allowedHosts": []
 }

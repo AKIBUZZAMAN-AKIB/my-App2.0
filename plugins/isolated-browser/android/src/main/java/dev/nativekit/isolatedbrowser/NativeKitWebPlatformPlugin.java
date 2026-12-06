@@ -95,6 +95,12 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     @PluginMethod public void mediaSessionUpdate(PluginCall call) { WebMediaSession.update(getContext(), call); }
     @PluginMethod public void mediaSessionStop(PluginCall call) { WebMediaSession.stop(getContext(), call); }
 
+    /** Item 11: navigator.clipboard.read / readText fallback. */
+    @PluginMethod public void clipboardRead(PluginCall call) { WebPickers.clipboardRead(getContext(), call); }
+
+    /** Item 12: navigator.contacts.select (ACTION_PICK, picked contact only). */
+    @PluginMethod public void contactsSelect(PluginCall call) { WebPickers.contactsSelect(getContext(), call); }
+
     void releaseAll(String sessionId) {
         WebSpeech.release(sessionId, emitter);
         WebMediaSession.release(getContext(), sessionId);

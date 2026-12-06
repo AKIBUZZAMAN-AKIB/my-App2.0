@@ -43,6 +43,9 @@
     <button id="orient">Lock landscape</button>
     <button id="pip">Picture-in-picture</button>
     <button id="nfc">NFC scan</button>
+    <button id="clipread">Read clipboard</button>
+    <button id="contacts">Pick contact</button>
+    <button id="badge">App badge</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -73,6 +76,9 @@
       ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
       ['requestPictureInPicture', () => window.HTMLVideoElement && HTMLVideoElement.prototype.requestPictureInPicture],
       ['NDEFReader', () => window.NDEFReader],
+      ['navigator.clipboard.readText', () => navigator.clipboard && navigator.clipboard.readText],
+      ['navigator.contacts', () => navigator.contacts && navigator.contacts.select],
+      ['navigator.setAppBadge', () => navigator.setAppBadge],
       ['navigator.setAppBadge', () => navigator.setAppBadge],
       ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
       ['PushManager', () => window.PushManager],
@@ -137,6 +143,9 @@
     run('orient', async () => { await screen.orientation.lock('landscape'); setTimeout(() => screen.orientation.unlock(), 5000); return 'locked to landscape for 5 s'; });
     run('pip', async () => { const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = 'data:video/mp4;base64,'; document.body.append(v); await new Promise((r) => { v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 1500); }); const w = await v.requestPictureInPicture(); return 'pip window ' + w.width + 'x' + w.height; });
     run('nfc', async () => { const r = new NDEFReader(); await r.scan(); r.onreading = (e) => log('nfc ' + e.serialNumber + ': ' + e.message.records.map((x) => x.recordType).join(',')); return 'hold a tag to the device'; });
+    run('clipread', async () => 'clipboard: ' + JSON.stringify(await navigator.clipboard.readText()));
+    run('contacts', async () => JSON.stringify(await navigator.contacts.select(['name', 'email', 'tel'], { multiple: false })));
+    run('badge', async () => { await navigator.setAppBadge(3); return 'badge 3 set (see More)'; });
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
   </script>

@@ -120,19 +120,19 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: real `lock()` is tried first and only a `NotSupportedError` from it falls back; types `any`, `natural`, `landscape`, `portrait`, `portrait-primary`, `portrait-secondary`, `landscape-primary`, `landscape-secondary`; a new lock aborts the pending one with `AbortError`; `unlock()` is synchronous.
 
 ### 11. Clipboard read
-- [ ] Standard API: `navigator.clipboard.readText()`, `navigator.clipboard.read()` (`ClipboardItem` with `text/plain`, `text/html`).
+- [x] Standard API: `navigator.clipboard.readText()`, `navigator.clipboard.read()` (`ClipboardItem` with `text/plain`, `text/html`).
 - Native backing: `ClipboardManager` in the host process (same UID as the focused slot).
 - Capability: `clipboardRead`; `clipboardRead.read`.
 - Accuracy: real read tried first, fallback only on `NotAllowedError`; user activation and document focus required; `permissions.query({name:'clipboard-read'})`.
 
 ### 12. Contact Picker
-- [ ] Standard API: `navigator.contacts.select(properties, { multiple })`, `navigator.contacts.getProperties()`, `ContactsManager`.
+- [x] Standard API: `navigator.contacts.select(properties, { multiple })`, `navigator.contacts.getProperties()`, `ContactsManager`.
 - Native backing: `ACTION_PICK` on `ContactsContract.Contacts`; only the picked contact is read through the granted URI (no `READ_CONTACTS`).
 - Capability: `contactPicker`; `contacts.select`.
 - Accuracy: user activation, top-level only; `TypeError` for empty / unknown properties; `InvalidStateError` while a picker is open; resolves `[]` on cancel (spec); properties `name`, `email`, `tel`, `address`; `multiple: true` returns at most one (Android picker limit, documented).
 
 ### 13. Badging
-- [ ] Standard API: `navigator.setAppBadge(contents?)`, `navigator.clearAppBadge()`.
+- [x] Standard API: `navigator.setAppBadge(contents?)`, `navigator.clearAppBadge()`.
 - Native backing: none needed: host JS stores the badge per app id and draws it on the app's own Home / More icon (not the launcher icon).
 - Capability: `badging`; `badging.set`, handle `badging.clear`.
 - Accuracy: `setAppBadge(0)` == clear; negative / non-integer -> `TypeError`; no argument = flag badge (dot).
