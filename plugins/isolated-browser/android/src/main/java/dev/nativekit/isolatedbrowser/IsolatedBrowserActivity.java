@@ -130,6 +130,8 @@ public class IsolatedBrowserActivity extends Activity {
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_INTEGRITY = "integrity";
     static final String EXTRA_ENTRY = "entry";
+    /** Optional "?a=b" the entry page opens with (Web Share Target GET params, item 16). */
+    static final String EXTRA_START_QUERY = "startQuery";
     static final String EXTRA_BOOTSTRAP = "bootstrap";
     static final String EXTRA_ALLOWED_HOSTS = "allowedHosts";
     static final String EXTRA_BLOCKED_HOSTS = "blockedHosts";
@@ -379,7 +381,7 @@ public class IsolatedBrowserActivity extends Activity {
             if (!packageRoot.isDirectory() || !IsolatedAppStore.resolveInside(packageRoot, entry).isFile()) throw new IllegalStateException("Staged package is missing");
             originHost = IsolatedAppStore.originHost(appId);
             origin = "https://" + originHost;
-            startUrl = origin + "/" + entry;
+            startUrl = origin + "/" + entry + validStartQuery(intent.getStringExtra(EXTRA_START_QUERY));
             allowDirectNetwork = intent.getBooleanExtra(EXTRA_ALLOW_DIRECT_NETWORK, false);
             {
                 String mode = intent.getStringExtra(EXTRA_NETWORK_MODE);
@@ -1455,5 +1457,15 @@ public class IsolatedBrowserActivity extends Activity {
             difference |= a ^ b;
         }
         return difference == 0;
+    }
+
+    /** A query string the host built ("?k=v&..."), or "" when absent or not a plain query. */
+    static String validStartQuery(String query) {
+        if (query == null || query.isEmpty() || query.length() > 8192 || query.charAt(0) != '?') return "";
+        for (int i = 0; i < query.length(); i++) {
+            char c = query.charAt(i);
+            if (c <= 0x20 || c >= 0x7f || c == '#' || c == '\\') return "";
+        }
+        return query;
     }
 }

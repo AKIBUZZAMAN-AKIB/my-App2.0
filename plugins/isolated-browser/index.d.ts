@@ -37,6 +37,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     title: string;
     integrity: string;
     entry: string;
+    /** Optional "?k=v" the entry opens with (Web Share Target, Android only). */
+    startQuery?: string;
     bootstrap: string;
     allowedHosts: string[];
     allowDirectNetwork: boolean;
@@ -238,6 +240,29 @@ export interface NativeKitWebPlatformPlugin extends Plugin {
   // 14. BarcodeDetector (image: Base64 JPEG / PNG bytes)
   barcodeFormats(): Promise<{ formats: string[] }>;
   barcodeDetect(options: { image: string; formats: string[] }): Promise<{ barcodes: Array<{ rawValue: string; format: string; boundingBox: { x: number; y: number; width: number; height: number }; cornerPoints: Array<{ x: number; y: number }> }> }>;
+  // Item 16: Web Share Target.
+  shareTargetPending(): Promise<{ share?: { shareId: string; title?: string; text?: string; url?: string; files: Array<{ name: string; type: string; size: number }> } }>;
+  shareTargetChoose(options: { shareId: string; apps: Array<{ id: string; name: string }> }): Promise<{ appId?: string }>;
+  shareTargetRead(options: { shareId: string; index: number; offset: number; length: number }): Promise<{ data: string; eof: boolean }>;
+  shareTargetDiscard(options: { shareId: string }): Promise<void>;
+  // Item 17: Web Bluetooth. Ids are per session; services "uuid#instance", characteristics "service/uuid#instance".
+  bluetoothAvailability(): Promise<{ available: boolean }>;
+  bluetoothRequestDevice(options: { sessionId: string; appName: string; filters: unknown[]; acceptAllDevices: boolean }): Promise<{ deviceId?: string; name?: string }>;
+  bluetoothConnect(options: { sessionId: string; deviceId: string }): Promise<void>;
+  bluetoothDisconnect(options: { sessionId: string; deviceId: string }): Promise<void>;
+  bluetoothForget(options: { sessionId: string; deviceId: string }): Promise<void>;
+  bluetoothServices(options: { sessionId: string; deviceId: string }): Promise<{ services: Array<{ uuid: string; id: string }> }>;
+  bluetoothCharacteristics(options: { sessionId: string; deviceId: string; service: string }): Promise<{ characteristics: Array<{ uuid: string; id: string; properties: Record<string, boolean> }> }>;
+  bluetoothRead(options: { sessionId: string; deviceId: string; characteristic: string }): Promise<{ value: string }>;
+  bluetoothWrite(options: { sessionId: string; deviceId: string; characteristic: string; value: string; mode: 'default' | 'with' | 'without' }): Promise<void>;
+  bluetoothNotify(options: { sessionId: string; deviceId: string; characteristic: string; enable: boolean }): Promise<void>;
+  // Item 19: USB OTG serial (CDC-ACM).
+  serialRequestPort(options: { sessionId: string; appName: string; filters: Array<{ usbVendorId?: number; usbProductId?: number }> }): Promise<{ portId?: string; usbVendorId?: number; usbProductId?: number }>;
+  serialOpen(options: { sessionId: string; portId: string; baudRate: number; dataBits: number; stopBits: number; parity: 'none' | 'even' | 'odd'; bufferSize: number; flowControl: 'none' }): Promise<void>;
+  serialWrite(options: { sessionId: string; portId: string; data: string }): Promise<{ written: number }>;
+  serialSetSignals(options: { sessionId: string; portId: string; dataTerminalReady?: boolean; requestToSend?: boolean; break?: boolean }): Promise<void>;
+  serialClose(options: { sessionId: string; portId: string }): Promise<void>;
+  serialForget(options: { sessionId: string; portId: string }): Promise<void>;
 
   addListener(eventName: 'webPlatformEvent', listenerFunc: (event: WebPlatformEvent) => void): Promise<PluginListenerHandle>;
 }

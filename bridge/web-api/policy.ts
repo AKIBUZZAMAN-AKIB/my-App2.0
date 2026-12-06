@@ -156,6 +156,46 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
     capability: 'barcodeDetector', label: 'Barcode scanning', description: 'Find barcodes and QR codes in images the app already has (BarcodeDetector)',
     methods: { 'barcodeDetector.detect': { kind: 'entry', tier: 'light', prompt: 'Scan images for barcodes and QR codes' } },
   },
+  {
+    // No entry call: the host chooser that opens the app for a share IS the user's decision
+    // (only apps with a matching share_target that do not block shareTarget are listed).
+    capability: 'shareTarget', label: 'Receive shares', description: 'Receive text, links and files you share to the app from other apps (Web Share Target)',
+    methods: {
+      'shareTarget.files': { kind: 'handle', tier: 'light' },
+      'shareTarget.read': { kind: 'handle', tier: 'light' },
+    },
+  },
+  {
+    capability: 'bluetooth', label: 'Bluetooth devices', description: 'Connect to Bluetooth Low Energy devices you pick and talk to them (Web Bluetooth)',
+    methods: {
+      'bluetooth.requestDevice': { kind: 'entry', tier: 'userVisible', prompt: 'Find and connect to a Bluetooth device you pick' },
+      'bluetooth.getAvailability': { kind: 'entry', tier: 'light', prompt: 'Check whether this device has Bluetooth' },
+      'bluetooth.connect': { kind: 'handle', tier: 'medium' },
+      'bluetooth.disconnect': { kind: 'handle', tier: 'light' },
+      'bluetooth.getPrimaryServices': { kind: 'handle', tier: 'light' },
+      'bluetooth.getCharacteristics': { kind: 'handle', tier: 'light' },
+      'bluetooth.readValue': { kind: 'handle', tier: 'light' },
+      'bluetooth.writeValue': { kind: 'handle', tier: 'light' },
+      'bluetooth.startNotifications': { kind: 'handle', tier: 'light' },
+      'bluetooth.stopNotifications': { kind: 'handle', tier: 'light' },
+      'bluetooth.forget': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'bluetooth.events': { kind: 'handle' } },
+  },
+  {
+    capability: 'serial', label: 'USB serial devices', description: 'Talk to a USB serial device (CDC-ACM) you plug in and pick (NativeKit.serial)',
+    methods: {
+      'serial.requestPort': { kind: 'entry', tier: 'userVisible', prompt: 'Connect to a USB serial device you pick' },
+      'serial.getPorts': { kind: 'handle', tier: 'light' },
+      'serial.getInfo': { kind: 'handle', tier: 'light' },
+      'serial.open': { kind: 'handle', tier: 'medium' },
+      'serial.write': { kind: 'handle', tier: 'light' },
+      'serial.setSignals': { kind: 'handle', tier: 'light' },
+      'serial.close': { kind: 'handle', tier: 'light' },
+      'serial.forget': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'serial.data': { kind: 'handle' } },
+  },
 ]);
 
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */

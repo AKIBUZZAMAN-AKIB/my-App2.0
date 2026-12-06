@@ -23,6 +23,9 @@ import { clipboardReadFeature } from './clipboard-read';
 import { contactPickerFeature } from './contact-picker';
 import { badgingFeature } from './badging';
 import { barcodeDetectorFeature } from './barcode-detector';
+import { shareTargetFeature } from './share-target';
+import { bluetoothFeature } from './bluetooth';
+import { serialFeature } from './serial';
 
 export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   shareFilesFeature,
@@ -42,6 +45,9 @@ export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   contactPickerFeature,
   badgingFeature,
   barcodeDetectorFeature,
+  shareTargetFeature,
+  bluetoothFeature,
+  serialFeature,
 ]);
 
 /** Every broker method of the web-platform features (also offered on window.NativeKit). */

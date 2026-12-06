@@ -207,5 +207,25 @@
       android:launchMode="standard"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
       android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- Web Share Target (item 16): what other apps share to. HOST process, no UI; the host
+         chooser then asks which mini app (with a matching share_target) receives it. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppShareTargetActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:label="Mini app"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.SEND_MULTIPLE" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+      </intent-filter>
+    </activity>
   </application>
 </manifest>

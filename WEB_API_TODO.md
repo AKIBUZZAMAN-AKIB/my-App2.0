@@ -150,7 +150,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: user activation; `InvalidStateError` for `readyState === HAVE_NOTHING` / `disablePictureInPicture`; `NotSupportedError` when the device has no PiP; leave event when the user closes / expands PiP.
 
 ### 16. Share Target
-- [ ] Standard API: manifest `share_target` (`action`, `method: GET`, `params: { title, text, url }`, optional `files`).
+- [x] Standard API: manifest `share_target` (`action`, `method: GET`, `params: { title, text, url }`, optional `files`).
 - Native backing: exported `MiniAppShareTargetActivity` with `ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent filters, host chooser listing only apps that declare `share_target` and are not blocked, then opens the app at `action?title=&text=&url=`.
 - Capability: `shareTarget`; handle `shareTarget.files` (files of the share the user routed to this app).
 - Accuracy: the host chooser is the trusted prompt (the user picks the receiving app every time); GET params named by the manifest; files only via `NativeKit.shareTarget.files()` once, max 10 files / 16 MiB.
@@ -158,7 +158,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 ## HARD
 
 ### 17. Web Bluetooth
-- [ ] Standard API: `navigator.bluetooth.requestDevice({ filters | acceptAllDevices, optionalServices })`, `getAvailability()`, `BluetoothDevice` (`gatt`, `gattserverdisconnected`), `BluetoothRemoteGATTServer`, `...Service`, `...Characteristic` (`readValue`, `writeValue`, `writeValueWithResponse`, `writeValueWithoutResponse`, `startNotifications`, `stopNotifications`, `characteristicvaluechanged`).
+- [x] Standard API: `navigator.bluetooth.requestDevice({ filters | acceptAllDevices, optionalServices })`, `getAvailability()`, `BluetoothDevice` (`gatt`, `gattserverdisconnected`), `BluetoothRemoteGATTServer`, `...Service`, `...Characteristic` (`readValue`, `writeValue`, `writeValueWithResponse`, `writeValueWithoutResponse`, `startNotifications`, `stopNotifications`, `characteristicvaluechanged`).
 - Native backing: `BluetoothLeScanner` + `BluetoothGatt` in the host process; host device chooser (`MiniAppChooserActivity`) streams scan results. The Bluetooth (Nearby Chat) app uses Nearby Connections, not GATT, so only its permission handling and manifest entries are reused.
 - Capability: `bluetooth`; entries `bluetooth.requestDevice|getAvailability`, handle `bluetooth.connect|disconnect|getPrimaryServices|getCharacteristics|readValue|writeValue|startNotifications|stopNotifications|forget`, handle event `bluetooth.events`.
 - Accuracy: user activation; `TypeError` for empty filters; `NotFoundError` when the user cancels; `SecurityError` for services outside filters + `optionalServices` and for GATT blocklist UUIDs; `NetworkError` when not connected.
@@ -170,11 +170,11 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: top-level browsing context + user activation for first use; `AbortSignal` support (`AbortError`); `NotSupportedError` without NFC hardware; `NotReadableError` when disabled; `permissions.query({name:'nfc'})`.
 
 ### 19. Serial over USB OTG (`NativeKit.serial`, not `navigator.serial`)
-- [ ] API: `NativeKit.serial.requestPort({ filters })`, `getPorts()`, `SerialPort`-shaped object (`open({ baudRate, dataBits, stopBits, parity, bufferSize })`, `readable`, `writable`, `setSignals`, `getInfo`, `close`, `forget`).
+- [x] API: `NativeKit.serial.requestPort({ filters })`, `getPorts()`, `SerialPort`-shaped object (`open({ baudRate, dataBits, stopBits, parity, bufferSize })`, `readable`, `writable`, `setSignals`, `getInfo`, `close`, `forget`).
 - Native backing: `UsbManager` + USB host API (CDC-ACM: `SET_LINE_CODING`, `SET_CONTROL_LINE_STATE`, bulk IN/OUT), host chooser + Android USB permission dialog.
 - Capability: `serial`; entry `serial.requestPort`, handle `serial.getPorts|open|write|close|setSignals|getInfo|forget`, handle event `serial.data`.
 - Accuracy: user activation; `NotFoundError` on cancel; `InvalidStateError` for double open / closed port; `NetworkError` on device loss; only CDC-ACM class devices (FTDI / CH340 / CP210x vendor protocols are not implemented).
 
 ## SKIP (documented in `WEB_API_SHIM_SKIPPED`)
 
-- [ ] Web Payments (`PaymentRequest`), real service-worker Push (`PushManager`), WebHID (`navigator.hid`), WebGPU (`navigator.gpu`), WebUSB (`navigator.usb`), `navigator.serial`.
+- [x] Web Payments (`PaymentRequest`), real service-worker Push (`PushManager`), WebHID (`navigator.hid`), WebGPU (`navigator.gpu`), WebUSB (`navigator.usb`), `navigator.serial`.

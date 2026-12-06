@@ -602,3 +602,165 @@ describe('14. BarcodeDetector', () => {
       .toEqual([{ rawValue: 'x', format: 'qr_code', boundingBox: { x: 1, y: 2, width: 3, height: 0 }, cornerPoints: [{ x: 1, y: 1 }] }]);
   });
 });
+
+describe('16. Share Target', () => {
+  it('has its own capability that starts at ask; the host chooser is the prompt (no entry call)', () => {
+    const item = policyItem('shareTarget');
+    expect(item.methods['shareTarget.files']?.kind).toBe('handle');
+    expect(Object.values(item.methods).some((method) => method.kind === 'entry')).toBe(false);
+    expect(APP_BROWSER_CAPABILITIES).toContain('shareTarget' as any);
+    expect(MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES).toContain('shareTarget');
+    expect(read('app.config.schema.json')).toContain('"shareTarget"');
+  });
+
+  it('parses the manifest share_target against the package', async () => {
+    const { parseManifestShareTarget } = await import('../bridge/web-api/share-target');
+    const files = new Set(['index.html', 'share.html']);
+    const parse = (raw: unknown) => parseManifestShareTarget(raw, (p) => p, (p) => files.has(p));
+    expect(parse(undefined)).toBeUndefined();
+    expect(parse({ action: '/share.html?x=1', method: 'GET', params: { title: 't', text: 'body', url: 'link' } }))
+      .toEqual({ action: 'share.html', params: { title: 't', text: 'body', url: 'link' } });
+    expect(parse({ action: 'share.html', params: { files: { name: 'f', accept: 'image/*' } } })?.files).toEqual([{ name: 'f', accept: ['image/*'] }]);
+    expect(() => parse({ action: 'missing.html', params: { text: 't' } })).toThrow();
+    expect(() => parse({ action: 'share.html', params: {} })).toThrow();
+    expect(() => parse({ action: 'share.html', params: { text: 'a b' } })).toThrow();
+    expect(() => parse({ action: 'share.html', method: 'PUT', params: { text: 't' } })).toThrow();
+  });
+
+  it('builds the GET query from the manifest names and matches files by accept', async () => {
+    const { shareTargetQuery, shareTargetAccepts } = await import('../bridge/web-api/share-target');
+    const target = { action: 'share.html', params: { title: 'subject', text: 'body' }, files: [{ name: 'f', accept: ['image/*', '.pdf'] }] };
+    expect(shareTargetQuery(target, { title: 'Hi', text: 'see', url: 'https://x.test/a' })).toBe('?subject=Hi&body=see+https%3A%2F%2Fx.test%2Fa');
+    expect(shareTargetQuery({ action: 'a.html', params: {} }, { text: 'x' })).toBe('');
+    const share = (files: any[]) => ({ shareId: 'share-1234', files });
+    expect(shareTargetAccepts(target, share([{ name: 'a.png', type: 'image/png', size: 1 }]))).toBe(true);
+    expect(shareTargetAccepts(target, share([{ name: 'doc.PDF', type: 'application/octet-stream', size: 1 }]))).toBe(true);
+    expect(shareTargetAccepts(target, share([{ name: 'a.txt', type: 'text/plain', size: 1 }]))).toBe(false);
+    expect(shareTargetAccepts({ action: 'a.html', params: { text: 't' } }, share([{ name: 'a.png', type: 'image/png', size: 1 }]))).toBe(false);
+  });
+
+  it('exposes NativeKit.shareTarget.files() once and reassembles chunked files', async () => {
+    const p = page({ results: {
+      'shareTarget.files': { files: [{ index: 0, name: 'a.txt', type: 'text/plain', size: 5 }] },
+      'shareTarget.read': (options: any) => options.offset === 0 ? { data: btoa('hel'), eof: false } : { data: btoa('lo'), eof: true },
+    } });
+    const files = await p.window.NativeKit.shareTarget.files();
+    expect(files).toHaveLength(1);
+    expect(files[0].name).toBe('a.txt');
+    expect(await files[0].text()).toBe('hello');
+    expect(await p.window.NativeKit.shareTarget.files()).toEqual([]);
+    expect(p.calls.filter((c) => c.method === 'shareTarget.files')).toHaveLength(1);
+  });
+
+  it('declares the exported share activity in the host process', () => {
+    const manifest = read('plugins/isolated-browser/android/src/main/AndroidManifest.xml');
+    const entry = manifest.match(/<activity\s+android:name="dev\.nativekit\.isolatedbrowser\.MiniAppShareTargetActivity"[\s\S]*?<\/activity>/)?.[0];
+    expect(entry).toBeTruthy();
+    expect(entry).not.toContain('android:process');
+    expect(entry).toContain('android.intent.action.SEND');
+    expect(entry).toContain('android.intent.action.SEND_MULTIPLE');
+    const java = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/WebShareTarget.java');
+    expect(java).toContain('MAX_FILES = 10');
+    expect(java).toContain('MAX_TOTAL_BYTES = 16L * 1024 * 1024');
+  });
+});
+
+describe('17. Web Bluetooth', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('bluetooth', 'bluetooth.requestDevice'));
+
+  it('host validates requestDevice options, resolves names and applies the blocklist', async () => {
+    const { normalizeRequestDeviceOptions, resolveBluetoothUuid } = await import('../bridge/web-api/bluetooth');
+    expect(resolveBluetoothUuid('heart_rate')).toBe('0000180d-0000-1000-8000-00805f9b34fb');
+    expect(resolveBluetoothUuid(0x180f)).toBe('0000180f-0000-1000-8000-00805f9b34fb');
+    expect(() => resolveBluetoothUuid('HEART')).toThrow();
+    expect(() => normalizeRequestDeviceOptions({})).toThrow(/filters/);
+    expect(() => normalizeRequestDeviceOptions({ filters: [] })).toThrow();
+    expect(() => normalizeRequestDeviceOptions({ filters: [{}] })).toThrow();
+    expect(() => normalizeRequestDeviceOptions({ acceptAllDevices: true, filters: [{ name: 'x' }] })).toThrow();
+    expect(() => normalizeRequestDeviceOptions({ filters: [{ services: ['human_interface_device'] }] })).toThrow(/blocklisted/);
+    const normalized = normalizeRequestDeviceOptions({ filters: [{ services: ['heart_rate'] }, { namePrefix: 'Dev' }], optionalServices: ['battery_service', 0x1812] });
+    expect(normalized.filters).toEqual([{ services: ['0000180d-0000-1000-8000-00805f9b34fb'] }, { namePrefix: 'Dev' }]);
+    expect(normalized.allowed.sort()).toEqual(['0000180d-0000-1000-8000-00805f9b34fb', '0000180f-0000-1000-8000-00805f9b34fb']);
+    expect(normalizeRequestDeviceOptions({ acceptAllDevices: true }).allowed).toEqual([]);
+  });
+
+  it('shim requires user activation and maps a cancelled chooser to NotFoundError', async () => {
+    const inactive = page({ active: false });
+    await expect(inactive.navigator.bluetooth.requestDevice({ acceptAllDevices: true })).rejects.toMatchObject({ name: 'NotAllowedError' });
+    const p = page({ results: { 'bluetooth.requestDevice': Object.assign(new Error('User cancelled'), { code: 'NOT_FOUND' }) } });
+    await expect(p.navigator.bluetooth.requestDevice({ acceptAllDevices: true })).rejects.toMatchObject({ name: 'NotFoundError' });
+    expect(p.window.BluetoothUUID.getService('battery_service')).toBe('0000180f-0000-1000-8000-00805f9b34fb');
+  });
+
+  it('connects, reads and gets notifications through the device handle', async () => {
+    const p = page({ results: {
+      'bluetooth.requestDevice': { handle: 'h1', id: 'h1', name: 'Band' },
+      'bluetooth.connect': { connected: true },
+      'bluetooth.getPrimaryServices': { services: [{ uuid: '0000180f-0000-1000-8000-00805f9b34fb', id: '0000180f-0000-1000-8000-00805f9b34fb#1' }] },
+      'bluetooth.getCharacteristics': { characteristics: [{ uuid: '00002a19-0000-1000-8000-00805f9b34fb', id: '0000180f-0000-1000-8000-00805f9b34fb#1/00002a19-0000-1000-8000-00805f9b34fb#2', properties: { read: true, notify: true } }] },
+      'bluetooth.readValue': { value: btoa(String.fromCharCode(87)) },
+      'bluetooth.startNotifications': {},
+    } });
+    const device = await p.navigator.bluetooth.requestDevice({ filters: [{ services: ['battery_service'] }] });
+    expect(device.name).toBe('Band');
+    await expect(device.gatt.getPrimaryService('battery_service')).rejects.toMatchObject({ name: 'NetworkError' });
+    await device.gatt.connect();
+    expect(device.gatt.connected).toBe(true);
+    const service = await device.gatt.getPrimaryService('battery_service');
+    const characteristic = await service.getCharacteristic('battery_level');
+    expect((await characteristic.readValue()).getUint8(0)).toBe(87);
+    await characteristic.startNotifications();
+    const seen: number[] = [];
+    characteristic.addEventListener('characteristicvaluechanged', () => seen.push(characteristic.value.getUint8(0)));
+    p.emit('bluetooth.events', { type: 'valuechanged', characteristic: '0000180f-0000-1000-8000-00805f9b34fb#1/00002a19-0000-1000-8000-00805f9b34fb#2', value: btoa(String.fromCharCode(42)) });
+    expect(seen).toEqual([42]);
+    let disconnected = 0;
+    device.addEventListener('gattserverdisconnected', () => { disconnected += 1; });
+    p.emit('bluetooth.events', { type: 'disconnected' });
+    expect(device.gatt.connected).toBe(false);
+    expect(disconnected).toBe(1);
+    expect(await p.navigator.bluetooth.getDevices()).toHaveLength(1);
+  });
+});
+
+describe('19. USB serial (NativeKit.serial)', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('serial', 'serial.requestPort'));
+
+  it('host validates filters and SerialOptions', async () => {
+    const { normalizeSerialFilters, normalizeSerialOptions } = await import('../bridge/web-api/serial');
+    expect(normalizeSerialFilters({ filters: [{ usbVendorId: 0x2341, usbProductId: 0x43 }] })).toEqual([{ usbVendorId: 0x2341, usbProductId: 0x43 }]);
+    expect(() => normalizeSerialFilters({ filters: [{ usbProductId: 1 }] })).toThrow();
+    expect(() => normalizeSerialFilters({ filters: [{}] })).toThrow();
+    expect(normalizeSerialOptions({ baudRate: 9600 })).toEqual({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'none', bufferSize: 255, flowControl: 'none' });
+    expect(() => normalizeSerialOptions({})).toThrow();
+    expect(() => normalizeSerialOptions({ baudRate: 9600, dataBits: 6 })).toThrow();
+    expect(() => normalizeSerialOptions({ baudRate: 9600, parity: 'mark' })).toThrow();
+    expect(() => normalizeSerialOptions({ baudRate: 9600, flowControl: 'hardware' })).toThrow();
+  });
+
+  it('does not define navigator.serial and needs user activation', async () => {
+    const inactive = page({ active: false });
+    expect(inactive.navigator.serial).toBeUndefined();
+    await expect(inactive.window.NativeKit.serial.requestPort()).rejects.toMatchObject({ name: 'NotAllowedError' });
+    const p = page({ results: { 'serial.requestPort': Object.assign(new Error('none'), { code: 'NOT_FOUND' }) } });
+    await expect(p.window.NativeKit.serial.requestPort()).rejects.toMatchObject({ name: 'NotFoundError' });
+  });
+
+  it('opens once, writes, and reports InvalidStateError for double open and closed ports', async () => {
+    const p = page({ results: {
+      'serial.requestPort': { handle: 's1', usbVendorId: 0x2341, usbProductId: 0x43 },
+      'serial.open': {}, 'serial.close': {}, 'serial.setSignals': {},
+      'serial.getPorts': { ports: [{ handle: 's1', usbVendorId: 0x2341, usbProductId: 0x43 }] },
+    } });
+    const port = await p.window.NativeKit.serial.requestPort({ filters: [{ usbVendorId: 0x2341 }] });
+    expect(port.getInfo()).toEqual({ usbVendorId: 0x2341, usbProductId: 0x43 });
+    expect((await p.window.NativeKit.serial.getPorts())[0]).toBe(port);
+    await expect(port.setSignals({ dataTerminalReady: true })).rejects.toMatchObject({ name: 'InvalidStateError' });
+    await port.open({ baudRate: 115200 });
+    await expect(port.open({ baudRate: 115200 })).rejects.toMatchObject({ name: 'InvalidStateError' });
+    await port.setSignals({ dataTerminalReady: false });
+    await port.close();
+    await expect(port.close()).rejects.toMatchObject({ name: 'InvalidStateError' });
+    expect(p.calls.find((c) => c.method === 'serial.open')?.args[0]).toEqual({ handle: 's1', options: { baudRate: 115200 } });
+  });
+});

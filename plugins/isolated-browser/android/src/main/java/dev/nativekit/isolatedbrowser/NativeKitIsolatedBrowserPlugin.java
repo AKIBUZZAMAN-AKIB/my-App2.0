@@ -322,6 +322,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(IsolatedBrowserActivity.EXTRA_TITLE, title);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_INTEGRITY, integrity);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ENTRY, entry);
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_START_QUERY, IsolatedBrowserActivity.validStartQuery(call.getString("startQuery", "")));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_BOOTSTRAP, required(call, "bootstrap"));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ALLOWED_HOSTS, stringArray(call.getArray("allowedHosts")));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_BLOCKED_HOSTS, stringArray(call.getArray("blockedHosts")));

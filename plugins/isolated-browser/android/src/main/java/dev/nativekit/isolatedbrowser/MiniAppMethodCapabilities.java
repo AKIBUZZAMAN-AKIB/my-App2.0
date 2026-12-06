@@ -53,6 +53,9 @@ final class MiniAppMethodCapabilities {
         "contactPicker",
         "badging",
         "barcodeDetector",
+        "shareTarget",
+        "bluetooth",
+        "serial",
     };
 
     static final Map<String, String> METHODS;
@@ -98,6 +101,17 @@ final class MiniAppMethodCapabilities {
         methods.put("badging.clear", "badging");
         methods.put("badging.set", "badging");
         methods.put("barcodeDetector.detect", "barcodeDetector");
+        methods.put("bluetooth.connect", "bluetooth");
+        methods.put("bluetooth.disconnect", "bluetooth");
+        methods.put("bluetooth.forget", "bluetooth");
+        methods.put("bluetooth.getAvailability", "bluetooth");
+        methods.put("bluetooth.getCharacteristics", "bluetooth");
+        methods.put("bluetooth.getPrimaryServices", "bluetooth");
+        methods.put("bluetooth.readValue", "bluetooth");
+        methods.put("bluetooth.requestDevice", "bluetooth");
+        methods.put("bluetooth.startNotifications", "bluetooth");
+        methods.put("bluetooth.stopNotifications", "bluetooth");
+        methods.put("bluetooth.writeValue", "bluetooth");
         methods.put("browser.open", "browser");
         methods.put("camera.getPhoto", "camera");
         methods.put("camera.pickImages", "camera");
@@ -194,10 +208,20 @@ final class MiniAppMethodCapabilities {
         methods.put("secureStorage.get", "secureStorage");
         methods.put("secureStorage.remove", "secureStorage");
         methods.put("secureStorage.set", "secureStorage");
+        methods.put("serial.close", "serial");
+        methods.put("serial.forget", "serial");
+        methods.put("serial.getInfo", "serial");
+        methods.put("serial.getPorts", "serial");
+        methods.put("serial.open", "serial");
+        methods.put("serial.requestPort", "serial");
+        methods.put("serial.setSignals", "serial");
+        methods.put("serial.write", "serial");
         methods.put("share.canShare", "sharing");
         methods.put("share.files", "shareFiles");
         methods.put("share.show", "sharing");
         methods.put("share.stage", "shareFiles");
+        methods.put("shareTarget.files", "shareTarget");
+        methods.put("shareTarget.read", "shareTarget");
         methods.put("speechRecognition.abort", "speechRecognition");
         methods.put("speechRecognition.stop", "speechRecognition");
         methods.put("speechSynthesis.cancel", "speechSynthesis");
@@ -227,6 +251,7 @@ final class MiniAppMethodCapabilities {
         subscriptions.put("apps.message", "messaging");
         subscriptions.put("backgroundLocation.location", "backgroundLocation");
         subscriptions.put("backgroundSync.sync", "backgroundSync");
+        subscriptions.put("bluetooth.events", "bluetooth");
         subscriptions.put("http.stream", "http");
         subscriptions.put("location.watch", "location");
         subscriptions.put("mediaSession.actions", "mediaSession");
@@ -238,6 +263,7 @@ final class MiniAppMethodCapabilities {
         subscriptions.put("pictureInPicture.changes", "pictureInPicture");
         subscriptions.put("push.action", "pushNotifications");
         subscriptions.put("push.received", "pushNotifications");
+        subscriptions.put("serial.data", "serial");
         subscriptions.put("speechRecognition.session", "speechRecognition");
         subscriptions.put("speechSynthesis.utterance", "speechSynthesis");
         subscriptions.put("webPush.message", "webPush");
@@ -286,6 +312,9 @@ final class MiniAppMethodCapabilities {
         prompt.add("contactPicker");
         prompt.add("badging");
         prompt.add("barcodeDetector");
+        prompt.add("shareTarget");
+        prompt.add("bluetooth");
+        prompt.add("serial");
         PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
         java.util.Set<String> webApi = new java.util.HashSet<>();
         webApi.add("shareFiles");
@@ -305,6 +334,9 @@ final class MiniAppMethodCapabilities {
         webApi.add("contactPicker");
         webApi.add("badging");
         webApi.add("barcodeDetector");
+        webApi.add("shareTarget");
+        webApi.add("bluetooth");
+        webApi.add("serial");
         WEB_API = Collections.unmodifiableSet(webApi);
         java.util.Set<String> handle = new java.util.HashSet<>();
         handle.add("share.stage");
@@ -335,11 +367,33 @@ final class MiniAppMethodCapabilities {
         handle.add("events.pictureInPicture.changes");
         handle.add("nfc.cancel");
         handle.add("badging.clear");
+        handle.add("shareTarget.files");
+        handle.add("shareTarget.read");
+        handle.add("bluetooth.connect");
+        handle.add("bluetooth.disconnect");
+        handle.add("bluetooth.getPrimaryServices");
+        handle.add("bluetooth.getCharacteristics");
+        handle.add("bluetooth.readValue");
+        handle.add("bluetooth.writeValue");
+        handle.add("bluetooth.startNotifications");
+        handle.add("bluetooth.stopNotifications");
+        handle.add("bluetooth.forget");
+        handle.add("events.bluetooth.events");
+        handle.add("serial.getPorts");
+        handle.add("serial.getInfo");
+        handle.add("serial.open");
+        handle.add("serial.write");
+        handle.add("serial.setSignals");
+        handle.add("serial.close");
+        handle.add("serial.forget");
+        handle.add("events.serial.data");
         HANDLE = Collections.unmodifiableSet(handle);
         Map<String, String> prompts = new HashMap<>();
         prompts.put("backgroundSync.register", "Finish tasks once your device is back online");
         prompts.put("badging.set", "Show a badge on this app's icon");
         prompts.put("barcodeDetector.detect", "Scan images for barcodes and QR codes");
+        prompts.put("bluetooth.getAvailability", "Check whether this device has Bluetooth");
+        prompts.put("bluetooth.requestDevice", "Find and connect to a Bluetooth device you pick");
         prompts.put("clipboardRead.read", "Read the text you copied to the clipboard");
         prompts.put("contacts.select", "Let you pick a contact to share with this app");
         prompts.put("events.mediaSession.actions", "Show media controls on your lock screen and notification shade");
@@ -354,6 +408,7 @@ final class MiniAppMethodCapabilities {
         prompts.put("nfc.write", "Write to an NFC tag you hold to your device");
         prompts.put("pictureInPicture.enter", "Play video in a floating picture-in-picture window");
         prompts.put("screenOrientation.lock", "Lock your screen orientation while this app is open");
+        prompts.put("serial.requestPort", "Connect to a USB serial device you pick");
         prompts.put("share.files", "Share files from this app through the system share sheet");
         prompts.put("storageManager.persist", "Keep this app's data on this device until you remove it");
         prompts.put("wakeLock.request", "Keep your screen on while this app is open");

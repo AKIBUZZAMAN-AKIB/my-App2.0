@@ -105,14 +105,48 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     @PluginMethod public void barcodeFormats(PluginCall call) { WebBarcode.formats(call); }
     @PluginMethod public void barcodeDetect(PluginCall call) { WebBarcode.detect(call); }
 
+    /** Item 16: Web Share Target (pending share, host app chooser, chunked file reads). */
+    @PluginMethod public void shareTargetPending(PluginCall call) { WebShareTarget.pending(call); }
+    @PluginMethod public void shareTargetChoose(PluginCall call) { WebShareTarget.choose(getContext(), call); }
+    @PluginMethod public void shareTargetRead(PluginCall call) { WebShareTarget.read(call); }
+    @PluginMethod public void shareTargetDiscard(PluginCall call) { WebShareTarget.discard(call); }
+
+    /** Item 17: Web Bluetooth (BluetoothLeScanner + BluetoothGatt, host device chooser). */
+    @PluginMethod public void bluetoothAvailability(PluginCall call) { WebBluetooth.availability(getContext(), call); }
+    @PluginMethod public void bluetoothRequestDevice(PluginCall call) { WebBluetooth.requestDevice(getContext(), call, emitter); }
+    @PluginMethod public void bluetoothConnect(PluginCall call) { WebBluetooth.connect(getContext(), call); }
+    @PluginMethod public void bluetoothDisconnect(PluginCall call) { WebBluetooth.disconnect(call); }
+    @PluginMethod public void bluetoothForget(PluginCall call) { WebBluetooth.forget(call); }
+    @PluginMethod public void bluetoothServices(PluginCall call) { WebBluetooth.services(call); }
+    @PluginMethod public void bluetoothCharacteristics(PluginCall call) { WebBluetooth.characteristics(call); }
+    @PluginMethod public void bluetoothRead(PluginCall call) { WebBluetooth.read(call); }
+    @PluginMethod public void bluetoothWrite(PluginCall call) { WebBluetooth.write(call); }
+    @PluginMethod public void bluetoothNotify(PluginCall call) { WebBluetooth.setNotifications(call); }
+
+    /** Item 19: USB OTG serial, CDC-ACM only (UsbManager, host port chooser, Android USB permission). */
+    @PluginMethod public void serialRequestPort(PluginCall call) { WebSerial.requestPort(getContext(), call, emitter); }
+    @PluginMethod public void serialOpen(PluginCall call) { WebSerial.open(getContext(), call); }
+    @PluginMethod public void serialWrite(PluginCall call) { WebSerial.write(call); }
+    @PluginMethod public void serialSetSignals(PluginCall call) { WebSerial.setSignals(call); }
+    @PluginMethod public void serialClose(PluginCall call) { WebSerial.close(call); }
+    @PluginMethod public void serialForget(PluginCall call) { WebSerial.forget(call); }
+
+    @Override public void load() {
+        super.load();
+        WebShareTarget.attach(emitter);
+    }
+
     void releaseAll(String sessionId) {
         WebSpeech.release(sessionId, emitter);
         WebMediaSession.release(getContext(), sessionId);
+        WebBluetooth.release(sessionId);
+        WebSerial.release(sessionId);
         if (sessionId == null) WebFileSystem.abortAll();
     }
 
     @Override protected void handleOnDestroy() {
         releaseAll(null);
+        WebShareTarget.attach(null);
         super.handleOnDestroy();
     }
 }

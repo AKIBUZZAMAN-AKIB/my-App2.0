@@ -47,6 +47,9 @@
     <button id="contacts">Pick contact</button>
     <button id="badge">App badge</button>
     <button id="barcode">Barcode</button>
+    <button id="sharein">Shared files</button>
+    <button id="ble">Bluetooth device</button>
+    <button id="serial">USB serial</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -81,8 +84,9 @@
       ['navigator.contacts', () => navigator.contacts && navigator.contacts.select],
       ['navigator.setAppBadge', () => navigator.setAppBadge],
       ['BarcodeDetector', () => window.BarcodeDetector],
-      ['navigator.setAppBadge', () => navigator.setAppBadge],
-      ['BarcodeDetector', () => window.BarcodeDetector],
+      ['NativeKit.shareTarget.files', () => window.NativeKit && window.NativeKit.shareTarget && window.NativeKit.shareTarget.files],
+      ['navigator.bluetooth', () => navigator.bluetooth && navigator.bluetooth.requestDevice],
+      ['NativeKit.serial', () => window.NativeKit && window.NativeKit.serial && window.NativeKit.serial.requestPort],
       ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
       ['PushManager', () => window.PushManager],
       ['navigator.serviceWorker', () => navigator.serviceWorker && navigator.serviceWorker.register],
@@ -149,6 +153,9 @@
     run('clipread', async () => 'clipboard: ' + JSON.stringify(await navigator.clipboard.readText()));
     run('contacts', async () => JSON.stringify(await navigator.contacts.select(['name', 'email', 'tel'], { multiple: false })));
     run('badge', async () => { await navigator.setAppBadge(3); return 'badge 3 set (see More)'; });
+    run('sharein', async () => { const q = new URLSearchParams(location.search); const files = await NativeKit.shareTarget.files(); return 'title=' + (q.get('title') || '') + ' text=' + (q.get('text') || '') + ' url=' + (q.get('url') || '') + ', files: ' + files.map((f) => f.name + ' ' + f.size).join(', '); });
+    run('ble', async () => { const d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ['battery_service'] }); await d.gatt.connect(); let level = 'n/a'; try { const c = await (await d.gatt.getPrimaryService('battery_service')).getCharacteristic('battery_level'); level = (await c.readValue()).getUint8(0) + '%'; } catch (e) { level = e.name; } d.gatt.disconnect(); return (d.name || d.id) + ' battery ' + level; });
+    run('serial', async () => { const p = await NativeKit.serial.requestPort(); await p.open({ baudRate: 115200 }); const w = p.writable.getWriter(); await w.write(new TextEncoder().encode('hello\r\n')); w.releaseLock(); const info = p.getInfo(); await p.close(); return 'wrote to ' + info.usbVendorId.toString(16) + ':' + info.usbProductId.toString(16); });
     run('barcode', async () => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const found = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); return 'formats: ' + (await BarcodeDetector.getSupportedFormats()).length + ', found ' + found.length; });
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));

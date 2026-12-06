@@ -732,7 +732,10 @@
               "clipboardRead",
               "contactPicker",
               "badging",
-              "barcodeDetector"
+              "barcodeDetector",
+              "shareTarget",
+              "bluetooth",
+              "serial"
             ]
           }
         },

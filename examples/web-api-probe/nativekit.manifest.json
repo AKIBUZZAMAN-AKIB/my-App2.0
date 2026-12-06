@@ -28,7 +28,20 @@
     "clipboardRead",
     "contactPicker",
     "badging",
-    "barcodeDetector"
+    "barcodeDetector",
+    "shareTarget",
+    "bluetooth",
+    "serial"
   ],
+  "share_target": {
+    "action": "index.html",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{ "name": "files", "accept": ["image/*", "text/plain", "application/pdf"] }]
+    }
+  },
   "allowedHosts": []
 }

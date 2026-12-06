@@ -37,6 +37,7 @@ import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, t
 import { webApiShimSource } from './mini-app-web-shims';
 import { WEB_API_LONG_METHODS, releaseWebApiSession, webApiListeners, webApiMethods } from './web-api';
 import { dispatchSlotEvent } from './web-api/types';
+import { parseManifestShareTarget, startShareTargetRouter, type ManifestShareTarget } from './web-api/share-target';
 import { MINI_APP_WEB_API_METHODS, MINI_APP_WEB_API_SUBSCRIPTIONS } from './mini-app-native-policy';
 
 export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
@@ -51,7 +52,7 @@ export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
   // Web-platform APIs (WEB_API_TODO.md): own capability each, prompt by default.
   'shareFiles', 'networkInformation', 'storageManager', 'fileSystemAccess', 'webPush', 'backgroundSync',
-  'speechRecognition', 'speechSynthesis', 'wakeLock', 'mediaSession', 'screenOrientation', 'pictureInPicture', 'nfc', 'clipboardRead', 'contactPicker', 'badging', 'barcodeDetector',
+  'speechRecognition', 'speechSynthesis', 'wakeLock', 'mediaSession', 'screenOrientation', 'pictureInPicture', 'nfc', 'clipboardRead', 'contactPicker', 'badging', 'barcodeDetector', 'shareTarget', 'bluetooth', 'serial',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];
@@ -128,6 +129,8 @@ type AppManifest = {
   identity?: ManifestIdentity;
   /** Named JSON entries this app offers to / reads from other apps (bridge/mini-app-data-sharing.ts). */
   sharing?: ManifestSharing;
+  /** Web Share Target (WEB_API_TODO item 16): the page other apps' shares open, Android only. */
+  share_target?: ManifestShareTarget;
 };
 type InstalledApp = {
   id: string;
@@ -772,6 +775,7 @@ function parseManifest(files: PackageFile[], options: Record<string, any>, integ
     ...withOptional('messaging', parseManifestMessaging(raw.messaging, id)),
     ...withOptional('identity', parseManifestIdentity(raw.identity)),
     ...withOptional('sharing', parseManifestSharing(raw.sharing, id)),
+    ...withOptional('share_target', parseManifestShareTarget(raw.share_target, normalizePath, (path) => map.has(path))),
   };
 }
 
@@ -3326,7 +3330,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     throwCleanupErrors(errors, `One or more subscriptions for ${appId} could not be revoked`);
   }
 
-  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message', 'events.networkInformation.change', 'events.webPush.message', 'events.backgroundSync.sync', 'events.speechRecognition.session', 'events.speechSynthesis.utterance', 'events.mediaSession.actions', 'events.pictureInPicture.changes', 'events.nfc.scan']);
+  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message', 'events.networkInformation.change', 'events.webPush.message', 'events.backgroundSync.sync', 'events.speechRecognition.session', 'events.speechSynthesis.utterance', 'events.mediaSession.actions', 'events.pictureInPicture.changes', 'events.nfc.scan', 'events.bluetooth.events', 'events.serial.data']);
 
   function assertExposedMethod(method: string): void {
     if (parseMiniAppPolicyKey(method)) return; // identity:<service>, msg:<from>><to>:<topic> or share:<reader>><owner>:<key>
@@ -3767,7 +3771,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
     closeUrl: stopRemoteUrl,
     urlSessions: () => Array.from(remoteUrlSessions.values()).map(({ id, url, native }) => ({ id, url, native, nativeKit: false })),
-    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[] } = {}) => {
+    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[]; start?: { path: string; query: string } } = {}) => {
       if (!(target instanceof HTMLElement)) throw new Error('launch target must be an HTMLElement');
       const app = await getApp(appId); const policy = await getPolicy(app);
       if (!policy.enabled) throw new MiniAppLaunchError('APP_DISABLED', `${app.manifest.name} is turned off. Turn it on in App Browser to open it.`, `Third-party app is disabled: ${appId}`);
@@ -3796,7 +3800,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               appId: app.id,
               title: app.manifest.name,
               integrity: app.integrity,
-              entry: app.manifest.entry,
+              // A share routed here (item 16) opens the manifest's share_target.action with the
+              // GET params; the path was validated against the package at install.
+              entry: options.start && options.start.path === app.manifest.share_target?.action ? options.start.path : app.manifest.entry,
+              ...(options.start && options.start.path === app.manifest.share_target?.action && options.start.query ? { startQuery: options.start.query } : {}),
               bootstrap: bootstrapSource(token, app),
               allowedHosts: policy.allowedHosts,
               blockedHosts: policy.blockedHosts,
@@ -3908,5 +3915,23 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       clear: async (appId?: string) => { for (const row of await idbGetAll<AuditRecord>('audit')) if (row.id != null && (!appId || row.appId === appId)) await idbDelete('audit', row.id); },
     }),
   });
+  // Web Share Target (item 16): shares from other Android apps go to the mini app the user
+  // picks in the host chooser; only enabled apps with a share_target that do not block it.
+  if (config.enabled && config.renderer === 'isolated') {
+    startShareTargetRouter({
+      candidates: async () => {
+        const out: Array<{ id: string; name: string; shareTarget: ManifestShareTarget }> = [];
+        for (const app of await idbGetAll<StoredInstalledApp>('apps')) {
+          const shareTarget = app.manifest?.share_target;
+          if (!shareTarget) continue;
+          const policy = await getPolicy(app).catch(() => undefined);
+          if (!policy?.enabled || policy.capabilityDecisions.shareTarget === 'block') continue;
+          out.push({ id: app.id, name: app.manifest.name, shareTarget });
+        }
+        return out;
+      },
+      launch: async (appId, start) => { await hostSurface.launch(appId, document.createElement('div'), { replace: false, start }); },
+    });
+  }
   return gateAppBrowserHostSurface(hostSurface, () => config.enabled);
 }
