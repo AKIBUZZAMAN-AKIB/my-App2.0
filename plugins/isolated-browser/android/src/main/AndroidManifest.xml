@@ -1,4 +1,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Web API items 2, 6, 7 (WEB_API_TODO.md): network state for navigator.connection, the
+         microphone for SpeechRecognition (asked at runtime through
+         MiniAppRuntimePermissionActivity after the trusted prompt), and Android 11+ package
+         visibility for the speech recognizer and the text-to-speech engines. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
   <!-- Screen recording (MediaProjection) from the browser's menu. -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />

@@ -3,12 +3,27 @@
  * their broker methods, `@subscribe` listeners, page shims and release hooks; the policy data
  * lives in ./policy.ts.
  */
+import { Capacitor } from '@capacitor/core';
+import { NativeKitWebPlatform } from '@nativekit/isolated-browser';
 import { WEB_API_PRELUDE } from './prelude';
+import { fileSystemAccessFeature } from './file-system-access';
+import { networkInformationFeature } from './network-information';
+import { backgroundSyncFeature, webPushFeature } from './push-sync';
 import { shareFilesFeature } from './share-files';
+import { speechRecognitionFeature } from './speech-recognition';
+import { speechSynthesisFeature } from './speech-synthesis';
+import { storageManagerFeature } from './storage-manager';
 import { dropSessionHandles, type WebApiEmit, type WebApiFeature, type WebApiListener, type WebApiMethod, type WebApiSession } from './types';
 
 export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   shareFilesFeature,
+  networkInformationFeature,
+  storageManagerFeature,
+  fileSystemAccessFeature,
+  webPushFeature,
+  backgroundSyncFeature,
+  speechRecognitionFeature,
+  speechSynthesisFeature,
 ]);
 
 /** Every broker method of the web-platform features (also offered on window.NativeKit). */
@@ -34,5 +49,9 @@ export function webApiFeatureShimSource(): string {
 /** Frees everything a closed session still holds. Never throws. */
 export async function releaseWebApiSession(session: WebApiSession): Promise<void> {
   await Promise.all(WEB_API_FEATURES.map(async (feature) => { try { await feature.release?.(session); } catch { /* best effort */ } }));
+  // Native resources the session still runs (a speech recognizer, open writers).
+  if (Capacitor.isPluginAvailable('NativeKitWebPlatform')) {
+    try { await NativeKitWebPlatform.releaseSession({ sessionId: session.id }); } catch { /* best effort */ }
+  }
   dropSessionHandles(session.id);
 }

@@ -46,7 +46,8 @@ export function webApiError(code: WebApiErrorCode, message: string): Error {
 /** Error codes shared by host JS, the native plugin and the page shim prelude. */
 export type WebApiErrorCode =
   | 'NOT_SUPPORTED' | 'INVALID_STATE' | 'NOT_FOUND' | 'ABORTED' | 'NOT_ALLOWED' | 'SECURITY'
-  | 'NETWORK' | 'NOT_READABLE' | 'DATA' | 'TYPE_MISMATCH' | 'QUOTA' | 'TYPE' | 'OPERATION';
+  | 'NETWORK' | 'NOT_READABLE' | 'DATA' | 'TYPE_MISMATCH' | 'QUOTA' | 'TYPE' | 'OPERATION'
+  | 'INVALID_MODIFICATION' | 'NO_MODIFICATION';
 
 export function requireSession(context: WebApiContext): WebApiSession {
   const session = context.session;

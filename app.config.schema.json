@@ -716,7 +716,14 @@
               "cameraCapture",
               "geolocation",
               "fileChooser",
-              "shareFiles"
+              "shareFiles",
+              "networkInformation",
+              "storageManager",
+              "fileSystemAccess",
+              "webPush",
+              "backgroundSync",
+              "speechRecognition",
+              "speechSynthesis"
             ]
           }
         },

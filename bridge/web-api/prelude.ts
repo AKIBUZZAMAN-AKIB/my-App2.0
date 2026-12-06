@@ -24,6 +24,7 @@ export const WEB_API_PRELUDE = String.raw`
       SECURITY_ORIGIN: 'SecurityError', SECURITY: 'SecurityError', ABORTED: 'AbortError', CANCELED: 'AbortError', CANCELLED: 'AbortError',
       NOT_SUPPORTED: 'NotSupportedError', UNAVAILABLE: 'InvalidStateError', INVALID_STATE: 'InvalidStateError', NOT_FOUND: 'NotFoundError', NETWORK: 'NetworkError',
       NOT_READABLE: 'NotReadableError', DATA: 'DataError', TYPE_MISMATCH: 'TypeMismatchError', QUOTA: 'QuotaExceededError', OPERATION: 'OperationError', TIMEOUT: 'TimeoutError',
+      INVALID_MODIFICATION: 'InvalidModificationError', NO_MODIFICATION: 'NoModificationAllowedError',
     };
     const toDom = (error, fallback) => {
       if (error instanceof TypeError) return error;

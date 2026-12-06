@@ -50,32 +50,37 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 ## EASY (host backing already existed)
 
 ### 1. Web Share with files
-- [ ] Standard API: `navigator.share({ files })`, `navigator.canShare({ files })`.
+- [x] Standard API: `navigator.share({ files })`, `navigator.canShare({ files })`.
+  - Done. Note: file bytes are staged in 768 KiB `share.stage` chunks before `share.files` (one broker message is ~2.8M chars, less than 8 MiB of base64).
 - Native backing: files written to the host cache (`Directory.Cache`, per-share folder), shared with `@capacitor/share` (FileProvider `cache-path`), deleted afterwards.
 - Capability: `shareFiles`; method `share.files`.
 - Files: shims, `app-browser.ts` (`share.files`), policy, panel, schema, probe, tests.
 - Accuracy: user activation required; `canShare` true only for allowed types (images, video, audio, pdf, text) <= 10 files / 8 MiB total; `TypeError` for invalid data; `NotAllowedError` without activation or when blocked; `AbortError` when the user closes the sheet; `InvalidStateError` while one share runs. Text-only shares still use `share.show` (capability `sharing`).
 
 ### 2. Network Information + online/offline
-- [ ] Standard API: `navigator.connection` (`type`, `effectiveType`, `downlink`, `rtt`, `saveData`, `onchange`), `navigator.onLine`, `online` / `offline` events.
+- [x] Standard API: `navigator.connection` (`type`, `effectiveType`, `downlink`, `rtt`, `saveData`, `onchange`), `navigator.onLine`, `online` / `offline` events.
+  - Done. Note: `rtt` stays undefined (Android reports no RTT); `effectiveType` only for wifi/ethernet (`4g`) and offline (`slow-2g`), never guessed for cellular; `downlink` from `getLinkDownstreamBandwidthKbps()`, `saveData` from Data Saver.
 - Native backing: `@capacitor/network` (`networkStatus` host plugin) through subscription `networkInformation.change`.
 - Capability: `networkInformation`.
 - Accuracy: Android WebView has a real `navigator.connection` and real `onLine` / events, so the shim installs only where missing. The shim subscribes lazily (first property read or listener), `effectiveType` is derived only from what Android reports (`wifi` -> `4g`, `none` -> `slow-2g`, otherwise `unknown` is not invented: `4g` only for wifi/ethernet). `online` / `offline` events are never synthesised when the real ones exist.
 
 ### 3. StorageManager
-- [ ] Standard API: `navigator.storage.estimate()`, `persist()`, `persisted()`.
+- [x] Standard API: `navigator.storage.estimate()`, `persist()`, `persisted()`.
+  - Done. `estimate()` = sandbox bytes / 64 MiB sandbox quota; `persist()` flag is stored per app (WebNetworkStorage); WebView's own answers are replaced.
 - Native backing: sandbox filesystem usage + 64 MiB sandbox quota (existing `filesystem` sandbox), persisted flag in the host policy store (`NativeKitWebPlatform.storagePersist`).
 - Capability: `storageManager`; methods `storageManager.estimate`, `storageManager.persist`, `storageManager.persisted`.
 - Accuracy: per-method feature detection (WebView ships `navigator.storage`); `persist()` resolves `false` when denied (spec: never rejects for a refusal); `permissions.query({name:'persistent-storage'})`.
 
 ### 4. File System Access
-- [ ] Standard API: `showOpenFilePicker`, `showSaveFilePicker`, `showDirectoryPicker`, `FileSystemFileHandle` (`getFile`, `createWritable`, `queryPermission`, `requestPermission`, `isSameEntry`), `FileSystemDirectoryHandle` (`entries` / `keys` / `values`, `getFileHandle`, `getDirectoryHandle`, `removeEntry`), `FileSystemWritableFileStream` (`write`, `seek`, `truncate`, `close`, `abort`).
+- [x] Standard API: `showOpenFilePicker`, `showSaveFilePicker`, `showDirectoryPicker`, `FileSystemFileHandle` (`getFile`, `createWritable`, `queryPermission`, `requestPermission`, `isSameEntry`), `FileSystemDirectoryHandle` (`entries` / `keys` / `values`, `getFileHandle`, `getDirectoryHandle`, `removeEntry`), `FileSystemWritableFileStream` (`write`, `seek`, `truncate`, `close`, `abort`).
+  - Done (SAF: OPEN_DOCUMENT / CREATE_DOCUMENT / OPEN_DOCUMENT_TREE, WebFileSystem.java). Writes are buffered and committed on close(); 64 MiB per file.
 - Native backing: SAF `ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT_TREE` via `MiniAppActivityResultActivity`; reads/writes through `ContentResolver`; handles are random ids bound to the session.
 - Capability: `fileSystemAccess`; entries `fileSystem.showOpenFilePicker|showSaveFilePicker|showDirectoryPicker`; handle methods `fileSystem.read|write|list|getEntry|removeEntry|release`.
 - Accuracy: user activation required for pickers; `AbortError` on cancel; `TypeError` for bad `types`; `NotFoundError` / `TypeMismatchError` for child lookups; writes are atomic-ish (buffered, committed on `close()`, discarded on `abort()`); 64 MiB per file; handles die with the session.
 
 ### 5. Push + Background Sync (NativeKit events, no service worker)
-- [ ] API: `NativeKit.webPush.subscribe()` / `getSubscription()` / `unsubscribe()` / `onMessage(cb)`; `NativeKit.backgroundSync.register(tag)` / `getTags()` / `unregister(tag)` / `onSync(cb)`. No `PushManager` / `SyncManager` on `ServiceWorkerRegistration` (there is no service worker).
+- [x] API: `NativeKit.webPush.subscribe()` / `getSubscription()` / `unsubscribe()` / `onMessage(cb)`; `NativeKit.backgroundSync.register(tag)` / `getTags()` / `unregister(tag)` / `onSync(cb)`. No `PushManager` / `SyncManager` on `ServiceWorkerRegistration` (there is no service worker).
+  - Done. Push uses FCM data messages with `data.nativeKitAppBrowserId`, delivered while the app is open; `getKey()` is null (no VAPID keys). Sync tags fire when online and the app is open (no background wake-up).
 - Native backing: `@capacitor/push-notifications` (FCM token; data messages routed by `data.nativeKitAppBrowserId`), `@capacitor/network` + host preferences for sync tags.
 - Capabilities: `webPush` (`webPush.subscribe|getSubscription|unsubscribe`, event `webPush.message`), `backgroundSync` (`backgroundSync.register`, handle `backgroundSync.getTags|unregister`, event `backgroundSync.sync`).
 - Accuracy: `subscribe` needs user activation; sync fires once per tag when the device is online and the app is open (immediately if online, else on the next `online` transition / next launch); `permissions.query({name:'push'})`, `({name:'background-sync'})`.
@@ -83,13 +88,15 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 ## MEDIUM (new small native code + capability)
 
 ### 6. SpeechRecognition
-- [ ] Standard API: `SpeechRecognition` / `webkitSpeechRecognition` (`lang`, `continuous`, `interimResults`, `maxAlternatives`, `start`, `stop`, `abort`, events `start`, `audiostart`, `soundstart`, `speechstart`, `result`, `speechend`, `soundend`, `audioend`, `end`, `error`, `nomatch`).
+- [x] Standard API: `SpeechRecognition` / `webkitSpeechRecognition` (`lang`, `continuous`, `interimResults`, `maxAlternatives`, `start`, `stop`, `abort`, events `start`, `audiostart`, `soundstart`, `speechstart`, `result`, `speechend`, `soundend`, `audioend`, `end`, `error`, `nomatch`).
+  - Done (android.speech.SpeechRecognizer in the host, RECORD_AUDIO via MiniAppRuntimePermissionActivity, WebSpeech.java). Replaces Android WebView's non-working webkitSpeechRecognition.
 - Native backing: Android `SpeechRecognizer` in the host process (RECORD_AUDIO asked via `MiniAppRuntimePermissionActivity` after the trusted prompt).
 - Capability: `speechRecognition`; event `speechRecognition.session` (entry), handle `speechRecognition.stop|abort`.
 - Accuracy: Android WebView exposes `webkitSpeechRecognition` but it fails with `not-allowed` at once (documented in `NativeKitCustomPlugin`), so in Android WebView the shim replaces it; elsewhere a real one wins. `start()` twice -> `InvalidStateError`; errors use the spec codes (`not-allowed`, `no-speech`, `audio-capture`, `network`, `aborted`, `language-not-supported`).
 
 ### 7. speechSynthesis
-- [ ] Standard API: `speechSynthesis` (`speak`, `cancel`, `pause`, `resume`, `getVoices`, `speaking`, `pending`, `paused`, `voiceschanged`), `SpeechSynthesisUtterance` (events `start`, `end`, `error`, `boundary`, `pause`, `resume`), `SpeechSynthesisVoice`.
+- [x] Standard API: `speechSynthesis` (`speak`, `cancel`, `pause`, `resume`, `getVoices`, `speaking`, `pending`, `paused`, `voiceschanged`), `SpeechSynthesisUtterance` (events `start`, `end`, `error`, `boundary`, `pause`, `resume`), `SpeechSynthesisVoice`.
+  - Done (TextToSpeech, WebSpeech.java). Note: Android TTS cannot pause, so pause() stops and resume() continues from the last word boundary.
 - Native backing: Android `TextToSpeech` (`UtteranceProgressListener.onRangeStart` for boundaries).
 - Capability: `speechSynthesis`; `speechSynthesis.getVoices`, event `speechSynthesis.utterance`, handle `speechSynthesis.cancel|pause|resume`.
 - Accuracy: real `speechSynthesis` wins when it reports voices; queue semantics (one at a time, `cancel()` empties the queue with `interrupted`/`canceled` errors); pause/resume restart from the last word boundary because Android TTS cannot pause.

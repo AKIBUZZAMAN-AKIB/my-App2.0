@@ -28,10 +28,78 @@ export type WebApiPolicyItem = {
   events?: Record<string, Omit<WebApiPolicyMethod, 'tier'>>;
 };
 
-export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze([
+export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<WebApiPolicyItem[]>([
   {
     capability: 'shareFiles', label: 'Share files', description: 'Share files the app made through the system share sheet (navigator.share with files)',
-    methods: { 'share.files': { kind: 'entry', tier: 'userVisible', prompt: 'Share files from this app through the system share sheet' } },
+    methods: {
+      'share.files': { kind: 'entry', tier: 'userVisible', prompt: 'Share files from this app through the system share sheet' },
+      // Uploads the bytes of the files to share in chunks (one broker message is limited to
+      // ~2 MB); grants nothing: the share sheet itself is still the entry call above.
+      'share.stage': { kind: 'handle', tier: 'light' },
+    },
+  },
+  {
+    capability: 'networkInformation', label: 'Network information', description: 'Read the connection type, estimated speed and data-saver state (navigator.connection)',
+    methods: {},
+    events: { 'networkInformation.change': { kind: 'entry', prompt: 'See your connection type, estimated speed and data-saver setting' } },
+  },
+  {
+    capability: 'storageManager', label: 'Storage', description: "Read this app's storage use and keep its data from automatic cleanup (navigator.storage)",
+    methods: {
+      'storageManager.persist': { kind: 'entry', tier: 'userVisible', prompt: "Keep this app's data on this device until you remove it" },
+      'storageManager.estimate': { kind: 'handle', tier: 'light' },
+      'storageManager.persisted': { kind: 'handle', tier: 'light' },
+    },
+  },
+  {
+    capability: 'fileSystemAccess', label: 'Files and folders', description: 'Open, save and edit files and folders you pick (File System Access API)',
+    methods: {
+      'fileSystem.showOpenFilePicker': { kind: 'entry', tier: 'userVisible', prompt: 'Open files you pick on this device' },
+      'fileSystem.showSaveFilePicker': { kind: 'entry', tier: 'userVisible', prompt: 'Save a file where you pick on this device' },
+      'fileSystem.showDirectoryPicker': { kind: 'entry', tier: 'userVisible', prompt: 'Open a folder you pick on this device, with everything in it' },
+      'fileSystem.read': { kind: 'handle', tier: 'light' },
+      'fileSystem.write': { kind: 'handle', tier: 'light' },
+      'fileSystem.list': { kind: 'handle', tier: 'medium' },
+      'fileSystem.getEntry': { kind: 'handle', tier: 'medium' },
+      'fileSystem.removeEntry': { kind: 'handle', tier: 'medium' },
+      'fileSystem.release': { kind: 'handle', tier: 'light' },
+    },
+  },
+  {
+    capability: 'webPush', label: 'Push messages', description: 'Receive push messages from its server while it is open (NativeKit.webPush)',
+    methods: {
+      'webPush.subscribe': { kind: 'entry', tier: 'userVisible', prompt: 'Receive push messages from its server' },
+      'webPush.getSubscription': { kind: 'handle', tier: 'light' },
+      'webPush.unsubscribe': { kind: 'handle', tier: 'medium' },
+    },
+    events: { 'webPush.message': { kind: 'handle' } },
+  },
+  {
+    capability: 'backgroundSync', label: 'Background sync', description: 'Run a deferred task once the device is online (NativeKit.backgroundSync)',
+    methods: {
+      'backgroundSync.register': { kind: 'entry', tier: 'medium', prompt: 'Finish tasks once your device is back online' },
+      'backgroundSync.getTags': { kind: 'handle', tier: 'light' },
+      'backgroundSync.unregister': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'backgroundSync.sync': { kind: 'handle' } },
+  },
+  {
+    capability: 'speechRecognition', label: 'Speech recognition', description: 'Turn what you say into text with the device speech recognizer (SpeechRecognition)',
+    methods: {
+      'speechRecognition.stop': { kind: 'handle', tier: 'light' },
+      'speechRecognition.abort': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'speechRecognition.session': { kind: 'entry', prompt: 'Use the microphone to turn what you say into text' } },
+  },
+  {
+    capability: 'speechSynthesis', label: 'Text to speech', description: 'Read text aloud with the device voices (speechSynthesis)',
+    methods: {
+      'speechSynthesis.getVoices': { kind: 'handle', tier: 'light' },
+      'speechSynthesis.cancel': { kind: 'handle', tier: 'light' },
+      'speechSynthesis.pause': { kind: 'handle', tier: 'light' },
+      'speechSynthesis.resume': { kind: 'handle', tier: 'light' },
+    },
+    events: { 'speechSynthesis.utterance': { kind: 'entry', prompt: 'Read text aloud with the device voice' } },
   },
 ]);
 

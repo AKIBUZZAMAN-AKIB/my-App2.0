@@ -33,6 +33,13 @@ enum MiniAppMethodCapabilities {
         "geolocation",
         "fileChooser",
         "shareFiles",
+        "networkInformation",
+        "storageManager",
+        "fileSystemAccess",
+        "webPush",
+        "backgroundSync",
+        "speechRecognition",
+        "speechSynthesis",
     ]
 
     static let methods: [String: String] = [
@@ -55,6 +62,9 @@ enum MiniAppMethodCapabilities {
         "backgroundLocation.start": "backgroundLocation",
         "backgroundLocation.status": "backgroundLocation",
         "backgroundLocation.stop": "backgroundLocation",
+        "backgroundSync.getTags": "backgroundSync",
+        "backgroundSync.register": "backgroundSync",
+        "backgroundSync.unregister": "backgroundSync",
         "browser.open": "browser",
         "camera.getPhoto": "camera",
         "camera.pickImages": "camera",
@@ -78,6 +88,15 @@ enum MiniAppMethodCapabilities {
         "data.storeList": "dataSharing",
         "data.storeSet": "dataSharing",
         "data.unpublish": "dataSharing",
+        "fileSystem.getEntry": "fileSystemAccess",
+        "fileSystem.list": "fileSystemAccess",
+        "fileSystem.read": "fileSystemAccess",
+        "fileSystem.release": "fileSystemAccess",
+        "fileSystem.removeEntry": "fileSystemAccess",
+        "fileSystem.showDirectoryPicker": "fileSystemAccess",
+        "fileSystem.showOpenFilePicker": "fileSystemAccess",
+        "fileSystem.showSaveFilePicker": "fileSystemAccess",
+        "fileSystem.write": "fileSystemAccess",
         "filesystem.appendFile": "filesystem",
         "filesystem.deleteFile": "filesystem",
         "filesystem.mkdir": "filesystem",
@@ -135,14 +154,27 @@ enum MiniAppMethodCapabilities {
         "share.canShare": "sharing",
         "share.files": "shareFiles",
         "share.show": "sharing",
+        "share.stage": "shareFiles",
+        "speechRecognition.abort": "speechRecognition",
+        "speechRecognition.stop": "speechRecognition",
+        "speechSynthesis.cancel": "speechSynthesis",
+        "speechSynthesis.getVoices": "speechSynthesis",
+        "speechSynthesis.pause": "speechSynthesis",
+        "speechSynthesis.resume": "speechSynthesis",
         "sqlite.close": "sqlite",
         "sqlite.delete": "sqlite",
         "sqlite.execute": "sqlite",
         "sqlite.open": "sqlite",
         "sqlite.query": "sqlite",
         "sqlite.run": "sqlite",
+        "storageManager.estimate": "storageManager",
+        "storageManager.persist": "storageManager",
+        "storageManager.persisted": "storageManager",
         "transfer.download": "fileTransfer",
         "transfer.upload": "fileTransfer",
+        "webPush.getSubscription": "webPush",
+        "webPush.subscribe": "webPush",
+        "webPush.unsubscribe": "webPush",
     ]
 
     static let subscriptions: [String: String] = [
@@ -150,13 +182,18 @@ enum MiniAppMethodCapabilities {
         "app.stateChange": "appInfo",
         "apps.message": "messaging",
         "backgroundLocation.location": "backgroundLocation",
+        "backgroundSync.sync": "backgroundSync",
         "http.stream": "http",
         "location.watch": "location",
         "network.change": "networkStatus",
+        "networkInformation.change": "networkInformation",
         "notifications.action": "notifications",
         "notifications.received": "notifications",
         "push.action": "pushNotifications",
         "push.received": "pushNotifications",
+        "speechRecognition.session": "speechRecognition",
+        "speechSynthesis.utterance": "speechSynthesis",
+        "webPush.message": "webPush",
     ]
 
     /// Methods decided under an argument-derived key: method -> "identity" | "message" | "share" | "sread" | "swrite".
@@ -193,18 +230,63 @@ enum MiniAppMethodCapabilities {
         "geolocation",
         "fileChooser",
         "shareFiles",
+        "networkInformation",
+        "storageManager",
+        "fileSystemAccess",
+        "webPush",
+        "backgroundSync",
+        "speechRecognition",
+        "speechSynthesis",
     ]
 
     /// Web-platform API capabilities: own-origin only, prompt by default.
     static let webApi: Set<String> = [
         "shareFiles",
+        "networkInformation",
+        "storageManager",
+        "fileSystemAccess",
+        "webPush",
+        "backgroundSync",
+        "speechRecognition",
+        "speechSynthesis",
     ]
 
     /// Handle policy keys: no prompt, but still refused when blocked or disabled.
-    static let handle: Set<String> = []
+    static let handle: Set<String> = [
+        "share.stage",
+        "storageManager.estimate",
+        "storageManager.persisted",
+        "fileSystem.read",
+        "fileSystem.write",
+        "fileSystem.list",
+        "fileSystem.getEntry",
+        "fileSystem.removeEntry",
+        "fileSystem.release",
+        "webPush.getSubscription",
+        "webPush.unsubscribe",
+        "events.webPush.message",
+        "backgroundSync.getTags",
+        "backgroundSync.unregister",
+        "events.backgroundSync.sync",
+        "speechRecognition.stop",
+        "speechRecognition.abort",
+        "speechSynthesis.getVoices",
+        "speechSynthesis.cancel",
+        "speechSynthesis.pause",
+        "speechSynthesis.resume",
+    ]
 
     /// Trusted-prompt text for web-platform entry calls (policy key -> text).
     static let prompts: [String: String] = [
+        "backgroundSync.register": "Finish tasks once your device is back online",
+        "events.networkInformation.change": "See your connection type, estimated speed and data-saver setting",
+        "events.speechRecognition.session": "Use the microphone to turn what you say into text",
+        "events.speechSynthesis.utterance": "Read text aloud with the device voice",
+        "fileSystem.showDirectoryPicker": "Open a folder you pick on this device, with everything in it",
+        "fileSystem.showOpenFilePicker": "Open files you pick on this device",
+        "fileSystem.showSaveFilePicker": "Save a file where you pick on this device",
         "share.files": "Share files from this app through the system share sheet",
+        "storageManager.persist": "Keep this app's data on this device until you remove it",
+        "webPush.subscribe": "Receive push messages from its server",
     ]
 }

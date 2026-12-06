@@ -47,7 +47,52 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     @PluginMethod
     public void shareFiles(PluginCall call) { WebShareFiles.share(getContext(), call); }
 
+    /** Every native event of a web API request: { channel, id, type, data } (host JS routes by id). */
+    private final WebSpeech.Emitter emitter = (channel, id, type, data) -> {
+        JSObject event = new JSObject();
+        event.put("channel", channel);
+        event.put("id", id);
+        event.put("type", type);
+        event.put("data", data == null ? new JSObject() : data);
+        notifyListeners("webPlatformEvent", event);
+    };
+
+    /** Item 2: navigator.connection details @capacitor/network does not report. */
+    @PluginMethod
+    public void networkInfo(PluginCall call) { WebNetworkStorage.networkInfo(getContext(), call); }
+
+    /** Item 3: navigator.storage.persist() / persisted() flag per app. */
+    @PluginMethod
+    public void storagePersist(PluginCall call) { WebNetworkStorage.storagePersist(getContext(), call); }
+
+    /** Item 4: File System Access on the Storage Access Framework. */
+    @PluginMethod public void fsPick(PluginCall call) { WebFileSystem.pick(getContext(), call); }
+    @PluginMethod public void fsRead(PluginCall call) { WebFileSystem.read(getContext(), call); }
+    @PluginMethod public void fsWriteBegin(PluginCall call) { WebFileSystem.writeBegin(getContext(), call); }
+    @PluginMethod public void fsWriteChunk(PluginCall call) { WebFileSystem.writeChunk(call); }
+    @PluginMethod public void fsWriteTruncate(PluginCall call) { WebFileSystem.writeTruncate(call); }
+    @PluginMethod public void fsWriteCommit(PluginCall call) { WebFileSystem.writeCommit(getContext(), call); }
+    @PluginMethod public void fsWriteAbort(PluginCall call) { WebFileSystem.writeAbort(call); }
+    @PluginMethod public void fsList(PluginCall call) { WebFileSystem.list(getContext(), call); }
+    @PluginMethod public void fsGetEntry(PluginCall call) { WebFileSystem.getEntry(getContext(), call); }
+    @PluginMethod public void fsRemoveEntry(PluginCall call) { WebFileSystem.removeEntry(getContext(), call); }
+    @PluginMethod public void fsRelease(PluginCall call) { WebFileSystem.release(getContext(), call); }
+
+    /** Item 6: SpeechRecognition on android.speech.SpeechRecognizer. */
+    @PluginMethod public void speechRecognitionStart(PluginCall call) { WebSpeech.recognitionStart(getContext(), call, emitter); }
+    @PluginMethod public void speechRecognitionStop(PluginCall call) { WebSpeech.recognitionStop(call); }
+    @PluginMethod public void speechRecognitionAbort(PluginCall call) { WebSpeech.recognitionAbort(call, emitter); }
+
+    /** Item 7: speechSynthesis on android.speech.tts.TextToSpeech. */
+    @PluginMethod public void ttsVoices(PluginCall call) { WebSpeech.voices(getContext(), call, emitter); }
+    @PluginMethod public void ttsSpeak(PluginCall call) { WebSpeech.speak(getContext(), call, emitter); }
+    @PluginMethod public void ttsStop(PluginCall call) { WebSpeech.stop(call); }
+    @PluginMethod public void ttsPause(PluginCall call) { WebSpeech.pause(call, emitter); }
+    @PluginMethod public void ttsResume(PluginCall call) { WebSpeech.resume(call, emitter); }
+
     void releaseAll(String sessionId) {
+        WebSpeech.release(sessionId, emitter);
+        if (sessionId == null) WebFileSystem.abortAll();
     }
 
     @Override protected void handleOnDestroy() {

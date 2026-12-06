@@ -28,6 +28,16 @@
     <button id="vibrate">Vibrate</button>
     <button id="full">Fullscreen</button>
     <label><input id="file" type="file" multiple></label>
+    <button id="shareFile">Share file</button>
+    <button id="net">Connection</button>
+    <button id="storage">Storage</button>
+    <button id="openFile">Open file</button>
+    <button id="saveFile">Save file</button>
+    <button id="openDir">Open folder</button>
+    <button id="push">Push</button>
+    <button id="sync">Sync</button>
+    <button id="listen">Listen</button>
+    <button id="speak">Speak</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -71,6 +81,17 @@
       ['WebSocket', () => window.WebSocket],
       ['RTCPeerConnection', () => window.RTCPeerConnection],
       ['navigator.share (files)', () => navigator.canShare && navigator.canShare({ files: [new File(['x'], 'probe.txt', { type: 'text/plain' })] }) ? navigator.share : undefined],
+      ['navigator.connection', () => navigator.connection ? Object.getOwnPropertyDescriptor(Navigator.prototype, 'connection').get : undefined],
+      ['navigator.onLine', () => Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine') && Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine').get],
+      ['navigator.storage.estimate', () => navigator.storage && navigator.storage.estimate],
+      ['navigator.storage.persist', () => navigator.storage && navigator.storage.persist],
+      ['navigator.storage.persisted', () => navigator.storage && navigator.storage.persisted],
+      ['showSaveFilePicker', () => window.showSaveFilePicker],
+      ['showDirectoryPicker', () => window.showDirectoryPicker],
+      ['FileSystemFileHandle', () => window.FileSystemFileHandle],
+      ['NativeKit.webPush.subscribe', () => window.NativeKit && window.NativeKit.webPush && window.NativeKit.webPush.subscribe],
+      ['NativeKit.backgroundSync.register', () => window.NativeKit && window.NativeKit.backgroundSync && window.NativeKit.backgroundSync.register],
+      ['SpeechSynthesisUtterance', () => window.SpeechSynthesisUtterance],
       ['NativeKit', () => window.NativeKit && window.NativeKit.call],
     ];
     const results = probes.map(([name, read]) => { let value; try { value = read(); } catch { value = undefined; } return { name, state: state(value) }; });
@@ -92,6 +113,16 @@
     run('share', async () => { await navigator.share({ title: 'Web API Probe', text: 'Shared from a mini app', url: 'https://example.com/' }); return 'shared'; });
     run('vibrate', async () => String(navigator.vibrate([100, 50, 100])));
     run('full', async () => { await document.documentElement.requestFullscreen(); return 'fullscreen'; });
+    run('shareFile', async () => { await navigator.share({ files: [new File(['Hello from a mini app'], 'probe.txt', { type: 'text/plain' })], title: 'Web API Probe' }); return 'shared a file'; });
+    run('net', async () => { const c = navigator.connection; return 'onLine=' + navigator.onLine + (c ? ' type=' + c.type + ' effectiveType=' + c.effectiveType + ' downlink=' + c.downlink + ' saveData=' + c.saveData : ' (no navigator.connection)'); });
+    run('storage', async () => { const e = await navigator.storage.estimate(); const p = await navigator.storage.persist(); return e.usage + ' of ' + e.quota + ' bytes, persisted=' + p + '/' + (await navigator.storage.persisted()); });
+    run('openFile', async () => { const [h] = await showOpenFilePicker(); const f = await h.getFile(); return h.name + ' (' + f.size + ' B, ' + (f.type || 'no type') + ')'; });
+    run('saveFile', async () => { const h = await showSaveFilePicker({ suggestedName: 'probe.txt', types: [{ description: 'Text', accept: { 'text/plain': ['.txt'] } }] }); const w = await h.createWritable(); await w.write('Written by the Web API Probe at ' + new Date().toISOString()); await w.close(); return 'saved ' + h.name; });
+    run('openDir', async () => { const d = await showDirectoryPicker(); const names = []; for await (const [name, h] of d.entries()) { names.push(h.kind === 'directory' ? name + '/' : name); if (names.length >= 10) break; } return d.name + ': ' + names.join(', '); });
+    run('push', async () => { const s = await NativeKit.webPush.subscribe(); NativeKit.webPush.onMessage((m) => log('push: ' + JSON.stringify(m))); return 'subscribed ' + s.endpoint.slice(0, 24) + '…'; });
+    run('sync', async () => { NativeKit.backgroundSync.onSync((e) => log('sync fired: ' + e.tag)); await NativeKit.backgroundSync.register('probe-sync'); return 'registered probe-sync; tags=' + (await NativeKit.backgroundSync.getTags()).join(','); });
+    run('listen', () => new Promise((resolve, reject) => { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const r = new R(); r.lang = 'en-US'; r.interimResults = true; let text = ''; r.onresult = (e) => { text = Array.from(e.results).map((x) => x[0].transcript).join(' '); log('listen: ' + text); }; r.onerror = (e) => reject(Object.assign(new Error(e.message || e.error), { name: e.error })); r.onend = () => resolve(text || '(nothing heard)'); r.start(); }));
+    run('speak', () => new Promise((resolve, reject) => { const u = new SpeechSynthesisUtterance('Hello from the Web API Probe'); u.onend = () => resolve('spoken'); u.onerror = (e) => reject(Object.assign(new Error(e.error), { name: 'SpeechSynthesisError' })); speechSynthesis.speak(u); }));
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
   </script>

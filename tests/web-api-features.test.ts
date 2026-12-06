@@ -81,20 +81,311 @@ describe('1. Share with files', () => {
   });
 
   it('canShare and share with files go to share.files', async () => {
-    const { navigator, calls } = page({ results: { 'share.files': { completed: true } } });
+    const { navigator, calls } = page({ results: { 'share.files': { completed: true }, 'share.stage': { stage: 's1', bytes: 5 } } });
     const file = new File(['hello'], 'note.txt', { type: 'text/plain' });
     expect(navigator.canShare({ files: [file] })).toBe(true);
     expect(navigator.canShare({ files: [new File(['x'], 'a.exe', { type: 'application/x-msdownload' })] })).toBe(false);
     await navigator.share({ files: [file], title: 'T' });
+    // The bytes are staged first (one broker message is too small for 8 MiB of base64).
+    expect(calls.filter((c) => c.method === 'share.stage').map((c) => c.args[0])).toEqual([{ op: 'begin' }, { op: 'append', stage: 's1', data: btoa('hello') }]);
     const call = calls.find((c) => c.method === 'share.files');
-    expect(call?.args[0].files[0]).toEqual({ name: 'note.txt', type: 'text/plain', data: btoa('hello') });
+    expect(call?.args[0].files[0]).toEqual({ name: 'note.txt', type: 'text/plain', stage: 's1' });
     await expect(navigator.share({ files: [new File(['x'], 'a.exe', { type: 'application/x-msdownload' })] })).rejects.toMatchObject({ name: 'NotAllowedError' });
   });
 
   it('needs user activation and maps cancel to AbortError', async () => {
     const file = new File(['x'], 'a.txt', { type: 'text/plain' });
     await expect(page({ active: false }).navigator.share({ files: [file] })).rejects.toMatchObject({ name: 'NotAllowedError' });
-    const aborted = page({ results: { 'share.files': Object.assign(new Error('Share canceled'), { code: 'ABORTED' }) } });
+    const aborted = page({ results: { 'share.stage': { stage: 's1' }, 'share.files': Object.assign(new Error('Share canceled'), { code: 'ABORTED' }) } });
     await expect(aborted.navigator.share({ files: [file] })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+describe('1b. Share staging (host)', () => {
+  const session = () => ({ id: 'S', app: { id: 'demo' }, handles: new Map() }) as any;
+
+  it('joins staged chunks into the file bytes and consumes the stage', async () => {
+    const { shareStage, resolveStagedFiles } = await import('../bridge/web-api/share-files');
+    const s = session();
+    const { stage } = shareStage(s, { op: 'begin' });
+    shareStage(s, { op: 'append', stage, data: btoa('abc') });
+    shareStage(s, { op: 'append', stage, data: btoa('de') });
+    const resolved = resolveStagedFiles(s, { files: [{ name: 'a.txt', type: 'text/plain', stage }] });
+    expect(atob(resolved.files[0].data)).toBe('abcde');
+    expect(() => resolveStagedFiles(s, { files: [{ name: 'a.txt', type: 'text/plain', stage }] })).toThrow();
+  });
+
+  it('rejects non-base64 data, data after padding and more than the total limit', async () => {
+    const { shareStage, SHARE_FILE_MAX_TOTAL_BYTES, SHARE_STAGE_CHUNK_BYTES } = await import('../bridge/web-api/share-files');
+    const s = session();
+    const { stage } = shareStage(s, { op: 'begin' });
+    expect(() => shareStage(s, { op: 'append', stage, data: '***' })).toThrow();
+    shareStage(s, { op: 'append', stage, data: btoa('a') });
+    expect(() => shareStage(s, { op: 'append', stage, data: btoa('b') })).toThrow(/padded/);
+    const big = session();
+    const chunk = 'A'.repeat(Math.ceil(SHARE_STAGE_CHUNK_BYTES / 3) * 4);
+    const { stage: bigStage } = shareStage(big, { op: 'begin' });
+    expect(() => { for (let i = 0; i * SHARE_STAGE_CHUNK_BYTES <= SHARE_FILE_MAX_TOTAL_BYTES; i++) shareStage(big, { op: 'append', stage: bigStage, data: chunk }); }).toThrow(/too large/);
+  });
+});
+
+describe('2. Network Information', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('networkInformation', 'networkInformation.change'));
+
+  it('normalizes the host status and never invents an effectiveType', async () => {
+    const { connectionInfo } = await import('../bridge/web-api/network-information');
+    expect(connectionInfo({ connected: true, connectionType: 'wifi' }, { type: 'wifi', downlinkKbps: 12_345, saveData: true })).toEqual({ online: true, type: 'wifi', effectiveType: '4g', downlink: 12.35, saveData: true });
+    expect(connectionInfo({ connected: true, connectionType: 'cellular' })).toEqual({ online: true, type: 'cellular', saveData: false });
+    expect(connectionInfo({ connected: false, connectionType: 'wifi' })).toMatchObject({ online: false, type: 'none', effectiveType: 'slow-2g', downlink: 0 });
+    expect(connectionInfo({ connected: true, connectionType: 'weird' }).type).toBe('unknown');
+  });
+
+  it('installs navigator.connection only where it is missing and fires change/online/offline', async () => {
+    const { navigator, window, emit } = page();
+    const changes: string[] = [];
+    navigator.connection.addEventListener('change', () => changes.push(navigator.connection.type));
+    await flush(); await flush();
+    emit('networkInformation.change', { online: true, type: 'wifi', effectiveType: '4g', downlink: 10, saveData: false });
+    expect(navigator.connection.type).toBe('wifi');
+    expect(navigator.connection.effectiveType).toBe('4g');
+    expect(navigator.connection.downlink).toBe(10);
+    emit('networkInformation.change', { online: true, type: 'cellular', saveData: true });
+    expect(changes).toEqual(['cellular']);
+    expect(navigator.connection.saveData).toBe(true);
+    const real = { type: 'wifi' };
+    const kept = page({ navigatorExtra: { connection: real, onLine: true } });
+    expect(kept.navigator.connection).toBe(real);
+  });
+});
+
+describe('3. StorageManager', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('storageManager', 'storageManager.persist'));
+
+  it('estimate reports the sandbox, persist resolves false on refusal', async () => {
+    const ok = page({ results: { 'storageManager.estimate': { usage: 1234, quota: 64 * 1024 * 1024 }, 'storageManager.persist': true, 'storageManager.persisted': true } });
+    await expect(ok.navigator.storage.estimate()).resolves.toEqual({ usage: 1234, quota: 64 * 1024 * 1024 });
+    await expect(ok.navigator.storage.persist()).resolves.toBe(true);
+    await expect(ok.navigator.storage.persisted()).resolves.toBe(true);
+    const denied = page({ results: { 'storageManager.persist': Object.assign(new Error('denied'), { code: 'USER_DENIED' }) } });
+    await expect(denied.navigator.storage.persist()).resolves.toBe(false);
+  });
+});
+
+describe('4. File System Access', () => {
+  it('has its own capability that starts at ask', () => {
+    expectPolicy('fileSystemAccess', 'fileSystem.showOpenFilePicker');
+    expectPolicy('fileSystemAccess', 'fileSystem.showSaveFilePicker');
+    expectPolicy('fileSystemAccess', 'fileSystem.showDirectoryPicker');
+  });
+
+  it('validates picker types and entry names like the spec', async () => {
+    const { pickerMimeTypes, validEntryName } = await import('../bridge/web-api/file-system-access');
+    expect(pickerMimeTypes([{ description: 'Images', accept: { 'image/*': ['.png', '.jpg'] } }, { accept: { 'text/plain': '.txt' } }])).toEqual(['image/*', 'text/plain']);
+    expect(() => pickerMimeTypes([{ accept: { 'not a mime': ['.x'] } }])).toThrow();
+    expect(() => pickerMimeTypes([{ accept: { 'text/plain': ['txt'] } }])).toThrow();
+    expect(validEntryName('notes.md')).toBe('notes.md');
+    for (const bad of ['', '.', '..', 'a/b', 'a\\b']) expect(() => validEntryName(bad)).toThrow();
+  });
+
+  it('needs user activation and maps cancel to AbortError', async () => {
+    await expect(page({ active: false }).window.showOpenFilePicker()).rejects.toMatchObject({ name: 'SecurityError' });
+    const aborted = page({ results: { 'fileSystem.showOpenFilePicker': Object.assign(new Error('The user aborted a request.'), { code: 'ABORTED' }) } });
+    await expect(aborted.window.showOpenFilePicker()).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('reads a picked file in chunks and lists a folder', async () => {
+    const { window, calls } = page({ results: {
+      'fileSystem.showOpenFilePicker': [{ handle: 'h1', name: 'a.txt', kind: 'file', key: 'k1', writable: false }],
+      'fileSystem.read': (options: any) => options.offset === 0 ? { data: btoa('hello'), size: 5, type: 'text/plain', lastModified: 1 } : { data: '', size: 5 },
+      'fileSystem.showDirectoryPicker': [{ handle: 'd1', name: 'docs', kind: 'directory', key: 'k2', writable: true }],
+      'fileSystem.list': { entries: [{ name: 'x.md', kind: 'file' }, { name: 'sub', kind: 'directory' }], done: true },
+    } });
+    const [handle] = await window.showOpenFilePicker({ types: [{ accept: { 'text/plain': ['.txt'] } }] });
+    expect(handle.kind).toBe('file');
+    expect(handle).toBeInstanceOf(window.FileSystemFileHandle);
+    const file = await handle.getFile();
+    expect(await file.text()).toBe('hello');
+    expect(file.type).toBe('text/plain');
+    await expect(handle.queryPermission({ mode: 'readwrite' })).resolves.toBe('denied');
+    const dir = await window.showDirectoryPicker();
+    const names: string[] = [];
+    for await (const [name, child] of dir.entries()) names.push(`${name}:${child.kind}`);
+    expect(names).toEqual(['x.md:file', 'sub:directory']);
+    expect(calls.find((c) => c.method === 'fileSystem.list')?.args[0]).toEqual({ handle: 'd1', offset: 0 });
+  });
+
+  it('writes through a writer that commits only on close', async () => {
+    const { window, calls } = page({ results: {
+      'fileSystem.showSaveFilePicker': [{ handle: 'h2', name: 'out.txt', kind: 'file', key: 'k3', writable: true }],
+      'fileSystem.write': (options: any) => options.op === 'open' ? { writer: 'w1', size: 0 } : {},
+    } });
+    const handle = await window.showSaveFilePicker({ suggestedName: 'out.txt' });
+    const writable = await handle.createWritable();
+    await writable.write('abc');
+    await writable.write({ type: 'write', position: 1, data: 'Z' });
+    await writable.truncate(2);
+    await writable.close();
+    const ops = calls.filter((c) => c.method === 'fileSystem.write').map((c) => c.args[0]);
+    expect(ops.map((o) => o.op)).toEqual(['open', 'write', 'write', 'truncate', 'close']);
+    expect(ops[1]).toMatchObject({ position: 0, data: btoa('abc') });
+    expect(ops[2]).toMatchObject({ position: 1, data: btoa('Z') });
+    await expect(writable.write('x')).rejects.toThrow();
+  });
+});
+
+describe('5. Push + Background Sync (NativeKit events)', () => {
+  it('have their own capabilities that start at ask', () => {
+    expectPolicy('webPush', 'webPush.subscribe');
+    expectPolicy('backgroundSync', 'backgroundSync.register');
+  });
+
+  it('webPush.subscribe needs activation and returns a subscription without Web Push keys', async () => {
+    await expect(page({ active: false }).window.NativeKit.webPush.subscribe()).rejects.toMatchObject({ name: 'NotAllowedError' });
+    const { window, emit } = page({ results: { 'webPush.subscribe': { endpoint: 'fcm:T', token: 'T', appId: 'demo', expirationTime: null } } });
+    const subscription = await window.NativeKit.webPush.subscribe();
+    expect(subscription.endpoint).toBe('fcm:T');
+    expect(subscription.getKey('p256dh')).toBeNull();
+    const messages: any[] = [];
+    await window.NativeKit.webPush.onMessage((m: any) => messages.push(m));
+    emit('webPush.message', { id: '1', data: { a: 'b' } });
+    expect(messages).toEqual([{ id: '1', data: { a: 'b' } }]);
+  });
+
+  it('backgroundSync validates tags and routes sync events', async () => {
+    const { validSyncTag } = await import('../bridge/web-api/push-sync');
+    expect(validSyncTag('outbox')).toBe('outbox');
+    expect(() => validSyncTag('')).toThrow();
+    const { window, emit, calls } = page({ results: { 'backgroundSync.register': {}, 'backgroundSync.getTags': ['outbox'] } });
+    const fired: string[] = [];
+    await window.NativeKit.backgroundSync.onSync((e: any) => fired.push(e.tag));
+    await window.NativeKit.backgroundSync.register('outbox');
+    expect(calls.find((c) => c.method === 'backgroundSync.register')?.args).toEqual(['outbox']);
+    await expect(window.NativeKit.backgroundSync.getTags()).resolves.toEqual(['outbox']);
+    emit('backgroundSync.sync', { tag: 'outbox', lastChance: true });
+    expect(fired).toEqual(['outbox']);
+  });
+
+  it('a sync tag fires once the host is online', async () => {
+    const { backgroundSyncFeature } = await import('../bridge/web-api/push-sync');
+    const prefs = new Map<string, string>();
+    let online = false;
+    let onChange: ((s: any) => void) | undefined;
+    const nativeKit = {
+      preferences: { get: async (k: string) => prefs.get(k) ?? null, set: async (k: string, v: string) => { prefs.set(k, v); } },
+      network: { status: async () => ({ connected: online }), onChange: async (cb: any) => { onChange = cb; return { remove: async () => undefined }; } },
+    };
+    const session = { id: 'S', app: { id: 'demo' }, handles: new Map(), closed: false } as any;
+    const events: any[] = [];
+    const listener = backgroundSyncFeature.listeners!(nativeKit, session, (e: any) => events.push(e), {})['backgroundSync.sync'];
+    await listener.setup();
+    await backgroundSyncFeature.methods!(nativeKit)['backgroundSync.register'].run({ app: session.app, session } as any, ['outbox']);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(events).toEqual([]);
+    online = true;
+    onChange?.({ connected: true });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(events).toEqual([{ tag: 'outbox', lastChance: true }]);
+    expect(JSON.parse(prefs.get('nativekit.webApi.sync.demo')!)).toEqual([]);
+  });
+});
+
+describe('6. SpeechRecognition', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('speechRecognition', 'speechRecognition.session'));
+
+  it('fires the spec events and builds results', async () => {
+    const { window, emit, calls } = page({ results: { 'speechRecognition.stop': {} } });
+    const R = window.webkitSpeechRecognition;
+    expect(R).toBe(window.SpeechRecognition);
+    const recognition = new R();
+    recognition.interimResults = true;
+    const seen: string[] = [];
+    const transcripts: string[] = [];
+    for (const type of ['start', 'audiostart', 'speechstart', 'result', 'speechend', 'end']) recognition.addEventListener(type, (e: any) => { seen.push(type); if (type === 'result') transcripts.push(`${e.resultIndex}:${e.results[e.results.length - 1][0].transcript}:${e.results[e.results.length - 1].isFinal}`); });
+    recognition.start();
+    expect(() => recognition.start()).toThrow();
+    await flush();
+    emit('speechRecognition.session', { type: 'handle', handle: 'sp1' });
+    emit('speechRecognition.session', { type: 'start' });
+    emit('speechRecognition.session', { type: 'audiostart' });
+    emit('speechRecognition.session', { type: 'speechstart' });
+    emit('speechRecognition.session', { type: 'result', final: false, alternatives: [{ transcript: 'hel', confidence: 0 }] });
+    recognition.stop();
+    expect(calls.find((c) => c.method === 'speechRecognition.stop')?.args[0]).toEqual({ handle: 'sp1' });
+    emit('speechRecognition.session', { type: 'result', final: true, alternatives: [{ transcript: 'hello', confidence: 0.9 }] });
+    emit('speechRecognition.session', { type: 'speechend' });
+    emit('speechRecognition.session', { type: 'end' });
+    expect(seen).toEqual(['start', 'audiostart', 'speechstart', 'result', 'result', 'speechend', 'end']);
+    expect(transcripts).toEqual(['0:hel:false', '0:hello:true']);
+  });
+
+  it('a refused subscription becomes error not-allowed then end', async () => {
+    const { window } = page();
+    window.NativeKit.subscribe = () => Promise.reject(Object.assign(new Error('denied'), { code: 'USER_DENIED' }));
+    const recognition = new window.SpeechRecognition();
+    const seen: string[] = [];
+    recognition.onerror = null;
+    recognition.addEventListener('error', (e: any) => seen.push(`error:${e.error}`));
+    recognition.addEventListener('end', () => seen.push('end'));
+    recognition.start();
+    await flush(); await flush();
+    expect(seen).toEqual(['error:not-allowed', 'end']);
+  });
+
+  it('host maps lang tags strictly', async () => {
+    const { speechLang } = await import('../bridge/web-api/speech-recognition');
+    expect(speechLang('bn-BD')).toBe('bn-BD');
+    expect(speechLang(undefined)).toBe('');
+    expect(() => speechLang('bn BD')).toThrow();
+  });
+});
+
+describe('7. speechSynthesis', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('speechSynthesis', 'speechSynthesis.utterance'));
+
+  it('queues utterances one at a time and fires start/boundary/end', async () => {
+    const { window, emit, listeners } = page({ results: { 'speechSynthesis.getVoices': [{ voiceURI: 'v1', name: 'v1', lang: 'en-US', localService: true, default: true }] } });
+    const { speechSynthesis, SpeechSynthesisUtterance } = window;
+    const first = new SpeechSynthesisUtterance('one two');
+    const second = new SpeechSynthesisUtterance('three');
+    const seen: string[] = [];
+    for (const u of [first, second]) for (const type of ['start', 'boundary', 'end']) u.addEventListener(type, (e: any) => seen.push(`${u.text}:${type}:${e.charIndex}`));
+    speechSynthesis.speak(first);
+    speechSynthesis.speak(second);
+    expect(speechSynthesis.speaking).toBe(true);
+    expect(speechSynthesis.pending).toBe(true);
+    await flush();
+    expect(listeners['speechSynthesis.utterance']?.length).toBe(1);
+    emit('speechSynthesis.utterance', { type: 'handle', handle: 't1' });
+    emit('speechSynthesis.utterance', { type: 'start', charIndex: 0 });
+    emit('speechSynthesis.utterance', { type: 'boundary', charIndex: 4, charLength: 3, name: 'word' });
+    emit('speechSynthesis.utterance', { type: 'end', charIndex: 7 });
+    await flush(); await flush();
+    expect(listeners['speechSynthesis.utterance']?.length).toBe(1);
+    emit('speechSynthesis.utterance', { type: 'start', charIndex: 0 });
+    emit('speechSynthesis.utterance', { type: 'end', charIndex: 5 });
+    expect(seen).toEqual(['one two:start:0', 'one two:boundary:4', 'one two:end:7', 'three:start:0', 'three:end:5']);
+    speechSynthesis.getVoices();
+    await flush();
+    expect(speechSynthesis.getVoices().map((v: any) => v.name)).toEqual(['v1']);
+  });
+
+  it('cancel fires interrupted for the current one and canceled for the queue', async () => {
+    const { window } = page();
+    const { speechSynthesis, SpeechSynthesisUtterance } = window;
+    const errors: string[] = [];
+    const a = new SpeechSynthesisUtterance('a'); const b = new SpeechSynthesisUtterance('b');
+    for (const u of [a, b]) u.addEventListener('error', (e: any) => errors.push(`${u.text}:${e.error}`));
+    speechSynthesis.speak(a); speechSynthesis.speak(b);
+    await flush();
+    speechSynthesis.cancel();
+    expect(errors).toEqual(['a:interrupted', 'b:canceled']);
+    expect(speechSynthesis.speaking).toBe(false);
+  });
+
+  it('host clamps rate, pitch and volume to the spec ranges', async () => {
+    const { clampNumber, MAX_UTTERANCE_CHARS } = await import('../bridge/web-api/speech-synthesis');
+    expect(clampNumber(20, 0.1, 10, 1)).toBe(10);
+    expect(clampNumber('x', 0, 2, 1)).toBe(1);
+    expect(MAX_UTTERANCE_CHARS).toBe(32_767);
   });
 });

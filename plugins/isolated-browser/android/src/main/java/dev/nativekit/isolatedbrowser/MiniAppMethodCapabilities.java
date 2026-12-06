@@ -37,6 +37,13 @@ final class MiniAppMethodCapabilities {
         "geolocation",
         "fileChooser",
         "shareFiles",
+        "networkInformation",
+        "storageManager",
+        "fileSystemAccess",
+        "webPush",
+        "backgroundSync",
+        "speechRecognition",
+        "speechSynthesis",
     };
 
     static final Map<String, String> METHODS;
@@ -76,6 +83,9 @@ final class MiniAppMethodCapabilities {
         methods.put("backgroundLocation.start", "backgroundLocation");
         methods.put("backgroundLocation.status", "backgroundLocation");
         methods.put("backgroundLocation.stop", "backgroundLocation");
+        methods.put("backgroundSync.getTags", "backgroundSync");
+        methods.put("backgroundSync.register", "backgroundSync");
+        methods.put("backgroundSync.unregister", "backgroundSync");
         methods.put("browser.open", "browser");
         methods.put("camera.getPhoto", "camera");
         methods.put("camera.pickImages", "camera");
@@ -99,6 +109,15 @@ final class MiniAppMethodCapabilities {
         methods.put("data.storeList", "dataSharing");
         methods.put("data.storeSet", "dataSharing");
         methods.put("data.unpublish", "dataSharing");
+        methods.put("fileSystem.getEntry", "fileSystemAccess");
+        methods.put("fileSystem.list", "fileSystemAccess");
+        methods.put("fileSystem.read", "fileSystemAccess");
+        methods.put("fileSystem.release", "fileSystemAccess");
+        methods.put("fileSystem.removeEntry", "fileSystemAccess");
+        methods.put("fileSystem.showDirectoryPicker", "fileSystemAccess");
+        methods.put("fileSystem.showOpenFilePicker", "fileSystemAccess");
+        methods.put("fileSystem.showSaveFilePicker", "fileSystemAccess");
+        methods.put("fileSystem.write", "fileSystemAccess");
         methods.put("filesystem.appendFile", "filesystem");
         methods.put("filesystem.deleteFile", "filesystem");
         methods.put("filesystem.mkdir", "filesystem");
@@ -156,27 +175,45 @@ final class MiniAppMethodCapabilities {
         methods.put("share.canShare", "sharing");
         methods.put("share.files", "shareFiles");
         methods.put("share.show", "sharing");
+        methods.put("share.stage", "shareFiles");
+        methods.put("speechRecognition.abort", "speechRecognition");
+        methods.put("speechRecognition.stop", "speechRecognition");
+        methods.put("speechSynthesis.cancel", "speechSynthesis");
+        methods.put("speechSynthesis.getVoices", "speechSynthesis");
+        methods.put("speechSynthesis.pause", "speechSynthesis");
+        methods.put("speechSynthesis.resume", "speechSynthesis");
         methods.put("sqlite.close", "sqlite");
         methods.put("sqlite.delete", "sqlite");
         methods.put("sqlite.execute", "sqlite");
         methods.put("sqlite.open", "sqlite");
         methods.put("sqlite.query", "sqlite");
         methods.put("sqlite.run", "sqlite");
+        methods.put("storageManager.estimate", "storageManager");
+        methods.put("storageManager.persist", "storageManager");
+        methods.put("storageManager.persisted", "storageManager");
         methods.put("transfer.download", "fileTransfer");
         methods.put("transfer.upload", "fileTransfer");
+        methods.put("webPush.getSubscription", "webPush");
+        methods.put("webPush.subscribe", "webPush");
+        methods.put("webPush.unsubscribe", "webPush");
         METHODS = Collections.unmodifiableMap(methods);
         Map<String, String> subscriptions = new HashMap<>();
         subscriptions.put("alarms.fired", "alarms");
         subscriptions.put("app.stateChange", "appInfo");
         subscriptions.put("apps.message", "messaging");
         subscriptions.put("backgroundLocation.location", "backgroundLocation");
+        subscriptions.put("backgroundSync.sync", "backgroundSync");
         subscriptions.put("http.stream", "http");
         subscriptions.put("location.watch", "location");
         subscriptions.put("network.change", "networkStatus");
+        subscriptions.put("networkInformation.change", "networkInformation");
         subscriptions.put("notifications.action", "notifications");
         subscriptions.put("notifications.received", "notifications");
         subscriptions.put("push.action", "pushNotifications");
         subscriptions.put("push.received", "pushNotifications");
+        subscriptions.put("speechRecognition.session", "speechRecognition");
+        subscriptions.put("speechSynthesis.utterance", "speechSynthesis");
+        subscriptions.put("webPush.message", "webPush");
         SUBSCRIPTIONS = Collections.unmodifiableMap(subscriptions);
         Map<String, String> keyed = new HashMap<>();
         keyed.put("apps.request", "message");
@@ -206,14 +243,58 @@ final class MiniAppMethodCapabilities {
         prompt.add("geolocation");
         prompt.add("fileChooser");
         prompt.add("shareFiles");
+        prompt.add("networkInformation");
+        prompt.add("storageManager");
+        prompt.add("fileSystemAccess");
+        prompt.add("webPush");
+        prompt.add("backgroundSync");
+        prompt.add("speechRecognition");
+        prompt.add("speechSynthesis");
         PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
         java.util.Set<String> webApi = new java.util.HashSet<>();
         webApi.add("shareFiles");
+        webApi.add("networkInformation");
+        webApi.add("storageManager");
+        webApi.add("fileSystemAccess");
+        webApi.add("webPush");
+        webApi.add("backgroundSync");
+        webApi.add("speechRecognition");
+        webApi.add("speechSynthesis");
         WEB_API = Collections.unmodifiableSet(webApi);
         java.util.Set<String> handle = new java.util.HashSet<>();
+        handle.add("share.stage");
+        handle.add("storageManager.estimate");
+        handle.add("storageManager.persisted");
+        handle.add("fileSystem.read");
+        handle.add("fileSystem.write");
+        handle.add("fileSystem.list");
+        handle.add("fileSystem.getEntry");
+        handle.add("fileSystem.removeEntry");
+        handle.add("fileSystem.release");
+        handle.add("webPush.getSubscription");
+        handle.add("webPush.unsubscribe");
+        handle.add("events.webPush.message");
+        handle.add("backgroundSync.getTags");
+        handle.add("backgroundSync.unregister");
+        handle.add("events.backgroundSync.sync");
+        handle.add("speechRecognition.stop");
+        handle.add("speechRecognition.abort");
+        handle.add("speechSynthesis.getVoices");
+        handle.add("speechSynthesis.cancel");
+        handle.add("speechSynthesis.pause");
+        handle.add("speechSynthesis.resume");
         HANDLE = Collections.unmodifiableSet(handle);
         Map<String, String> prompts = new HashMap<>();
+        prompts.put("backgroundSync.register", "Finish tasks once your device is back online");
+        prompts.put("events.networkInformation.change", "See your connection type, estimated speed and data-saver setting");
+        prompts.put("events.speechRecognition.session", "Use the microphone to turn what you say into text");
+        prompts.put("events.speechSynthesis.utterance", "Read text aloud with the device voice");
+        prompts.put("fileSystem.showDirectoryPicker", "Open a folder you pick on this device, with everything in it");
+        prompts.put("fileSystem.showOpenFilePicker", "Open files you pick on this device");
+        prompts.put("fileSystem.showSaveFilePicker", "Save a file where you pick on this device");
         prompts.put("share.files", "Share files from this app through the system share sheet");
+        prompts.put("storageManager.persist", "Keep this app's data on this device until you remove it");
+        prompts.put("webPush.subscribe", "Receive push messages from its server");
         PROMPTS = Collections.unmodifiableMap(prompts);
     }
 

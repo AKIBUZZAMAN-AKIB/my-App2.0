@@ -1,0 +1,152 @@
+/**
+ * Item 6: SpeechRecognition / webkitSpeechRecognition.
+ *
+ * Android WebView exposes webkitSpeechRecognition, but it fails at once with `not-allowed`
+ * (there is no recognizer behind it), so in Android WebView the shim replaces it; in any
+ * other engine a real implementation wins. Host side: one `speechRecognition.session`
+ * subscription per start() runs Android SpeechRecognizer in the host process (RECORD_AUDIO
+ * is asked through MiniAppRuntimePermissionActivity after the trusted prompt). Native
+ * events carry the spec names (start, audiostart, soundstart, speechstart, result,
+ * speechend, soundend, audioend, nomatch, error, end) and the spec error codes.
+ */
+import { boundedInt, boundedText, dropHandle, getHandle, putHandle, requireSession, webApiError, webPlatformPlugin, type WebApiFeature } from './types';
+import { onPlatformEvent } from './platform-events';
+
+export const SPEECH_RECOGNITION_ERRORS = ['no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed', 'service-not-allowed', 'language-not-supported'] as const;
+export const SPEECH_RECOGNITION_EVENTS = ['start', 'audiostart', 'soundstart', 'speechstart', 'result', 'speechend', 'soundend', 'audioend', 'nomatch', 'error', 'end'] as const;
+
+/** BCP 47-shaped language tag (or empty for the device default). */
+export function speechLang(value: unknown): string {
+  const text = boundedText(value ?? '', 35, 'lang');
+  if (text && !/^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(text)) throw webApiError('TYPE', 'lang is not a language tag');
+  return text;
+}
+
+type SpeechHandle = { id: string; stopped?: boolean };
+
+const op = (name: 'speechRecognitionStop' | 'speechRecognitionAbort') => async (context: any, [options]: any[]) => {
+  const handle = getHandle<SpeechHandle>(requireSession(context), 'speech', options?.handle);
+  await webPlatformPlugin()[name]({ id: handle.id });
+  return {};
+};
+
+export const speechRecognitionFeature: WebApiFeature = {
+  id: 'speechRecognition',
+  shims: ['SpeechRecognition', 'webkitSpeechRecognition'],
+  methods: () => ({
+    'speechRecognition.stop': { capability: 'speechRecognition', run: op('speechRecognitionStop') },
+    'speechRecognition.abort': { capability: 'speechRecognition', run: op('speechRecognitionAbort') },
+  }),
+  listeners: (_nativeKit, session, emit, options) => ({
+    'speechRecognition.session': {
+      capability: 'speechRecognition',
+      setup: async () => {
+        requireSession({ app: session.app, session });
+        const plugin = webPlatformPlugin();
+        const lang = speechLang(options?.lang);
+        const id = crypto.randomUUID();
+        const state: SpeechHandle = { id };
+        const handle = putHandle(session, 'speech', state);
+        const off = onPlatformEvent('speechRecognition', id, (event) => {
+          if (!(SPEECH_RECOGNITION_EVENTS as readonly string[]).includes(event.type)) return;
+          emit({ type: event.type, ...(event.data ?? {}) });
+          if (event.type === 'end') { state.stopped = true; dropHandle(session, handle); off(); }
+        });
+        // The handle reaches the page first, then the recognizer starts (its events follow).
+        setTimeout(() => {
+          emit({ type: 'handle', handle });
+          Promise.resolve(plugin.speechRecognitionStart({
+            id, sessionId: session.id, lang,
+            continuous: options?.continuous === true,
+            interimResults: options?.interimResults === true,
+            maxAlternatives: boundedInt(options?.maxAlternatives, 1, 10, 1),
+          })).catch((error: any) => {
+            if (state.stopped) return;
+            state.stopped = true; off(); dropHandle(session, handle);
+            const code = error?.code === 'NOT_ALLOWED' ? 'not-allowed' : error?.code === 'NOT_SUPPORTED' ? 'service-not-allowed' : 'aborted';
+            emit({ type: 'error', error: code, message: String(error?.message ?? '') });
+            emit({ type: 'end' });
+          });
+        }, 0);
+        return { remove: async () => { off(); dropHandle(session, handle); if (!state.stopped) await plugin.speechRecognitionAbort({ id }).catch(() => undefined); } };
+      },
+    },
+  }),
+  shim: String.raw`
+    {
+      const androidWebView = /Android/.test(navigator.userAgent) && (/; wv\)/.test(navigator.userAgent) || /\bVersion\/[\d.]+ Chrome\//.test(navigator.userAgent));
+      const realRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!realRecognition || androidWebView) {
+        const ResultList = (results) => { const list = results.slice(); list.item = (i) => list[i] || null; return list; };
+        class SpeechRecognitionAlternative { constructor(transcript, confidence) { this.transcript = transcript; this.confidence = confidence; } }
+        const makeResult = (alternatives, isFinal) => { const result = alternatives.map((a) => new SpeechRecognitionAlternative(String(a.transcript || ''), Number(a.confidence) || 0)); result.isFinal = isFinal; result.item = (i) => result[i] || null; return result; };
+        class SpeechRecognitionEvent extends Event {
+          constructor(type, init) { super(type, init); this.resultIndex = (init && init.resultIndex) || 0; this.results = (init && init.results) || ResultList([]); }
+        }
+        class SpeechRecognitionErrorEvent extends Event {
+          constructor(type, init) { super(type, init); this.error = (init && init.error) || ''; this.message = (init && init.message) || ''; }
+        }
+        class SpeechGrammarList { constructor() { this.length = 0; } item() { return null; } addFromURI() {} addFromString() {} }
+        const EVENTS = ['start', 'audiostart', 'soundstart', 'speechstart', 'result', 'speechend', 'soundend', 'audioend', 'nomatch', 'error', 'end'];
+        const states = new WeakMap();
+        class SpeechRecognition extends EventTarget {
+          constructor() {
+            super();
+            this.lang = (document.documentElement && document.documentElement.lang) || '';
+            this.continuous = false; this.interimResults = false; this.maxAlternatives = 1; this.grammars = new SpeechGrammarList();
+            for (const type of EVENTS) this['on' + type] = null;
+            states.set(this, { running: false, subscription: null, handle: null, finals: [], pendingOp: null });
+          }
+          start() {
+            const s = states.get(this);
+            if (s.running) throw dom('InvalidStateError', 'recognition has already started');
+            s.running = true; s.finals = []; s.handle = null; s.pendingOp = null;
+            const options = { lang: String(this.lang || ''), continuous: !!this.continuous, interimResults: !!this.interimResults, maxAlternatives: Math.max(1, Math.min(10, Number(this.maxAlternatives) | 0 || 1)) };
+            const finish = () => { if (!s.running) return; s.running = false; const sub = s.subscription; s.subscription = null; s.handle = null; if (sub) Promise.resolve().then(() => sub.remove()).catch(() => {}); fire(this, 'end'); };
+            const onEvent = (event) => {
+              if (!s.running || !event) return;
+              if (event.type === 'handle') { s.handle = event.handle; if (s.pendingOp) { const op = s.pendingOp; s.pendingOp = null; call('speechRecognition.' + op, { handle: s.handle }).catch(() => {}); } return; }
+              if (event.type === 'result') {
+                const current = makeResult(Array.isArray(event.alternatives) ? event.alternatives.slice(0, options.maxAlternatives) : [], event.final === true);
+                const resultIndex = s.finals.length;
+                if (current.isFinal) s.finals.push(current);
+                else if (!options.interimResults) return;
+                fire(this, 'result', { resultIndex, results: ResultList(current.isFinal ? s.finals : s.finals.concat([current])) }, SpeechRecognitionEvent);
+                return;
+              }
+              if (event.type === 'nomatch') { fire(this, 'nomatch', { resultIndex: s.finals.length, results: ResultList(s.finals) }, SpeechRecognitionEvent); return; }
+              if (event.type === 'error') { fire(this, 'error', { error: String(event.error || 'aborted'), message: String(event.message || '') }, SpeechRecognitionErrorEvent); return; }
+              if (event.type === 'end') { finish(); return; }
+              if (EVENTS.indexOf(event.type) >= 0) fire(this, event.type);
+            };
+            kit().subscribe('speechRecognition.session', onEvent, options).then((subscription) => {
+              if (!s.running) { Promise.resolve().then(() => subscription.remove()).catch(() => {}); return; }
+              s.subscription = subscription;
+            }, (error) => {
+              if (!s.running) return;
+              const code = error && error.code;
+              fire(this, 'error', { error: code === 'NOT_SUPPORTED' ? 'service-not-allowed' : code === 'TYPE' ? 'language-not-supported' : 'not-allowed', message: (error && error.message) || '' }, SpeechRecognitionErrorEvent);
+              finish();
+            });
+          }
+          stop() { this.__op('stop'); }
+          abort() { this.__op('abort'); }
+          __op(op) {
+            const s = states.get(this);
+            if (!s || !s.running) return;
+            if (s.handle) call('speechRecognition.' + op, { handle: s.handle }).catch(() => {});
+            else s.pendingOp = op;
+          }
+        }
+        define(window, 'SpeechRecognition', SpeechRecognition);
+        define(window, 'webkitSpeechRecognition', SpeechRecognition);
+        define(window, 'SpeechRecognitionEvent', SpeechRecognitionEvent);
+        define(window, 'webkitSpeechRecognitionEvent', SpeechRecognitionEvent);
+        define(window, 'SpeechRecognitionErrorEvent', SpeechRecognitionErrorEvent);
+        define(window, 'webkitSpeechRecognitionError', SpeechRecognitionErrorEvent);
+        define(window, 'SpeechRecognitionAlternative', SpeechRecognitionAlternative);
+        define(window, 'SpeechGrammarList', SpeechGrammarList);
+        define(window, 'webkitSpeechGrammarList', SpeechGrammarList);
+      }
+    }`,
+};
