@@ -9,6 +9,7 @@
     "resolveJsonModule": true,
     "allowJs": false,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["node"]
   },
   "include": ["bridge/**/*.ts", "capacitor.config.ts", "tests/**/*.ts"],

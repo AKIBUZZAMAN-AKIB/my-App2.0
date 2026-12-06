@@ -1,0 +1,18 @@
+{
+  "id": "dev.nativekit.webapiprobe",
+  "name": "Web API Probe",
+  "version": "1.0.0",
+  "description": "Mini App-এর ভেতরে কোন standard web API আছে, কোনটা NativeKit shim, আর কোনটা নেই তা দেখায়",
+  "entry": "index.html",
+  "requestedCapabilities": [
+    "notifications",
+    "sharing",
+    "haptics",
+    "microphone",
+    "cameraCapture",
+    "geolocation",
+    "fileChooser",
+    "shareFiles"
+  ],
+  "allowedHosts": []
+}

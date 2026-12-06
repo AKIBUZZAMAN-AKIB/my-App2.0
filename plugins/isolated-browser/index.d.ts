@@ -126,7 +126,29 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   addListener(eventName: 'isolatedBrowserPanelRequest', listenerFunc: (event: IsolatedBrowserPanelRequestEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'isolatedBrowserPolicyDecision', listenerFunc: (event: IsolatedBrowserPolicyDecisionEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'remoteBrowserStatus', listenerFunc: (event: IsolatedBrowserEvent) => void): Promise<PluginListenerHandle>;
+  /** Slot window events (PiP changed, NFC tag read, ...). appId/sessionId come from the host session record. */
+  addListener(eventName: 'isolatedBrowserSlotEvent', listenerFunc: (event: IsolatedBrowserSlotEvent) => void): Promise<PluginListenerHandle>;
+  /** Host -> slot window control, only after the host authorized the mini app's call. Rejects with code UNAVAILABLE / NOT_SUPPORTED / ... */
+  slotControl(options: { sessionId: string; action: string; args?: Record<string, unknown> }): Promise<Record<string, any>>;
 }
+
+export interface IsolatedBrowserSlotEvent {
+  sessionId: string;
+  appId: string;
+  event: 'pip.changed' | 'nfc.reading' | 'nfc.readingerror' | 'visibility.changed';
+  data: Record<string, any>;
+}
+
+/**
+ * Host-process web-platform backing. Every method is called by host JS only, after the
+ * mini app's call passed the native policy gate and the host's trusted prompt. Methods that
+ * open system UI (pickers, choosers) show it above the mini app through a one-time trampoline.
+ */
+export interface NativeKitWebPlatformPlugin extends Plugin {
+  [method: string]: any;
+}
+
+export declare const NativeKitWebPlatform: NativeKitWebPlatformPlugin;
 
 export interface IsolatedBrowserPanelRequestEvent {
   sessionId: string;

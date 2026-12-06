@@ -32,6 +32,11 @@ final class MiniAppMethodCapabilities {
         "identity",
         "messaging",
         "dataSharing",
+        "microphone",
+        "cameraCapture",
+        "geolocation",
+        "fileChooser",
+        "shareFiles",
     };
 
     static final Map<String, String> METHODS;
@@ -39,6 +44,16 @@ final class MiniAppMethodCapabilities {
     /** Methods decided under an argument-derived key: method -> "identity" | "message" | "share" | "sread" | "swrite". */
     static final Map<String, String> KEYED;
     static final java.util.Set<String> CONTROL;
+    /** Web-platform permission policy keys (web.*) -> capability. Decided by the host only; never broker methods. */
+    static final Map<String, String> WEB_PERMISSIONS;
+    /** Capabilities that start at ask even when not requested (never at allow). */
+    static final java.util.Set<String> PROMPT_BY_DEFAULT;
+    /** Web-platform API capabilities: own-origin only, prompt by default. */
+    static final java.util.Set<String> WEB_API;
+    /** Handle policy keys: no prompt, but still refused when blocked or disabled. */
+    static final java.util.Set<String> HANDLE;
+    /** Trusted-prompt text for web-platform entry calls (policy key -> text). */
+    static final Map<String, String> PROMPTS;
 
     static {
         Map<String, String> methods = new HashMap<>();
@@ -139,6 +154,7 @@ final class MiniAppMethodCapabilities {
         methods.put("secureStorage.remove", "secureStorage");
         methods.put("secureStorage.set", "secureStorage");
         methods.put("share.canShare", "sharing");
+        methods.put("share.files", "shareFiles");
         methods.put("share.show", "sharing");
         methods.put("sqlite.close", "sqlite");
         methods.put("sqlite.delete", "sqlite");
@@ -178,6 +194,27 @@ final class MiniAppMethodCapabilities {
         control.add("@unsubscribe");
         control.add("apps.reply");
         CONTROL = Collections.unmodifiableSet(control);
+        Map<String, String> web = new HashMap<>();
+        web.put("web.cameraCapture", "cameraCapture");
+        web.put("web.fileChooser", "fileChooser");
+        web.put("web.geolocation", "geolocation");
+        web.put("web.microphone", "microphone");
+        WEB_PERMISSIONS = Collections.unmodifiableMap(web);
+        java.util.Set<String> prompt = new java.util.HashSet<>();
+        prompt.add("microphone");
+        prompt.add("cameraCapture");
+        prompt.add("geolocation");
+        prompt.add("fileChooser");
+        prompt.add("shareFiles");
+        PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
+        java.util.Set<String> webApi = new java.util.HashSet<>();
+        webApi.add("shareFiles");
+        WEB_API = Collections.unmodifiableSet(webApi);
+        java.util.Set<String> handle = new java.util.HashSet<>();
+        HANDLE = Collections.unmodifiableSet(handle);
+        Map<String, String> prompts = new HashMap<>();
+        prompts.put("share.files", "Share files from this app through the system share sheet");
+        PROMPTS = Collections.unmodifiableMap(prompts);
     }
 
     private MiniAppMethodCapabilities() {}

@@ -18,7 +18,11 @@ import {
 } from './native-object-store';
 import { createMiniAppArtifactManager, MINI_APP_HOME_WIDGET_SLOT_PREFIX } from './mini-app-artifacts';
 import { MiniAppRateLimiter, resolveRateLimits, type RateLimitConfig, type RateLimitTier } from './mini-app-rate-limit';
-import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messagePolicyKey } from './mini-app-native-policy';
+import { MINI_APP_KEYED_METHODS, MINI_APP_HANDLE_POLICY_KEYS, MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES, MINI_APP_WEB_API_CAPABILITIES, miniAppPolicyKey, parseMiniAppPolicyKey, messagePolicyKey } from './mini-app-native-policy';
+
+const PROMPT_BY_DEFAULT_SET: ReadonlySet<string> = new Set(MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES);
+const HANDLE_POLICY_KEY_SET: ReadonlySet<string> = new Set(MINI_APP_HANDLE_POLICY_KEYS);
+const WEB_API_CAPABILITY_SET: ReadonlySet<string> = new Set(MINI_APP_WEB_API_CAPABILITIES);
 import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
@@ -30,6 +34,10 @@ import { localHomeStore } from './home-layout';
 import { AGENT_MANIFEST_FILE, createAgentToolBroker, hostTopics, parseAgentManifest, registerAgentTools, type AgentManifest, type InstalledAgentApp, type PermissionAsk, type PermissionChoice, type ShardedFs } from './mini-app-agent-tools';
 import { showPermissionDialog } from './mini-app-permission-dialog';
 import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, type ManifestIdentity } from './mini-app-identity';
+import { webApiShimSource } from './mini-app-web-shims';
+import { WEB_API_LONG_METHODS, releaseWebApiSession, webApiListeners, webApiMethods } from './web-api';
+import { dispatchSlotEvent } from './web-api/types';
+import { MINI_APP_WEB_API_METHODS, MINI_APP_WEB_API_SUBSCRIPTIONS } from './mini-app-native-policy';
 
 export { DEFAULT_RATE_LIMITS, RATE_LIMIT_TIERS, classifiedRateLimitMethods, explicitRateLimitTier, rateLimitTierFor, resolveRateLimits, MiniAppRateLimiter } from './mini-app-rate-limit';
 export type { RateLimitConfig, RateLimitTier, RateLimitTierConfig } from './mini-app-rate-limit';
@@ -39,6 +47,10 @@ export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'notifications', 'alarms', 'background', 'preferences', 'secureStorage', 'sqlite',
   'filesystem', 'fileTransfer', 'sharing', 'networkStatus', 'appInfo', 'pushNotifications', 'browser',
   'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging', 'dataSharing',
+  // Web-platform permissions (getUserMedia, geolocation, <input type=file>), decided natively by the host.
+  'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
+  // Web-platform APIs (WEB_API_TODO.md): own capability each, prompt by default.
+  'shareFiles',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];
@@ -160,7 +172,7 @@ type AuditRecord = {
   durationMs: number;
   error?: string;
   permissionRequestId?: string;
-  authorization?: 'control' | 'stored_allow' | 'allow_once' | 'allow_always';
+  authorization?: 'control' | 'handle' | 'stored_allow' | 'allow_once' | 'allow_always';
 };
 export type AppBrowserPendingPermission = {
   requestId: string;
@@ -1685,6 +1697,7 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
       })) };
     },
   };
+  Object.assign(table, webApiMethods(nativeKit) as Record<string, MethodDefinition>);
   return table;
 }
 
@@ -1760,6 +1773,8 @@ export const APP_BROWSER_BOOTSTRAP_METHODS: readonly string[] = Object.freeze([
     'data.createKey', 'data.listKeys', 'data.revokeKey', 'data.listGrants', 'data.revokeGrant',
     'data.redeemKey', 'data.myGrants', 'data.releaseGrant',
     'data.sharedGet', 'data.sharedList', 'data.sharedSet', 'data.sharedDelete',
+    // Web-platform APIs (WEB_API_TODO.md): the standard-name shims call these.
+    ...Object.keys(MINI_APP_WEB_API_METHODS),
 ]);
 
 function bootstrapSource(token: string, app: InstalledApp): string {
@@ -1769,9 +1784,9 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     'use strict';
     const CHANNEL=${scriptJson(RPC_CHANNEL)}, TOKEN=${scriptJson(token)}, APP=${scriptJson({ id: app.id, name: app.manifest.name, version: app.manifest.version })};
     document.currentScript?.remove();
-    let sequence=0; const pending=new Map(), callbacks=new Map(), transport=window.NativeKitIsolatedTransport;
+    let sequence=0; const pending=new Map(), callbacks=new Map(), transport=window.NativeKitIsolatedTransport, LONG=new Set(${scriptJson(WEB_API_LONG_METHODS)});
     const send=(message)=>transport?.postMessage?transport.postMessage(JSON.stringify(message)):parent.postMessage(message,'*');
-    const call=(method,...args)=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});send({channel:CHANNEL,direction:'request',token:TOKEN,id,method,args});setTimeout(()=>{const p=pending.get(id);if(p){pending.delete(id);p.reject(new Error('NativeKit broker timeout'));}},120000);});
+    const call=(method,...args)=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});send({channel:CHANNEL,direction:'request',token:TOKEN,id,method,args});setTimeout(()=>{const p=pending.get(id);if(p){pending.delete(id);p.reject(new Error('NativeKit broker timeout'));}},LONG.has(method)?600000:120000);});
     const receive=(message)=>{if(message?.channel!==CHANNEL||message?.token!==TOKEN)return;if(message.direction==='response'){const p=pending.get(message.id);if(!p)return;pending.delete(message.id);message.ok?p.resolve(message.result):p.reject(Object.assign(new Error(message.error?.message||'Native API error'),message.error));}else if(message.direction==='event'){callbacks.get(message.subscriptionId)?.(message.payload);}};
     Object.defineProperty(window,'__NativeKitIsolatedReceive',{value:receive,configurable:false,writable:false});
     if(transport){transport.onmessage=(event)=>{try{receive(typeof event.data==='string'?JSON.parse(event.data):event.data)}catch{}};}else addEventListener('message',(event)=>{if(event.source!==parent||event.data?.channel!==CHANNEL||event.data?.token!==TOKEN)return;receive(event.data);});
@@ -1783,7 +1798,8 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     (kit.apps??={}).onMessage=async(callback)=>kit.subscribe('apps.message',callback);
     Object.defineProperty(window,'NativeKit',{value:kit,enumerable:true,configurable:false,writable:false});
     dispatchEvent(new CustomEvent('nativekitready',{detail:{app:APP,brokered:true}}));
-  })();`;
+  })();
+${webApiShimSource()}`;
 }
 
 function buildDocument(app: InstalledApp, config: AppBrowserConfig, token: string, policy: AppPolicy): string {
@@ -2452,6 +2468,27 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   }
 
   async function authorize(session: RpcSession, callId: number, method: string, capability: AppBrowserCapability, args: any[], audit: AuditRecord, nativeGrant?: NativeCallGrant): Promise<{ policy: AppPolicy; authorization: AuditRecord['authorization'] }> {
+    if (WEB_API_CAPABILITY_SET.has(capability)) {
+      // Web-platform APIs: only the app's own origin in the isolated renderer (the native
+      // gate checked the same origin before this call reached JS).
+      if (session.renderer !== 'isolated' || !session.nativeOrigin || !/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(session.nativeOrigin)) {
+        throw permissionFailure('SECURITY_ORIGIN', 'Web platform APIs are only available to the app\'s own origin in the isolated renderer');
+      }
+    }
+    if (HANDLE_POLICY_KEY_SET.has(method)) {
+      // A follow-up on something the user granted in this session: never prompts. The native
+      // gate stamped it 'handle' after checking the capability is not blocked; without a
+      // native gate the JS policy is checked the same way. The handle itself is checked by
+      // the method's own code (it must belong to this session).
+      if (nativePolicy.active() && session.renderer === 'isolated') {
+        if (!nativeGrant || nativeGrant.authorization !== 'handle' || nativeGrant.policyMethod !== method || nativeGrant.policyCapability !== capability) {
+          throw permissionFailure('POLICY_DENIED', `Native policy gate did not pass ${method}`);
+        }
+      }
+      const policy = await getPolicy(session.app);
+      if (!policy.enabled || getAppBrowserPermissionDecision(policy, method, capability) === 'block') throw permissionFailure('POLICY_DENIED', `Native API blocked for ${session.app.id}: ${method}`);
+      return { policy, authorization: 'handle' };
+    }
     if (nativePolicy.active()) {
       // The decision was made natively. Isolated sessions arrive with the native gate's
       // authorization stamped on the event; iframe-fallback sessions ask the native gate now.
@@ -2528,10 +2565,19 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             if (state === 'rendererGone') {
               cancelPendingPermissions((request) => request.sessionId === sessionId, 'The requesting renderer failed');
               void runCleanupOperations(`Renderer failure cleanup for ${session.app.id} was incomplete`, [
+                ['web API release', () => releaseWebApiSession(session as any)],
                 ['subscription cleanup', () => cleanupSessionSubscriptions(session)],
                 ['native resource revocation', () => releaseOwnedNativeState(session.app.id)],
               ]).catch((error) => window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { sessionId, appId: session.app.id, renderer: 'isolated', state: 'cleanupFailed', reason: serializeError(error).message } })));
             } else if (['closed', 'processGone', 'evicted'].includes(state) && !stoppingSessions.has(sessionId)) void stop(sessionId).catch(() => undefined);
+          }),
+          NativeKitIsolatedBrowser.addListener('isolatedBrowserSlotEvent', (event: any) => {
+            // Window-level events from a slot (PiP, NFC, visibility). The session and app must
+            // match the host's own record; features act only on sessions they are serving.
+            const sessionId = String(event?.sessionId ?? '');
+            const session = sessions.get(sessionId);
+            if (!session || session.renderer !== 'isolated' || event.appId !== session.app.id) return;
+            dispatchSlotEvent(sessionId, String(event.event ?? ''), event.data);
           }),
           NativeKitIsolatedBrowser.addListener('remoteBrowserStatus', (event: any) => {
             const sessionId = String(event.sessionId ?? '');
@@ -2680,6 +2726,9 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   function defaultCapabilityDecisions(app: AppMetadata): Record<string, AppBrowserPermissionDecision> {
     return Object.fromEntries(APP_BROWSER_CAPABILITIES.map((capability) => {
+      // Web permissions and web-platform APIs start at ask like a browser's prompt state,
+      // requested or not, and are never allowed by default (not even via defaultCapabilities).
+      if (PROMPT_BY_DEFAULT_SET.has(capability)) return [capability, 'ask'];
       const requested = app.manifest.requestedCapabilities.includes(capability);
       const configured = config.defaultCapabilities.includes(capability) && requested
         ? 'allow'
@@ -2816,6 +2865,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               'alarms.fired': 'alarms', 'notifications.received': 'notifications', 'notifications.action': 'notifications',
               'push.received': 'pushNotifications', 'push.action': 'pushNotifications',
               'apps.message': 'messaging',
+              ...(MINI_APP_WEB_API_SUBSCRIPTIONS as Record<string, AppBrowserCapability>),
             };
             const subscriptionCapability = subscriptionCapabilities[eventName];
             if (!subscriptionCapability) throw new Error(`Subscription is not exposed to App Browser: ${eventName}`);
@@ -2966,6 +3016,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           notification: sanitizePushNotification(payload.notification),
         });
       }) },
+      ...(webApiListeners(nativeKit, session, emit, options) as Record<string, { capability: AppBrowserCapability; setup: () => Promise<any> }>),
     };
     if (eventName === 'location.watch') {
       capability = 'location';
@@ -3175,6 +3226,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     cancelPendingPermissions((request) => request.sessionId === sessionId, 'The requesting app session was closed');
     const errors: Error[] = [];
     try {
+      await releaseWebApiSession(session as any);
       try { await cleanupSessionSubscriptions(session); }
       catch (error) {
         if (error instanceof AggregateError) errors.push(...error.errors.map((item) => item instanceof Error ? item : cleanupError('subscription cleanup', item)));

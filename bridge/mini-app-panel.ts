@@ -28,6 +28,8 @@ export type MiniAppPanelRequest =
   | { action: 'clearActivity' }
   | { action: 'close' };
 
+import { WEB_API_POLICY_ITEMS } from './web-api/policy';
+
 const DECISIONS = new Set(['allow', 'ask', 'block']);
 const NETWORK_MODES = new Set(['sandboxed', 'hosts', 'full']);
 const NAME_RE = /^[A-Za-z][A-Za-z0-9._-]{0,99}$/;
@@ -58,6 +60,12 @@ export const CAPABILITY_LABELS: Record<string, { label: string; description: str
   homeWidget: { label: 'Home widget', description: 'Put a widget on your home screen' },
   identity: { label: 'Your account', description: 'Use your super-app sign-in with this app\'s own services (a separate, limited token per service)' },
   messaging: { label: 'Talk to other apps', description: 'Send messages to the specific apps and topics it declares' },
+  microphone: { label: 'Microphone', description: 'Record audio in the page (getUserMedia), only while the app is open' },
+  cameraCapture: { label: 'Camera (in page)', description: 'Use the camera in the page (getUserMedia video), only while the app is open' },
+  geolocation: { label: 'Location (in page)', description: 'Read your location through navigator.geolocation while the app is open' },
+  fileChooser: { label: 'Pick files', description: 'Open the system file picker for <input type=file>; only files you choose are shared' },
+  // Web-platform APIs (WEB_API_TODO.md): labels come from web-api/policy.ts.
+  ...Object.fromEntries(WEB_API_POLICY_ITEMS.map((item) => [item.capability, { label: item.label, description: item.description }])),
   dataSharing: { label: 'Share saved data', description: 'Publish named data for the specific apps it lists, and read data other apps offer it (you approve each one)' },
 };
 

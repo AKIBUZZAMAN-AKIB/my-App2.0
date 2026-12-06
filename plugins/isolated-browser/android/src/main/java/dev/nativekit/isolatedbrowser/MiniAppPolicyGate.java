@@ -11,7 +11,12 @@ import org.json.JSONObject;
 final class MiniAppPolicyGate {
     static final String CHANNEL = "nativekit-app-browser-v1";
 
-    enum Kind { CONTROL, CALL, UNKNOWN, MALFORMED }
+    /**
+     * HANDLE: a follow-up call on something the user granted in this session through an
+     * entry call (MiniAppMethodCapabilities.HANDLE). No prompt, but refused natively while
+     * its capability is blocked or the app is disabled; host JS checks the handle itself.
+     */
+    enum Kind { CONTROL, CALL, HANDLE, UNKNOWN, MALFORMED }
 
     static final class Classified {
         final Kind kind;
@@ -71,11 +76,31 @@ final class MiniAppPolicyGate {
             String capability = MiniAppMethodCapabilities.SUBSCRIPTIONS.get(eventName);
             if (capability == null) return new Classified(Kind.UNKNOWN, id, method, method, "", "");
             String policyMethod = "location.watch".equals(eventName) || "http.stream".equals(eventName) ? eventName : "events." + eventName;
-            return new Classified(Kind.CALL, id, method, policyMethod, capability, "Subscribe to " + eventName);
+            return new Classified(kindFor(policyMethod), id, method, policyMethod, capability, promptText(policyMethod, "Subscribe to " + eventName));
         }
         String capability = MiniAppMethodCapabilities.METHODS.get(method);
         if (capability == null) return new Classified(Kind.UNKNOWN, id, method, method, "", "");
-        return new Classified(Kind.CALL, id, method, method, capability, summarize(args));
+        return new Classified(kindFor(method), id, method, method, capability, promptText(method, summarize(args)));
+    }
+
+    private static Kind kindFor(String policyMethod) {
+        return MiniAppMethodCapabilities.HANDLE.contains(policyMethod) ? Kind.HANDLE : Kind.CALL;
+    }
+
+    /** Web-platform entry calls show a fixed, readable prompt text instead of an argument summary. */
+    private static String promptText(String policyMethod, String fallback) {
+        String text = MiniAppMethodCapabilities.PROMPTS.get(policyMethod);
+        return text != null ? text : fallback;
+    }
+
+    /**
+     * Origin check for web-platform capabilities: the request must come from the app's own
+     * origin (https://<app-host>), never from a page the app navigated to. Other capabilities
+     * keep the transport's own origin rule.
+     */
+    static boolean originAllowed(Classified call, String origin, String expectedOrigin) {
+        if (call == null || !MiniAppMethodCapabilities.WEB_API.contains(call.capability)) return true;
+        return origin != null && expectedOrigin != null && !expectedOrigin.isEmpty() && expectedOrigin.equals(origin);
     }
 
     /** Broker calls that reach a remote server for the app. A sandboxed session may use none of them. */

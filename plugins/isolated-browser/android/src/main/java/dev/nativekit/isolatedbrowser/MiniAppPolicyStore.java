@@ -68,6 +68,11 @@ final class MiniAppPolicyStore {
         return false;
     }
 
+    /** Web-platform permissions (microphone, in-page camera, geolocation, file picker) start at ask, like a browser's prompt state. */
+    static boolean isPromptByDefault(String capability) {
+        return capability != null && MiniAppMethodCapabilities.PROMPT_BY_DEFAULT.contains(capability);
+    }
+
     /** Returns the stored record, a fail-closed record when it cannot be read, or null when none exists. */
     static synchronized JSONObject get(Context context, String appId) {
         String raw = prefs(context).getString(KEY_PREFIX + appId, null);
@@ -116,7 +121,7 @@ final class MiniAppPolicyStore {
             record.put("integrity", integrity);
             record.put("enabled", true);
             JSONObject capabilities = new JSONObject();
-            for (String capability : MiniAppMethodCapabilities.CAPABILITIES) capabilities.put(capability, requestedSet.contains(capability) ? ASK : BLOCK);
+            for (String capability : MiniAppMethodCapabilities.CAPABILITIES) capabilities.put(capability, requestedSet.contains(capability) || isPromptByDefault(capability) ? ASK : BLOCK);
             record.put("capabilityDecisions", capabilities);
             record.put("methodDecisions", new JSONObject());
             if (legacy != null) importLegacyRestrictions(record, legacy);
@@ -128,6 +133,12 @@ final class MiniAppPolicyStore {
             Set<String> previouslyRequested = stringSet(record.optJSONArray("requested"));
             boolean packageChanged = !integrity.equals(record.optString("integrity"));
             for (String capability : MiniAppMethodCapabilities.CAPABILITIES) {
+                if (isPromptByDefault(capability) && !requestedSet.contains(capability)) {
+                    // Web-platform permission: keeps the user's own answer; unknown means ask, never allow.
+                    String kept = capabilities.optString(capability, "");
+                    capabilities.put(capability, isDecision(kept) ? (packageChanged && ALLOW.equals(kept) ? ASK : kept) : ASK);
+                    continue;
+                }
                 String current = capabilities.optString(capability, BLOCK);
                 if (!isDecision(current)) current = BLOCK;
                 if (!requestedSet.contains(capability)) current = BLOCK;
@@ -313,6 +324,8 @@ final class MiniAppPolicyStore {
         String keyed = MiniAppPolicyKeys.capabilityFor(method);
         if (keyed != null) return keyed;
         String capability = MiniAppMethodCapabilities.METHODS.get(method);
+        if (capability != null) return capability;
+        capability = MiniAppMethodCapabilities.WEB_PERMISSIONS.get(method);
         if (capability != null) return capability;
         if (method.startsWith("events.")) return MiniAppMethodCapabilities.SUBSCRIPTIONS.get(method.substring(7));
         return MiniAppMethodCapabilities.SUBSCRIPTIONS.get(method);

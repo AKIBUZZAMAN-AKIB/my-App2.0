@@ -28,6 +28,11 @@ enum MiniAppMethodCapabilities {
         "identity",
         "messaging",
         "dataSharing",
+        "microphone",
+        "cameraCapture",
+        "geolocation",
+        "fileChooser",
+        "shareFiles",
     ]
 
     static let methods: [String: String] = [
@@ -128,6 +133,7 @@ enum MiniAppMethodCapabilities {
         "secureStorage.remove": "secureStorage",
         "secureStorage.set": "secureStorage",
         "share.canShare": "sharing",
+        "share.files": "shareFiles",
         "share.show": "sharing",
         "sqlite.close": "sqlite",
         "sqlite.delete": "sqlite",
@@ -170,5 +176,35 @@ enum MiniAppMethodCapabilities {
         "@capabilities",
         "@unsubscribe",
         "apps.reply",
+    ]
+
+    /// Web-platform permission policy keys (web.*) -> capability. Decided by the host only; never broker methods.
+    static let webPermissions: [String: String] = [
+        "web.cameraCapture": "cameraCapture",
+        "web.fileChooser": "fileChooser",
+        "web.geolocation": "geolocation",
+        "web.microphone": "microphone",
+    ]
+
+    /// Capabilities that start at ask even when not requested (never at allow).
+    static let promptByDefault: Set<String> = [
+        "microphone",
+        "cameraCapture",
+        "geolocation",
+        "fileChooser",
+        "shareFiles",
+    ]
+
+    /// Web-platform API capabilities: own-origin only, prompt by default.
+    static let webApi: Set<String> = [
+        "shareFiles",
+    ]
+
+    /// Handle policy keys: no prompt, but still refused when blocked or disabled.
+    static let handle: Set<String> = []
+
+    /// Trusted-prompt text for web-platform entry calls (policy key -> text).
+    static let prompts: [String: String] = [
+        "share.files": "Share files from this app through the system share sheet",
     ]
 }

@@ -22,6 +22,8 @@
  *                are delivered on an open subscription are never counted.
  */
 
+import { WEB_API_POLICY_ITEMS } from './web-api/policy';
+
 export const RATE_LIMIT_TIERS = Object.freeze(['light', 'medium', 'userVisible', 'subscription'] as const);
 export type RateLimitTier = typeof RATE_LIMIT_TIERS[number];
 
@@ -107,6 +109,9 @@ const METHOD_TIERS: ReadonlyMap<string, RateLimitTier> = new Map<string, RateLim
   ...MEDIUM_METHODS.map((method) => [method, 'medium'] as const),
   ...USER_VISIBLE_METHODS.map((method) => [method, 'userVisible'] as const),
   ['@subscribe', 'subscription'],
+  // Web-platform APIs (WEB_API_TODO.md): pickers / prompts / sheets are userVisible, follow-up
+  // calls on a granted handle are light or medium (declared per method in web-api/policy.ts).
+  ...WEB_API_POLICY_ITEMS.flatMap((item) => Object.entries(item.methods).map(([method, entry]) => [method, entry.tier] as const)),
 ]);
 
 /** The explicit tier of a broker method, or undefined when it is not classified. */

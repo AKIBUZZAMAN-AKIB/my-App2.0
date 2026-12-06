@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Web API Probe</title>
+  <style>
+    body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; background: #0f1115; color: #e8eaf0; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    p { color: #9aa3b2; margin: 0 0 12px; }
+    table { width: 100%; border-collapse: collapse; }
+    td { padding: 6px 4px; border-bottom: 1px solid #222733; vertical-align: top; }
+    .ok { color: #5fd38d; } .shim { color: #f0c05a; } .missing { color: #ff7a7a; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    button { background: #2a64f6; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; }
+    pre { white-space: pre-wrap; background: #171a21; padding: 8px; border-radius: 8px; min-height: 2em; }
+  </style>
+</head>
+<body>
+  <h1>Web API Probe</h1>
+  <p><span class="ok">available</span> = WebView-এর নিজের, <span class="shim">shim</span> = NativeKit দিয়ে বানানো, <span class="missing">missing</span> = নেই।</p>
+  <div class="row">
+    <button id="mic">Microphone</button>
+    <button id="cam">Camera</button>
+    <button id="geo">Location</button>
+    <button id="notify">Notification</button>
+    <button id="share">Share</button>
+    <button id="vibrate">Vibrate</button>
+    <button id="full">Fullscreen</button>
+    <label><input id="file" type="file" multiple></label>
+    <button id="copy">Copy JSON</button>
+  </div>
+  <pre id="log"></pre>
+  <table id="table"></table>
+  <script>
+    'use strict';
+    // Feature detection for mini apps. Shimmed APIs carry no [native code] marker in their
+    // source, so they are reported as "shim" rather than "available".
+    const native = (fn) => typeof fn === 'function' && /\[native code\]/.test(Function.prototype.toString.call(fn));
+    const state = (value) => value === undefined || value === null ? 'missing' : (typeof value === 'function' && !native(value) ? 'shim' : 'available');
+    const probes = [
+      ['navigator.mediaDevices.getUserMedia', () => navigator.mediaDevices && navigator.mediaDevices.getUserMedia],
+      ['navigator.mediaDevices.enumerateDevices', () => navigator.mediaDevices && navigator.mediaDevices.enumerateDevices],
+      ['navigator.mediaDevices.getDisplayMedia', () => navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia],
+      ['MediaRecorder', () => window.MediaRecorder],
+      ['navigator.geolocation.getCurrentPosition', () => navigator.geolocation && navigator.geolocation.getCurrentPosition],
+      ['Notification', () => window.Notification],
+      ['navigator.share', () => navigator.share],
+      ['navigator.canShare', () => navigator.canShare],
+      ['navigator.vibrate', () => navigator.vibrate],
+      ['navigator.clipboard.writeText', () => navigator.clipboard && navigator.clipboard.writeText],
+      ['navigator.clipboard.readText', () => navigator.clipboard && navigator.clipboard.readText],
+      ['navigator.permissions.query', () => navigator.permissions && navigator.permissions.query],
+      ['Element.requestFullscreen', () => Element.prototype.requestFullscreen],
+      ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
+      ['navigator.wakeLock', () => navigator.wakeLock && navigator.wakeLock.request],
+      ['navigator.setAppBadge', () => navigator.setAppBadge],
+      ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
+      ['PushManager', () => window.PushManager],
+      ['navigator.serviceWorker', () => navigator.serviceWorker && navigator.serviceWorker.register],
+      ['navigator.bluetooth', () => navigator.bluetooth && navigator.bluetooth.requestDevice],
+      ['navigator.usb', () => navigator.usb && navigator.usb.requestDevice],
+      ['navigator.serial', () => navigator.serial && navigator.serial.requestPort],
+      ['navigator.hid', () => navigator.hid && navigator.hid.requestDevice],
+      ['NDEFReader (Web NFC)', () => window.NDEFReader],
+      ['PaymentRequest', () => window.PaymentRequest],
+      ['showOpenFilePicker', () => window.showOpenFilePicker],
+      ['SpeechRecognition', () => window.SpeechRecognition || window.webkitSpeechRecognition],
+      ['speechSynthesis', () => window.speechSynthesis && window.speechSynthesis.speak],
+      ['indexedDB', () => window.indexedDB && window.indexedDB.open],
+      ['WebSocket', () => window.WebSocket],
+      ['RTCPeerConnection', () => window.RTCPeerConnection],
+      ['navigator.share (files)', () => navigator.canShare && navigator.canShare({ files: [new File(['x'], 'probe.txt', { type: 'text/plain' })] }) ? navigator.share : undefined],
+      ['NativeKit', () => window.NativeKit && window.NativeKit.call],
+    ];
+    const results = probes.map(([name, read]) => { let value; try { value = read(); } catch { value = undefined; } return { name, state: state(value) }; });
+    const table = document.getElementById('table');
+    for (const { name, state: s } of results) {
+      const row = table.insertRow();
+      row.insertCell().textContent = name;
+      const cell = row.insertCell(); cell.textContent = s; cell.className = s;
+    }
+    window.__webApiProbe = results;
+    const log = (line) => { document.getElementById('log').textContent = line; };
+    const run = (id, fn) => document.getElementById(id).addEventListener('click', async () => {
+      try { log(id + ': ' + (await fn())); } catch (error) { log(id + ' failed: ' + (error && (error.name + ': ' + error.message))); }
+    });
+    run('mic', async () => { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); const n = s.getAudioTracks().length; s.getTracks().forEach((t) => t.stop()); return n + ' audio track(s)'; });
+    run('cam', async () => { const s = await navigator.mediaDevices.getUserMedia({ video: true }); const n = s.getVideoTracks().length; s.getTracks().forEach((t) => t.stop()); return n + ' video track(s)'; });
+    run('geo', () => new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition((p) => resolve(p.coords.latitude.toFixed(3) + ', ' + p.coords.longitude.toFixed(3)), (e) => reject(Object.assign(new Error(e.message), { name: 'GeolocationError ' + e.code })), { timeout: 20000 })));
+    run('notify', async () => { const p = await Notification.requestPermission(); if (p === 'granted') new Notification('Web API Probe', { body: 'Notification shim works' }); return p; });
+    run('share', async () => { await navigator.share({ title: 'Web API Probe', text: 'Shared from a mini app', url: 'https://example.com/' }); return 'shared'; });
+    run('vibrate', async () => String(navigator.vibrate([100, 50, 100])));
+    run('full', async () => { await document.documentElement.requestFullscreen(); return 'fullscreen'; });
+    run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
+    document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
+  </script>
+</body>
+</html>

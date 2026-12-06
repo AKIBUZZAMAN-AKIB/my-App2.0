@@ -54,6 +54,38 @@ public final class IsolatedBrowserBrokerService extends Service {
     static final int MSG_PANEL_RESPONSE = 14;
     /** Slot -> host: the user tapped the info button; asks the host to show its own trusted panel. Carries no payload. */
     static final int MSG_PANEL_OPEN = 15;
+    /**
+     * Slot -> host: the page's WebView asked for a web-platform permission (getUserMedia,
+     * geolocation, file picker). Carries only an ask id and resource kinds from a fixed set;
+     * it grants nothing. The host decides it (policy store + trusted prompt + Android runtime
+     * permission) and answers with MSG_WEB_PERMISSION_DECISION.
+     */
+    static final int MSG_WEB_PERMISSION_ASK = 16;
+    /** Host -> slot: the host's answer to MSG_WEB_PERMISSION_ASK. From a slot it is a policy violation. */
+    static final int MSG_WEB_PERMISSION_DECISION = 17;
+    /** The resource kinds a web permission ask may name; each is also its policy capability (web.&lt;kind&gt;). */
+    static final java.util.List<String> WEB_PERMISSION_KINDS = java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+        "microphone", "cameraCapture", "geolocation", "fileChooser"));
+    private static final int MAX_PENDING_WEB_ASKS = 8;
+    /**
+     * Host -> slot: apply a window-level web-platform state the HOST already decided and
+     * authorized (wake lock, orientation, picture-in-picture, NFC reader mode). The action
+     * is one of SLOT_CONTROL_ACTIONS. From a slot it is a policy violation.
+     */
+    static final int MSG_SLOT_CONTROL = 18;
+    /** Slot -> host: the result of one MSG_SLOT_CONTROL (by controlId). Grants nothing. */
+    static final int MSG_SLOT_CONTROL_RESULT = 19;
+    /**
+     * Slot -> host: a window-level event the host asked for (PiP left, NFC tag read, NFC
+     * error). The event is one of SLOT_EVENTS; the host forwards it only to a matching live
+     * subscription of that session, so an unsolicited event reaches nobody.
+     */
+    static final int MSG_SLOT_EVENT = 20;
+    static final java.util.List<String> SLOT_CONTROL_ACTIONS = java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+        "wakeLock.set", "orientation.lock", "orientation.unlock", "pip.enter", "pip.exit",
+        "nfc.scanStart", "nfc.scanStop", "nfc.write", "nfc.makeReadOnly", "nfc.cancelWrite", "nfc.status"));
+    static final java.util.List<String> SLOT_EVENTS = java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+        "pip.changed", "nfc.reading", "nfc.readingerror", "visibility.changed"));
     static final String STATUS_POLICY_VIOLATION = "policyViolation";
     private static final long PANEL_OPEN_MIN_INTERVAL_MS = 750L;
 
@@ -69,6 +101,16 @@ public final class IsolatedBrowserBrokerService extends Service {
         void onStatus(String sessionId, String appId, String state, String reason);
         /** The slot asked the host to open its trusted panel. appId/sessionId come from the host record. */
         default void onPanelOpen(String sessionId, String appId) {}
+        /**
+         * The slot's WebView asked for web permissions. appId/sessionId come from the host
+         * record; kinds are validated against WEB_PERMISSION_KINDS. The listener must answer
+         * every ask with sendWebPermissionDecision (an empty list denies).
+         */
+        /** A slot event (SLOT_EVENTS); appId/sessionId come from the host record. */
+        default void onSlotEvent(String sessionId, String appId, String event, String dataJson) {}
+        default void onWebPermissionAsk(String sessionId, String appId, String askId, java.util.List<String> kinds) {
+            sendWebPermissionDecision(sessionId, askId, java.util.Collections.emptyList());
+        }
     }
 
     private static final class SessionRecord {
@@ -79,6 +121,7 @@ public final class IsolatedBrowserBrokerService extends Service {
         final int slot;
         final Messenger channel;
         long lastPanelOpen;
+        final java.util.Set<String> pendingWebAsks = new java.util.HashSet<>();
         final OrderedChunkAccumulator incoming = new OrderedChunkAccumulator(
             MAX_IPC_CHUNK_CHARS, MAX_MESSAGE_CHARS, MAX_TRANSFER_CHUNKS,
             MAX_ACTIVE_TRANSFERS, MAX_ORIGIN_CHARS, TRANSFER_TIMEOUT_MS
@@ -101,6 +144,7 @@ public final class IsolatedBrowserBrokerService extends Service {
 
     private static final Map<String, SessionRecord> sessions = new ConcurrentHashMap<>();
     private static final Map<String, PendingEval> pendingEvals = new ConcurrentHashMap<>();
+    private static final Map<String, PendingEval> pendingControls = new ConcurrentHashMap<>();
 
     interface EvalCallback {
         void onResult(String result, String error);
@@ -182,6 +226,45 @@ public final class IsolatedBrowserBrokerService extends Service {
         } catch (RemoteException error) {
             pendingEvals.remove(evalId, pending);
             reportProcessGone(record, clientBinder, "eval transport failed");
+            return false;
+        }
+    }
+
+    /**
+     * Host -> slot window control. Only the host calls this, after its own policy gate and
+     * trusted prompt; the slot applies it to its own window and answers by controlId.
+     */
+    static boolean requestSlotControl(String sessionId, String controlId, String action, String argsJson, EvalCallback callback) {
+        SessionRecord record = sessions.get(sessionId);
+        if (record == null || !isValidAskId(controlId) || !SLOT_CONTROL_ACTIONS.contains(action)
+            || argsJson == null || argsJson.length() > 64_000) return false;
+        Messenger client;
+        IBinder clientBinder;
+        synchronized (record) {
+            client = record.client;
+            clientBinder = record.clientBinder;
+            if (sessions.get(sessionId) != record || client == null || clientBinder == null) return false;
+        }
+        PendingEval pending = new PendingEval(sessionId, callback);
+        if (pendingControls.putIfAbsent(controlId, pending) != null) return false;
+        Bundle data = identityBundle(record);
+        data.putString("controlId", controlId);
+        data.putString("action", action);
+        data.putString("args", argsJson);
+        Message output = Message.obtain(null, MSG_SLOT_CONTROL);
+        output.setData(data);
+        try {
+            client.send(output);
+            // NFC writes wait for a tag; everything else answers at once.
+            long timeout = action.startsWith("nfc.write") || action.equals("nfc.makeReadOnly") ? 120_000L : 15_000L;
+            mainHandler.postDelayed(() -> {
+                PendingEval expired = pendingControls.remove(controlId);
+                if (expired == pending) expired.callback.onResult(null, "TIMEOUT");
+            }, timeout);
+            return true;
+        } catch (RemoteException error) {
+            pendingControls.remove(controlId, pending);
+            reportProcessGone(record, clientBinder, "slot control transport failed");
             return false;
         }
     }
@@ -276,6 +359,43 @@ public final class IsolatedBrowserBrokerService extends Service {
                 if (active != null) active.onPanelOpen(record.sessionId, record.appId);
                 return true;
             }
+            case MSG_WEB_PERMISSION_ASK: {
+                String askId = data.getString("askId", "");
+                java.util.ArrayList<String> raw = data.getStringArrayList("kinds");
+                java.util.List<String> kinds = validWebPermissionKinds(raw);
+                if (!isValidAskId(askId) || kinds == null) return true;
+                synchronized (record) {
+                    if (sessions.get(record.sessionId) != record) return true;
+                    if (record.pendingWebAsks.size() >= MAX_PENDING_WEB_ASKS || !record.pendingWebAsks.add(askId)) {
+                        // Over the limit or a reused id: answer "denied" without asking the user.
+                        mainHandler.post(() -> sendWebPermissionDecision(record.sessionId, askId, java.util.Collections.emptyList(), true));
+                        return true;
+                    }
+                }
+                Listener active = listener;
+                if (active != null) active.onWebPermissionAsk(record.sessionId, record.appId, askId, kinds);
+                else sendWebPermissionDecision(record.sessionId, askId, java.util.Collections.emptyList());
+                return true;
+            }
+            case MSG_SLOT_CONTROL_RESULT: {
+                String controlId = data.getString("controlId", "");
+                String result = data.getString("result", "");
+                String error = data.getString("error", "");
+                PendingEval pending = pendingControls.get(controlId);
+                if (pending != null && pending.sessionId.equals(record.sessionId) && pendingControls.remove(controlId, pending)) {
+                    if (error != null && !error.isEmpty()) pending.callback.onResult(null, error);
+                    else pending.callback.onResult(result, null);
+                }
+                return true;
+            }
+            case MSG_SLOT_EVENT: {
+                String event = data.getString("event", "");
+                String payload = data.getString("data", "{}");
+                if (!SLOT_EVENTS.contains(event) || payload == null || payload.length() > 256_000) return true;
+                Listener active = listener;
+                if (active != null) active.onSlotEvent(record.sessionId, record.appId, event, payload);
+                return true;
+            }
             case MSG_EVAL_RESPONSE: {
                 String evalId = data.getString("evalId", "");
                 String result = data.getString("result", "");
@@ -291,7 +411,9 @@ public final class IsolatedBrowserBrokerService extends Service {
             case MSG_PANEL_REQUEST:
             case MSG_PERMISSION_PROMPT:
             case MSG_PERMISSION_DISMISS:
+            case MSG_SLOT_CONTROL:
             case MSG_PANEL_RESPONSE:
+            case MSG_WEB_PERMISSION_DECISION:
                 // Only the host grants. A legitimate slot never sends these, so this is a
                 // compromised or impersonating process: reject and report it.
                 rejectGrantAttempt(record, message.what);
@@ -304,7 +426,55 @@ public final class IsolatedBrowserBrokerService extends Service {
     /** Visible for tests: the decision for a message type arriving on a slot channel. */
     static boolean isGrantMessage(int what) {
         return what == MSG_PERMISSION_RESULT || what == MSG_PANEL_REQUEST || what == MSG_PERMISSION_PROMPT
-            || what == MSG_PERMISSION_DISMISS || what == MSG_PANEL_RESPONSE;
+            || what == MSG_PERMISSION_DISMISS || what == MSG_PANEL_RESPONSE || what == MSG_SLOT_CONTROL || what == MSG_WEB_PERMISSION_DECISION;
+    }
+
+    /** Visible for tests: an ask id is a short opaque token chosen by the slot. */
+    static boolean isValidAskId(String askId) {
+        return askId != null && askId.matches("[A-Za-z0-9-]{1,64}");
+    }
+
+    /** Visible for tests: the kinds of a web permission ask, or null when any is unknown, repeated or missing. */
+    static java.util.List<String> validWebPermissionKinds(java.util.List<String> raw) {
+        if (raw == null || raw.isEmpty() || raw.size() > WEB_PERMISSION_KINDS.size()) return null;
+        java.util.List<String> kinds = new java.util.ArrayList<>();
+        for (String kind : raw) {
+            if (kind == null || !WEB_PERMISSION_KINDS.contains(kind) || kinds.contains(kind)) return null;
+            kinds.add(kind);
+        }
+        return kinds;
+    }
+
+    /** Host -> slot answer to a web permission ask. Only the kinds the host allowed are listed. */
+    static boolean sendWebPermissionDecision(String sessionId, String askId, java.util.List<String> granted) {
+        return sendWebPermissionDecision(sessionId, askId, granted, false);
+    }
+
+    private static boolean sendWebPermissionDecision(String sessionId, String askId, java.util.List<String> granted, boolean unsolicited) {
+        SessionRecord record = sessions.get(sessionId);
+        if (record == null) return false;
+        Messenger client;
+        IBinder clientBinder;
+        synchronized (record) {
+            if (!unsolicited && !record.pendingWebAsks.remove(askId)) return false;
+            client = record.client;
+            clientBinder = record.clientBinder;
+            if (sessions.get(sessionId) != record || client == null || clientBinder == null) return false;
+        }
+        java.util.ArrayList<String> allowed = new java.util.ArrayList<>();
+        for (String kind : granted) if (WEB_PERMISSION_KINDS.contains(kind) && !allowed.contains(kind)) allowed.add(kind);
+        Bundle data = identityBundle(record);
+        data.putString("askId", askId);
+        data.putStringArrayList("granted", allowed);
+        Message output = Message.obtain(null, MSG_WEB_PERMISSION_DECISION);
+        output.setData(data);
+        try {
+            client.send(output);
+            return true;
+        } catch (RemoteException error) {
+            reportProcessGone(record, clientBinder, "web permission transport failed");
+            return false;
+        }
     }
 
     private static void rejectGrantAttempt(SessionRecord record, int what) {
@@ -388,6 +558,10 @@ public final class IsolatedBrowserBrokerService extends Service {
         for (Map.Entry<String, PendingEval> entry : pendingEvals.entrySet()) {
             PendingEval pending = entry.getValue();
             if (pending.sessionId.equals(sessionId) && pendingEvals.remove(entry.getKey(), pending)) pending.callback.onResult(null, reason);
+        }
+        for (Map.Entry<String, PendingEval> entry : pendingControls.entrySet()) {
+            PendingEval pending = entry.getValue();
+            if (pending.sessionId.equals(sessionId) && pendingControls.remove(entry.getKey(), pending)) pending.callback.onResult(null, "CLOSED");
         }
     }
 

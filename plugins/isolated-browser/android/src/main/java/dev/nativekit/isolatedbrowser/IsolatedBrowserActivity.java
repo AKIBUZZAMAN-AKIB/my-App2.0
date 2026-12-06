@@ -5,7 +5,9 @@ import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ClipData;
 import android.content.ServiceConnection;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +24,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SafeBrowsingResponse;
 import android.webkit.WebChromeClient;
@@ -156,6 +161,7 @@ public class IsolatedBrowserActivity extends Activity {
     private Messenger incoming;
     private boolean bound;
     private WebView webView;
+    private MiniAppSlotControls slotControls;
     private FrameLayout content;
     // PageAgent host (null when disabled/unsupported): the in-page agent runs in
     // EVERY mini app; its LLM calls are relayed natively so the mini app's
@@ -194,6 +200,18 @@ public class IsolatedBrowserActivity extends Activity {
     private int networkRequests;
     private final Map<String, Integer> networkHosts = new HashMap<>();
     private Runnable pendingTermination;
+    /**
+     * Web permission asks waiting for the HOST's answer (MSG_WEB_PERMISSION_DECISION). This
+     * process never decides them: it sends the resource kinds, the host prompts and persists
+     * the decision, and the answer is applied to the WebView request as-is.
+     */
+    private final Map<String, WebAsk> webAsks = new HashMap<>();
+    private ValueCallback<Uri[]> fileChooserCallback;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+    private static final int REQUEST_FILE_CHOOSER = 0x4643;
+    /** Upper bound for a host answer: the host prompt times out first (90 s) and denies. */
+    private static final long WEB_ASK_TIMEOUT_MS = 150_000L;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
@@ -245,6 +263,11 @@ public class IsolatedBrowserActivity extends Activity {
                 acceptResponseChunk(data);
             } else if (message.what == IsolatedBrowserBrokerService.MSG_EVAL_REQUEST) {
                 handleEvalRequest(data);
+            } else if (message.what == IsolatedBrowserBrokerService.MSG_SLOT_CONTROL) {
+                handleSlotControl(data);
+            } else if (message.what == IsolatedBrowserBrokerService.MSG_WEB_PERMISSION_DECISION) {
+                ArrayList<String> granted = data.getStringArrayList("granted");
+                settleWebAsk(data.getString("askId", ""), granted == null ? Collections.<String>emptyList() : granted);
             } else if (message.what == IsolatedBrowserBrokerService.MSG_CLOSE) {
                 closeMiniApp();
             }
@@ -564,10 +587,12 @@ public class IsolatedBrowserActivity extends Activity {
         settings.setSupportMultipleWindows(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(!mediaAutoplay);
+        // navigator.geolocation is answered by GatedChromeClient through the host, never here.
+        settings.setGeolocationEnabled(true);
         if (Build.VERSION.SDK_INT >= 26) settings.setSafeBrowsingEnabled(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         WebView.setWebContentsDebuggingEnabled(false);
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new GatedChromeClient());
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> startDownload(url));
         webView.setWebViewClient(new GuardedClient());
 
@@ -953,6 +978,47 @@ public class IsolatedBrowserActivity extends Activity {
         }
     }
 
+    private MiniAppSlotControls slotControls() {
+        if (slotControls == null) slotControls = new MiniAppSlotControls(this, this::sendSlotEvent);
+        return slotControls;
+    }
+
+    /** Host-authorized window control (see MiniAppSlotControls). */
+    private void handleSlotControl(Bundle data) {
+        String controlId = data.getString("controlId", "");
+        String action = data.getString("action", "");
+        if (!IsolatedBrowserBrokerService.isValidAskId(controlId) || !IsolatedBrowserBrokerService.SLOT_CONTROL_ACTIONS.contains(action)) return;
+        JSONObject args;
+        try { args = new JSONObject(data.getString("args", "{}")); } catch (Exception error) { args = new JSONObject(); }
+        slotControls().handle(action, args, new MiniAppSlotControls.Result() {
+            @Override public void ok(JSONObject result) { sendSlotControlResult(controlId, result == null ? "{}" : result.toString(), ""); }
+            @Override public void error(String code) { sendSlotControlResult(controlId, "", code == null || code.isEmpty() ? "FAILED" : code); }
+        });
+    }
+
+    private void sendSlotControlResult(String controlId, String result, String error) {
+        Bundle out = new Bundle();
+        out.putString("sessionId", sessionId);
+        out.putString("rendererToken", rendererToken);
+        out.putString("controlId", controlId);
+        out.putString("result", result);
+        out.putString("error", error);
+        Message message = Message.obtain(null, IsolatedBrowserBrokerService.MSG_SLOT_CONTROL_RESULT);
+        message.setData(out);
+        try { if (broker != null) broker.send(message); } catch (Throwable ignored) {}
+    }
+
+    void sendSlotEvent(String event, JSONObject payload) {
+        Bundle out = new Bundle();
+        out.putString("sessionId", sessionId);
+        out.putString("rendererToken", rendererToken);
+        out.putString("event", event);
+        out.putString("data", payload == null ? "{}" : payload.toString());
+        Message message = Message.obtain(null, IsolatedBrowserBrokerService.MSG_SLOT_EVENT);
+        message.setData(out);
+        try { if (broker != null) broker.send(message); } catch (Throwable ignored) {}
+    }
+
     private void sendEvalResponse(String evalId, String result, String error) {
         Bundle out = new Bundle();
         out.putString("sessionId", sessionId);
@@ -1017,6 +1083,8 @@ public class IsolatedBrowserActivity extends Activity {
     }
 
     private void destroyWebView(boolean rendererGone) {
+        cancelWebAsks();
+        hideCustomView();
         if (pendingTermination != null) handler.removeCallbacks(pendingTermination);
         pendingTermination = null;
         replyProxy = null;
@@ -1060,6 +1128,211 @@ public class IsolatedBrowserActivity extends Activity {
         if (closeButton != null) {
             closeButton.setTextColor(theme.onSecondaryContainer);
             closeButton.setBackground(MiniAppUi.ripple(theme, MiniAppUi.shape(theme.secondaryContainer, dp(20), 0, 0), dp(20)));
+        }
+    }
+
+    // ---- Web platform permissions & chrome (WebChromeClient) ---------------------------------
+    //
+    // Android WebView denies getUserMedia / geolocation and ignores <input type=file> and
+    // fullscreen video unless the embedder's WebChromeClient handles them. Every permission is
+    // routed to the HOST as a payload-free ask: resource kinds from a fixed list, no grant. The
+    // host decides under web.<kind> (policy store, trusted prompt, Android runtime permission)
+    // and answers; only then is the WebView request granted, and only for the kinds it allowed.
+
+    private interface WebAskResult { void done(Set<String> granted); }
+
+    private static final class WebAsk {
+        final WebAskResult result;
+        final Object source;
+        final Runnable timeout;
+        WebAsk(WebAskResult result, Object source, Runnable timeout) { this.result = result; this.source = source; this.timeout = timeout; }
+    }
+
+    /** Sends a web permission ask to the host. The result runs exactly once, on the main thread. */
+    private void askHost(List<String> kinds, Object source, WebAskResult result) {
+        if (sessionId == null || kinds.isEmpty() || isFinishing() || !bound) { result.done(Collections.<String>emptySet()); return; }
+        String askId = UUID.randomUUID().toString();
+        Runnable timeout = () -> settleWebAsk(askId, Collections.<String>emptyList());
+        webAsks.put(askId, new WebAsk(result, source, timeout));
+        handler.postDelayed(timeout, WEB_ASK_TIMEOUT_MS);
+        Bundle data = sessionBundle();
+        data.putString("askId", askId);
+        data.putStringArrayList("kinds", new ArrayList<>(kinds));
+        Message output = Message.obtain(null, IsolatedBrowserBrokerService.MSG_WEB_PERMISSION_ASK);
+        output.setData(data);
+        sendMessage(output);
+    }
+
+    private void settleWebAsk(String askId, List<String> granted) {
+        WebAsk ask = webAsks.remove(askId);
+        if (ask == null) return;
+        handler.removeCallbacks(ask.timeout);
+        Set<String> allowed = new HashSet<>();
+        for (String kind : granted) if (IsolatedBrowserBrokerService.WEB_PERMISSION_KINDS.contains(kind)) allowed.add(kind);
+        try { ask.result.done(allowed); } catch (Exception ignored) {}
+    }
+
+    /** Drops asks whose WebView request went away (the page navigated or cancelled it). */
+    private void forgetWebAsks(Object source) {
+        for (Map.Entry<String, WebAsk> entry : new ArrayList<>(webAsks.entrySet())) {
+            if (entry.getValue().source == source) {
+                webAsks.remove(entry.getKey());
+                handler.removeCallbacks(entry.getValue().timeout);
+            }
+        }
+    }
+
+    /** Denies everything still waiting (WebView torn down / activity closing). */
+    private void cancelWebAsks() {
+        for (String askId : new ArrayList<>(webAsks.keySet())) settleWebAsk(askId, Collections.<String>emptyList());
+        if (fileChooserCallback != null) {
+            try { fileChooserCallback.onReceiveValue(null); } catch (Exception ignored) {}
+            fileChooserCallback = null;
+        }
+    }
+
+    /** Only the app's own origin may ask; frames of other origins are denied without a prompt. */
+    private boolean isAppOrigin(String candidate) {
+        if (candidate == null || origin == null) return false;
+        String value = candidate.endsWith("/") ? candidate.substring(0, candidate.length() - 1) : candidate;
+        return origin.equalsIgnoreCase(value);
+    }
+
+    /** Visible for tests: the web permission kind of a PermissionRequest resource, or null when it is never granted. */
+    static String webKindForResource(String resource) {
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) return "microphone";
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) return "cameraCapture";
+        // RESOURCE_PROTECTED_MEDIA_ID (EME/DRM device id) and RESOURCE_MIDI_SYSEX are denied:
+        // no host capability covers them and both expose device-level identifiers / hardware.
+        return null;
+    }
+
+    private void hideCustomView() {
+        View view = customView;
+        WebChromeClient.CustomViewCallback callback = customViewCallback;
+        customView = null;
+        customViewCallback = null;
+        if (view != null && view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+        if (view != null) applyImmersive(false);
+        if (callback != null) { try { callback.onCustomViewHidden(); } catch (Exception ignored) {} }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (customView != null) { hideCustomView(); return; }
+        super.onBackPressed();
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_FILE_CHOOSER) return;
+        ValueCallback<Uri[]> callback = fileChooserCallback;
+        fileChooserCallback = null;
+        if (callback == null) return;
+        Uri[] picked = null;
+        if (resultCode == RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                List<Uri> uris = new ArrayList<>();
+                for (int i = 0; i < clip.getItemCount(); i++) { Uri uri = clip.getItemAt(i).getUri(); if (uri != null) uris.add(uri); }
+                picked = uris.toArray(new Uri[0]);
+            } else picked = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        }
+        callback.onReceiveValue(picked);
+    }
+
+    private final class GatedChromeClient extends WebChromeClient {
+        @Override public void onPermissionRequest(PermissionRequest request) {
+            Uri requestOrigin = request.getOrigin();
+            if (requestOrigin == null || !isAppOrigin(requestOrigin.toString())) { request.deny(); return; }
+            List<String> kinds = new ArrayList<>();
+            for (String resource : request.getResources()) {
+                String kind = webKindForResource(resource);
+                if (kind != null && !kinds.contains(kind)) kinds.add(kind);
+            }
+            if (kinds.isEmpty()) { request.deny(); return; }
+            askHost(kinds, request, granted -> {
+                List<String> resources = new ArrayList<>();
+                for (String resource : request.getResources()) {
+                    String kind = webKindForResource(resource);
+                    if (kind != null && granted.contains(kind)) resources.add(resource);
+                }
+                try {
+                    if (resources.isEmpty()) request.deny();
+                    else request.grant(resources.toArray(new String[0]));
+                } catch (Exception ignored) { /* request already cancelled */ }
+            });
+        }
+
+        @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+            forgetWebAsks(request);
+        }
+
+        @Override public void onGeolocationPermissionsShowPrompt(String requestOrigin, GeolocationPermissions.Callback callback) {
+            // retain=false: WebView keeps no grant of its own; every page load asks the host,
+            // which answers from its stored policy ("Always allow") without a new prompt.
+            if (!isAppOrigin(requestOrigin)) { callback.invoke(requestOrigin, false, false); return; }
+            askHost(Collections.singletonList("geolocation"), callback,
+                granted -> callback.invoke(requestOrigin, granted.contains("geolocation"), false));
+        }
+
+        @Override public void onGeolocationPermissionsHidePrompt() {
+            for (Map.Entry<String, WebAsk> entry : new ArrayList<>(webAsks.entrySet())) {
+                if (entry.getValue().source instanceof GeolocationPermissions.Callback) forgetWebAsks(entry.getValue().source);
+            }
+        }
+
+        @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams params) {
+            if (fileChooserCallback != null) { filePathCallback.onReceiveValue(null); return true; }
+            fileChooserCallback = filePathCallback;
+            askHost(Collections.singletonList("fileChooser"), filePathCallback, granted -> {
+                if (fileChooserCallback != filePathCallback) return;
+                if (!granted.contains("fileChooser") || isFinishing()) {
+                    fileChooserCallback = null;
+                    filePathCallback.onReceiveValue(null);
+                    return;
+                }
+                try {
+                    // ACTION_GET_CONTENT with the page's accept types; the system picker returns
+                    // only what the user picks (content:// grants for those files only).
+                    Intent intent = params.createIntent();
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    CharSequence title = params.getTitle();
+                    startActivityForResult(Intent.createChooser(intent, title == null ? "Choose a file" : title), REQUEST_FILE_CHOOSER);
+                } catch (Exception error) {
+                    fileChooserCallback = null;
+                    filePathCallback.onReceiveValue(null);
+                }
+            });
+            return true;
+        }
+
+        @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+            if (customView != null) { callback.onCustomViewHidden(); return; }
+            customView = view;
+            customViewCallback = callback;
+            view.setBackgroundColor(Color.BLACK);
+            ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+            decor.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            applyImmersive(true);
+        }
+
+        @Override public void onHideCustomView() {
+            View view = customView;
+            customView = null;
+            customViewCallback = null;
+            if (view != null && view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+            applyImmersive(false);
+        }
+
+        /** No grey play-button poster before a <video> has its first frame. */
+        @Override public Bitmap getDefaultVideoPoster() {
+            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        }
+
+        /** window.open / target=_blank stay disabled (setSupportMultipleWindows(false)). */
+        @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            return false;
         }
     }
 
@@ -1127,6 +1400,7 @@ public class IsolatedBrowserActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (slotControls != null) slotControls.release();
         flushNetworkStats();
         if (!isChangingConfigurations()) sendStatus("closed", "isolated activity closed");
         destroyWebView(false);

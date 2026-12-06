@@ -62,11 +62,17 @@ public final class MiniAppTrustedUiActivity extends Activity {
 
     private void showConsent() {
         String nonce = ticket.nonce;
-        String title = ticket.title + " requests native access";
-        String message = "Capability: " + ticket.capability + "\nMethod: " + ticket.method
+        boolean web = ticket.method != null && MiniAppMethodCapabilities.WEB_PERMISSIONS.containsKey(ticket.method);
+        String title = web ? ticket.title + " wants " + webPermissionLabel(ticket.capability) : ticket.title + " requests native access";
+        String message = web
+            ? ticket.argumentSummary + "\nPermission: " + ticket.method
+                + "\n\nThe page asked for this through a standard web API. Only approve if you trust this installed app."
+            : "Capability: " + ticket.capability + "\nMethod: " + ticket.method
             + (ticket.argumentSummary.isEmpty() ? "" : "\nArguments: " + ticket.argumentSummary)
             + "\n\nOnly approve if you trust this installed app and expect this action.";
-        String[] actions = new String[] { "Allow once", "Always allow this method", "Block once", "Always block this method" };
+        String[] actions = web
+            ? new String[] { "Allow this time", "Always allow", "Don't allow", "Never allow" }
+            : new String[] { "Allow once", "Always allow this method", "Block once", "Always block this method" };
         consentDialog = new AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
@@ -88,6 +94,14 @@ public final class MiniAppTrustedUiActivity extends Activity {
         }
         View list = consentDialog.getListView();
         if (list != null) list.setFilterTouchesWhenObscured(true);
+    }
+
+    private static String webPermissionLabel(String capability) {
+        if ("microphone".equals(capability)) return "to use your microphone";
+        if ("cameraCapture".equals(capability)) return "to use your camera";
+        if ("geolocation".equals(capability)) return "to know your location";
+        if ("fileChooser".equals(capability)) return "to open the file picker";
+        return "a web permission";
     }
 
     private void decide(String nonce, String action) {

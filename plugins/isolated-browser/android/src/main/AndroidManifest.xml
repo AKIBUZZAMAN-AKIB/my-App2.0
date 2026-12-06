@@ -144,5 +144,35 @@
       android:launchMode="standard"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
       android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- Android runtime permission requests for mini-app web permissions (microphone,
+         camera, location). HOST process only, opened by the host after its trusted prompt
+         with a one-time in-memory nonce; slot processes never request permissions. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppRuntimePermissionActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="false"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- System pickers (SAF, contacts, ...) opened for a mini app. HOST process only, opened
+         by the host after its trusted prompt with a one-time in-memory nonce, so the system
+         UI shows above the mini app. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppActivityResultActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- Host chooser (Bluetooth device, USB port, share-target app). HOST process only,
+         one-time nonce, never exported. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppChooserActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
   </application>
 </manifest>

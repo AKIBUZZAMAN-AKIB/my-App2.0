@@ -8,7 +8,7 @@
  * about to run was authorized by the native gate for exactly that method.
  */
 
-import { MINI_APP_CONTROL_METHODS } from './mini-app-native-policy';
+import { MINI_APP_CONTROL_METHODS, MINI_APP_HANDLE_POLICY_KEYS } from './mini-app-native-policy';
 import { declaredPolicyKeys } from './mini-app-messaging';
 
 export type NativePolicyDecision = 'allow' | 'ask' | 'block';
@@ -49,6 +49,7 @@ type LocalPolicy = { enabled?: boolean; capabilityDecisions?: Record<string, str
 /** Authorizations the native gate issues for a call it let through. */
 export const NATIVE_CALL_AUTHORIZATIONS: ReadonlySet<string> = new Set(['stored_allow', 'allow_once', 'allow_always']);
 const CONTROL_METHODS: ReadonlySet<string> = new Set(MINI_APP_CONTROL_METHODS);
+const HANDLE_KEYS: ReadonlySet<string> = new Set(MINI_APP_HANDLE_POLICY_KEYS);
 
 function policyError(code: string, message: string): Error {
   return Object.assign(new Error(message), { name: 'NativeKitPermissionError', code });
@@ -180,6 +181,7 @@ export function createNativePolicyAuthority(plugin: unknown, isActive: () => boo
       const policyCapability = event.policyCapability;
       if (typeof authorization !== 'string' || typeof policyMethod !== 'string' || typeof policyCapability !== 'string') return undefined;
       if (authorization === 'control') return CONTROL_METHODS.has(policyMethod) ? { authorization, policyMethod, policyCapability } : undefined;
+      if (authorization === 'handle') return HANDLE_KEYS.has(policyMethod) ? { authorization, policyMethod, policyCapability } : undefined;
       return NATIVE_CALL_AUTHORIZATIONS.has(authorization) ? { authorization, policyMethod, policyCapability } : undefined;
     },
 
