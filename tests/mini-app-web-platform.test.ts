@@ -4,7 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { webApiShimSource, WEB_API_SHIMS, WEB_API_SHIM_SKIPPED } from '../bridge/mini-app-web-shims';
 import {
-  MINI_APP_POLICY_CAPABILITIES, MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES, MINI_APP_WEB_PERMISSIONS,
+  MINI_APP_POLICY_CAPABILITIES, MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES,
+  MINI_APP_WEB_API_CAPABILITIES, MINI_APP_WEB_PERMISSIONS,
   MINI_APP_METHOD_CAPABILITIES, capabilityForMiniAppPolicyKey,
 } from '../bridge/mini-app-native-policy';
 import { CAPABILITY_LABELS } from '../bridge/mini-app-panel';
@@ -29,7 +30,8 @@ describe('web-platform permissions: policy tables', () => {
       expect(capabilityForMiniAppPolicyKey(`web.${kind}`)).toBe(kind);
       expect(CAPABILITY_LABELS[kind]?.label).toBeTruthy();
     }
-    expect([...MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES].sort()).toEqual([...kinds].sort());
+    // Web permissions plus every web-platform API capability (WEB_API_TODO.md) start at ask.
+    expect([...MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES].sort()).toEqual([...kinds, ...MINI_APP_WEB_API_CAPABILITIES].sort());
   });
 
   it('never exposes web permissions as broker methods a slot could call', () => {
@@ -162,14 +164,15 @@ describe('web API shims', () => {
     expect(calls.some((c) => c.method === 'notifications.schedule')).toBe(false);
   });
 
-  it('navigator.share maps text and URLs to share.show and rejects files', async () => {
+  it('navigator.share maps text and URLs to share.show and rejects invalid files', async () => {
     const { navigator, calls } = sandbox();
     expect(navigator.canShare({ url: 'https://example.com' })).toBe(true);
     expect(navigator.canShare({ files: [{}] })).toBe(false);
     expect(navigator.canShare({ url: 'javascript:alert(1)' })).toBe(false);
     await navigator.share({ title: 'T', text: 'x', url: '/p' });
     expect(calls.find((c) => c.method === 'share.show')?.args[0]).toEqual({ title: 'T', text: 'x', url: 'https://app.example/p' });
-    await expect(navigator.share({ files: [{}] })).rejects.toThrow(/files/);
+    // Files go through share.files (item 1); a non-File entry is invalid share data.
+    await expect(navigator.share({ files: [{}] })).rejects.toMatchObject({ name: 'TypeError' });
   });
 
   it('navigator.share needs a user gesture', async () => {

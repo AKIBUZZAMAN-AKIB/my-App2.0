@@ -274,7 +274,7 @@ describe('5. Push + Background Sync (NativeKit events)', () => {
       preferences: { get: async (k: string) => prefs.get(k) ?? null, set: async (k: string, v: string) => { prefs.set(k, v); } },
       network: { status: async () => ({ connected: online }), onChange: async (cb: any) => { onChange = cb; return { remove: async () => undefined }; } },
     };
-    const session = { id: 'S', app: { id: 'demo' }, handles: new Map(), closed: false } as any;
+    const session = { id: 'S', renderer: 'isolated', app: { id: 'demo' }, handles: new Map(), closed: false } as any;
     const events: any[] = [];
     const listener = backgroundSyncFeature.listeners!(nativeKit, session, (e: any) => events.push(e), {})['backgroundSync.sync'];
     await listener.setup();
@@ -310,6 +310,7 @@ describe('6. SpeechRecognition', () => {
     emit('speechRecognition.session', { type: 'speechstart' });
     emit('speechRecognition.session', { type: 'result', final: false, alternatives: [{ transcript: 'hel', confidence: 0 }] });
     recognition.stop();
+    await flush(); // the prelude's call() reaches NativeKit.call one microtask later
     expect(calls.find((c) => c.method === 'speechRecognition.stop')?.args[0]).toEqual({ handle: 'sp1' });
     emit('speechRecognition.session', { type: 'result', final: true, alternatives: [{ transcript: 'hello', confidence: 0.9 }] });
     emit('speechRecognition.session', { type: 'speechend' });

@@ -91,7 +91,10 @@ export function shareFileTypeAllowed(name: string, type: string): boolean {
 }
 
 function safeFileName(value: unknown): string {
-  const name = String(value ?? '').replace(/[\\/\0:*?"<>|\u0000-\u001f]/g, '_').trim();
+  const raw = String(value ?? '');
+  // A path separator is never part of a file name: refuse it (the native side refuses it too).
+  if (/[\\/\u0000]/.test(raw)) throw webApiError('TYPE', 'Invalid file name');
+  const name = raw.replace(/[:*?"<>|\u0001-\u001f]/g, '_').trim();
   if (!name || name === '.' || name === '..' || name.length > 128) throw webApiError('TYPE', 'Invalid file name');
   return name;
 }

@@ -50,7 +50,8 @@ export const APP_BROWSER_CAPABILITIES = Object.freeze([
   // Web-platform permissions (getUserMedia, geolocation, <input type=file>), decided natively by the host.
   'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
   // Web-platform APIs (WEB_API_TODO.md): own capability each, prompt by default.
-  'shareFiles',
+  'shareFiles', 'networkInformation', 'storageManager', 'fileSystemAccess', 'webPush', 'backgroundSync',
+  'speechRecognition', 'speechSynthesis',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];
@@ -3325,7 +3326,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     throwCleanupErrors(errors, `One or more subscriptions for ${appId} could not be revoked`);
   }
 
-  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message']);
+  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message', 'events.networkInformation.change', 'events.webPush.message', 'events.backgroundSync.sync', 'events.speechRecognition.session', 'events.speechSynthesis.utterance']);
 
   function assertExposedMethod(method: string): void {
     if (parseMiniAppPolicyKey(method)) return; // identity:<service>, msg:<from>><to>:<topic> or share:<reader>><owner>:<key>
