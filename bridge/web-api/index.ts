@@ -13,6 +13,7 @@ import { shareFilesFeature } from './share-files';
 import { speechRecognitionFeature } from './speech-recognition';
 import { speechSynthesisFeature } from './speech-synthesis';
 import { storageManagerFeature } from './storage-manager';
+import { wakeLockFeature } from './wake-lock';
 import { dropSessionHandles, type WebApiEmit, type WebApiFeature, type WebApiListener, type WebApiMethod, type WebApiSession } from './types';
 
 export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
@@ -24,6 +25,7 @@ export const WEB_API_FEATURES: readonly WebApiFeature[] = Object.freeze([
   backgroundSyncFeature,
   speechRecognitionFeature,
   speechSynthesisFeature,
+  wakeLockFeature,
 ]);
 
 /** Every broker method of the web-platform features (also offered on window.NativeKit). */

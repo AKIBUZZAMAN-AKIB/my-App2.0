@@ -51,7 +51,7 @@ export const APP_BROWSER_CAPABILITIES = Object.freeze([
   'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
   // Web-platform APIs (WEB_API_TODO.md): own capability each, prompt by default.
   'shareFiles', 'networkInformation', 'storageManager', 'fileSystemAccess', 'webPush', 'backgroundSync',
-  'speechRecognition', 'speechSynthesis',
+  'speechRecognition', 'speechSynthesis', 'wakeLock',
 ] as const);
 
 export type AppBrowserCapability = typeof APP_BROWSER_CAPABILITIES[number];

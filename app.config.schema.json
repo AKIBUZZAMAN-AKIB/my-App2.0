@@ -723,7 +723,8 @@
               "webPush",
               "backgroundSync",
               "speechRecognition",
-              "speechSynthesis"
+              "speechSynthesis",
+              "wakeLock"
             ]
           }
         },

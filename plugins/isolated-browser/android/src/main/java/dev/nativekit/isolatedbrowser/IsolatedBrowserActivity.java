@@ -1374,10 +1374,12 @@ public class IsolatedBrowserActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         applyForegroundPriority(true);
+        if (slotControls != null) slotControls.onVisibilityChanged(true);
     }
 
     @Override protected void onStop() {
         applyForegroundPriority(false);
+        if (slotControls != null) slotControls.onVisibilityChanged(false);
         super.onStop();
     }
 

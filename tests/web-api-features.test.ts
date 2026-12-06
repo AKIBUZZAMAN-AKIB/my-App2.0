@@ -390,3 +390,29 @@ describe('7. speechSynthesis', () => {
     expect(MAX_UTTERANCE_CHARS).toBe(32_767);
   });
 });
+
+describe('8. Screen Wake Lock', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('wakeLock', 'wakeLock.request'));
+
+  it('falls back to the host when the WebView rejects and releases once', async () => {
+    const real = { request: () => Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' })) };
+    const p = page({ results: { 'wakeLock.request': { handle: 'h1', type: 'screen' }, 'wakeLock.release': {} }, navigatorExtra: { wakeLock: real } });
+    const sentinel = await p.navigator.wakeLock.request('screen');
+    expect(sentinel.type).toBe('screen');
+    expect(sentinel.released).toBe(false);
+    let released = 0;
+    sentinel.onrelease = () => { released++; };
+    await sentinel.release();
+    await sentinel.release();
+    expect(sentinel.released).toBe(true);
+    expect(released).toBe(1);
+    expect(p.calls.filter((c) => c.method === 'wakeLock.release')).toEqual([{ method: 'wakeLock.release', args: [{ handle: 'h1' }] }]);
+  });
+
+  it('rejects a bad type with TypeError and a hidden page with NotAllowedError', async () => {
+    const p = page({ results: { 'wakeLock.request': { handle: 'h1' } } });
+    await expect(p.navigator.wakeLock.request('cpu')).rejects.toMatchObject({ name: 'TypeError' });
+    p.window.document.visibilityState = 'hidden';
+    await expect(p.navigator.wakeLock.request('screen')).rejects.toMatchObject({ name: 'NotAllowedError' });
+  });
+});

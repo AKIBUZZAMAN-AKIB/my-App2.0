@@ -101,6 +101,13 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
     },
     events: { 'speechSynthesis.utterance': { kind: 'entry', prompt: 'Read text aloud with the device voice' } },
   },
+  {
+    capability: 'wakeLock', label: 'Keep screen on', description: 'Keep the screen on while the app is open (Screen Wake Lock)',
+    methods: {
+      'wakeLock.request': { kind: 'entry', tier: 'medium', prompt: 'Keep your screen on while this app is open' },
+      'wakeLock.release': { kind: 'handle', tier: 'light' },
+    },
+  },
 ]);
 
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */

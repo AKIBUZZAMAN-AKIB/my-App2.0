@@ -102,7 +102,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: real `speechSynthesis` wins when it reports voices; queue semantics (one at a time, `cancel()` empties the queue with `interrupted`/`canceled` errors); pause/resume restart from the last word boundary because Android TTS cannot pause.
 
 ### 8. Screen Wake Lock
-- [ ] Standard API: `navigator.wakeLock.request('screen')`, `WakeLockSentinel` (`released`, `type`, `release()`, `onrelease`).
+- [x] Standard API: `navigator.wakeLock.request('screen')`, `WakeLockSentinel` (`released`, `type`, `release()`, `onrelease`).
 - Native backing: `FLAG_KEEP_SCREEN_ON` on the slot window via slot control.
 - Capability: `wakeLock`; `wakeLock.request`, handle `wakeLock.release`.
 - Accuracy: rejects `NotAllowedError` when the document is hidden or policy says no; sentinels auto-release on `visibilitychange` to hidden (spec); flag cleared when the last sentinel goes; `permissions.query({name:'screen-wake-lock'})`.

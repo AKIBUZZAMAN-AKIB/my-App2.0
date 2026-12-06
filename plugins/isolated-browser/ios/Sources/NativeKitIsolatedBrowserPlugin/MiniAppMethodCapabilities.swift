@@ -40,6 +40,7 @@ enum MiniAppMethodCapabilities {
         "backgroundSync",
         "speechRecognition",
         "speechSynthesis",
+        "wakeLock",
     ]
 
     static let methods: [String: String] = [
@@ -172,6 +173,8 @@ enum MiniAppMethodCapabilities {
         "storageManager.persisted": "storageManager",
         "transfer.download": "fileTransfer",
         "transfer.upload": "fileTransfer",
+        "wakeLock.release": "wakeLock",
+        "wakeLock.request": "wakeLock",
         "webPush.getSubscription": "webPush",
         "webPush.subscribe": "webPush",
         "webPush.unsubscribe": "webPush",
@@ -237,6 +240,7 @@ enum MiniAppMethodCapabilities {
         "backgroundSync",
         "speechRecognition",
         "speechSynthesis",
+        "wakeLock",
     ]
 
     /// Web-platform API capabilities: own-origin only, prompt by default.
@@ -249,6 +253,7 @@ enum MiniAppMethodCapabilities {
         "backgroundSync",
         "speechRecognition",
         "speechSynthesis",
+        "wakeLock",
     ]
 
     /// Handle policy keys: no prompt, but still refused when blocked or disabled.
@@ -274,6 +279,7 @@ enum MiniAppMethodCapabilities {
         "speechSynthesis.cancel",
         "speechSynthesis.pause",
         "speechSynthesis.resume",
+        "wakeLock.release",
     ]
 
     /// Trusted-prompt text for web-platform entry calls (policy key -> text).
@@ -287,6 +293,7 @@ enum MiniAppMethodCapabilities {
         "fileSystem.showSaveFilePicker": "Save a file where you pick on this device",
         "share.files": "Share files from this app through the system share sheet",
         "storageManager.persist": "Keep this app's data on this device until you remove it",
+        "wakeLock.request": "Keep your screen on while this app is open",
         "webPush.subscribe": "Receive push messages from its server",
     ]
 }

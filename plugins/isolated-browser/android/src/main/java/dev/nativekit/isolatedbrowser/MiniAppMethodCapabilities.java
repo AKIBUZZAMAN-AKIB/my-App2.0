@@ -44,6 +44,7 @@ final class MiniAppMethodCapabilities {
         "backgroundSync",
         "speechRecognition",
         "speechSynthesis",
+        "wakeLock",
     };
 
     static final Map<String, String> METHODS;
@@ -193,6 +194,8 @@ final class MiniAppMethodCapabilities {
         methods.put("storageManager.persisted", "storageManager");
         methods.put("transfer.download", "fileTransfer");
         methods.put("transfer.upload", "fileTransfer");
+        methods.put("wakeLock.release", "wakeLock");
+        methods.put("wakeLock.request", "wakeLock");
         methods.put("webPush.getSubscription", "webPush");
         methods.put("webPush.subscribe", "webPush");
         methods.put("webPush.unsubscribe", "webPush");
@@ -250,6 +253,7 @@ final class MiniAppMethodCapabilities {
         prompt.add("backgroundSync");
         prompt.add("speechRecognition");
         prompt.add("speechSynthesis");
+        prompt.add("wakeLock");
         PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
         java.util.Set<String> webApi = new java.util.HashSet<>();
         webApi.add("shareFiles");
@@ -260,6 +264,7 @@ final class MiniAppMethodCapabilities {
         webApi.add("backgroundSync");
         webApi.add("speechRecognition");
         webApi.add("speechSynthesis");
+        webApi.add("wakeLock");
         WEB_API = Collections.unmodifiableSet(webApi);
         java.util.Set<String> handle = new java.util.HashSet<>();
         handle.add("share.stage");
@@ -283,6 +288,7 @@ final class MiniAppMethodCapabilities {
         handle.add("speechSynthesis.cancel");
         handle.add("speechSynthesis.pause");
         handle.add("speechSynthesis.resume");
+        handle.add("wakeLock.release");
         HANDLE = Collections.unmodifiableSet(handle);
         Map<String, String> prompts = new HashMap<>();
         prompts.put("backgroundSync.register", "Finish tasks once your device is back online");
@@ -294,6 +300,7 @@ final class MiniAppMethodCapabilities {
         prompts.put("fileSystem.showSaveFilePicker", "Save a file where you pick on this device");
         prompts.put("share.files", "Share files from this app through the system share sheet");
         prompts.put("storageManager.persist", "Keep this app's data on this device until you remove it");
+        prompts.put("wakeLock.request", "Keep your screen on while this app is open");
         prompts.put("webPush.subscribe", "Receive push messages from its server");
         PROMPTS = Collections.unmodifiableMap(prompts);
     }
