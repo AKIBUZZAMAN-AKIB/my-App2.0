@@ -16,7 +16,7 @@ final class IsolatedSchemeHandler: NSObject, WKURLSchemeHandler {
             // Owner-approved full internet: open HTTPS/WSS + form posts; everything else stays locked.
             self.csp = [
                 "default-src 'self' data: blob:",
-                "script-src 'self' 'unsafe-inline' data: blob:",
+                "script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'",
                 "style-src 'self' 'unsafe-inline' data: blob:",
                 "img-src 'self' data: blob: https:",
                 "font-src 'self' data: blob: https:",
@@ -33,7 +33,7 @@ final class IsolatedSchemeHandler: NSObject, WKURLSchemeHandler {
             let wssSources = (allowDirectNetwork && networkMode == "hosts") ? allowedHosts.map { "wss://\($0)" }.joined(separator: " ") : ""
             self.csp = [
                 "default-src 'self' data: blob:",
-                "script-src 'self' 'unsafe-inline' data: blob:",
+                "script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'",
                 "style-src 'self' 'unsafe-inline' data: blob:",
                 "img-src 'self' data: blob: \(httpsSources)",
                 "font-src 'self' data: blob:",

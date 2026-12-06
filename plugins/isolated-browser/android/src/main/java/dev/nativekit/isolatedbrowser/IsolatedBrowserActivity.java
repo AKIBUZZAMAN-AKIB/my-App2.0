@@ -29,6 +29,9 @@ import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SafeBrowsingResponse;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
+import android.webkit.ServiceWorkerWebSettings;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -46,6 +49,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.Profile;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -197,6 +201,14 @@ public class IsolatedBrowserActivity extends Activity {
     private Set<String> blockedHosts = Collections.emptySet();
     private boolean allowDirectNetwork;
     private String networkMode = MODE_SANDBOXED;
+    /** Host proxy for external GET subresources (item 22); null in sandboxed mode. */
+    private volatile ExternalResourceProxy proxy;
+    /**
+     * The activity whose app bundle answers service-worker requests (item 20). The
+     * ServiceWorkerController is per process / per profile, and a slot process runs one app id
+     * for its whole life, so the newest activity of the slot owns it.
+     */
+    private static volatile IsolatedBrowserActivity serviceWorkerOwner;
     private boolean mediaAutoplay;
     private long hangTerminationDelayMs;
     private int networkRequests;
@@ -596,7 +608,9 @@ public class IsolatedBrowserActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(false);
         webView.setWebChromeClient(new GatedChromeClient());
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> startDownload(url));
+        if (networkAllowsProxy()) proxy = new ExternalResourceProxy(origin, this::hostBlocked, this::hostAllowed, MODE_HOSTS.equals(networkMode));
         webView.setWebViewClient(new GuardedClient());
+        boolean serviceWorkersRouted = installServiceWorkerClient(profilePartition);
 
         Set<String> origins = Collections.singleton(origin);
         WebViewCompat.addWebMessageListener(webView, "NativeKitIsolatedTransport", origins, this::onPageMessage);
@@ -607,6 +621,9 @@ public class IsolatedBrowserActivity extends Activity {
         if (!MODE_FULL.equals(networkMode)) WebViewCompat.addDocumentStartJavaScript(webView, WEBRTC_LOCKDOWN, Collections.singleton("*"));
         // WebSockets do not pass shouldInterceptRequest either: refuse the user's blocked sites there.
         if (!blockedHosts.isEmpty()) WebViewCompat.addDocumentStartJavaScript(webView, websocketBlockScript(), Collections.singleton("*"));
+        // Without the routed ServiceWorkerClient, sw.js and its fetches would leave the app bundle
+        // and the host policy: refuse registration instead.
+        if (!serviceWorkersRouted) WebViewCompat.addDocumentStartJavaScript(webView, SERVICE_WORKER_UNAVAILABLE, origins);
         installRendererWatchdog();
         sendStatus("partitionReady", profilePartition ? "per-app Android WebView profile" : "per-app virtual origin; third-party cookies disabled");
         sendStatus("loading", startUrl);
@@ -702,14 +719,7 @@ public class IsolatedBrowserActivity extends Activity {
         }
 
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            Uri url = request.getUrl();
-            if (isLocal(url)) return serveLocal(url, request.isForMainFrame());
-            String scheme = url.getScheme();
-            if (hostBlocked(url)) return blockedResponse();
-            if (MODE_FULL.equals(networkMode) && ("https".equalsIgnoreCase(scheme) || "wss".equalsIgnoreCase(scheme))) { trackNetwork(url); return null; }
-            if (MODE_HOSTS.equals(networkMode) && "https".equalsIgnoreCase(scheme) && hostAllowed(url)) { trackNetwork(url); return null; }
-            if ("data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) return null;
-            return blockedResponse();
+            return routeRequest(request, false);
         }
 
         @Override public void onPageCommitVisible(WebView view, String url) {
@@ -746,6 +756,83 @@ public class IsolatedBrowserActivity extends Activity {
             sendStatus("safeBrowsingBlocked", request.getUrl().toString());
         }
     }
+
+    /**
+     * One routing rule for the page and for its service worker (item 20): app files come from the
+     * bundle (with CSP + COOP/COEP), external GET subresources go through the host proxy (item 22),
+     * everything else keeps the network-mode rules it had before.
+     */
+    WebResourceResponse routeRequest(WebResourceRequest request, boolean fromServiceWorker) {
+        Uri url = request.getUrl();
+        if (url == null) return blockedResponse();
+        boolean mainFrame = !fromServiceWorker && request.isForMainFrame();
+        // A worker's navigation fetch (fetch(event.request)) gets the same SPA entry fallback as the page.
+        if (isLocal(url)) return serveLocal(url, fromServiceWorker ? ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders()) : mainFrame);
+        String scheme = url.getScheme();
+        if ("data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) return null;
+        if (hostBlocked(url)) return blockedResponse();
+        if (MODE_FULL.equals(networkMode) && "wss".equalsIgnoreCase(scheme)) { trackNetwork(url); return null; }
+        if (!"https".equalsIgnoreCase(scheme)) return blockedResponse();
+        ExternalResourceProxy current = proxy;
+        if (current != null && !mainFrame && "GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders())) {
+            trackNetwork(url);
+            return current.fetch(url, request.getRequestHeaders());
+        }
+        // Not proxied (request bodies, frame documents): the WebView loads them itself, as before.
+        if (MODE_FULL.equals(networkMode)) { trackNetwork(url); return null; }
+        if (MODE_HOSTS.equals(networkMode) && hostAllowed(url)) { trackNetwork(url); return null; }
+        return blockedResponse();
+    }
+
+    /** `hosts` mode with no allowed host is sandboxed (same as its CSP). */
+    private boolean networkAllowsProxy() {
+        return MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && !allowedHosts.isEmpty());
+    }
+
+    /**
+     * Item 20: a mini app may register a real service worker on its own origin
+     * (https://<app>.nativekit.app). sw.js, importScripts() and every fetch of the worker pass
+     * this ServiceWorkerClient, so they are served from the app bundle / the host proxy under the
+     * same rules as the page. Push, Background Sync, Periodic Sync and Background Fetch do not
+     * exist in WebView; NativeKit.webPush / backgroundSync stay the way to get those.
+     * Returns false when the client could not be installed for this WebView's profile.
+     */
+    private boolean installServiceWorkerClient(boolean profilePartition) {
+        serviceWorkerOwner = this;
+        boolean routed = false;
+        if (profilePartition) {
+            try {
+                Profile profile = WebViewCompat.getProfile(webView);
+                routed = configureServiceWorkers(profile.getServiceWorkerController());
+            } catch (Throwable ignored) { routed = false; }
+        } else {
+            try { routed = configureServiceWorkers(ServiceWorkerController.getInstance()); }
+            catch (Throwable ignored) { routed = false; }
+        }
+        return routed;
+    }
+
+    private static boolean configureServiceWorkers(ServiceWorkerController controller) {
+        if (controller == null) return false;
+        ServiceWorkerWebSettings settings = controller.getServiceWorkerWebSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setBlockNetworkLoads(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        controller.setServiceWorkerClient(new RoutedServiceWorkerClient());
+        return true;
+    }
+
+    /** Hands every service-worker request to the slot's current activity; refuses when there is none. */
+    private static final class RoutedServiceWorkerClient extends ServiceWorkerClient {
+        @Override public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+            IsolatedBrowserActivity owner = serviceWorkerOwner;
+            if (owner == null) return blockedResponse();
+            return owner.routeRequest(request, true);
+        }
+    }
+
+    static final String SERVICE_WORKER_UNAVAILABLE = "(function(){try{var C=window.ServiceWorkerContainer;if(!C||!C.prototype)return;Object.defineProperty(C.prototype,'register',{configurable:true,writable:true,value:function(){return Promise.reject(new DOMException('Service workers are not available on this device','NotSupportedError'));}});}catch(e){}})();";
 
     private void installRendererWatchdog() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) return;
@@ -786,6 +873,12 @@ public class IsolatedBrowserActivity extends Activity {
             headers.put("Content-Security-Policy", contentSecurityPolicy());
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Referrer-Policy", "no-referrer");
+            // Item 21: cross-origin isolation set by the host itself (no server). require-corp, not
+            // credentialless: every external subresource reaches the page through the host proxy,
+            // which adds CORP to it, and require-corp works on every WebView with COOP/COEP.
+            headers.put("Cross-Origin-Opener-Policy", "same-origin");
+            headers.put("Cross-Origin-Embedder-Policy", "require-corp");
+            headers.put("Cross-Origin-Resource-Policy", "same-origin");
             response.setResponseHeaders(headers);
             return response;
         } catch (Exception error) {
@@ -808,23 +901,28 @@ public class IsolatedBrowserActivity extends Activity {
         return new WebResourceResponse("text/plain", "utf-8", status, reason, headers, new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
     }
 
+    /**
+     * The renderer CSP. Every mode: 'wasm-unsafe-eval' (item 23, never 'unsafe-eval'), local + blob
+     * workers (item 24). Network modes: images, fonts and media from any https origin and scripts
+     * only from the app's allowed hosts (item 22; the host proxy enforces the same on responses).
+     */
     private String contentSecurityPolicy() {
-        if (MODE_FULL.equals(networkMode)) {
-            return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data: blob: https:; connect-src 'self' https: wss: data: blob:; worker-src 'self' blob: data:; frame-src 'self' data: blob: https:; form-action 'self' https:; base-uri 'none'; object-src 'none'";
-        }
-        if (MODE_SANDBOXED.equals(networkMode) || allowedHosts.isEmpty()) {
-            return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
-        }
         StringBuilder https = new StringBuilder();
         StringBuilder wss = new StringBuilder();
         for (String host : allowedHosts) {
             https.append(" https://").append(host);
             wss.append(" wss://").append(host);
         }
-        return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob:; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:" + https + "; media-src 'self' data: blob:" + https + "; font-src 'self' data: blob:; connect-src 'self'" + https + wss + "; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
+        if (MODE_FULL.equals(networkMode)) {
+            return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'" + https + "; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data: blob: https:; connect-src 'self' https: wss: data: blob:; worker-src 'self' blob: data:; frame-src 'self' data: blob: https:; form-action 'self' https:; base-uri 'none'; object-src 'none'";
+        }
+        if (MODE_SANDBOXED.equals(networkMode) || allowedHosts.isEmpty()) {
+            return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
+        }
+        return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'" + https + "; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data: blob: https:; connect-src 'self'" + https + wss + "; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
     }
 
-    private void trackNetwork(Uri url) {
+    private synchronized void trackNetwork(Uri url) {
         networkRequests += 1;
         String host = url.getHost();
         if (host != null) {
@@ -835,7 +933,7 @@ public class IsolatedBrowserActivity extends Activity {
         if (networkRequests % 10 == 0) flushNetworkStats();
     }
 
-    private void flushNetworkStats() {
+    private synchronized void flushNetworkStats() {
         if (networkRequests == 0) return;
         try {
             java.util.List<Map.Entry<String, Integer>> entries = new ArrayList<>(networkHosts.entrySet());
@@ -1419,6 +1517,7 @@ public class IsolatedBrowserActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (serviceWorkerOwner == this) serviceWorkerOwner = null;
         if (slotControls != null) slotControls.release();
         flushNetworkStats();
         if (!isChangingConfigurations()) sendStatus("closed", "isolated activity closed");
