@@ -235,6 +235,10 @@ export interface NativeKitWebPlatformPlugin extends Plugin {
   // 12. Contact Picker (resolves { contacts: [] } on cancel)
   contactsSelect(options: { properties: string[] }): Promise<{ contacts: Array<{ name?: string[]; email?: string[]; tel?: string[]; address?: Array<Record<string, unknown>> }> }>;
 
+  // 14. BarcodeDetector (image: Base64 JPEG / PNG bytes)
+  barcodeFormats(): Promise<{ formats: string[] }>;
+  barcodeDetect(options: { image: string; formats: string[] }): Promise<{ barcodes: Array<{ rawValue: string; format: string; boundingBox: { x: number; y: number; width: number; height: number }; cornerPoints: Array<{ x: number; y: number }> }> }>;
+
   addListener(eventName: 'webPlatformEvent', listenerFunc: (event: WebPlatformEvent) => void): Promise<PluginListenerHandle>;
 }
 

@@ -731,7 +731,8 @@
               "nfc",
               "clipboardRead",
               "contactPicker",
-              "badging"
+              "badging",
+              "barcodeDetector"
             ]
           }
         },

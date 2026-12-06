@@ -584,3 +584,21 @@ describe('13. Badging', () => {
     expect(() => normalizeBadge(-2)).toThrow();
   });
 });
+
+describe('14. BarcodeDetector', () => {
+  it('has its own capability that starts at ask', () => expectPolicy('barcodeDetector', 'barcodeDetector.detect'));
+
+  it('validates formats and lists the supported ones', async () => {
+    const p = page();
+    expect(() => new p.window.BarcodeDetector({ formats: [] })).toThrow(/empty/);
+    expect(() => new p.window.BarcodeDetector({ formats: ['qr'] })).toThrow(/BarcodeFormat/);
+    expect(await p.window.BarcodeDetector.getSupportedFormats()).toContain('qr_code');
+    await expect(new p.window.BarcodeDetector().detect(null)).rejects.toMatchObject({ name: 'TypeError' });
+  });
+
+  it('host keeps known formats and finite geometry', async () => {
+    const { normalizeBarcodes } = await import('../bridge/web-api/barcode-detector');
+    expect(normalizeBarcodes({ barcodes: [{ rawValue: 'x', format: 'qr_code', boundingBox: { x: 1, y: 2, width: 3, height: NaN }, cornerPoints: [{ x: 1, y: 1 }] }, { rawValue: 'y', format: 'weird' }] }))
+      .toEqual([{ rawValue: 'x', format: 'qr_code', boundingBox: { x: 1, y: 2, width: 3, height: 0 }, cornerPoints: [{ x: 1, y: 1 }] }]);
+  });
+});

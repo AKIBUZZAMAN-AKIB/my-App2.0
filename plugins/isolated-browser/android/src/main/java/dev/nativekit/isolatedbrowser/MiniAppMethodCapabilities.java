@@ -52,6 +52,7 @@ final class MiniAppMethodCapabilities {
         "clipboardRead",
         "contactPicker",
         "badging",
+        "barcodeDetector",
     };
 
     static final Map<String, String> METHODS;
@@ -96,6 +97,7 @@ final class MiniAppMethodCapabilities {
         methods.put("backgroundSync.unregister", "backgroundSync");
         methods.put("badging.clear", "badging");
         methods.put("badging.set", "badging");
+        methods.put("barcodeDetector.detect", "barcodeDetector");
         methods.put("browser.open", "browser");
         methods.put("camera.getPhoto", "camera");
         methods.put("camera.pickImages", "camera");
@@ -283,6 +285,7 @@ final class MiniAppMethodCapabilities {
         prompt.add("clipboardRead");
         prompt.add("contactPicker");
         prompt.add("badging");
+        prompt.add("barcodeDetector");
         PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);
         java.util.Set<String> webApi = new java.util.HashSet<>();
         webApi.add("shareFiles");
@@ -301,6 +304,7 @@ final class MiniAppMethodCapabilities {
         webApi.add("clipboardRead");
         webApi.add("contactPicker");
         webApi.add("badging");
+        webApi.add("barcodeDetector");
         WEB_API = Collections.unmodifiableSet(webApi);
         java.util.Set<String> handle = new java.util.HashSet<>();
         handle.add("share.stage");
@@ -335,6 +339,7 @@ final class MiniAppMethodCapabilities {
         Map<String, String> prompts = new HashMap<>();
         prompts.put("backgroundSync.register", "Finish tasks once your device is back online");
         prompts.put("badging.set", "Show a badge on this app's icon");
+        prompts.put("barcodeDetector.detect", "Scan images for barcodes and QR codes");
         prompts.put("clipboardRead.read", "Read the text you copied to the clipboard");
         prompts.put("contacts.select", "Let you pick a contact to share with this app");
         prompts.put("events.mediaSession.actions", "Show media controls on your lock screen and notification shade");

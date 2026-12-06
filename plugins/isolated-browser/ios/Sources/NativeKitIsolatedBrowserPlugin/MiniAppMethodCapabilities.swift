@@ -48,6 +48,7 @@ enum MiniAppMethodCapabilities {
         "clipboardRead",
         "contactPicker",
         "badging",
+        "barcodeDetector",
     ]
 
     static let methods: [String: String] = [
@@ -75,6 +76,7 @@ enum MiniAppMethodCapabilities {
         "backgroundSync.unregister": "backgroundSync",
         "badging.clear": "badging",
         "badging.set": "badging",
+        "barcodeDetector.detect": "barcodeDetector",
         "browser.open": "browser",
         "camera.getPhoto": "camera",
         "camera.pickImages": "camera",
@@ -270,6 +272,7 @@ enum MiniAppMethodCapabilities {
         "clipboardRead",
         "contactPicker",
         "badging",
+        "barcodeDetector",
     ]
 
     /// Web-platform API capabilities: own-origin only, prompt by default.
@@ -290,6 +293,7 @@ enum MiniAppMethodCapabilities {
         "clipboardRead",
         "contactPicker",
         "badging",
+        "barcodeDetector",
     ]
 
     /// Handle policy keys: no prompt, but still refused when blocked or disabled.
@@ -328,6 +332,7 @@ enum MiniAppMethodCapabilities {
     static let prompts: [String: String] = [
         "backgroundSync.register": "Finish tasks once your device is back online",
         "badging.set": "Show a badge on this app's icon",
+        "barcodeDetector.detect": "Scan images for barcodes and QR codes",
         "clipboardRead.read": "Read the text you copied to the clipboard",
         "contacts.select": "Let you pick a contact to share with this app",
         "events.mediaSession.actions": "Show media controls on your lock screen and notification shade",

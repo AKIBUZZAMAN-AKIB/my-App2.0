@@ -152,6 +152,10 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
       'badging.clear': { kind: 'handle', tier: 'light' },
     },
   },
+  {
+    capability: 'barcodeDetector', label: 'Barcode scanning', description: 'Find barcodes and QR codes in images the app already has (BarcodeDetector)',
+    methods: { 'barcodeDetector.detect': { kind: 'entry', tier: 'light', prompt: 'Scan images for barcodes and QR codes' } },
+  },
 ]);
 
 /** Standard web APIs that are deliberately NOT shimmed (WEB_API_SHIM_SKIPPED), with the reason. */

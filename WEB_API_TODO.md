@@ -138,7 +138,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - Accuracy: `setAppBadge(0)` == clear; negative / non-integer -> `TypeError`; no argument = flag badge (dot).
 
 ### 14. BarcodeDetector
-- [ ] Standard API: `BarcodeDetector` (`new BarcodeDetector({ formats })`, `detect(image)`, static `getSupportedFormats()`), `DetectedBarcode` (`rawValue`, `format`, `boundingBox`, `cornerPoints`).
+- [x] Standard API: `BarcodeDetector` (`new BarcodeDetector({ formats })`, `detect(image)`, static `getSupportedFormats()`), `DetectedBarcode` (`rawValue`, `format`, `boundingBox`, `cornerPoints`).
 - Native backing: ML Kit barcode scanning (`com.google.mlkit:barcode-scanning`, bundled model) on a JPEG of the frame.
 - Capability: `barcodeDetector`; `barcodeDetector.detect`.
 - Accuracy: real one wins; unknown format -> `TypeError`; empty formats -> `TypeError`; image sources: `ImageBitmap`, `HTMLImageElement`, `HTMLVideoElement`, `HTMLCanvasElement`, `OffscreenCanvas`, `ImageData`, `Blob`; tainted canvas -> `SecurityError`; not-ready video -> resolves `[]`.

@@ -101,6 +101,10 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     /** Item 12: navigator.contacts.select (ACTION_PICK, picked contact only). */
     @PluginMethod public void contactsSelect(PluginCall call) { WebPickers.contactsSelect(getContext(), call); }
 
+    /** Item 14: BarcodeDetector (ML Kit, bundled model). */
+    @PluginMethod public void barcodeFormats(PluginCall call) { WebBarcode.formats(call); }
+    @PluginMethod public void barcodeDetect(PluginCall call) { WebBarcode.detect(call); }
+
     void releaseAll(String sessionId) {
         WebSpeech.release(sessionId, emitter);
         WebMediaSession.release(getContext(), sessionId);

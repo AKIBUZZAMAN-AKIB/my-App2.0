@@ -46,6 +46,7 @@
     <button id="clipread">Read clipboard</button>
     <button id="contacts">Pick contact</button>
     <button id="badge">App badge</button>
+    <button id="barcode">Barcode</button>
     <button id="copy">Copy JSON</button>
   </div>
   <pre id="log"></pre>
@@ -79,7 +80,9 @@
       ['navigator.clipboard.readText', () => navigator.clipboard && navigator.clipboard.readText],
       ['navigator.contacts', () => navigator.contacts && navigator.contacts.select],
       ['navigator.setAppBadge', () => navigator.setAppBadge],
+      ['BarcodeDetector', () => window.BarcodeDetector],
       ['navigator.setAppBadge', () => navigator.setAppBadge],
+      ['BarcodeDetector', () => window.BarcodeDetector],
       ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
       ['PushManager', () => window.PushManager],
       ['navigator.serviceWorker', () => navigator.serviceWorker && navigator.serviceWorker.register],
@@ -146,6 +149,7 @@
     run('clipread', async () => 'clipboard: ' + JSON.stringify(await navigator.clipboard.readText()));
     run('contacts', async () => JSON.stringify(await navigator.contacts.select(['name', 'email', 'tel'], { multiple: false })));
     run('badge', async () => { await navigator.setAppBadge(3); return 'badge 3 set (see More)'; });
+    run('barcode', async () => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const found = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); return 'formats: ' + (await BarcodeDetector.getSupportedFormats()).length + ', found ' + found.length; });
     run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
     document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
   </script>
