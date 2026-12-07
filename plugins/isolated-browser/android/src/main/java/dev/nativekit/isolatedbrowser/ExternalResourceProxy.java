@@ -9,7 +9,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.CookieHandler;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.Proxy;
+import java.net.Socket;
 import java.net.URL;
+import java.net.UnknownHostException;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
@@ -136,8 +144,151 @@ final class ExternalResourceProxy {
         return appOrigin;
     }
 
+    /**
+     * Policy + SSRF check for one hop (the first request and every redirect): https only, not a
+     * blocked host, not a local name, and EVERY address the name resolves to is public. The
+     * connection itself is then checked again on the address it really connected to
+     * (PublicOnlySocketFactory), so a DNS answer that changes between this lookup and the
+     * connect (DNS rebinding) cannot reach a private address.
+     */
     private boolean hopPermitted(Uri url) {
-        return url != null && "https".equalsIgnoreCase(url.getScheme()) && url.getHost() != null && !blocked.test(url);
+        if (url == null || !"https".equalsIgnoreCase(url.getScheme()) || url.getHost() == null || blocked.test(url)) return false;
+        return hostResolvesPublic(url.getHost());
+    }
+
+    /** Local names are refused before any lookup; every resolved address must be public. */
+    static boolean hostResolvesPublic(String rawHost) {
+        String host = rawHost.trim().toLowerCase(Locale.US);
+        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.isEmpty() || host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")
+            || host.endsWith(".internal") || host.endsWith(".home.arpa") || host.equals("localhost.localdomain")) return false;
+        try {
+            InetAddress[] addresses = InetAddress.getAllByName(host);
+            if (addresses == null || addresses.length == 0) return false;
+            for (InetAddress address : addresses) {
+                if (!isPublicAddress(address)) return false;
+            }
+            return true;
+        } catch (UnknownHostException | SecurityException unresolved) {
+            return false;
+        }
+    }
+
+    /**
+     * False for every address a web page must not reach through the host: unspecified, loopback,
+     * private (RFC 1918), shared CGNAT (100.64/10), link-local, multicast, broadcast, reserved and
+     * documentation ranges, IPv6 ULA (fc00::/7), link- and site-local, and IPv6 forms that embed
+     * an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 64:ff9b::/96, 6to4 2002::/16), which are
+     * judged by the IPv4 address inside them.
+     */
+    static boolean isPublicAddress(InetAddress address) {
+        if (address == null) return false;
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+            || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
+        byte[] raw = address.getAddress();
+        if (address instanceof Inet4Address || raw.length == 4) return isPublicIpv4(raw, 0);
+        if (address instanceof Inet6Address && raw.length == 16) return isPublicIpv6(raw);
+        return false;
+    }
+
+    static boolean isPublicIpv4(byte[] raw, int at) {
+        int a = raw[at] & 0xff, b = raw[at + 1] & 0xff, c = raw[at + 2] & 0xff;
+        if (a == 0) return false;                                  // 0.0.0.0/8 "this network"
+        if (a == 10) return false;                                 // 10/8
+        if (a == 127) return false;                                // loopback 127/8
+        if (a == 100 && (b & 0xc0) == 64) return false;            // 100.64/10 shared CGNAT
+        if (a == 169 && b == 254) return false;                    // link-local 169.254/16
+        if (a == 172 && (b & 0xf0) == 16) return false;            // 172.16/12
+        if (a == 192 && b == 168) return false;                    // 192.168/16
+        if (a == 192 && b == 0 && c == 0) return false;            // 192.0.0/24 IETF protocol assignments
+        if (a == 192 && b == 0 && c == 2) return false;            // TEST-NET-1
+        if (a == 198 && (b == 18 || b == 19)) return false;        // 198.18/15 benchmarking
+        if (a == 198 && b == 51 && c == 100) return false;         // TEST-NET-2
+        if (a == 203 && b == 0 && c == 113) return false;          // TEST-NET-3
+        if (a >= 224) return false;                                // multicast 224/4, reserved 240/4, broadcast
+        return true;
+    }
+
+    static boolean isPublicIpv6(byte[] raw) {
+        boolean firstTenZero = true;
+        for (int i = 0; i < 10; i++) if (raw[i] != 0) { firstTenZero = false; break; }
+        // ::ffff:a.b.c.d (IPv4-mapped) and ::a.b.c.d (IPv4-compatible, includes :: and ::1).
+        if (firstTenZero && (raw[10] & 0xff) == 0xff && (raw[11] & 0xff) == 0xff) return isPublicIpv4(raw, 12);
+        if (firstTenZero && raw[10] == 0 && raw[11] == 0) return false;
+        int first = raw[0] & 0xff, second = raw[1] & 0xff;
+        if ((first & 0xfe) == 0xfc) return false;                  // fc00::/7 unique local
+        if (first == 0xfe && (second & 0xc0) == 0x80) return false; // fe80::/10 link-local
+        if (first == 0xfe && (second & 0xc0) == 0xc0) return false; // fec0::/10 site-local (deprecated)
+        if (first == 0xff) return false;                           // ff00::/8 multicast
+        if (first == 0x20 && second == 0x01 && (raw[2] & 0xff) == 0x0d && (raw[3] & 0xff) == 0xb8) return false; // 2001:db8::/32 documentation
+        if (first == 0x00 && second == 0x64 && (raw[2] & 0xff) == 0xff && (raw[3] & 0xff) == 0x9b) {
+            boolean wellKnown = true;                              // 64:ff9b::/96 NAT64 -> embedded IPv4
+            for (int i = 4; i < 12; i++) if (raw[i] != 0) { wellKnown = false; break; }
+            if (wellKnown) return isPublicIpv4(raw, 12);
+            return false;                                          // 64:ff9b:1::/48 local-use NAT64
+        }
+        if (first == 0x20 && second == 0x02) return isPublicIpv4(raw, 2); // 2002::/16 6to4 -> embedded IPv4
+        if (first == 0x01 && second == 0x00 && raw[2] == 0 && raw[3] == 0 && raw[4] == 0 && raw[5] == 0 && raw[6] == 0 && raw[7] == 0) return false; // 100::/64 discard
+        return true;
+    }
+
+    /**
+     * TLS socket factory that refuses a connection whose peer address is not public. The HTTPS
+     * stack connects the TCP socket first and then layers TLS through
+     * createSocket(Socket, host, port, autoClose), so the address checked here is the one really
+     * connected to, after the stack's own DNS lookup: a rebinding answer is caught at connect time.
+     */
+    static final class PublicOnlySocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+
+        PublicOnlySocketFactory(SSLSocketFactory delegate) { this.delegate = delegate; }
+
+        private static Socket checked(Socket socket) throws IOException {
+            InetAddress peer = socket == null ? null : socket.getInetAddress();
+            if (peer == null || !isPublicAddress(peer)) {
+                if (socket != null) { try { socket.close(); } catch (IOException ignored) {} }
+                throw new IOException("Blocked a connection to a non-public address");
+            }
+            return socket;
+        }
+
+        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
+        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
+
+        @Override public Socket createSocket(Socket socket, String host, int port, boolean autoClose) throws IOException {
+            checked(socket);
+            return delegate.createSocket(socket, host, port, autoClose);
+        }
+
+        @Override public Socket createSocket(String host, int port) throws IOException {
+            return checked(delegate.createSocket(host, port));
+        }
+
+        @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+            return checked(delegate.createSocket(host, port, localHost, localPort));
+        }
+
+        @Override public Socket createSocket(InetAddress host, int port) throws IOException {
+            if (!isPublicAddress(host)) throw new IOException("Blocked a connection to a non-public address");
+            return checked(delegate.createSocket(host, port));
+        }
+
+        @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+            if (!isPublicAddress(address)) throw new IOException("Blocked a connection to a non-public address");
+            return checked(delegate.createSocket(address, port, localAddress, localPort));
+        }
+    }
+
+    private static volatile SSLSocketFactory publicOnlyFactory;
+
+    private static SSLSocketFactory publicOnlyFactory() {
+        SSLSocketFactory factory = publicOnlyFactory;
+        if (factory == null) {
+            factory = new PublicOnlySocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory());
+            publicOnlyFactory = factory;
+        }
+        return factory;
     }
 
     /** Fetches one external GET subresource. Runs on the WebView's IO thread (never the UI thread). */
@@ -148,7 +299,11 @@ final class ExternalResourceProxy {
             int status = 0;
             for (int hop = 0; ; hop++) {
                 if (!hopPermitted(current)) return refused("External request blocked by NativeKit policy", requestHeaders);
-                connection = (HttpURLConnection) new URL(current.toString()).openConnection();
+                // Direct connection (no system HTTP proxy, which would do its own DNS out of our
+                // sight) through the public-only TLS factory: the connected address is checked.
+                connection = (HttpURLConnection) new URL(current.toString()).openConnection(Proxy.NO_PROXY);
+                if (!(connection instanceof HttpsURLConnection)) return refused("External request blocked by NativeKit policy", requestHeaders);
+                ((HttpsURLConnection) connection).setSSLSocketFactory(publicOnlyFactory());
                 connection.setInstanceFollowRedirects(false);
                 connection.setUseCaches(false);
                 connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
