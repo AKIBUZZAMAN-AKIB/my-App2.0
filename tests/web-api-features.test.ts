@@ -3,7 +3,7 @@
  * the page shims, run in a VM context against a fake window.NativeKit.
  */
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { webApiShimSource } from '../bridge/mini-app-web-shims';
 import { WEB_API_POLICY_ITEMS } from '../bridge/web-api/policy';
@@ -529,6 +529,22 @@ describe('18. Web NFC', () => {
     expect(() => normalizeNdefRecords([{ recordType: 'nope', data: '' }])).toThrow();
     expect(normalizeNdefRecords([{ recordType: 'example.com:t', data: 'AA==' }])).toEqual([{ recordType: 'example.com:t', data: 'AA==' }]);
   });
+
+  it('every slotControl action the bridge sends is in the broker allowlist (nfc.cancel reaches WebNfc)', () => {
+    const broker = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/IsolatedBrowserBrokerService.java');
+    const list = broker.match(/SLOT_CONTROL_ACTIONS = [^;]*?Arrays\.asList\(([\s\S]*?)\)\);/)?.[1] ?? '';
+    const allowed = new Set(Array.from(list.matchAll(/"([^"]+)"/g), (m) => m[1]));
+    expect(allowed.size).toBeGreaterThan(0);
+    const used = new Set<string>();
+    for (const file of readdirSync(new URL('../bridge/web-api/', import.meta.url))) {
+      if (!file.endsWith('.ts')) continue;
+      for (const m of read(`bridge/web-api/${file}`).matchAll(/slotControl\([^,]+,\s*'([^']+)'/g)) used.add(m[1]);
+    }
+    expect(used.has('nfc.cancel')).toBe(true);
+    for (const action of used) expect([...allowed], action).toContain(action);
+    expect([...allowed]).not.toContain('nfc.cancelWrite');
+    expect(read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/WebNfc.java')).toContain('action.equals("nfc.cancel")');
+  });
 });
 
 describe('11. Clipboard read', () => {
@@ -662,6 +678,14 @@ describe('16. Share Target', () => {
     const java = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/WebShareTarget.java');
     expect(java).toContain('MAX_FILES = 10');
     expect(java).toContain('MAX_TOTAL_BYTES = 16L * 1024 * 1024');
+  });
+
+  it('never reads the host app own provider (files/, cache/) for a share', () => {
+    const java = read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/WebShareTarget.java');
+    expect(java).toContain('if (!fromOtherApp(context, uri)) continue;');
+    expect(java).toContain('resolveContentProvider(authority, 0)');
+    expect(java).toContain('return provider != null && provider.packageName != null && !own.equals(provider.packageName);');
+    expect(java.indexOf('if (!fromOtherApp(context, uri)) continue;')).toBeLessThan(java.indexOf('resolver.openInputStream(uri)'));
   });
 });
 

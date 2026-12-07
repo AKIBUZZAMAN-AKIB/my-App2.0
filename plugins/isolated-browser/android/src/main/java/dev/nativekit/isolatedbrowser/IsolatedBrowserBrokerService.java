@@ -83,7 +83,7 @@ public final class IsolatedBrowserBrokerService extends Service {
     static final int MSG_SLOT_EVENT = 20;
     static final java.util.List<String> SLOT_CONTROL_ACTIONS = java.util.Collections.unmodifiableList(java.util.Arrays.asList(
         "wakeLock.set", "orientation.lock", "orientation.unlock", "pip.enter", "pip.exit",
-        "nfc.scanStart", "nfc.scanStop", "nfc.write", "nfc.makeReadOnly", "nfc.cancelWrite", "nfc.status"));
+        "nfc.scanStart", "nfc.scanStop", "nfc.write", "nfc.makeReadOnly", "nfc.cancel"));
     static final java.util.List<String> SLOT_EVENTS = java.util.Collections.unmodifiableList(java.util.Arrays.asList(
         "pip.changed", "nfc.reading", "nfc.readingerror", "visibility.changed"));
     static final String STATUS_POLICY_VIOLATION = "policyViolation";

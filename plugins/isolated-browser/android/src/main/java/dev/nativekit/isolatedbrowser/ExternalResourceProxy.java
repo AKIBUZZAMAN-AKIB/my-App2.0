@@ -40,12 +40,12 @@ import java.util.function.Predicate;
  * - Cross-Origin-Resource-Policy: cross-origin,
  * - X-Content-Type-Options: nosniff (a script must be served as a script).
  *
- * What may load stays decided by the page CSP first (img/font/media-src https:, script-src only
- * the app's allowed hosts). The proxy enforces the same rule on the response it gets back, so a
+ * What may load stays decided by the page CSP first (img/font/media-src https: in `full` mode,
+ * only the allowed hosts in `hosts` mode; script-src only the app's allowed hosts). The proxy enforces the same rule on the response it gets back, so a
  * redirect or a CSP-less service-worker document cannot widen it:
  * - a script (JavaScript MIME) only from an allowed host, on every hop;
- * - in `hosts` mode, a host outside allowedHosts only for passive types (image, font, audio,
- *   video, media manifests, octet-stream);
+ * - in `hosts` mode, no hop to a host outside allowedHosts at all, refused before the request
+ *   is sent (a passive URL could otherwise carry data out);
  * - every hop must be https and not on the user's blocked list.
  *
  * Not proxied (the WebView loads them itself, as before): request bodies (POST/PUT/PATCH/DELETE,
@@ -73,13 +73,13 @@ final class ExternalResourceProxy {
     private final String appOrigin;
     private final Predicate<Uri> blocked;
     private final Predicate<Uri> allowed;
-    private final boolean passiveOnlyOutsideAllowed;
+    private final boolean allowedHostsOnly;
 
-    ExternalResourceProxy(String appOrigin, Predicate<Uri> blocked, Predicate<Uri> allowed, boolean passiveOnlyOutsideAllowed) {
+    ExternalResourceProxy(String appOrigin, Predicate<Uri> blocked, Predicate<Uri> allowed, boolean allowedHostsOnly) {
         this.appOrigin = appOrigin;
         this.blocked = blocked;
         this.allowed = allowed;
-        this.passiveOnlyOutsideAllowed = passiveOnlyOutsideAllowed;
+        this.allowedHostsOnly = allowedHostsOnly;
         // The isolated activity runs in its own slot process: no cookie jar may ever attach the
         // user's cookies to a proxied request (or keep a server's Set-Cookie).
         if (CookieHandler.getDefault() != null) CookieHandler.setDefault(null);
@@ -299,6 +299,7 @@ final class ExternalResourceProxy {
             int status = 0;
             for (int hop = 0; ; hop++) {
                 if (!hopPermitted(current)) return refused("External request blocked by NativeKit policy", requestHeaders);
+                if (allowedHostsOnly && !allowed.test(current)) return refused("Only the app's allowed hosts load in hosts mode", requestHeaders);
                 // Direct connection (no system HTTP proxy, which would do its own DNS out of our
                 // sight) through the public-only TLS factory: the connected address is checked.
                 connection = (HttpURLConnection) new URL(current.toString()).openConnection(Proxy.NO_PROXY);
@@ -328,10 +329,6 @@ final class ExternalResourceProxy {
             if (isScriptMime(mime) && !hostAllowed) {
                 connection.disconnect();
                 return refused("Scripts load only from the app's allowed hosts", requestHeaders);
-            }
-            if (passiveOnlyOutsideAllowed && !hostAllowed && !isPassiveMime(mime)) {
-                connection.disconnect();
-                return refused("Only images, fonts and media load from hosts outside the app's allowed hosts", requestHeaders);
             }
             if (status < 100 || status > 599 || (status >= 300 && status <= 399)) {
                 connection.disconnect();

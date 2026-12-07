@@ -788,8 +788,8 @@ public class IsolatedBrowserActivity extends Activity {
      * bundle (with CSP, plus COOP/COEP only when the app opted in), and external requests load the
      * way a normal browser loads them. The host proxy (item 22) is used only where the browser's own
      * loading cannot work under this app's rules: an isolated app on COEP require-corp (the proxy
-     * adds CORP), and passive resources from hosts outside `allowedHosts` in `hosts` mode (the
-     * proxy enforces passive-only on the response).
+     * adds CORP). In `hosts` mode nothing loads from a host outside `allowedHosts`, passive
+     * resources included (the proxy refuses those hosts too, before it sends anything).
      */
     WebResourceResponse routeRequest(WebResourceRequest request, boolean fromServiceWorker) {
         Uri url = request.getUrl();
@@ -802,6 +802,9 @@ public class IsolatedBrowserActivity extends Activity {
         if (hostBlocked(url)) return blockedResponse();
         if (MODE_FULL.equals(networkMode) && "wss".equalsIgnoreCase(scheme)) { trackNetwork(url); return null; }
         if (!"https".equalsIgnoreCase(scheme)) return blockedResponse();
+        // hosts mode: nothing loads from a host outside allowedHosts, passive loads included (an
+        // image, font or media URL can carry the app's data out to any server).
+        if (MODE_HOSTS.equals(networkMode) && !hostAllowed(url)) return blockedResponse();
         ExternalResourceProxy current = proxy;
         boolean proxiable = current != null && !mainFrame && "GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders());
         if (proxiable && "require-corp".equals(embedderPolicy)) {
@@ -812,11 +815,6 @@ public class IsolatedBrowserActivity extends Activity {
         // loads no-cors subresources without CORP; CORS requests need the server's CORS headers).
         if (MODE_FULL.equals(networkMode)) { trackNetwork(url); return null; }
         if (MODE_HOSTS.equals(networkMode) && hostAllowed(url)) { trackNetwork(url); return null; }
-        // hosts mode, host not allowed: passive resources only, checked by the proxy.
-        if (proxiable) {
-            trackNetwork(url);
-            return current.fetch(url, request.getRequestHeaders());
-        }
         return blockedResponse();
     }
 
@@ -993,8 +991,9 @@ public class IsolatedBrowserActivity extends Activity {
 
     /**
      * The renderer CSP. Every mode: 'wasm-unsafe-eval' (item 23, never 'unsafe-eval'), local + blob
-     * workers (item 24). Network modes: images, fonts and media from any https origin and scripts
-     * only from the app's allowed hosts (item 22; the host proxy enforces the same on responses).
+     * workers (item 24). `full` mode: images, fonts and media from any https origin. `hosts` mode:
+     * images, fonts, media, scripts and connections only from the app's allowed hosts (no passive
+     * load can carry data to another host). Scripts only from allowed hosts in both (item 22).
      */
     private String contentSecurityPolicy() {
         StringBuilder https = new StringBuilder();
@@ -1009,7 +1008,7 @@ public class IsolatedBrowserActivity extends Activity {
         if (MODE_SANDBOXED.equals(networkMode) || allowedHosts.isEmpty()) {
             return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
         }
-        return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'" + https + "; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data: blob: https:; connect-src 'self'" + https + wss + "; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
+        return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'" + https + "; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:" + https + "; media-src 'self' data: blob:" + https + "; font-src 'self' data: blob:" + https + "; connect-src 'self'" + https + wss + "; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
     }
 
     private synchronized void trackNetwork(Uri url) {
@@ -1299,6 +1298,16 @@ public class IsolatedBrowserActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) settings.setSafeBrowsingEnabled(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(popup, false);
         popup.setWebViewClient(new PopupClient());
+        // The same lockdown as the app's own WebView (iOS popupContentController() keeps it too):
+        // WebRTC and WebSockets never pass shouldInterceptRequest, so the scripts are the guard.
+        try {
+            if (!MODE_FULL.equals(networkMode)) WebViewCompat.addDocumentStartJavaScript(popup, WEBRTC_LOCKDOWN, Collections.singleton("*"));
+            if (!blockedHosts.isEmpty()) WebViewCompat.addDocumentStartJavaScript(popup, websocketBlockScript(), Collections.singleton("*"));
+        } catch (Exception error) {
+            // No popup rather than one without the app's restrictions.
+            try { popup.destroy(); } catch (Exception ignored) {}
+            return null;
+        }
         popup.setWebChromeClient(new WebChromeClient() {
             @Override public void onCloseWindow(WebView window) { if (window == popupView) closePopup(); }
             @Override public void onReceivedTitle(WebView view, String title) {
@@ -1356,9 +1365,10 @@ public class IsolatedBrowserActivity extends Activity {
 
     /**
      * The popup is a normal top-level page of the provider, so it loads like a browser tab (no
-     * proxy, no app CSP). Only its top-frame destinations are limited to what the app's network
-     * mode allows (`hosts` mode: the provider must be in allowedHosts), plus the app's own origin
-     * for the OAuth redirect / callback page, which is served from the bundle.
+     * proxy, no app CSP). Its top-frame destinations are limited to what the app's network mode
+     * allows, plus the app's own origin for the OAuth redirect / callback page (served from the
+     * bundle). In `hosts` mode every frame and subresource must also be in allowedHosts (the
+     * provider and its CDNs), and outside `full` mode WebRTC is removed, as in the app's view.
      */
     private final class PopupClient extends WebViewClient {
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -1376,6 +1386,8 @@ public class IsolatedBrowserActivity extends Activity {
             if ("data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) return null;
             if (hostBlocked(url) || !"https".equalsIgnoreCase(scheme)) return blockedResponse();
             if (request.isForMainFrame() && !popupNavigationAllowed(url)) return blockedResponse();
+            // hosts mode: frames and subresources only from the app's allowed hosts, like the app.
+            if (MODE_HOSTS.equals(networkMode) && !hostAllowed(url)) return blockedResponse();
             trackNetwork(url);
             return null;
         }

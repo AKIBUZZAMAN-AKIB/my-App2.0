@@ -100,6 +100,32 @@ final class WebShareTarget {
         return cleaned.isEmpty() || cleaned.equals(".") || cleaned.equals("..") ? "file" : cleaned;
     }
 
+    /**
+     * The share activity is exported, so any app can hand us a content:// URI. Reading a URI of
+     * this app's own provider (FileProvider over files/ and cache/) would copy the host's private
+     * files to a mini app (confused deputy). Accept only a provider that resolves and belongs to
+     * another package.
+     */
+    @SuppressWarnings("deprecation")
+    static boolean fromOtherApp(Context context, Uri uri) {
+        String authority = uri.getAuthority();
+        if (authority == null || authority.isEmpty()) return false;
+        String own = context.getPackageName();
+        try {
+            android.content.pm.PackageInfo self = context.getPackageManager().getPackageInfo(own, android.content.pm.PackageManager.GET_PROVIDERS);
+            if (self.providers != null) {
+                for (android.content.pm.ProviderInfo mine : self.providers) {
+                    if (mine == null || mine.authority == null) continue;
+                    for (String name : mine.authority.split(";")) if (authority.equals(name)) return false;
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        android.content.pm.ProviderInfo provider = context.getPackageManager().resolveContentProvider(authority, 0);
+        return provider != null && provider.packageName != null && !own.equals(provider.packageName);
+    }
+
     /** Copies an incoming share (call off the main thread). Returns false when nothing usable was shared. */
     @SuppressWarnings("deprecation")
     static boolean receive(Context context, Intent intent) {
@@ -128,6 +154,7 @@ final class WebShareTarget {
         for (Uri uri : uris) {
             if (share.files.size() >= MAX_FILES) break;
             if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) continue; // never file:// paths of our own data
+            if (!fromOtherApp(context, uri)) continue; // never our own FileProvider (files/, cache/) or an unknown provider
             String name = safeName(displayName(resolver, uri));
             String type = resolver.getType(uri);
             if (type == null || type.isEmpty()) {

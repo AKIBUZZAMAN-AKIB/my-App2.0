@@ -156,7 +156,14 @@ describe('item 27: popup login', () => {
     expect(source).toContain('transport.setWebView(popup);');
     expect(source).toContain('WebViewCompat.setProfile(popup, IsolatedAppStore.profileName(appId));');
     expect(source).toContain('@Override public void onCloseWindow(WebView window) {');
-    expect(source).toContain('if (request.isForMainFrame() && !popupNavigationAllowed(url)) return blockedResponse();');
+    expect(source).toContain('if (request.isForMainFrame() && !popupNavigationAllowed(url)) return blockedResponse();')
+    // Same lockdown as the app's view: WebRTC removed outside full mode, blocked WebSockets,
+    // and in hosts mode every popup frame / subresource from the allowed hosts only.
+    const popup = source.slice(source.indexOf('private WebView openPopup()'), source.indexOf('private static String popupLabel('));
+    expect(popup).toContain('if (!MODE_FULL.equals(networkMode)) WebViewCompat.addDocumentStartJavaScript(popup, WEBRTC_LOCKDOWN, Collections.singleton("*"));');
+    expect(popup).toContain('if (!blockedHosts.isEmpty()) WebViewCompat.addDocumentStartJavaScript(popup, websocketBlockScript(), Collections.singleton("*"));');
+    const client = source.slice(source.indexOf('private final class PopupClient'));
+    expect(client).toContain('if (MODE_HOSTS.equals(networkMode) && !hostAllowed(url)) return blockedResponse();');
     expect(read('docs/MINI-APP-WEB-RUNTIME.md')).toContain('## 27. Popup login');
   });
 
@@ -192,11 +199,14 @@ describe('item 22: host proxy', () => {
   it('proxies external GET subresources only, never documents or bodies', () => {
     const source = activity();
     expect(source).toContain('"GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders())');
-    // Browser-like loading by default: the proxy only for require-corp isolation and for
-    // passive resources outside allowedHosts in hosts mode (item 28).
+    // Browser-like loading by default: the proxy only for require-corp isolation. In hosts mode
+    // nothing loads from a host outside allowedHosts, passive resources included.
     expect(source).toContain('if (proxiable && "require-corp".equals(embedderPolicy)) {');
     const route = source.slice(source.indexOf('WebResourceResponse routeRequest('), source.indexOf('private String chooseEmbedderPolicy()'));
-    expect(route.indexOf('if (MODE_FULL.equals(networkMode)) { trackNetwork(url); return null; }')).toBeLessThan(route.lastIndexOf('if (proxiable) {'));
+    const hostsGate = route.indexOf('if (MODE_HOSTS.equals(networkMode) && !hostAllowed(url)) return blockedResponse();');
+    expect(hostsGate).toBeGreaterThan(0);
+    expect(hostsGate).toBeLessThan(route.indexOf('current.fetch('));
+    expect(route).not.toContain('if (proxiable) {');
     expect(source).toContain('new ExternalResourceProxy(origin, this::hostBlocked, this::hostAllowed, MODE_HOSTS.equals(networkMode))');
     // Sandboxed (and hosts mode without hosts) never gets a proxy.
     expect(source).toContain('return MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && !allowedHosts.isEmpty());');
@@ -214,10 +224,11 @@ describe('item 22: host proxy', () => {
     expect(source).not.toMatch(/COPIED_RESPONSE_HEADERS = \{[^}]*Content-Security-Policy/);
   });
 
-  it('allows scripts only from allowed hosts and passive types elsewhere in hosts mode', () => {
+  it('allows scripts only from allowed hosts and, in hosts mode, no other host before any request', () => {
     const source = proxy();
     expect(source).toContain('if (isScriptMime(mime) && !hostAllowed)');
-    expect(source).toContain('if (passiveOnlyOutsideAllowed && !hostAllowed && !isPassiveMime(mime))');
+    expect(source).toContain('if (allowedHostsOnly && !allowed.test(current)) return refused(');
+    expect(source.indexOf('if (allowedHostsOnly && !allowed.test(current))')).toBeLessThan(source.indexOf('openConnection(Proxy.NO_PROXY)'));
     expect(source).toContain('if (!hopPermitted(current))');
     expect(source).toContain('"https".equalsIgnoreCase(url.getScheme())');
   });
@@ -229,9 +240,10 @@ describe('item 22: host proxy', () => {
     expect(full).toContain("media-src 'self' data: blob: https:");
     expect(full).toContain("script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'\" + https + \"");
     expect(full).not.toMatch(/script-src[^;]* https:[ ;]/);
-    expect(hosts).toContain("img-src 'self' data: blob: https:");
-    expect(hosts).toContain("font-src 'self' data: blob: https:");
-    expect(hosts).toContain("media-src 'self' data: blob: https:");
+    expect(hosts).toContain("img-src 'self' data: blob:\" + https + \"");
+    expect(hosts).toContain("font-src 'self' data: blob:\" + https + \"");
+    expect(hosts).toContain("media-src 'self' data: blob:\" + https + \"");
+    expect(hosts).not.toMatch(/https:[ ;]/);
     expect(hosts).toContain("script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'\" + https + \"");
     expect(hosts).toContain("connect-src 'self'\" + https + wss + \"");
     expect(sandboxed).toContain("img-src 'self' data: blob:;");

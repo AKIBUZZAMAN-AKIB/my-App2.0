@@ -153,7 +153,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] Standard API: manifest `share_target` (`action`, `method: GET`, `params: { title, text, url }`, optional `files`).
 - Native backing: exported `MiniAppShareTargetActivity` with `ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent filters, host chooser listing only apps that declare `share_target` and are not blocked, then opens the app at `action?title=&text=&url=`.
 - Capability: `shareTarget`; handle `shareTarget.files` (files of the share the user routed to this app).
-- Accuracy: the host chooser is the trusted prompt (the user picks the receiving app every time); GET params named by the manifest; files only via `NativeKit.shareTarget.files()` once, max 10 files / 16 MiB.
+- Accuracy: the host chooser is the trusted prompt (the user picks the receiving app every time); GET params named by the manifest; files only via `NativeKit.shareTarget.files()` once, max 10 files / 16 MiB. Incoming `content://` URIs are read only when the provider resolves and belongs to another package (never the host's own FileProvider over `files/` / `cache/`); `file://` is never read.
 
 ## HARD
 
@@ -167,7 +167,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] Standard API: `NDEFReader` (`scan({ signal })`, `write(message, { overwrite, signal })`, `makeReadOnly({ signal })`, `reading` / `readingerror`), `NDEFMessage`, `NDEFRecord` (`empty`, `text`, `url`, `absolute-url`, `mime`, `unknown`).
 - Native backing: `NfcAdapter.enableReaderMode` on the slot activity (reader mode needs the foreground activity), `Ndef` / `NdefFormatable`.
 - Capability: `nfc`; entries event `nfc.scan`, `nfc.write`, `nfc.makeReadOnly`.
-- Accuracy: top-level browsing context + user activation for first use; `AbortSignal` support (`AbortError`); `NotSupportedError` without NFC hardware; `NotReadableError` when disabled; `permissions.query({name:'nfc'})`.
+- Accuracy: top-level browsing context + user activation for first use; `AbortSignal` support (`AbortError`); `NotSupportedError` without NFC hardware; `NotReadableError` when disabled; `permissions.query({name:'nfc'})`. Abort sends slot control `nfc.cancel`, which is in the broker's `SLOT_CONTROL_ACTIONS` (a test checks every `slotControl()` action of the bridge against that list).
 
 ### 19. Serial over USB OTG (`NativeKit.serial`, not `navigator.serial`)
 - [x] API: `NativeKit.serial.requestPort({ filters })`, `getPorts()`, `SerialPort`-shaped object (`open({ baudRate, dataBits, stopBits, parity, bufferSize })`, `readable`, `writable`, `setSignals`, `getInfo`, `close`, `forget`).
@@ -187,9 +187,9 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] Superseded by item 26: COOP/COEP are now opt-in per app. Every bundle response keeps `Cross-Origin-Resource-Policy: same-origin` next to the CSP.
 
 ### 22. Host proxy for external resources
-- [x] Narrowed by item 28: the proxy is used only for isolated apps on COEP `require-corp` and for passive resources outside `allowedHosts` in `hosts` mode; otherwise the WebView loads like a browser.
+- [x] Narrowed by item 28: the proxy is used only for isolated apps on COEP `require-corp`; otherwise the WebView loads like a browser. In `hosts` mode nothing loads from a host outside `allowedHosts`, passive resources included (no data out in an image / font / media URL).
 - [x] `ExternalResourceProxy`: external GET subresources fetched from the device without cookies, answered with `Access-Control-Allow-Origin` (app origin), `Cross-Origin-Resource-Policy: cross-origin`, `nosniff`; https-only redirects, blocked hosts refused on every hop.
-- [x] CSP: images / fonts / media from any `https:` origin, scripts only from the app's allowed hosts (`hosts` and `full` modes); the proxy refuses a JavaScript response from any other host, and in `hosts` mode non-passive types from hosts outside `allowedHosts`.
+- [x] CSP: images / fonts / media from any `https:` origin in `full` mode and only from `allowedHosts` in `hosts` mode; scripts only from the app's allowed hosts in both. The proxy refuses a JavaScript response from any other host, and in `hosts` mode any hop to a host outside `allowedHosts` before the request is sent.
 - [x] POST/PUT bodies: `NativeKit.http.fetch(input, init)` (fetch-shaped, real `Response`) over the `http` capability. WebSocket is not intercepted (documented).
 
 ### 23. WebAssembly
@@ -213,6 +213,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] Android: `window.open()` with a user gesture opens a popup WebView (same per-app profile, `window.opener` kept, `window.close()` works, Close bar + Back), no NativeKit bridge inside it; top-level navigation limited to the app origin and the hosts its network mode allows; none in `sandboxed` mode.
 - Documented: COOP `same-origin-allow-popups` + COEP is NOT cross-origin isolated (HTML spec, MDN, web.dev), so it is never sent; popups keep `window.opener` because isolation is off by default. With isolation on, use the redirect flow or a same-origin callback page + BroadcastChannel.
 - [x] iOS: `createWebViewWith` builds the popup from WebKit's configuration (keeps `window.opener` and the app's data store) after replacing its `userContentController` with a fresh one (WebRTC lockdown + blocked sites only; no `NativeKitIsolatedTransport` handler, no bootstrap / token). Host also ignores messages whose `message.webView` is not the app's. `MiniAppPopupViewController`: Close button, `webViewDidClose`, closes on crash / app close, no nested popups; same origin / network-mode rule as Android, none in `sandboxed` mode. Probe row `Popup login (window.open)`.
+- [x] Android popup keeps the app's lockdown: WebRTC removed outside `full` mode (same script as the app view and iOS), blocked-site WebSocket guard, and in `hosts` mode every popup frame / subresource only from `allowedHosts`.
 - Documented: `ASWebAuthenticationSession` as an alternative for providers that refuse embedded web views (not wired to a mini-app API).
 
 ### 28. Host proxy security + browser-like loading

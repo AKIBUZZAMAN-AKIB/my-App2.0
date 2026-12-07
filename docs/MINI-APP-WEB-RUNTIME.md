@@ -125,9 +125,11 @@ CORS, cookies policy, the app's CSP), and the host proxy steps in only where the
 loading cannot work under the app's rules:
 
 - the app opted in to isolation **and** the WebView got COEP `require-corp` (older than 110): every
-  external GET subresource goes through the proxy, which adds CORP so it is not blocked;
-- `hosts` mode, a host outside `allowedHosts`: images / fonts / media load through the proxy,
-  which refuses anything that is not a passive type (below).
+  external GET subresource goes through the proxy, which adds CORP so it is not blocked.
+
+In `hosts` mode a host outside `allowedHosts` gets nothing, images / fonts / media included: a
+passive URL could carry the app's data to any server. The route refuses it before the proxy, and
+the proxy refuses such a hop (redirects too) before it sends the request.
 
 Without isolation, or with COEP `credentialless`, nothing else is proxied. Frame documents and
 request bodies are never proxied.
@@ -168,12 +170,12 @@ What may load (page CSP and proxy agree, so allowed things produce no CSP errors
 | Mode | images, fonts, media | scripts | fetch / XHR |
 | --- | --- | --- | --- |
 | `sandboxed` | app bundle only | app bundle only | app bundle only |
-| `hosts` | any `https:` origin | allowed hosts only | allowed hosts only |
+| `hosts` | allowed hosts only | allowed hosts only | allowed hosts only |
 | `full` | any `https:` origin | allowed hosts only | any `https:` |
 
 The proxy also checks the response: a JavaScript MIME type from a host outside the allowed
-hosts is refused (403), and in `hosts` mode a host outside the allowed hosts may only return
-image / font / audio / video / media-manifest / octet-stream types.
+hosts is refused (403), and in `hosts` mode a host outside the allowed hosts is refused before
+any request goes out. To show images from a CDN, add the CDN host to `allowedHosts`.
 
 Limits (documented, not implemented):
 
@@ -232,6 +234,10 @@ OAuth / social login popups (Google, Facebook, GitHub, ...) work like in a brows
   Its top-level navigations are limited to the app's own origin (for the OAuth callback page,
   served from the bundle) and to https hosts the app's network mode allows: any https host in
   `full` mode, `allowedHosts` in `hosts` mode. A `sandboxed` app (no network) gets no popups.
+- The popup keeps the app's restrictions: outside `full` mode the WebRTC constructors are
+  removed (as on iOS), the user's blocked sites are refused for WebSockets, and in `hosts` mode
+  every frame and subresource of the popup must come from `allowedHosts` too, so list the
+  provider's asset / CDN hosts there as well (for example the provider's static-file domain).
 - With isolation **off** (the default) the opener survives the provider's cross-origin pages.
   With isolation **on**, COOP `same-origin` makes the browser sever `window.opener` for
   cross-origin popups, exactly as in Chrome. Apps that need both can use the redirect flow, or let
