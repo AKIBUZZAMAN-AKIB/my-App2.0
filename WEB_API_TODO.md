@@ -212,7 +212,8 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 ### 27. Popup login
 - [x] Android: `window.open()` with a user gesture opens a popup WebView (same per-app profile, `window.opener` kept, `window.close()` works, Close bar + Back), no NativeKit bridge inside it; top-level navigation limited to the app origin and the hosts its network mode allows; none in `sandboxed` mode.
 - Documented: COOP `same-origin-allow-popups` + COEP is NOT cross-origin isolated (HTML spec, MDN, web.dev), so it is never sent; popups keep `window.opener` because isolation is off by default. With isolation on, use the redirect flow or a same-origin callback page + BroadcastChannel.
-- Documented: iOS keeps popups blocked (the popup must share the opener's configuration, which carries the bootstrap).
+- [x] iOS: `createWebViewWith` builds the popup from WebKit's configuration (keeps `window.opener` and the app's data store) after replacing its `userContentController` with a fresh one (WebRTC lockdown + blocked sites only; no `NativeKitIsolatedTransport` handler, no bootstrap / token). Host also ignores messages whose `message.webView` is not the app's. `MiniAppPopupViewController`: Close button, `webViewDidClose`, closes on crash / app close, no nested popups; same origin / network-mode rule as Android, none in `sandboxed` mode. Probe row `Popup login (window.open)`.
+- Documented: `ASWebAuthenticationSession` as an alternative for providers that refuse embedded web views (not wired to a mini-app API).
 
 ### 28. Host proxy security + browser-like loading
 - [x] SSRF guard on the first request and every redirect hop: local names refused, every resolved address must be public (private, loopback, link-local, CGNAT, multicast, unspecified, reserved, documentation, ULA, IPv4-mapped / NAT64 / 6to4 judged by the embedded IPv4).
@@ -223,12 +224,13 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] Bootstrap compares the bundle integrity with the one the origin last ran; on change it unregisters all service worker registrations, deletes all Cache Storage, and reloads once (session guard). App data (localStorage, IndexedDB, cookies) kept.
 
 ### 30. CI: Android compile check
+- [x] `.github/workflows/ios.yml`: push trigger now `branches: [main, web-api]`, so the unsigned iOS Simulator compile (`xcodebuild ... build`) runs on web-api; IPA export unchanged (tags / dispatch).
 - [x] `.github/workflows/android-compile.yml`: on push to `web-api`, `npm ci`, `prepare:native`, `ci:android`, `./gradlew assembleDebug`. `verify.yml` unchanged.
 
 ### 31. Native review
 - [x] `IsolatedBrowserActivity`: `WebViewCompat.setProfile` moved before the first other WebView call (androidx.webkit requires it); the old `onCreateWindow` / `onBackPressed` merged into the popup ones. Compiles with `assembleDebug`.
 - [x] `ExternalResourceProxy`: reviewed; SSRF guard added.
-- [x] `IsolatedBrowserViewController.swift`: the only change was `'wasm-unsafe-eval'` inside the CSP strings; correct. iOS compile runs only in `ios.yml` (main / pull requests).
+- [x] `IsolatedBrowserViewController.swift`: the only change was `'wasm-unsafe-eval'` inside the CSP strings; correct. iOS compile: `ios.yml` now also runs on push to `web-api` (Simulator compile gate; signed IPA still only tags / dispatch).
 
 ## SKIP (documented in `WEB_API_SHIM_SKIPPED`)
 

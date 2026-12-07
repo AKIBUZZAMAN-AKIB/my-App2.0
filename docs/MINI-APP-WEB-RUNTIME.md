@@ -12,7 +12,7 @@ before, and the iframe runtime only gains `'wasm-unsafe-eval'`.
 | Service worker (fetch, Cache Storage, offline) | yes, routed from the bundle | **no** | no |
 | COOP + COEP | **opt-in per app** (`crossOriginIsolated: true`); default none | none | none |
 | `crossOriginIsolated`, `SharedArrayBuffer` | only when opted in **and** the WebView isolates (Android WebView does not today, see 21) | no | no |
-| Popup login (OAuth `window.open` with `window.opener`) | yes (user gesture, `full` / `hosts` mode) | no (blocked, see 27) | no |
+| Popup login (OAuth `window.open` with `window.opener`) | yes (user gesture, `full` / `hosts` mode) | yes (user gesture, `full` / `hosts` mode, see 27) | no |
 | External images / fonts / media | browser-like; host proxy only where needed (22) | WebView default | CSP only |
 | External scripts | only the app's allowed hosts | unchanged (blocked) | unchanged (blocked) |
 | WebAssembly compile | yes (`'wasm-unsafe-eval'`) | yes | yes |
@@ -237,9 +237,25 @@ OAuth / social login popups (Google, Facebook, GitHub, ...) work like in a brows
   cross-origin popups, exactly as in Chrome. Apps that need both can use the redirect flow, or let
   the OAuth callback page (same origin, same profile) hand the result back over
   `BroadcastChannel` / `localStorage` instead of `window.opener`.
-- iOS: popups stay blocked. WebKit requires the popup to be created with the opener's
-  configuration, which carries the NativeKit bootstrap and RPC handler; the provider's page would
-  get them. Use the redirect flow on iOS.
+- iOS: the same behaviour. WebKit asks `webView(_:createWebViewWith:for:windowFeatures:)` only
+  for a user-gesture `window.open()` (`javaScriptCanOpenWindowsAutomatically = false`). The popup
+  must be built from the configuration WebKit passes (WebKit checks that it is related to the
+  opener), which keeps `window.opener`, the app's process pool and its own `WKWebsiteDataStore`.
+  That configuration is a copy of the app's, so its `userContentController` still holds the
+  bootstrap (with the session token) and the `NativeKitIsolatedTransport` handler. Before the
+  popup is created it is replaced with a fresh `WKUserContentController` that holds only the
+  restrictions (the WebRTC lockdown outside `full` mode and the user's blocked sites): no handler,
+  no bootstrap, no token in the provider's page. As a second line of defence the host accepts a
+  script message only when `message.webView` is the app's own web view. The popup
+  (`MiniAppPopupViewController`) is shown full screen with a Close button; `window.close()` from
+  the page closes it (`webViewDidClose`), so does a crash of its content process or closing the
+  app. Its top-level navigations follow the Android rule (app origin, any https host in `full`,
+  `allowedHosts` in `hosts`, never a blocked site); `sandboxed` apps get none, and the popup
+  cannot open further popups. `window.open()` with no URL is allowed, its later navigation is
+  checked.
+- Alternative for providers that refuse sign-in inside an embedded web view: the host app can run the flow in
+  `ASWebAuthenticationSession` (system browser sheet, callback URL scheme) and hand the result to
+  the mini app. That is not wired to a mini-app API today; the redirect flow also works.
 
 ## 29. App updates and old service workers
 

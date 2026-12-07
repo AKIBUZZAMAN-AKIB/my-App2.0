@@ -160,6 +160,27 @@ describe('item 27: popup login', () => {
     expect(read('docs/MINI-APP-WEB-RUNTIME.md')).toContain('## 27. Popup login');
   });
 
+  it('opens iOS popups from the passed configuration without the NativeKit bridge', () => {
+    const ios = read('plugins/isolated-browser/ios/Sources/NativeKitIsolatedBrowserPlugin/IsolatedBrowserViewController.swift');
+    expect(ios).toContain('configuration.preferences.javaScriptCanOpenWindowsAutomatically = false');
+    expect(ios).toContain('configuration.userContentController = popupContentController()');
+    expect(ios).toContain('return popup.webView');
+    expect(ios).toContain('guard webView === self.webView, popupsAllowed, navigationAction.sourceFrame.isMainFrame,');
+    expect(ios).toContain('networkMode == "full" || (networkMode == "hosts" && !allowedHosts.isEmpty)');
+    expect(ios).toContain('func webViewDidClose(_ webView: WKWebView) { close(animated: true) }');
+    expect(ios).toContain('final class MiniAppPopupViewController: UIViewController, WKNavigationDelegate, WKUIDelegate');
+    expect(ios).toContain('message.webView === webView,');
+    // The popup's user content controller: restrictions only, no handler and no bootstrap.
+    const start = ios.indexOf('private func popupContentController() -> WKUserContentController {');
+    const end = ios.indexOf('\n    }\n', start);
+    expect(start).toBeGreaterThan(0);
+    const body = ios.slice(start, end);
+    expect(body).toContain('Self.webRTCLockdown');
+    expect(body).not.toContain('NativeKitIsolatedTransport');
+    expect(body).not.toContain('bootstrap');
+    expect(body).not.toContain('scriptHandler');
+  });
+
   it('sets the WebView profile before any other WebView call', () => {
     const source = activity();
     const created = source.indexOf('webView = new WebView(this);');
@@ -421,12 +442,20 @@ describe('item 30: Android compile check in CI', () => {
     expect(workflow).toContain('./gradlew --no-daemon --max-workers=2 assembleDebug');
     expect(workflow).toContain('npm run ci:android');
   });
+
+  it('compiles the iOS Simulator app on pushes to web-api, IPA export unchanged', () => {
+    const workflow = read('.github/workflows/ios.yml');
+    expect(workflow).toContain('branches: [main, web-api]');
+    expect(workflow).toContain("tags: ['v*']");
+    expect(workflow).toContain('-destination \'generic/platform=iOS Simulator\'');
+    expect(workflow).toContain('if [[ "$GITHUB_REF" == refs/tags/v* ]]; then');
+  });
 });
 
 describe('item 25: probe rows', () => {
   it('lists every runtime row and ships its worker files', () => {
     const page = read('examples/web-api-probe/index.html');
-    for (const row of ['Cross-origin isolation (opt-in)', 'Worker (classic)', 'Worker (module)', 'Worker (blob)', 'SharedWorker', 'MessageChannel (worker to worker)', 'BroadcastChannel', 'Transferable (ArrayBuffer)', 'OffscreenCanvas (worker)', 'crossOriginIsolated', 'SharedArrayBuffer', 'Atomics.wait in a worker', 'WASM compile', 'WASM thread (shared memory)', 'SW register']) {
+    for (const row of ['Cross-origin isolation (opt-in)', 'Popup login (window.open)', 'Worker (classic)', 'Worker (module)', 'Worker (blob)', 'SharedWorker', 'MessageChannel (worker to worker)', 'BroadcastChannel', 'Transferable (ArrayBuffer)', 'OffscreenCanvas (worker)', 'crossOriginIsolated', 'SharedArrayBuffer', 'Atomics.wait in a worker', 'WASM compile', 'WASM thread (shared memory)', 'SW register']) {
       expect(page).toContain(`['${row}',`);
     }
     expect(page).toContain("navigator.serviceWorker.register('sw.js')");
