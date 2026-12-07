@@ -192,7 +192,8 @@ describe('item 24: workers and the runtime report', () => {
     expect(WEB_API_SHIMS).toEqual(expect.arrayContaining(['NativeKit.webRuntime', 'NativeKit.http.fetch']));
     expect(WEB_API_SHIMS).not.toContain('SharedWorker');
     expect(WEB_API_SHIM_SKIPPED.SharedWorker).toContain('never faked');
-    expect(webRuntimeFeature.shim).not.toMatch(/SharedWorker\s*=/);
+    // `typeof SharedWorker === 'function'` is a report; an assignment (`SharedWorker =`) would be a fake.
+    expect(webRuntimeFeature.shim).not.toMatch(/\bSharedWorker\s*=(?!=)/);
   });
 
   it('reports what the renderer really has', () => {
