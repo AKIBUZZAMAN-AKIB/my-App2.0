@@ -141,6 +141,7 @@
     });
     const done = (worker, value) => { try { worker.terminate(); } catch {} return value; };
     const runtimeProbes = [
+      ['Cross-origin isolation (opt-in)', async () => { const info = window.NativeKit && NativeKit.webRuntime ? NativeKit.webRuntime.capabilities().crossOriginIsolation : null; if (!info) throw new Error('NativeKit.webRuntime missing'); return (info.requested ? 'requested by this app' : 'not requested (default: no COOP/COEP, like a normal site)') + '; active=' + info.active + '; COOP=' + (info.coop || 'none') + '; COEP=' + (info.coep || 'none'); }],
       ['Worker (classic)', async () => { const w = new Worker('probe-worker.js'); return done(w, await ask(w, { mode: 'ping' })); }],
       ['Worker (module)', async () => { const w = new Worker('probe-module-worker.js', { type: 'module' }); return done(w, await ask(w, { mode: 'ping' })); }],
       ['Worker (blob)', async () => { const url = URL.createObjectURL(new Blob(["onmessage = () => postMessage({ ok: true, value: 'pong from blob worker' });"], { type: 'text/javascript' })); const w = new Worker(url); try { return done(w, await ask(w, {})); } finally { URL.revokeObjectURL(url); } }],

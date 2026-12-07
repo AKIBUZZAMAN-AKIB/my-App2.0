@@ -37,6 +37,7 @@ import { createIdentityBroker, normalizeIdentityConfig, parseManifestIdentity, t
 import { webApiShimSource } from './mini-app-web-shims';
 import { WEB_API_LONG_METHODS, releaseWebApiSession, webApiListeners, webApiMethods } from './web-api';
 import { dispatchSlotEvent } from './web-api/types';
+import { serviceWorkerBundleResetSource } from './web-api/web-runtime';
 import { parseManifestShareTarget, startShareTargetRouter, type ManifestShareTarget } from './web-api/share-target';
 import { MINI_APP_WEB_API_METHODS, MINI_APP_WEB_API_SUBSCRIPTIONS } from './mini-app-native-policy';
 
@@ -111,6 +112,19 @@ export type AppBrowserResourceWatchdogConfig = {
 
 type PackageFile = { path: string; bytes: Uint8Array; type: string };
 export type AppBrowserNetworkMode = 'sandboxed' | 'hosts' | 'full';
+export type AppBrowserCrossOriginIsolation = 'manifest' | 'on' | 'off';
+
+export function normalizeAppBrowserCrossOriginIsolation(value: unknown): AppBrowserCrossOriginIsolation {
+  return value === 'on' || value === 'off' ? value : 'manifest';
+}
+
+/** Whether the host sends COOP + COEP for this app: the user's override first, else the manifest opt-in. */
+export function crossOriginIsolationRequested(manifest: { crossOriginIsolated?: boolean }, policy?: { crossOriginIsolation?: unknown }): boolean {
+  const choice = normalizeAppBrowserCrossOriginIsolation(policy?.crossOriginIsolation);
+  if (choice === 'on') return true;
+  if (choice === 'off') return false;
+  return manifest.crossOriginIsolated === true;
+}
 
 type AppManifest = {
   id: string;
@@ -122,6 +136,13 @@ type AppManifest = {
   allowedHosts: string[];
   networkMode?: AppBrowserNetworkMode;
   colorScheme?: 'dark' | 'light';
+  /**
+   * Cross-origin isolation is opt-in per app, like a site that sends COOP + COEP itself
+   * (docs/MINI-APP-WEB-RUNTIME.md). Off by default: no COOP and no COEP, so popups, iframes and
+   * external resources behave like a normal browser. `true` asks the host to send
+   * COOP: same-origin + COEP (credentialless, or require-corp on an older WebView).
+   */
+  crossOriginIsolated?: boolean;
   webComponent?: { tag: string; module: string; attributes?: Record<string, string> };
   /** Inter-app routes this app may send / accept (bridge/mini-app-messaging.ts). */
   messaging?: ManifestMessaging;
@@ -161,6 +182,11 @@ type AppPolicy = {
   blockedHosts: string[];
   networkMode: AppBrowserNetworkMode;
   mediaAutoplay: boolean;
+  /**
+   * The user's own choice for cross-origin isolation: 'manifest' follows the app's
+   * `crossOriginIsolated` flag, 'on' / 'off' override it for this app.
+   */
+  crossOriginIsolation: AppBrowserCrossOriginIsolation;
   colorScheme: 'dark' | 'light';
   updatedAt: string;
 };
@@ -299,6 +325,7 @@ function normalizePolicy(policy: Partial<AppPolicy> & Pick<AppPolicy, 'appId' | 
     blockedHosts: Array.isArray(policy.blockedHosts) ? policy.blockedHosts.filter((host): host is string => typeof host === 'string' && host.length > 0) : [],
     networkMode: normalizeAppBrowserNetworkMode(policy.networkMode),
     mediaAutoplay: policy.mediaAutoplay === true,
+    crossOriginIsolation: normalizeAppBrowserCrossOriginIsolation(policy.crossOriginIsolation),
     colorScheme: normalizeAppBrowserColorScheme(policy.colorScheme),
     updatedAt: typeof policy.updatedAt === 'string' ? policy.updatedAt : new Date().toISOString(),
   };
@@ -727,6 +754,13 @@ function validateHosts(value: unknown): string[] {
   })));
 }
 
+/** `crossOriginIsolated` is a plain boolean opt-in; anything else is a manifest error. */
+function parseCrossOriginIsolated(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== 'boolean') throw new Error('crossOriginIsolated must be true or false');
+  return value;
+}
+
 function parseManifest(files: PackageFile[], options: Record<string, any>, integrity: string): AppManifest {
   const map = new Map(files.map((file) => [file.path, file]));
   const manifestFile = map.get('nativekit.manifest.json');
@@ -771,6 +805,7 @@ function parseManifest(files: PackageFile[], options: Record<string, any>, integ
     allowedHosts: validateHosts(raw.allowedHosts ?? options.allowedHosts),
     networkMode: normalizeAppBrowserNetworkMode(raw.networkMode),
     colorScheme: normalizeAppBrowserColorScheme(raw.colorScheme),
+    ...(parseCrossOriginIsolated(raw.crossOriginIsolated) ? { crossOriginIsolated: true } : {}),
     ...(webComponent ? { webComponent } : {}),
     ...withOptional('messaging', parseManifestMessaging(raw.messaging, id)),
     ...withOptional('identity', parseManifestIdentity(raw.identity)),
@@ -1782,13 +1817,15 @@ export const APP_BROWSER_BOOTSTRAP_METHODS: readonly string[] = Object.freeze([
     ...Object.keys(MINI_APP_WEB_API_METHODS),
 ]);
 
-function bootstrapSource(token: string, app: InstalledApp): string {
+function bootstrapSource(token: string, app: InstalledApp, runtime: { crossOriginIsolationRequested?: boolean } = {}): string {
   const scriptJson = (value: unknown): string => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
   const methods = APP_BROWSER_BOOTSTRAP_METHODS;
   return `(() => {
     'use strict';
     const CHANNEL=${scriptJson(RPC_CHANNEL)}, TOKEN=${scriptJson(token)}, APP=${scriptJson({ id: app.id, name: app.manifest.name, version: app.manifest.version })};
+    const RUNTIME=${scriptJson({ crossOriginIsolation: 'opt-in', crossOriginIsolationRequested: runtime.crossOriginIsolationRequested === true })};
     document.currentScript?.remove();
+    ${serviceWorkerBundleResetSource(app.integrity)}
     let sequence=0; const pending=new Map(), callbacks=new Map(), transport=window.NativeKitIsolatedTransport, LONG=new Set(${scriptJson(WEB_API_LONG_METHODS)});
     const send=(message)=>transport?.postMessage?transport.postMessage(JSON.stringify(message)):parent.postMessage(message,'*');
     const call=(method,...args)=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});send({channel:CHANNEL,direction:'request',token:TOKEN,id,method,args});setTimeout(()=>{const p=pending.get(id);if(p){pending.delete(id);p.reject(new Error('NativeKit broker timeout'));}},LONG.has(method)?600000:120000);});
@@ -1801,6 +1838,7 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     kit.http.stream=async(options,handlers={})=>{const sub=await kit.subscribe('http.stream',(event)=>{if(event.type==='message')handlers.onMessage?.(event.payload);else if(event.type==='error')handlers.onError?.(Object.assign(new Error(event.payload.message),event.payload));else if(event.type==='end')handlers.onEnd?.(event.payload);},options);return{id:sub.id,close:sub.remove};};
     kit.location.watch=async(callback,options={})=>kit.subscribe('location.watch',(event)=>callback(event.position,event.error),options);
     (kit.apps??={}).onMessage=async(callback)=>kit.subscribe('apps.message',callback);
+    Object.defineProperty(kit,'runtimeConfig',{value:Object.freeze(RUNTIME),enumerable:false,configurable:false,writable:false});
     Object.defineProperty(window,'NativeKit',{value:kit,enumerable:true,configurable:false,writable:false});
     dispatchEvent(new CustomEvent('nativekitready',{detail:{app:APP,brokered:true}}));
   })();
@@ -2792,6 +2830,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       blockedHosts: [],
       networkMode: normalizeAppBrowserNetworkMode(app.manifest.networkMode),
       mediaAutoplay: false,
+      crossOriginIsolation: 'manifest',
       colorScheme: normalizeAppBrowserColorScheme(app.manifest.colorScheme),
       updatedAt: new Date().toISOString(),
     });
@@ -3804,12 +3843,14 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               // GET params; the path was validated against the package at install.
               entry: options.start && options.start.path === app.manifest.share_target?.action ? options.start.path : app.manifest.entry,
               ...(options.start && options.start.path === app.manifest.share_target?.action && options.start.query ? { startQuery: options.start.query } : {}),
-              bootstrap: bootstrapSource(token, app),
+              bootstrap: bootstrapSource(token, app, { crossOriginIsolationRequested: crossOriginIsolationRequested(app.manifest, policy) }),
               allowedHosts: policy.allowedHosts,
               blockedHosts: policy.blockedHosts,
               allowDirectNetwork: directWebNetworkAllowed(policy),
               networkMode: policy.networkMode ?? 'full',
               mediaAutoplay: policy.mediaAutoplay === true,
+              // Opt-in COOP + COEP (docs/MINI-APP-WEB-RUNTIME.md): off unless the app or the user asked.
+              crossOriginIsolated: crossOriginIsolationRequested(app.manifest, policy),
               colorScheme: policy.colorScheme ?? 'dark',
               hangTerminationDelayMs: config.isolated.hangTerminationDelayMs,
               // Android host watchdog budgets for the app's process slot (ignored on iOS).
@@ -3896,6 +3937,21 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       snapshot: async (appId: string) => panelSnapshot(await getApp(appId, false)),
       handle: (appId: string, action: string, payload: unknown = {}) => handlePanelRequest(appId, undefined, action, payload),
     }),
+    /**
+     * The user's cross-origin isolation choice for one app: 'manifest' (the app's own opt-in),
+     * 'on' or 'off'. A running session keeps its launch-time headers, so it is stopped.
+     */
+    setCrossOriginIsolation: async (appId: string, mode: string) => {
+      const app = await getApp(appId); const policy = await getPolicy(app);
+      const next = normalizeAppBrowserCrossOriginIsolation(mode);
+      if (policy.crossOriginIsolation === next) return policy;
+      policy.crossOriginIsolation = next;
+      policy.updatedAt = new Date().toISOString();
+      const normalized = normalizePolicy(policy);
+      await idbPut('policies', normalized);
+      await stopAppSessions(appId);
+      return normalized;
+    },
     setMediaAutoplay: async (appId: string, enabled: boolean) => {
       const app = await getApp(appId); const policy = await getPolicy(app);
       policy.mediaAutoplay = !!enabled;

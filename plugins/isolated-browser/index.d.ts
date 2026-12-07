@@ -48,6 +48,12 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     networkMode?: 'sandboxed' | 'hosts' | 'full';
     /** When true, media may autoplay without a user gesture in this isolated renderer. */
     mediaAutoplay?: boolean;
+    /**
+     * Opt-in cross-origin isolation. When true the Android host sends COOP: same-origin and
+     * COEP (credentialless on WebView 110+, else require-corp) on the app's documents and
+     * workers. Default false: no COOP and no COEP, like a normal site.
+     */
+    crossOriginIsolated?: boolean;
     /** Status/navigation bar icon contrast for the isolated window. Default 'dark' = dark bars with light icons. */
     colorScheme?: 'dark' | 'light';
     hangTerminationDelayMs: number;

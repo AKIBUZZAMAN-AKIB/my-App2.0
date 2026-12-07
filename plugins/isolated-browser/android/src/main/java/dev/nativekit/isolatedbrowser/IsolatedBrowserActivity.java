@@ -144,6 +144,16 @@ public class IsolatedBrowserActivity extends Activity {
     static final String EXTRA_NETWORK_MODE = "networkMode";
     static final String EXTRA_COLOR_SCHEME = "colorScheme";
     static final String EXTRA_MEDIA_AUTOPLAY = "mediaAutoplay";
+    /** Opt-in cross-origin isolation (docs/MINI-APP-WEB-RUNTIME.md). Off: no COOP, no COEP. */
+    static final String EXTRA_CROSS_ORIGIN_ISOLATED = "crossOriginIsolated";
+    /**
+     * COOP for an app that opted in. Only "same-origin" (with COEP) makes a document
+     * crossOriginIsolated in the HTML spec and in Chromium; "same-origin-allow-popups" does not,
+     * so it is never sent together with COEP (see the doc's "Popup login" section).
+     */
+    static final String OPENER_POLICY_ISOLATED = "same-origin";
+    /** First WebView (Chromium) major this host trusts for COEP: credentialless. Older ones get require-corp. */
+    static final int COEP_CREDENTIALLESS_MIN_CHROMIUM = 110;
     private static final String MODE_SANDBOXED = "sandboxed";
     private static final String MODE_HOSTS = "hosts";
     private static final String MODE_FULL = "full";
@@ -210,6 +220,14 @@ public class IsolatedBrowserActivity extends Activity {
      */
     private static volatile IsolatedBrowserActivity serviceWorkerOwner;
     private boolean mediaAutoplay;
+    /** True only when the app (manifest) or the user opted in to cross-origin isolation. */
+    private boolean crossOriginIsolated;
+    /** COEP value sent when isolated: "credentialless" or "require-corp"; null when not isolated. */
+    private String embedderPolicy;
+    /** OAuth / login popup (window.open with a user gesture), shown over the app; null when none. */
+    private WebView popupView;
+    private View popupFrame;
+    private TextView popupTitle;
     private long hangTerminationDelayMs;
     private int networkRequests;
     private final Map<String, Integer> networkHosts = new HashMap<>();
@@ -403,6 +421,8 @@ public class IsolatedBrowserActivity extends Activity {
                 if (!allowDirectNetwork && !MODE_FULL.equals(networkMode)) networkMode = MODE_SANDBOXED;
             }
             mediaAutoplay = intent.getBooleanExtra(EXTRA_MEDIA_AUTOPLAY, false);
+            crossOriginIsolated = intent.getBooleanExtra(EXTRA_CROSS_ORIGIN_ISOLATED, false);
+            embedderPolicy = crossOriginIsolated ? chooseEmbedderPolicy() : null;
             hangTerminationDelayMs = Math.max(1_000L, Math.min(30_000L, intent.getLongExtra(EXTRA_HANG_DELAY, 4_000L)));
             String[] hosts = intent.getStringArrayExtra(EXTRA_ALLOWED_HOSTS);
             Set<String> parsedHosts = new HashSet<>();
@@ -560,12 +580,7 @@ public class IsolatedBrowserActivity extends Activity {
             return;
         }
         webView = new WebView(this);
-        webView.addJavascriptInterface(new Object() {
-            @android.webkit.JavascriptInterface
-            public void setFullscreen(final boolean on) {
-                runOnUiThread(() -> applyImmersive(on));
-            }
-        }, "NativeKitImmersive");
+        // setProfile must come before any other call on the WebView (androidx.webkit contract).
         boolean profilePartition = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         if (profilePartition) {
             try { WebViewCompat.setProfile(webView, IsolatedAppStore.profileName(appId)); }
@@ -574,6 +589,12 @@ public class IsolatedBrowserActivity extends Activity {
                 sendStatus("partitionFallback", "per-app WebView profile unavailable; using isolated virtual origin");
             }
         }
+        webView.addJavascriptInterface(new Object() {
+            @android.webkit.JavascriptInterface
+            public void setFullscreen(final boolean on) {
+                runOnUiThread(() -> applyImmersive(on));
+            }
+        }, "NativeKitImmersive");
         content.removeAllViews();
         content.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Pre-paint surface color: the WebView stays INVISIBLE under the loading
@@ -597,8 +618,11 @@ public class IsolatedBrowserActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
+        // Popups only with a user gesture (the browser's popup blocker), and only when the app
+        // may reach the network at all: an OAuth / login window.open() opens in a popup WebView
+        // that keeps window.opener (GatedChromeClient.onCreateWindow).
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setSupportMultipleWindows(false);
+        settings.setSupportMultipleWindows(popupsAllowed());
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(!mediaAutoplay);
         // navigator.geolocation is answered by GatedChromeClient through the host, never here.
@@ -614,6 +638,8 @@ public class IsolatedBrowserActivity extends Activity {
 
         Set<String> origins = Collections.singleton(origin);
         WebViewCompat.addWebMessageListener(webView, "NativeKitIsolatedTransport", origins, this::onPageMessage);
+        // What the host really sent, for NativeKit.webRuntime.capabilities().crossOriginIsolation.
+        if (crossOriginIsolated && embedderPolicy != null) WebViewCompat.addDocumentStartJavaScript(webView, isolationInfoScript(), origins);
         WebViewCompat.addDocumentStartJavaScript(webView, required(getIntent(), EXTRA_BOOTSTRAP), origins);
         // WebRTC (ICE/STUN/TURN) leaves the WebView without passing shouldInterceptRequest or the
         // CSP, so a sandboxed / hosts-only app could still reach any server through it. Remove
@@ -759,8 +785,11 @@ public class IsolatedBrowserActivity extends Activity {
 
     /**
      * One routing rule for the page and for its service worker (item 20): app files come from the
-     * bundle (with CSP + COOP/COEP), external GET subresources go through the host proxy (item 22),
-     * everything else keeps the network-mode rules it had before.
+     * bundle (with CSP, plus COOP/COEP only when the app opted in), and external requests load the
+     * way a normal browser loads them. The host proxy (item 22) is used only where the browser's own
+     * loading cannot work under this app's rules: an isolated app on COEP require-corp (the proxy
+     * adds CORP), and passive resources from hosts outside `allowedHosts` in `hosts` mode (the
+     * proxy enforces passive-only on the response).
      */
     WebResourceResponse routeRequest(WebResourceRequest request, boolean fromServiceWorker) {
         Uri url = request.getUrl();
@@ -774,14 +803,70 @@ public class IsolatedBrowserActivity extends Activity {
         if (MODE_FULL.equals(networkMode) && "wss".equalsIgnoreCase(scheme)) { trackNetwork(url); return null; }
         if (!"https".equalsIgnoreCase(scheme)) return blockedResponse();
         ExternalResourceProxy current = proxy;
-        if (current != null && !mainFrame && "GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders())) {
+        boolean proxiable = current != null && !mainFrame && "GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders());
+        if (proxiable && "require-corp".equals(embedderPolicy)) {
             trackNetwork(url);
             return current.fetch(url, request.getRequestHeaders());
         }
-        // Not proxied (request bodies, frame documents): the WebView loads them itself, as before.
+        // Browser-like: the WebView loads it itself (no isolation, or COEP credentialless, which
+        // loads no-cors subresources without CORP; CORS requests need the server's CORS headers).
         if (MODE_FULL.equals(networkMode)) { trackNetwork(url); return null; }
         if (MODE_HOSTS.equals(networkMode) && hostAllowed(url)) { trackNetwork(url); return null; }
+        // hosts mode, host not allowed: passive resources only, checked by the proxy.
+        if (proxiable) {
+            trackNetwork(url);
+            return current.fetch(url, request.getRequestHeaders());
+        }
         return blockedResponse();
+    }
+
+    /**
+     * COEP for an opted-in app: credentialless where this WebView supports it (Chromium 110+, a
+     * conservative floor), else require-corp. credentialless loads cross-origin no-cors
+     * subresources without cookies instead of demanding CORP from every server; require-corp works
+     * on older WebViews because the host proxy adds CORP to every external subresource.
+     */
+    private String chooseEmbedderPolicy() {
+        int major = -1;
+        try {
+            android.content.pm.PackageInfo webViewPackage = WebViewCompat.getCurrentWebViewPackage(this);
+            major = chromiumMajor(webViewPackage == null ? null : webViewPackage.versionName);
+        } catch (Exception ignored) {}
+        return major >= COEP_CREDENTIALLESS_MIN_CHROMIUM ? "credentialless" : "require-corp";
+    }
+
+    /** Leading major of a WebView versionName ("120.0.6099.230" -> 120); -1 when unknown. */
+    static int chromiumMajor(String versionName) {
+        if (versionName == null) return -1;
+        int end = 0;
+        while (end < versionName.length() && end < 6 && Character.isDigit(versionName.charAt(end))) end++;
+        if (end == 0) return -1;
+        try { return Integer.parseInt(versionName.substring(0, end)); }
+        catch (NumberFormatException invalid) { return -1; }
+    }
+
+    /** Read-only page global with the COOP / COEP this host sent (only for an opted-in app). */
+    private String isolationInfoScript() {
+        JSONObject info = new JSONObject();
+        try {
+            info.put("coop", OPENER_POLICY_ISOLATED);
+            info.put("coep", embedderPolicy);
+        } catch (Exception ignored) {}
+        return "(()=>{try{Object.defineProperty(window,'__NativeKitIsolation',{value:Object.freeze("
+            + info.toString() + "),enumerable:false,configurable:false,writable:false});}catch(e){}})();";
+    }
+
+    /** Popups (OAuth / login windows) need the network; a sandboxed app has none to log in to. */
+    private boolean popupsAllowed() {
+        return MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && !allowedHosts.isEmpty());
+    }
+
+    /** Where a popup may navigate its top frame: the app itself, or an https host its network mode allows. */
+    private boolean popupNavigationAllowed(Uri url) {
+        if (url == null) return false;
+        if (isLocal(url)) return true;
+        if (!"https".equalsIgnoreCase(url.getScheme()) || hostBlocked(url)) return false;
+        return MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && hostAllowed(url));
     }
 
     /** `hosts` mode with no allowed host is sandboxed (same as its CSP). */
@@ -873,11 +958,16 @@ public class IsolatedBrowserActivity extends Activity {
             headers.put("Content-Security-Policy", contentSecurityPolicy());
             headers.put("X-Content-Type-Options", "nosniff");
             headers.put("Referrer-Policy", "no-referrer");
-            // Item 21: cross-origin isolation set by the host itself (no server). require-corp, not
-            // credentialless: every external subresource reaches the page through the host proxy,
-            // which adds CORP to it, and require-corp works on every WebView with COOP/COEP.
-            headers.put("Cross-Origin-Opener-Policy", "same-origin");
-            headers.put("Cross-Origin-Embedder-Policy", "require-corp");
+            // Cross-origin isolation is opt-in (docs/MINI-APP-WEB-RUNTIME.md): an app that did not
+            // opt in gets no COOP and no COEP, like a normal site, so popups keep window.opener
+            // and iframes / external resources load normally. An opted-in app gets COOP
+            // same-origin + COEP credentialless (WebView 110+) or require-corp (older WebView;
+            // the host proxy adds CORP to external subresources then). Documents and worker
+            // scripts both pass here, so dedicated workers and service workers get the same COEP.
+            if (crossOriginIsolated && embedderPolicy != null) {
+                headers.put("Cross-Origin-Opener-Policy", OPENER_POLICY_ISOLATED);
+                headers.put("Cross-Origin-Embedder-Policy", embedderPolicy);
+            }
             headers.put("Cross-Origin-Resource-Policy", "same-origin");
             response.setResponseHeaders(headers);
             return response;
@@ -1182,7 +1272,139 @@ public class IsolatedBrowserActivity extends Activity {
         content.addView(panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    /** Builds the popup WebView (same profile as the app) and shows it over the app with a Close bar. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private WebView openPopup() {
+        closePopup();
+        WebView popup = new WebView(this);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            try { WebViewCompat.setProfile(popup, IsolatedAppStore.profileName(appId)); }
+            catch (Exception error) {
+                // The opener lives in the app's profile; a popup in another profile could not
+                // share its login, so no popup at all rather than a broken one.
+                try { popup.destroy(); } catch (Exception ignored) {}
+                return null;
+            }
+        }
+        WebSettings settings = popup.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= 26) settings.setSafeBrowsingEnabled(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, false);
+        popup.setWebViewClient(new PopupClient());
+        popup.setWebChromeClient(new WebChromeClient() {
+            @Override public void onCloseWindow(WebView window) { if (window == popupView) closePopup(); }
+            @Override public void onReceivedTitle(WebView view, String title) {
+                if (view == popupView && popupTitle != null) popupTitle.setText(popupLabel(view.getUrl()));
+            }
+        });
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        if (theme == null) theme = BrowserTheme.system(this);
+        frame.setBackgroundColor(theme.ground);
+        frame.setClickable(true);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16), 0, dp(8), 0);
+        bar.setBackgroundColor(theme.chrome);
+        TextView label = new TextView(this);
+        label.setSingleLine(true);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        label.setText("Sign in");
+        label.setTextColor(theme.text);
+        bar.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (theme == null) theme = BrowserTheme.system(this);
+        View close = MiniAppUi.iconButton(this, theme, R.drawable.nk_ic_close, "Close sign-in window");
+        close.setOnClickListener(clicked -> closePopup());
+        bar.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        frame.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+        frame.addView(popup, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        content.addView(frame, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        popupView = popup;
+        popupFrame = frame;
+        popupTitle = label;
+        return popup;
+    }
+
+    private static String popupLabel(String url) {
+        if (url == null) return "Sign in";
+        Uri parsed = Uri.parse(url);
+        String host = parsed.getHost();
+        return host == null || host.isEmpty() ? "Sign in" : host;
+    }
+
+    private void closePopup() {
+        WebView popup = popupView;
+        View frame = popupFrame;
+        popupView = null;
+        popupFrame = null;
+        popupTitle = null;
+        if (frame != null && frame.getParent() instanceof ViewGroup) ((ViewGroup) frame.getParent()).removeView(frame);
+        if (popup != null) {
+            try { popup.stopLoading(); } catch (Exception ignored) {}
+            try { popup.destroy(); } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * The popup is a normal top-level page of the provider, so it loads like a browser tab (no
+     * proxy, no app CSP). Only its top-frame destinations are limited to what the app's network
+     * mode allows (`hosts` mode: the provider must be in allowedHosts), plus the app's own origin
+     * for the OAuth redirect / callback page, which is served from the bundle.
+     */
+    private final class PopupClient extends WebViewClient {
+        @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if (!request.isForMainFrame()) return false;
+            if (popupNavigationAllowed(request.getUrl())) return false;
+            sendStatus("navigationBlocked", String.valueOf(request.getUrl()));
+            return true;
+        }
+
+        @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            Uri url = request.getUrl();
+            if (url == null) return blockedResponse();
+            if (isLocal(url)) return serveLocal(url, request.isForMainFrame());
+            String scheme = url.getScheme();
+            if ("data".equalsIgnoreCase(scheme) || "blob".equalsIgnoreCase(scheme)) return null;
+            if (hostBlocked(url) || !"https".equalsIgnoreCase(scheme)) return blockedResponse();
+            if (request.isForMainFrame() && !popupNavigationAllowed(url)) return blockedResponse();
+            trackNetwork(url);
+            return null;
+        }
+
+        @Override public void onPageFinished(WebView view, String url) {
+            if (view == popupView && popupTitle != null) popupTitle.setText(popupLabel(url));
+        }
+
+        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view == popupView) closePopup();
+            else { try { view.destroy(); } catch (Exception ignored) {} }
+            return true;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (customView != null) { hideCustomView(); return; }
+        WebView popup = popupView;
+        if (popup != null) {
+            if (popup.canGoBack()) popup.goBack();
+            else closePopup();
+            return;
+        }
+        super.onBackPressed();
+    }
+
     private void destroyWebView(boolean rendererGone) {
+        closePopup();
         cancelWebAsks();
         hideCustomView();
         if (pendingTermination != null) handler.removeCallbacks(pendingTermination);
@@ -1317,11 +1539,6 @@ public class IsolatedBrowserActivity extends Activity {
         if (callback != null) { try { callback.onCustomViewHidden(); } catch (Exception ignored) {} }
     }
 
-    @SuppressWarnings("deprecation")
-    @Override public void onBackPressed() {
-        if (customView != null) { hideCustomView(); return; }
-        super.onBackPressed();
-    }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -1366,6 +1583,28 @@ public class IsolatedBrowserActivity extends Activity {
 
         @Override public void onPermissionRequestCanceled(PermissionRequest request) {
             forgetWebAsks(request);
+        }
+
+        /**
+         * Popup login (OAuth with Google, Facebook, GitHub, ...): window.open() with a user
+         * gesture opens a popup WebView over the app. The popup shares the app's WebView profile
+         * (its cookies and storage) and keeps window.opener, so the provider's page can
+         * postMessage the result back, exactly like a browser popup. With no COOP (the default)
+         * the opener survives cross-origin navigations; with COOP same-origin (opted-in
+         * isolation) the browser severs it, as in any browser.
+         */
+        @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            if (view != webView || !isUserGesture || !popupsAllowed() || resultMsg == null) return false;
+            WebView popup = openPopup();
+            if (popup == null) return false;
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(popup);
+            resultMsg.sendToTarget();
+            return true;
+        }
+
+        @Override public void onCloseWindow(WebView window) {
+            if (window != null && window == popupView) closePopup();
         }
 
         @Override public void onGeolocationPermissionsShowPrompt(String requestOrigin, GeolocationPermissions.Callback callback) {
@@ -1430,10 +1669,6 @@ public class IsolatedBrowserActivity extends Activity {
             return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         }
 
-        /** window.open / target=_blank stay disabled (setSupportMultipleWindows(false)). */
-        @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-            return false;
-        }
     }
 
     /** Single close path for the toolbar and the host's MSG_CLOSE (also sent by the host's trusted panel). */

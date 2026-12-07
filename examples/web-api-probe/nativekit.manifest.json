@@ -43,5 +43,6 @@
       "files": [{ "name": "files", "accept": ["image/*", "text/plain", "application/pdf"] }]
     }
   },
-  "allowedHosts": []
+  "allowedHosts": [],
+  "crossOriginIsolated": true
 }
