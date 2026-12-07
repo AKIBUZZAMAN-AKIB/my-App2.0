@@ -168,8 +168,24 @@ export function startShareTargetRouter(deps: ShareTargetRouterDeps): () => void 
     } catch { /* the next incoming event retries */ } finally { busy = false; }
   };
   const remove = onPlatformEvent('shareTarget', 'incoming', () => { void check(); });
+  // The share-sheet entry is shown only while an installed mini app can receive shares.
+  let lastEnabled: boolean | undefined;
+  const syncEntry = async (): Promise<void> => {
+    try {
+      const enabled = (await deps.candidates()).some((app) => !!app.shareTarget);
+      if (enabled === lastEnabled) return;
+      const plugin: any = webPlatformPlugin();
+      if (typeof plugin.shareTargetSetEnabled !== 'function') return;
+      await plugin.shareTargetSetEnabled({ enabled });
+      lastEnabled = enabled;
+    } catch { /* kept as it was; the next sync retries */ }
+  };
+  const onVisible = () => { if (document.visibilityState === 'visible') void syncEntry(); };
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('nativekit-apps-changed', onVisible);
+  void syncEntry();
   void check();
-  return remove;
+  return () => { remove(); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('nativekit-apps-changed', onVisible); };
 }
 
 function routedFor(session: WebApiSession): Routed | undefined {

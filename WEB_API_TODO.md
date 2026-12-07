@@ -66,7 +66,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 
 ### 3. StorageManager
 - [x] Standard API: `navigator.storage.estimate()`, `persist()`, `persisted()`.
-  - Done. `estimate()` = sandbox bytes / 64 MiB sandbox quota; `persist()` flag is stored per app (WebNetworkStorage); WebView's own answers are replaced.
+  - Done. `estimate()` = sandbox bytes / 64 MiB sandbox quota; `persist()` only stores a per-app flag (WebNetworkStorage): nothing evicts sandbox data automatically today, so the flag is shown on the app's Storage page and has no other effect yet. WebView's own answers are replaced.
 - Native backing: sandbox filesystem usage + 64 MiB sandbox quota (existing `filesystem` sandbox), persisted flag in the host policy store (`NativeKitWebPlatform.storagePersist`).
 - Capability: `storageManager`; methods `storageManager.estimate`, `storageManager.persist`, `storageManager.persisted`.
 - Accuracy: per-method feature detection (WebView ships `navigator.storage`); `persist()` resolves `false` when denied (spec: never rejects for a refusal); `permissions.query({name:'persistent-storage'})`.
@@ -133,7 +133,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 
 ### 13. Badging
 - [x] Standard API: `navigator.setAppBadge(contents?)`, `navigator.clearAppBadge()`.
-- Native backing: none needed: host JS stores the badge per app id and draws it on the app's own Home / More icon (not the launcher icon).
+- Native backing: none needed: host JS stores the badge per app id and draws it on the app's icon in the More screen's installed-apps list (Home does not list mini apps; the launcher icon is never badged).
 - Capability: `badging`; `badging.set`, handle `badging.clear`.
 - Accuracy: `setAppBadge(0)` == clear; negative / non-integer -> `TypeError`; no argument = flag badge (dot).
 
@@ -173,7 +173,7 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] API: `NativeKit.serial.requestPort({ filters })`, `getPorts()`, `SerialPort`-shaped object (`open({ baudRate, dataBits, stopBits, parity, bufferSize })`, `readable`, `writable`, `setSignals`, `getInfo`, `close`, `forget`).
 - Native backing: `UsbManager` + USB host API (CDC-ACM: `SET_LINE_CODING`, `SET_CONTROL_LINE_STATE`, bulk IN/OUT), host chooser + Android USB permission dialog.
 - Capability: `serial`; entry `serial.requestPort`, handle `serial.getPorts|open|write|close|setSignals|getInfo|forget`, handle event `serial.data`.
-- Accuracy: user activation; `NotFoundError` on cancel; `InvalidStateError` for double open / closed port; `NetworkError` on device loss; only CDC-ACM class devices (FTDI / CH340 / CP210x vendor protocols are not implemented).
+- Accuracy: user activation; `NotFoundError` on cancel; `InvalidStateError` for double open / closed port; `NetworkError` on device loss; only CDC-ACM class devices: FTDI, CH340/CH341, CP210x and PL2303 adapters (most Arduino clones) are NOT supported yet, because their vendor protocols are not implemented; such a device is listed but `open()` fails with `NetworkError`.
 
 ## WEB RUNTIME (isolated renderer; details in `docs/MINI-APP-WEB-RUNTIME.md`)
 

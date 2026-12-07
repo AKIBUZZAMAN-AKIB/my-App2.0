@@ -2797,6 +2797,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       await saveNativePackage(nativeKit, legacyApp);
       const { files: _legacyFiles, ...metadata } = legacyApp;
       await idbPut('apps', { ...metadata, fileCount: files.length, packageStorage: 'native-filesystem' } satisfies StoredInstalledApp);
+      try { window.dispatchEvent(new Event('nativekit-apps-changed')); } catch { /* no window in tests */ }
     }
     packageCache.set(appId, { integrity: stored.integrity, files });
     return { ...stored, files, fileCount: files.length, packageStorage: undefined } as InstalledApp;
@@ -3966,6 +3967,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       ]);
       packageCache.delete(appId);
       await deleteAppResources(appId); await idbDelete('apps', appId); await idbDelete('policies', appId);
+      try { window.dispatchEvent(new Event('nativekit-apps-changed')); } catch { /* no window in tests */ }
     },
     /**
      * Opens an https: page in the isolated remote browser.

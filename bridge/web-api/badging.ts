@@ -1,8 +1,8 @@
 /**
  * Item 13: Badging (navigator.setAppBadge(contents?), navigator.clearAppBadge()).
  *
- * No native backing: host JS stores the badge per app id (localStorage) and the Home / More
- * app icons draw it (not the launcher icon). `setAppBadge()` with no argument is a flag badge
+ * No native backing: host JS stores the badge per app id (localStorage) and the More screen's
+ * installed-app icons draw it (Home lists no mini apps; the launcher icon is not badged). `setAppBadge()` with no argument is a flag badge
  * (a dot), `setAppBadge(0)` clears it.
  */
 import { requireSession, webApiError, type WebApiFeature } from './types';

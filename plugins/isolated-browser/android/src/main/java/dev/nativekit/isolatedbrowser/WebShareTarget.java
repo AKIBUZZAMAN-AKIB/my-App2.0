@@ -199,6 +199,26 @@ final class WebShareTarget {
         return true;
     }
 
+    /**
+     * Shows or hides the "Mini app" entry in Android's share sheet. Host JS turns it on only
+     * while at least one installed mini app declares a share_target.
+     */
+    static void setEnabled(Context context, PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        try {
+            android.content.ComponentName component = new android.content.ComponentName(context, MiniAppShareTargetActivity.class);
+            context.getPackageManager().setComponentEnabledSetting(component,
+                enabled ? android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        : android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                android.content.pm.PackageManager.DONT_KILL_APP);
+            JSObject result = new JSObject();
+            result.put("enabled", enabled);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject(error.getMessage() == null ? "Could not change the share entry" : error.getMessage(), error);
+        }
+    }
+
     /** The oldest share host JS has not taken yet (text fields + file names / types / sizes). */
     static void pending(PluginCall call) {
         Share next = null;

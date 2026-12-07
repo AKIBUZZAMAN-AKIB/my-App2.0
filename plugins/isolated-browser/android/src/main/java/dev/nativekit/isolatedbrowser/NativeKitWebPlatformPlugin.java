@@ -110,6 +110,7 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     @PluginMethod public void shareTargetChoose(PluginCall call) { WebShareTarget.choose(getContext(), call); }
     @PluginMethod public void shareTargetRead(PluginCall call) { WebShareTarget.read(call); }
     @PluginMethod public void shareTargetDiscard(PluginCall call) { WebShareTarget.discard(call); }
+    @PluginMethod public void shareTargetSetEnabled(PluginCall call) { WebShareTarget.setEnabled(getContext(), call); }
 
     /** Item 17: Web Bluetooth (BluetoothLeScanner + BluetoothGatt, host device chooser). */
     @PluginMethod public void bluetoothAvailability(PluginCall call) { WebBluetooth.availability(getContext(), call); }
