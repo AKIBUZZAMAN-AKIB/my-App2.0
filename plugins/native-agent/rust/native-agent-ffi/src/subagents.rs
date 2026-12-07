@@ -6529,7 +6529,7 @@ mod tests {
     async fn old_registry_with_group_id_reads_as_batch() {
         let (mgr, script, _app, env, _) = setup();
         let r = mgr.spawn(0, spec("old batch member"), &env).unwrap();
-        mgr.wait_for(&[r.id.clone()], None, Duration::from_secs(5)).await;
+        mgr.wait_for(std::slice::from_ref(&r.id), None, Duration::from_secs(5)).await;
         let path = mgr.state_dir.join("registry.json");
         let mut reg: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let o = reg[0].as_object_mut().unwrap();

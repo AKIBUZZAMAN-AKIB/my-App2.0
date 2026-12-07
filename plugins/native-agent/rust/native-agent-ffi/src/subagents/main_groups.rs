@@ -127,7 +127,7 @@ impl SubagentManager {
             return r;
         }
         let id = self.resolve_id(n);
-        if self.get(&id).is_some() || all.iter().any(|a| is(a)) {
+        if self.get(&id).is_some() || all.iter().any(is) {
             return Err(format!("{n} belongs to another chat and is not shareable; spawn one here or pick a shareable agent."));
         }
         Err(format!("No agent called {n}."))

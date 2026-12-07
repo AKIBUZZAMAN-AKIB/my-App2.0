@@ -635,10 +635,8 @@ pub fn act(conn: &Connection, room: &str, id: &str, pid: &str, action: &str, bod
                     return Err("Say something (text).".into());
                 }
             }
-            "review" => {
-                if body["approve"].as_bool().is_none() {
-                    return Err("A review needs approve: true or false.".into());
-                }
+            "review" if body["approve"].as_bool().is_none() => {
+                return Err("A review needs approve: true or false.".into());
             }
             _ => {}
         }
