@@ -69,7 +69,7 @@ export const speechSynthesisFeature: WebApiFeature = {
         setTimeout(() => {
           emit({ type: 'handle', handle });
           Promise.resolve(plugin.ttsSpeak({
-            id, text, lang, voiceURI,
+            id, sessionId: session.id, text, lang, voiceURI,
             rate: clampNumber(options?.rate, 0.1, 10, 1), pitch: clampNumber(options?.pitch, 0, 2, 1), volume: clampNumber(options?.volume, 0, 1, 1),
           })).catch((error: any) => {
             if (state.ended) return;

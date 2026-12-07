@@ -67,6 +67,34 @@ final class MiniAppDataDirectories {
      * this app's directories open (its slot process was killed and reaped). Fails
      * closed: throws unless both directories are confirmed gone afterwards.
      */
+    /**
+     * The real on-disk size of one app's WebView profile: { data (IndexedDB, localStorage,
+     * cookies, service workers), cache (HTTP cache, Cache Storage temp) } in bytes.
+     */
+    static long[] usage(File dataDir, File cacheDir, String appId) {
+        String suffix = suffixFor(appId);
+        return new long[] { treeSize(dataDirectory(dataDir, suffix)), treeSize(cacheDirectory(cacheDir, suffix)) };
+    }
+
+    /** Bytes under a directory (symlinks are not followed); 0 when it does not exist. */
+    static long treeSize(File root) {
+        if (root == null || !Files.exists(root.toPath(), LinkOption.NOFOLLOW_LINKS)) return 0;
+        if (!Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS)) return root.length();
+        long total = 0;
+        java.util.ArrayDeque<File> pending = new java.util.ArrayDeque<>();
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            File[] children = pending.poll().listFiles();
+            if (children == null) continue;
+            for (File child : children) {
+                if (Files.isSymbolicLink(child.toPath())) continue;
+                if (child.isDirectory()) pending.add(child);
+                else total += child.length();
+            }
+        }
+        return total;
+    }
+
     static void deleteAppData(File dataDir, File cacheDir, String appId) throws IOException {
         deleteSuffix(dataDir, cacheDir, suffixFor(appId));
     }

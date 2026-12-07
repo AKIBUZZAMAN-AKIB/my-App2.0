@@ -708,6 +708,33 @@ describe('17. Web Bluetooth', () => {
     expect(normalizeRequestDeviceOptions({ acceptAllDevices: true }).allowed).toEqual([]);
   });
 
+  it('blocklist matches the WebBluetoothCG gatt_blocklist.txt registry', async () => {
+    const { BLUETOOTH_BLOCKLIST, blocklisted } = await import('../bridge/web-api/bluetooth');
+    // Copy of https://raw.githubusercontent.com/WebBluetoothCG/registries/master/gatt_blocklist.txt
+    const registry = `
+00001812-0000-1000-8000-00805f9b34fb
+00001530-1212-efde-1523-785feabcd123
+f000ffc0-0451-4000-b000-000000000000
+00060000-0000-1000-8000-00805f9b34fb
+0000fffd-0000-1000-8000-00805f9b34fb
+0000fff9-0000-1000-8000-00805f9b34fb
+0000fde2-0000-1000-8000-00805f9b34fb
+00002a02-0000-1000-8000-00805f9b34fb exclude-writes
+00002a03-0000-1000-8000-00805f9b34fb
+00002a25-0000-1000-8000-00805f9b34fb
+00002902-0000-1000-8000-00805f9b34fb exclude-writes
+00002903-0000-1000-8000-00805f9b34fb exclude-writes`;
+    const expected: Record<string, string> = {};
+    for (const line of registry.trim().split('\n')) {
+      const [uuid, kind] = line.trim().split(/\s+/);
+      expected[uuid] = kind ?? 'exclude';
+    }
+    expect({ ...BLUETOOTH_BLOCKLIST }).toEqual(expected);
+    expect(blocklisted('0000fde2-0000-1000-8000-00805f9b34fb')).toBe(true);
+    expect(blocklisted('00002902-0000-1000-8000-00805f9b34fb', 'reads')).toBe(false);
+    expect(blocklisted('00002902-0000-1000-8000-00805f9b34fb', 'writes')).toBe(true);
+  });
+
   it('shim requires user activation and maps a cancelled chooser to NotFoundError', async () => {
     const inactive = page({ active: false });
     await expect(inactive.navigator.bluetooth.requestDevice({ acceptAllDevices: true })).rejects.toMatchObject({ name: 'NotAllowedError' });

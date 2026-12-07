@@ -11,13 +11,16 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -58,6 +61,10 @@ final class WebBluetooth {
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final long OP_TIMEOUT_MS = 15_000;
     private static final long CONNECT_TIMEOUT_MS = 20_000;
+    /** A requestDevice() scan never runs longer than this; the chooser stays open with what it found. */
+    static final long SCAN_TIMEOUT_MS = 30_000;
+    /** ATT MTU asked for after service discovery, so writes above 20 bytes work. */
+    static final int PREFERRED_MTU = 517;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     /** A device the user picked for one session. */
@@ -68,6 +75,7 @@ final class WebBluetooth {
         BluetoothGatt gatt;
         boolean connected;
         boolean servicesDiscovered;
+        int mtu = 23;
         PluginCall connectCall;
         Runnable connectTimeout;
         final ArrayDeque<Op> queue = new ArrayDeque<>();
@@ -77,11 +85,26 @@ final class WebBluetooth {
 
     private interface OpRunner { boolean start(Device device); }
 
+    /** What a queued GATT operation is, so a late callback can be matched to the op it answers. */
+    enum OpKind { READ, WRITE, DESCRIPTOR_WRITE, MTU }
+
     private static final class Op {
         final PluginCall call;
         final OpRunner runner;
+        final OpKind kind;
+        /** The characteristic or descriptor the op targets (null for MTU). */
+        final Object target;
         Runnable timeout;
-        Op(PluginCall call, OpRunner runner) { this.call = call; this.runner = runner; }
+        Op(PluginCall call, OpKind kind, Object target, OpRunner runner) { this.call = call; this.kind = kind; this.target = target; this.runner = runner; }
+    }
+
+    /**
+     * A callback answers the in-flight op only when its kind and target match. A callback for an
+     * op that already timed out (and whose GATT was dropped) can then never resolve another op.
+     */
+    static boolean answers(OpKind opKind, Object opTarget, OpKind callbackKind, Object callbackTarget) {
+        if (opKind != callbackKind) return false;
+        return opTarget == null || callbackTarget == null || opTarget == callbackTarget || opTarget.equals(callbackTarget);
     }
 
     private static final Map<String, Device> devices = new ConcurrentHashMap<>();
@@ -194,6 +217,27 @@ final class WebBluetooth {
         return true;
     }
 
+    /** One ScanFilter per filter when every filter names services; null (no hardware filter) otherwise. */
+    private static List<ScanFilter> hardwareFilters(List<Filter> filters) {
+        List<ScanFilter> out = new ArrayList<>();
+        for (Filter filter : filters) {
+            if (filter.services.isEmpty()) return null;
+            out.add(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(filter.services.get(0))).build());
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    /** Android 6-11 return no BLE scan results while Location services are off. */
+    private static boolean locationReadyForScan(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        LocationManager location = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        if (location == null) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return location.isLocationEnabled();
+        try {
+            return location.isProviderEnabled(LocationManager.GPS_PROVIDER) || location.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) { return true; }
+    }
+
     @SuppressLint("MissingPermission")
     static void requestDevice(Context context, PluginCall call, WebSpeech.Emitter events) {
         emitter = events;
@@ -232,11 +276,23 @@ final class WebBluetooth {
                 }
                 @Override public void onBatchScanResults(List<ScanResult> results) { for (ScanResult result : results) onScanResult(0, result); }
             };
-            ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-            try { scanner.startScan(null, settings, scan); }
-            catch (SecurityException error) { NativeKitWebPlatformPlugin.fail(call, "NOT_ALLOWED", "Bluetooth permission denied."); return; }
-            chooser[0] = MiniAppChooserActivity.show(context, appName + " wants to pair", "Pick a Bluetooth device", new ArrayList<>(), picked -> {
+            if (!locationReadyForScan(context)) { NativeKitWebPlatformPlugin.fail(call, "NOT_FOUND", "Turn on Location services: Android needs them to find Bluetooth devices."); return; }
+            // Hardware filters when every filter names services (the common case), so the radio
+            // does the matching; software matching below still applies to everything.
+            List<ScanFilter> scanFilters = acceptAll ? null : hardwareFilters(filters);
+            ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build();
+            final boolean[] scanning = { false };
+            Runnable stopScan = () -> {
+                if (!scanning[0]) return;
+                scanning[0] = false;
                 try { scanner.stopScan(scan); } catch (Exception ignored) { }
+            };
+            try { scanner.startScan(scanFilters, settings, scan); scanning[0] = true; }
+            catch (SecurityException error) { NativeKitWebPlatformPlugin.fail(call, "NOT_ALLOWED", "Bluetooth permission denied."); return; }
+            main.postDelayed(stopScan, SCAN_TIMEOUT_MS);
+            chooser[0] = MiniAppChooserActivity.show(context, appName + " wants to pair", "Pick a Bluetooth device", new ArrayList<>(), picked -> {
+                main.removeCallbacks(stopScan);
+                stopScan.run();
                 if (picked == null) { NativeKitWebPlatformPlugin.fail(call, "NOT_FOUND", "User cancelled the requestDevice() chooser."); return; }
                 String id = UUID.randomUUID().toString();
                 devices.put(id, new Device(id, sessionId, picked));
@@ -298,25 +354,33 @@ final class WebBluetooth {
                     device.connectCall = null;
                     if (device.connectTimeout != null) main.removeCallbacks(device.connectTimeout);
                     if (pending != null) pending.resolve();
+                    requestMtu(device);
+                });
+            }
+
+            @Override public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
+                main.post(() -> {
+                    if (status == BluetoothGatt.GATT_SUCCESS) device.mtu = mtu;
+                    finishOp(device, OpKind.MTU, null, BluetoothGatt.GATT_SUCCESS, null);
                 });
             }
 
             @SuppressWarnings("deprecation")
             @Override public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
                 byte[] value = characteristic.getValue();
-                main.post(() -> finishRead(device, status, value));
+                main.post(() -> finishRead(device, characteristic, status, value));
             }
 
             @Override public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value, int status) {
-                main.post(() -> finishRead(device, status, value));
+                main.post(() -> finishRead(device, characteristic, status, value));
             }
 
             @Override public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
-                main.post(() -> finishOp(device, status, null));
+                main.post(() -> finishOp(device, OpKind.WRITE, characteristic, status, null));
             }
 
             @Override public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
-                main.post(() -> finishOp(device, status, null));
+                main.post(() -> finishOp(device, OpKind.DESCRIPTOR_WRITE, descriptor, status, null));
             }
 
             @SuppressWarnings("deprecation")
@@ -380,6 +444,7 @@ final class WebBluetooth {
         failQueue(device, "GATT Server is disconnected.");
         device.connected = false;
         device.servicesDiscovered = false;
+        device.mtu = 23;
         if (device.gatt != null) {
             try { device.gatt.disconnect(); device.gatt.close(); } catch (Exception ignored) { }
             device.gatt = null;
@@ -487,30 +552,49 @@ final class WebBluetooth {
         pump(device);
     }
 
+    @SuppressLint("MissingPermission")
+    private static void requestMtu(Device device) {
+        enqueue(device, new Op(null, OpKind.MTU, null, d -> d.gatt.requestMtu(PREFERRED_MTU)));
+    }
+
     private static void pump(Device device) {
         while (device.current == null && !device.queue.isEmpty()) {
             Op op = device.queue.poll();
-            if (!device.connected || device.gatt == null) { NativeKitWebPlatformPlugin.fail(op.call, "NETWORK", "GATT Server is disconnected."); continue; }
+            if (!device.connected || device.gatt == null) { failOp(op, "NETWORK", "GATT Server is disconnected."); continue; }
             device.current = op;
             boolean started;
             try { started = op.runner.start(device); } catch (SecurityException error) { started = false; }
             if (!started) {
                 device.current = null;
-                NativeKitWebPlatformPlugin.fail(op.call, "NOT_SUPPORTED", "GATT operation failed for unknown reason.");
+                // The stack refuses a start while it is busy: that is a NetworkError, not NotSupported.
+                failOp(op, "NETWORK", "GATT operation already in progress.");
                 continue;
             }
             if (device.current == op) {
-                op.timeout = () -> { if (device.current == op) { device.current = null; NativeKitWebPlatformPlugin.fail(op.call, "NETWORK", "GATT operation timed out."); pump(device); } };
+                op.timeout = () -> {
+                    if (device.current != op) return;
+                    device.current = null;
+                    failOp(op, "NETWORK", "GATT operation timed out.");
+                    // Android still runs the timed-out op; its late callback must not answer the
+                    // next op, so the connection is dropped and every queued op fails.
+                    close(device);
+                    emit(device, "disconnected", null);
+                };
                 main.postDelayed(op.timeout, OP_TIMEOUT_MS);
             }
         }
     }
 
-    private static void finishOp(Device device, int status, JSObject result) {
+    private static void failOp(Op op, String code, String message) {
+        if (op.call != null) NativeKitWebPlatformPlugin.fail(op.call, code, message);
+    }
+
+    private static void finishOp(Device device, OpKind kind, Object target, int status, JSObject result) {
         Op op = device.current;
-        if (op == null) return;
+        if (op == null || !answers(op.kind, op.target, kind, target)) return;
         device.current = null;
         if (op.timeout != null) main.removeCallbacks(op.timeout);
+        if (op.call == null) { pump(device); return; }
         if (status == BluetoothGatt.GATT_SUCCESS) op.call.resolve(result == null ? new JSObject() : result);
         else if (status == BluetoothGatt.GATT_READ_NOT_PERMITTED || status == BluetoothGatt.GATT_WRITE_NOT_PERMITTED || status == BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED) NativeKitWebPlatformPlugin.fail(op.call, "NOT_SUPPORTED", "GATT operation not permitted.");
         else if (status == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION || status == BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION) NativeKitWebPlatformPlugin.fail(op.call, "SECURITY", "GATT operation failed due to insufficient authentication.");
@@ -519,17 +603,17 @@ final class WebBluetooth {
         pump(device);
     }
 
-    private static void finishRead(Device device, int status, byte[] value) {
+    private static void finishRead(Device device, BluetoothGattCharacteristic characteristic, int status, byte[] value) {
         JSObject out = new JSObject();
         out.put("value", Base64.encodeToString(value == null ? new byte[0] : value, Base64.NO_WRAP));
-        finishOp(device, status, out);
+        finishOp(device, OpKind.READ, characteristic, status, out);
     }
 
     private static void failQueue(Device device, String message) {
         Op op = device.current;
         device.current = null;
-        if (op != null) { if (op.timeout != null) main.removeCallbacks(op.timeout); NativeKitWebPlatformPlugin.fail(op.call, "NETWORK", message); }
-        while (!device.queue.isEmpty()) NativeKitWebPlatformPlugin.fail(device.queue.poll().call, "NETWORK", message);
+        if (op != null) { if (op.timeout != null) main.removeCallbacks(op.timeout); failOp(op, "NETWORK", message); }
+        while (!device.queue.isEmpty()) failOp(device.queue.poll(), "NETWORK", message);
     }
 
     @SuppressLint("MissingPermission")
@@ -540,14 +624,14 @@ final class WebBluetooth {
             BluetoothGattCharacteristic characteristic = findCharacteristic(device, call.getString("characteristic"));
             if (characteristic == null) { NativeKitWebPlatformPlugin.fail(call, "INVALID_STATE", "GATT Characteristic no longer exists."); return; }
             if ((characteristic.getProperties() & BluetoothGattCharacteristic.PROPERTY_READ) == 0) { NativeKitWebPlatformPlugin.fail(call, "NOT_SUPPORTED", "GATT operation not permitted."); return; }
-            enqueue(device, new Op(call, d -> d.gatt.readCharacteristic(characteristic)));
+            enqueue(device, new Op(call, OpKind.READ, characteristic, d -> d.gatt.readCharacteristic(characteristic)));
         });
     }
 
     @SuppressLint("MissingPermission")
     @SuppressWarnings("deprecation")
     private static boolean writeCharacteristic(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value, int type) {
-        if (Build.VERSION.SDK_INT >= 33) return gatt.writeCharacteristic(characteristic, value, type) == BluetoothGatt.GATT_SUCCESS;
+        if (Build.VERSION.SDK_INT >= 33) return gatt.writeCharacteristic(characteristic, value, type) == BluetoothStatusCodes.SUCCESS;
         characteristic.setWriteType(type);
         characteristic.setValue(value);
         return gatt.writeCharacteristic(characteristic);
@@ -556,7 +640,7 @@ final class WebBluetooth {
     @SuppressLint("MissingPermission")
     @SuppressWarnings("deprecation")
     private static boolean writeDescriptor(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, byte[] value) {
-        if (Build.VERSION.SDK_INT >= 33) return gatt.writeDescriptor(descriptor, value) == BluetoothGatt.GATT_SUCCESS;
+        if (Build.VERSION.SDK_INT >= 33) return gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS;
         descriptor.setValue(value);
         return gatt.writeDescriptor(descriptor);
     }
@@ -585,7 +669,11 @@ final class WebBluetooth {
                 type = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;
             } else { NativeKitWebPlatformPlugin.fail(call, "NOT_SUPPORTED", "GATT operation not permitted."); return; }
             final int writeType = type;
-            enqueue(device, new Op(call, d -> writeCharacteristic(d.gatt, characteristic, value, writeType)));
+            if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE && value.length > device.mtu - 3) {
+                NativeKitWebPlatformPlugin.fail(call, "INVALID_MODIFICATION", "Value is larger than the negotiated MTU allows (" + (device.mtu - 3) + " bytes).");
+                return;
+            }
+            enqueue(device, new Op(call, OpKind.WRITE, characteristic, d -> writeCharacteristic(d.gatt, characteristic, value, writeType)));
         });
     }
 
@@ -608,7 +696,7 @@ final class WebBluetooth {
             if (cccd == null) { call.resolve(); return; }
             byte[] value = !enable ? BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
                 : notify ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.ENABLE_INDICATION_VALUE;
-            enqueue(device, new Op(call, d -> writeDescriptor(d.gatt, cccd, value)));
+            enqueue(device, new Op(call, OpKind.DESCRIPTOR_WRITE, cccd, d -> writeDescriptor(d.gatt, cccd, value)));
         });
     }
 

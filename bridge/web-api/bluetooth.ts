@@ -56,7 +56,10 @@ export const BLUETOOTH_BLOCKLIST: Readonly<Record<string, 'exclude' | 'exclude-r
   '00001812-0000-1000-8000-00805f9b34fb': 'exclude', // Human Interface Device
   '00001530-1212-efde-1523-785feabcd123': 'exclude', // Nordic Device Firmware Update
   'f000ffc0-0451-4000-b000-000000000000': 'exclude', // TI Over-the-Air Download
+  '00060000-0000-1000-8000-00805f9b34fb': 'exclude', // Dialog Semiconductor SUOTA
   '0000fffd-0000-1000-8000-00805f9b34fb': 'exclude', // FIDO U2F
+  '0000fff9-0000-1000-8000-00805f9b34fb': 'exclude', // FIDO
+  '0000fde2-0000-1000-8000-00805f9b34fb': 'exclude', // Google (FIDO / Fast Pair)
   '00002a02-0000-1000-8000-00805f9b34fb': 'exclude-writes', // Peripheral Privacy Flag
   '00002a03-0000-1000-8000-00805f9b34fb': 'exclude', // Reconnection Address
   '00002a25-0000-1000-8000-00805f9b34fb': 'exclude', // Serial Number String

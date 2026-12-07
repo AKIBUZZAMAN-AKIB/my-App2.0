@@ -81,8 +81,7 @@ final class WebShareFiles {
                 @Override public void onReceive(Context c, Intent intent) { chosen.set(true); }
             };
             Context app = context.getApplicationContext();
-            if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
-            else app.registerReceiver(receiver, new IntentFilter(action));
+            androidx.core.content.ContextCompat.registerReceiver(app, receiver, new IntentFilter(action), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
             Intent callback = new Intent(action).setPackage(context.getPackageName());
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             PendingIntent pending = PendingIntent.getBroadcast(app, action.hashCode(), callback, flags);

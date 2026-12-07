@@ -80,7 +80,8 @@ export async function slotControl(session: WebApiSession, action: string, args: 
  */
 type HandleEntry = { kind: string; value: any };
 const sessionHandles = new Map<string, Map<string, HandleEntry>>();
-const MAX_HANDLES_PER_SESSION = 512;
+/** Large folders are walked handle by handle (a child handle each), so 512 was too few. */
+export const MAX_HANDLES_PER_SESSION = 4096;
 
 export function putHandle(session: WebApiSession, kind: string, value: any): string {
   let handles = sessionHandles.get(session.id);

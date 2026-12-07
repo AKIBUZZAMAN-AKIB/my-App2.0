@@ -134,6 +134,7 @@ public class NativeKitWebPlatformPlugin extends Plugin {
     @Override public void load() {
         super.load();
         WebShareTarget.attach(emitter);
+        WebFileSystem.cleanupStale(getContext());
     }
 
     void releaseAll(String sessionId) {

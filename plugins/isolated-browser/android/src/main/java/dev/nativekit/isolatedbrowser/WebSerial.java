@@ -17,6 +17,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
@@ -36,7 +38,9 @@ import java.util.concurrent.Executors;
  * Item 19: USB OTG serial (NativeKit.serial) in the HOST process: UsbManager + USB host API.
  *
  * Only CDC-ACM devices (a communication interface of class 2 / subclass 2 plus a data interface
- * of class 10 with bulk IN and OUT endpoints, or a single interface with both) are listed. The
+ * of class 10 with bulk IN and OUT endpoints) are listed. A device needs BOTH interfaces: the
+ * control interface carries SET_LINE_CODING. Single-interface CDC devices and vendor bridges
+ * (CH340, CP210x, FTDI) have no CDC control interface and are never shown (docs/MINI-APP-WEB-RUNTIME.md). The
  * host chooser shows them, then Android's own USB permission dialog runs for the picked
  * device. open() claims the interfaces, sends SET_LINE_CODING and SET_CONTROL_LINE_STATE and
  * starts a reader thread that streams bulk IN data as `data` events; a detach or a read error
@@ -52,6 +56,10 @@ final class WebSerial {
     private static final int SEND_BREAK = 0x23;
     private static final int REQUEST_TYPE_CLASS_OUT = 0x21;
     private static final int TIMEOUT_MS = 2000;
+    /** Reads are batched into one `data` event per this many ms or bytes, whichever comes first. */
+    static final long READ_BATCH_MS = 16;
+    static final int READ_BATCH_BYTES = 4096;
+    private static final long READER_JOIN_MS = 1000;
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     /** The CDC-ACM layout of a device. */
@@ -70,6 +78,8 @@ final class WebSerial {
         Layout layout;
         Thread reader;
         volatile boolean open;
+        /** Set before the connection closes; the reader checks it on every loop. */
+        volatile boolean stopping;
         boolean dtr;
         boolean rts;
         final ExecutorService writer = Executors.newSingleThreadExecutor();
@@ -125,8 +135,7 @@ final class WebSerial {
         };
         IntentFilter filter = new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED);
         Context app = context.getApplicationContext();
-        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(detachReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        else app.registerReceiver(detachReceiver, filter);
+        ContextCompat.registerReceiver(app, detachReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     // ---------- requestPort ----------
@@ -197,8 +206,7 @@ final class WebSerial {
             }
         };
         IntentFilter filter = new IntentFilter(ACTION_PERMISSION);
-        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        else app.registerReceiver(receiver, filter);
+        ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
         Intent intent = new Intent(ACTION_PERMISSION).setPackage(app.getPackageName());
         int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
         manager.requestPermission(device, PendingIntent.getBroadcast(app, 0, intent, flags));
@@ -259,6 +267,7 @@ final class WebSerial {
                 (byte) ("odd".equals(parity) ? 1 : "even".equals(parity) ? 2 : 0),
                 (byte) dataBits,
             };
+            port.stopping = false;
             port.dtr = true;
             port.rts = true;
             if (!control(port, SET_LINE_CODING, 0, coding) || !lineState(port)) {
@@ -277,24 +286,36 @@ final class WebSerial {
         UsbEndpoint in = port.layout.in;
         Thread reader = new Thread(() -> {
             byte[] buffer = new byte[Math.max(bufferSize, in.getMaxPacketSize())];
+            java.io.ByteArrayOutputStream batch = new java.io.ByteArrayOutputStream(READ_BATCH_BYTES);
+            long batchStarted = 0;
             int errors = 0;
-            while (port.open && port.connection == connection) {
-                int read = connection.bulkTransfer(in, buffer, buffer.length, 200);
-                if (!port.open) break;
+            while (!port.stopping && port.open && port.connection == connection && !Thread.currentThread().isInterrupted()) {
+                int read = connection.bulkTransfer(in, buffer, buffer.length, (int) READ_BATCH_MS);
+                if (port.stopping || !port.open) break;
                 if (read > 0) {
                     errors = 0;
-                    JSObject data = new JSObject();
-                    data.put("data", Base64.encodeToString(Arrays.copyOf(buffer, read), Base64.NO_WRAP));
-                    emit(port, "data", data);
+                    if (batch.size() == 0) batchStarted = android.os.SystemClock.uptimeMillis();
+                    batch.write(buffer, 0, read);
                 } else if (read < 0) {
                     // A timeout also reads -1 on many devices: only a lost device ends the port (detach receiver).
-                    if (++errors > 500) { try { Thread.sleep(20); } catch (InterruptedException ignored) { return; } }
+                    if (++errors > 500) { try { Thread.sleep(20); } catch (InterruptedException ignored) { break; } }
+                }
+                if (batch.size() > 0 && (batch.size() >= READ_BATCH_BYTES || android.os.SystemClock.uptimeMillis() - batchStarted >= READ_BATCH_MS)) {
+                    flushBatch(port, batch);
                 }
             }
+            if (batch.size() > 0 && !port.stopping) flushBatch(port, batch);
         }, "nativekit-serial-" + port.id.substring(0, 8));
         reader.setDaemon(true);
         port.reader = reader;
         reader.start();
+    }
+
+    private static void flushBatch(Port port, java.io.ByteArrayOutputStream batch) {
+        JSObject data = new JSObject();
+        data.put("data", Base64.encodeToString(batch.toByteArray(), Base64.NO_WRAP));
+        batch.reset();
+        emit(port, "data", data);
     }
 
     static void write(PluginCall call) {
@@ -335,10 +356,29 @@ final class WebSerial {
         call.resolve();
     }
 
+    /**
+     * Stop order matters: a bulkTransfer still running on a closed UsbDeviceConnection crashes
+     * natively. So: stop flag, interrupt and join the reader, drain the writer, release the
+     * interfaces, then close.
+     */
     private static void closePort(Port port) {
+        Thread reader;
+        UsbDeviceConnection connection;
         synchronized (port) {
+            port.stopping = true;
             port.open = false;
-            UsbDeviceConnection connection = port.connection;
+            reader = port.reader;
+            port.reader = null;
+            connection = port.connection;
+        }
+        if (reader != null && reader != Thread.currentThread()) {
+            reader.interrupt();
+            try { reader.join(READER_JOIN_MS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
+        // Writes already queued finish (or fail on !open) before the connection goes away.
+        try { port.writer.submit(() -> { }).get(TIMEOUT_MS + 500L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) { }
+        synchronized (port) {
+            if (port.connection != connection) return;
             port.connection = null;
             if (connection != null) {
                 try {
@@ -349,9 +389,6 @@ final class WebSerial {
                 } catch (Exception ignored) { }
                 connection.close();
             }
-            Thread reader = port.reader;
-            port.reader = null;
-            if (reader != null) reader.interrupt();
         }
     }
 

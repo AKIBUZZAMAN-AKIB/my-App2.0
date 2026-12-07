@@ -27,10 +27,11 @@ final class WebNfc {
 
     private final Activity activity;
     private final MiniAppSlotControls.EventSink events;
-    private boolean scanning;
-    private boolean resumed = true;
-    private boolean readerOn;
-    private Pending pending;
+    // Read on the NFC reader thread (onTagDiscovered) and written on the UI thread: volatile.
+    private volatile boolean scanning;
+    private volatile boolean resumed = true;
+    private volatile boolean readerOn;
+    private volatile Pending pending;
 
     private static final class Pending {
         final String action; final JSONObject args; final MiniAppSlotControls.Result result;

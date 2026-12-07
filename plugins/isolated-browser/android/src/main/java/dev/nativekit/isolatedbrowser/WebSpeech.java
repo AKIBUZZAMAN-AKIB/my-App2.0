@@ -213,9 +213,27 @@ final class WebSpeech {
     // ==== speechSynthesis =================================================================
 
     private static final class Utterance {
-        final String id; String text; int offset; int lastBoundary; boolean paused; boolean ended; long startedAt;
+        final String id; final String sessionId; String text; int offset; int lastBoundary; boolean paused; boolean ended; long startedAt;
         String lang; String voiceURI; float rate; float pitch; float volume;
-        Utterance(String id) { this.id = id; }
+        Utterance(String id, String sessionId) { this.id = id; this.sessionId = sessionId == null ? "" : sessionId; }
+    }
+
+    /** The one utterance the engine speaks now (TextToSpeech is one shared engine for every mini app). */
+    private static volatile String speakingId;
+
+    /**
+     * Another app's (or the same app's) utterance that the engine is about to drop with
+     * QUEUE_FLUSH ends with error `interrupted`, so its page does not wait for an `end` forever.
+     */
+    private static void interruptOthers(String exceptId, Emitter emitter) {
+        for (Utterance other : new ArrayList<>(utterances.values())) {
+            if (other.id.equals(exceptId) || other.ended) continue;
+            other.ended = true;
+            utterances.remove(other.id);
+            JSObject data = eventData(other, other.lastBoundary, 0, "");
+            data.put("error", "interrupted");
+            emitter.emit("speechSynthesis", other.id, "error", data);
+        }
     }
 
     private static TextToSpeech tts;
@@ -312,7 +330,7 @@ final class WebSpeech {
     static void speak(Context context, PluginCall call, Emitter emitter) {
         String id = call.getString("id", "");
         if (id == null || id.isEmpty() || utterances.containsKey(id)) { NativeKitWebPlatformPlugin.fail(call, "INVALID_STATE", "Utterance is already speaking"); return; }
-        Utterance u = new Utterance(id);
+        Utterance u = new Utterance(id, call.getString("sessionId", ""));
         u.text = call.getString("text", "");
         u.lang = call.getString("lang", "");
         u.voiceURI = call.getString("voiceURI", "");
@@ -330,6 +348,7 @@ final class WebSpeech {
             } else {
                 try { Voice voice = tts.getDefaultVoice(); if (voice != null) tts.setVoice(voice); } catch (Exception ignored) { /* engine default */ }
             }
+            interruptOthers(id, emitter);
             utterances.put(id, u);
             if (!say(u)) { utterances.remove(id); NativeKitWebPlatformPlugin.fail(call, "OPERATION", "The text could not be spoken"); return; }
             call.resolve();
@@ -342,6 +361,7 @@ final class WebSpeech {
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, u.volume);
         String rest = u.text.substring(Math.min(u.text.length(), u.offset));
+        speakingId = u.id;
         return tts.speak(rest, TextToSpeech.QUEUE_FLUSH, params, u.id) == TextToSpeech.SUCCESS;
     }
 
@@ -350,7 +370,9 @@ final class WebSpeech {
         call.resolve();
         if (u == null) return;
         u.ended = true;
-        main.post(() -> { if (tts != null) tts.stop(); });
+        // Only the utterance the engine is speaking may stop it: one app's cancel() never
+        // silences another app's speech.
+        main.post(() -> { if (tts != null && u.id.equals(speakingId)) { tts.stop(); speakingId = null; } });
     }
 
     /** Android TTS cannot pause: stop, and remember the last word boundary for resume. */
@@ -360,7 +382,7 @@ final class WebSpeech {
         if (u == null || u.paused) return;
         main.post(() -> {
             u.paused = true;
-            if (tts != null) tts.stop();
+            if (tts != null && u.id.equals(speakingId)) { tts.stop(); speakingId = null; }
             emitter.emit("speechSynthesis", u.id, "pause", eventData(u, u.lastBoundary, 0, ""));
         });
     }
@@ -372,6 +394,7 @@ final class WebSpeech {
         main.post(() -> {
             u.paused = false;
             u.offset = u.lastBoundary;
+            interruptOthers(u.id, emitter);
             emitter.emit("speechSynthesis", u.id, "resume", eventData(u, u.offset, 0, ""));
             if (tts == null || !say(u)) {
                 utterances.remove(u.id);
@@ -391,6 +414,16 @@ final class WebSpeech {
             if (sessionId != null && !sessionId.equals(r.sessionId)) continue;
             r.stopping = true;
             finish(r, emitter, "aborted");
+        }
+        if (sessionId != null) {
+            boolean stopEngine = false;
+            for (Utterance u : new ArrayList<>(utterances.values())) {
+                if (!sessionId.equals(u.sessionId)) continue;
+                u.ended = true;
+                utterances.remove(u.id);
+                if (u.id.equals(speakingId)) stopEngine = true;
+            }
+            if (stopEngine) main.post(() -> { if (tts != null) { tts.stop(); speakingId = null; } });
         }
         if (sessionId == null) {
             utterances.clear();

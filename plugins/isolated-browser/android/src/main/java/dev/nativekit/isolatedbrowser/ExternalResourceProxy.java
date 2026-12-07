@@ -1,9 +1,11 @@
 package dev.nativekit.isolatedbrowser;
 
 import android.net.Uri;
+import android.net.http.HttpResponseCache;
 import android.webkit.WebResourceResponse;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,12 +33,13 @@ import java.util.function.Predicate;
 /**
  * Host proxy for a mini app's external subresources (WEB_API_TODO.md item 22).
  *
- * The isolated renderer is cross-origin isolated (COOP same-origin + COEP require-corp, item 21),
- * so a cross-origin image, font, media file or script only loads when its response carries
+ * Cross-origin isolation (COOP same-origin + COEP require-corp, item 21) is opt-in per app; when
+ * it is on, a cross-origin image, font, media file or script only loads when its response carries
  * Cross-Origin-Resource-Policy (or passes CORS). Most servers send neither. For every external
  * GET subresource the host fetches the URL itself, from the device, WITHOUT cookies (no cookie
  * handler, no Cookie / Origin / Referer header forwarded), and answers the WebView with:
- * - Access-Control-Allow-Origin: the app origin (credentials allowed: none are ever sent),
+ * - Access-Control-Allow-Origin: the app origin, unless the user turned off reading external
+ *   data (then only for allowed hosts and web fonts) (credentials allowed: none are ever sent),
  * - Cross-Origin-Resource-Policy: cross-origin,
  * - X-Content-Type-Options: nosniff (a script must be served as a script).
  *
@@ -48,6 +51,16 @@ import java.util.function.Predicate;
  *   is sent (a passive URL could otherwise carry data out);
  * - every hop must be https and not on the user's blocked list.
  *
+ * CORS (docs/MINI-APP-WEB-RUNTIME.md): a readable CORS answer (Access-Control-Allow-Origin) is
+ * given for every non-blocked host while the user's per-app switch "allow reading data from
+ * external sites" is on (the default, setOpenCors). With it off, only the app's allowed hosts
+ * and web fonts (CSS fonts always load in CORS mode) get CORS; every other host gets CORP only:
+ * it still loads as an image, media file or no-cors resource, but page script cannot read it.
+ * Blocked hosts are never proxied (the same firewall rule as every other load).
+ *
+ * Responses go through a per-app HTTP cache (installCache) that honours Cache-Control / ETag, so
+ * the same image or font is not fetched again on every load.
+ *
  * Not proxied (the WebView loads them itself, as before): request bodies (POST/PUT/PATCH/DELETE,
  * because shouldInterceptRequest never sees a body; use NativeKit.http.fetch for servers without
  * CORS), frame documents, and WebSockets (they never pass shouldInterceptRequest).
@@ -56,6 +69,8 @@ final class ExternalResourceProxy {
     static final int MAX_REDIRECTS = 5;
     static final int CONNECT_TIMEOUT_MS = 15_000;
     static final int READ_TIMEOUT_MS = 30_000;
+    static final long CACHE_BYTES = 32L * 1024 * 1024;
+    private static volatile boolean cacheInstalled;
 
     /** Request headers never forwarded: cookies, identity of the page, transport and conditionals. */
     static final Set<String> DROPPED_REQUEST_HEADERS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
@@ -74,6 +89,7 @@ final class ExternalResourceProxy {
     private final Predicate<Uri> blocked;
     private final Predicate<Uri> allowed;
     private final boolean allowedHostsOnly;
+    private volatile boolean openCors = true;
 
     ExternalResourceProxy(String appOrigin, Predicate<Uri> blocked, Predicate<Uri> allowed, boolean allowedHostsOnly) {
         this.appOrigin = appOrigin;
@@ -83,6 +99,31 @@ final class ExternalResourceProxy {
         // The isolated activity runs in its own slot process: no cookie jar may ever attach the
         // user's cookies to a proxied request (or keep a server's Set-Cookie).
         if (CookieHandler.getDefault() != null) CookieHandler.setDefault(null);
+    }
+
+    /** The user's per-app switch "allow reading data from external sites" (default on). */
+    void setOpenCors(boolean open) { this.openCors = open; }
+
+    /** Installs (or moves) the process-wide HTTP cache the proxy uses; failure leaves caching off. */
+    static synchronized void installCache(File dir) {
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs()) { cacheInstalled = false; return; }
+            HttpResponseCache.install(dir, CACHE_BYTES);
+            cacheInstalled = true;
+        } catch (Exception error) {
+            cacheInstalled = false;
+        }
+    }
+
+    /** Web fonts are always fetched in CORS mode by CSS, so they need a CORS answer to load at all. */
+    static boolean isFontMime(String mime) {
+        return mime.startsWith("font/") || mime.startsWith("application/font-") || mime.startsWith("application/x-font-")
+            || mime.equals("application/vnd.ms-fontobject");
+    }
+
+    /** Whether the answer for this host and type may carry CORS headers (readable by page script). */
+    boolean corsAllowed(boolean hostAllowed, String mime) {
+        return openCors || hostAllowed || isFontMime(mime);
     }
 
     /** A navigation-style request (iframe document): left to the WebView, never proxied. */
@@ -306,7 +347,7 @@ final class ExternalResourceProxy {
                 if (!(connection instanceof HttpsURLConnection)) return refused("External request blocked by NativeKit policy", requestHeaders);
                 ((HttpsURLConnection) connection).setSSLSocketFactory(publicOnlyFactory());
                 connection.setInstanceFollowRedirects(false);
-                connection.setUseCaches(false);
+                connection.setUseCaches(cacheInstalled);
                 connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 connection.setReadTimeout(READ_TIMEOUT_MS);
                 connection.setRequestMethod("GET");
@@ -336,7 +377,7 @@ final class ExternalResourceProxy {
             }
             InputStream body = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
             if (body == null) body = new ByteArrayInputStream(new byte[0]);
-            Map<String, String> headers = corsHeaders(requestHeaders);
+            Map<String, String> headers = corsAllowed(hostAllowed, mime) ? corsHeaders(requestHeaders) : passiveHeaders();
             for (String name : COPIED_RESPONSE_HEADERS) {
                 String value = connection.getHeaderField(name);
                 if (value != null) headers.put(name, value);
@@ -361,6 +402,14 @@ final class ExternalResourceProxy {
         headers.put("Access-Control-Allow-Credentials", "true");
         headers.put("Access-Control-Expose-Headers", EXPOSED_HEADERS);
         headers.put("Vary", "Origin");
+        headers.put("Cross-Origin-Resource-Policy", "cross-origin");
+        headers.put("X-Content-Type-Options", "nosniff");
+        return headers;
+    }
+
+    /** No CORS: the resource still loads (CORP) as an image, media or no-cors load, but script cannot read it. */
+    static Map<String, String> passiveHeaders() {
+        Map<String, String> headers = new HashMap<>();
         headers.put("Cross-Origin-Resource-Policy", "cross-origin");
         headers.put("X-Content-Type-Options", "nosniff");
         return headers;

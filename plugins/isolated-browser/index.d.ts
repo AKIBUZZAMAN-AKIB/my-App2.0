@@ -48,6 +48,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     networkMode?: 'sandboxed' | 'hosts' | 'full';
     /** When true, media may autoplay without a user gesture in this isolated renderer. */
     mediaAutoplay?: boolean;
+    /** Android host proxy: readable (CORS) answers for every non-blocked host (default true). */
+    proxyReadAccess?: boolean;
     /**
      * Opt-in cross-origin isolation. When true the Android host sends COOP: same-origin and
      * COEP (credentialless on WebView 110+, else require-corp) on the app's documents and
@@ -113,6 +115,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   panelResponse(options: { sessionId: string; requestId: string; result?: string; error?: string }): Promise<void>;
   /** Deletes an app's isolated WebView site data (cookies, storage, cache); the app must be closed. */
   clearSiteData(options: { appId: string }): Promise<void>;
+  /** Android: real bytes of one app — bundle files, WebView profile data, WebView + proxy cache. */
+  appStorageUsage?(options: { appId: string }): Promise<{ bundle: number; data: number; cache: number }>;
   /**
    * Native mini-app policy store (Android: Keystore-encrypted SharedPreferences, iOS:
    * Keychain). Host JS reads it and requests changes; it never grants: register only
@@ -205,7 +209,7 @@ export interface NativeKitWebPlatformPlugin extends Plugin {
 
   // 4. File System Access (SAF)
   /** `entries` is empty when the user canceled the picker. */
-  fsPick(options: { appId: string; sessionId: string; mode: 'open' | 'save' | 'directory'; multiple?: boolean; mimeTypes: string[]; suggestedName?: string }): Promise<{ entries: WebPlatformFsPickedEntry[] }>;
+  fsPick(options: { appId: string; sessionId: string; mode: 'open' | 'save' | 'directory'; multiple?: boolean; mimeTypes: string[]; suggestedName?: string; writeAccess?: boolean; initialUri?: string }): Promise<{ entries: WebPlatformFsPickedEntry[] }>;
   /** Reads at most 1 MiB from `offset`; `data` is Base64. */
   fsRead(options: { uri: string; offset: number; length: number }): Promise<{ data: string; size: number; type: string; lastModified: number }>;
   fsWriteBegin(options: { uri: string; keepExistingData?: boolean; maxBytes?: number }): Promise<{ writer: string; size: number }>;
@@ -227,7 +231,7 @@ export interface NativeKitWebPlatformPlugin extends Plugin {
 
   // 7. speechSynthesis (progress arrives as webPlatformEvent, channel 'speechSynthesis')
   ttsVoices(): Promise<{ voices: WebPlatformSpeechVoice[] }>;
-  ttsSpeak(options: { id: string; text: string; lang?: string; voiceURI?: string; rate?: number; pitch?: number; volume?: number }): Promise<void>;
+  ttsSpeak(options: { id: string; sessionId?: string; text: string; lang?: string; voiceURI?: string; rate?: number; pitch?: number; volume?: number }): Promise<void>;
   ttsStop(options: { id: string }): Promise<void>;
   ttsPause(options: { id: string }): Promise<void>;
   ttsResume(options: { id: string }): Promise<void>;

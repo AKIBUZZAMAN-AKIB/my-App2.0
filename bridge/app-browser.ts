@@ -183,6 +183,12 @@ type AppPolicy = {
   networkMode: AppBrowserNetworkMode;
   mediaAutoplay: boolean;
   /**
+   * "Allow reading data from external sites" (default on). Off: the Android host proxy answers
+   * CORS only for the app's allowed hosts and web fonts, so page script cannot read other sites.
+   * Blocked hosts are never proxied either way, and no cookie or login is ever sent.
+   */
+  proxyReadAccess?: boolean;
+  /**
    * The user's own choice for cross-origin isolation: 'manifest' follows the app's
    * `crossOriginIsolated` flag, 'on' / 'off' override it for this app.
    */
@@ -325,6 +331,7 @@ function normalizePolicy(policy: Partial<AppPolicy> & Pick<AppPolicy, 'appId' | 
     blockedHosts: Array.isArray(policy.blockedHosts) ? policy.blockedHosts.filter((host): host is string => typeof host === 'string' && host.length > 0) : [],
     networkMode: normalizeAppBrowserNetworkMode(policy.networkMode),
     mediaAutoplay: policy.mediaAutoplay === true,
+    ...(policy.proxyReadAccess === false ? { proxyReadAccess: false } : {}),
     crossOriginIsolation: normalizeAppBrowserCrossOriginIsolation(policy.crossOriginIsolation),
     colorScheme: normalizeAppBrowserColorScheme(policy.colorScheme),
     updatedAt: typeof policy.updatedAt === 'string' ? policy.updatedAt : new Date().toISOString(),
@@ -1104,6 +1111,28 @@ function sandboxFileData(value: unknown, encoding: unknown): { data: string; enc
   }
   if (textEncoder.encode(data).length > 1_835_008 || bytes > 1_835_008) throw new Error('A brokered filesystem write is limited to 1,835,008 encoded bytes');
   return { data, ...(normalizedEncoding ? { encoding: normalizedEncoding } : {}), bytes };
+}
+
+/**
+ * The app's real storage, one source for the Storage page and navigator.storage.estimate():
+ * data = WebView profile data (IndexedDB, localStorage, cookies) + sandbox files; cache =
+ * WebView cache + proxy cache; bundle = the app's own files. Where the platform cannot measure
+ * the WebView profile (iOS, web) only the sandbox files are counted.
+ */
+export async function appStorageUsage(nativeKit: any, appId: string): Promise<{ bundle: number; data: number; cache: number; total: number }> {
+  const sandbox = await sandboxFilesystemUsage(nativeKit, appId);
+  let bundle = 0; let data = 0; let cache = 0;
+  const plugin = NativeKitIsolatedBrowser as any;
+  if (typeof plugin?.appStorageUsage === 'function') {
+    try {
+      const measured = await plugin.appStorageUsage({ appId });
+      bundle = Number(measured?.bundle) || 0;
+      data = Number(measured?.data) || 0;
+      cache = Number(measured?.cache) || 0;
+    } catch { /* not available on this platform */ }
+  }
+  data += sandbox.bytes;
+  return { bundle, data, cache, total: bundle + data + cache };
 }
 
 export async function sandboxFilesystemUsage(nativeKit: any, appId: string): Promise<{ bytes: number; files: number }> {
@@ -3849,6 +3878,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               allowDirectNetwork: directWebNetworkAllowed(policy),
               networkMode: policy.networkMode ?? 'full',
               mediaAutoplay: policy.mediaAutoplay === true,
+              proxyReadAccess: policy.proxyReadAccess !== false,
               // Opt-in COOP + COEP (docs/MINI-APP-WEB-RUNTIME.md): off unless the app or the user asked.
               crossOriginIsolated: crossOriginIsolationRequested(app.manifest, policy),
               colorScheme: policy.colorScheme ?? 'dark',
@@ -3958,6 +3988,16 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       policy.updatedAt = new Date().toISOString();
       const normalized = normalizePolicy(policy);
       await idbPut('policies', normalized);
+      return normalized;
+    },
+    /** "Allow reading data from external sites" through the host proxy (default on); the app restarts. */
+    setProxyReadAccess: async (appId: string, enabled: boolean) => {
+      const app = await getApp(appId); const policy = await getPolicy(app);
+      policy.proxyReadAccess = !!enabled;
+      policy.updatedAt = new Date().toISOString();
+      const normalized = normalizePolicy(policy);
+      await idbPut('policies', normalized);
+      await stopAppSessions(appId);
       return normalized;
     },
     networkStats: async (appId?: string) => {

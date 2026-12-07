@@ -144,6 +144,7 @@ public class IsolatedBrowserActivity extends Activity {
     static final String EXTRA_NETWORK_MODE = "networkMode";
     static final String EXTRA_COLOR_SCHEME = "colorScheme";
     static final String EXTRA_MEDIA_AUTOPLAY = "mediaAutoplay";
+    static final String EXTRA_PROXY_READ_ACCESS = "proxyReadAccess";
     /** Opt-in cross-origin isolation (docs/MINI-APP-WEB-RUNTIME.md). Off: no COOP, no COEP. */
     static final String EXTRA_CROSS_ORIGIN_ISOLATED = "crossOriginIsolated";
     /**
@@ -220,6 +221,8 @@ public class IsolatedBrowserActivity extends Activity {
      */
     private static volatile IsolatedBrowserActivity serviceWorkerOwner;
     private boolean mediaAutoplay;
+    /** The user's per-app switch "allow reading data from external sites" (default on). */
+    private boolean proxyReadAccess = true;
     /** True only when the app (manifest) or the user opted in to cross-origin isolation. */
     private boolean crossOriginIsolated;
     /** COEP value sent when isolated: "credentialless" or "require-corp"; null when not isolated. */
@@ -421,6 +424,7 @@ public class IsolatedBrowserActivity extends Activity {
                 if (!allowDirectNetwork && !MODE_FULL.equals(networkMode)) networkMode = MODE_SANDBOXED;
             }
             mediaAutoplay = intent.getBooleanExtra(EXTRA_MEDIA_AUTOPLAY, false);
+            proxyReadAccess = intent.getBooleanExtra(EXTRA_PROXY_READ_ACCESS, true);
             crossOriginIsolated = intent.getBooleanExtra(EXTRA_CROSS_ORIGIN_ISOLATED, false);
             embedderPolicy = crossOriginIsolated ? chooseEmbedderPolicy() : null;
             hangTerminationDelayMs = Math.max(1_000L, Math.min(30_000L, intent.getLongExtra(EXTRA_HANG_DELAY, 4_000L)));
@@ -632,7 +636,14 @@ public class IsolatedBrowserActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(false);
         webView.setWebChromeClient(new GatedChromeClient());
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> startDownload(url));
-        if (networkAllowsProxy()) proxy = new ExternalResourceProxy(origin, this::hostBlocked, this::hostAllowed, MODE_HOSTS.equals(networkMode));
+        if (networkAllowsProxy()) {
+            ExternalResourceProxy created = new ExternalResourceProxy(origin, this::hostBlocked, this::hostAllowed, MODE_HOSTS.equals(networkMode));
+            created.setOpenCors(proxyReadAccess);
+            // An HTTP cache for proxied loads, one per app (no cookies are ever sent, so a cached
+            // answer never carries another identity).
+            ExternalResourceProxy.installCache(new File(getCacheDir(), "proxy-http/" + MiniAppDataDirectories.suffixFor(appId)));
+            proxy = created;
+        }
         webView.setWebViewClient(new GuardedClient());
         boolean serviceWorkersRouted = installServiceWorkerClient(profilePartition);
 

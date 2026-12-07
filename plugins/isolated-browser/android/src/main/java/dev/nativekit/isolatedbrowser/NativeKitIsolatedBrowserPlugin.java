@@ -178,6 +178,28 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
      * IndexedDB, cache) for one app while keeping its staged package. Used by the
      * mini-app control panel's "Clear app data" after the session has closed.
      */
+    /**
+     * The real storage of one app, the same numbers the settings page and
+     * navigator.storage.estimate() show: bundle, WebView data and WebView + proxy cache.
+     */
+    @PluginMethod
+    public void appStorageUsage(PluginCall call) {
+        final String appId;
+        try { appId = required(call, "appId"); } catch (Exception error) { call.reject(message(error), error); return; }
+        new Thread(() -> {
+            try {
+                long[] web = MiniAppDataDirectories.usage(MiniAppProcessSlots.dataDir(getContext()), getContext().getCacheDir(), appId);
+                long proxyCache = MiniAppDataDirectories.treeSize(new java.io.File(getContext().getCacheDir(), "proxy-http/" + MiniAppDataDirectories.suffixFor(appId)));
+                long bundle = MiniAppDataDirectories.treeSize(new java.io.File(new java.io.File(IsolatedAppStore.root(getContext()), "apps"), IsolatedAppStore.appKey(appId)));
+                JSObject result = new JSObject();
+                result.put("bundle", bundle);
+                result.put("data", web[0]);
+                result.put("cache", web[1] + proxyCache);
+                call.resolve(result);
+            } catch (Exception error) { call.reject(message(error), error); }
+        }, "miniapp-storage-usage").start();
+    }
+
     @PluginMethod
     public void clearSiteData(PluginCall call) {
         try {
@@ -202,6 +224,8 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
                 // process is killed and reaped first, then the directories are deleted
                 // and confirmed gone, else this rejects (fail closed).
                 MiniAppProcessSlots.deleteAppData(getContext(), appId);
+                // The host proxy's per-app HTTP cache goes with the rest of the app's data.
+                deleteTree(new java.io.File(getContext().getCacheDir(), "proxy-http/" + MiniAppDataDirectories.suffixFor(appId)));
             } catch (Exception error) {
                 call.reject(message(error), error);
                 return;
@@ -211,6 +235,13 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
                 else call.resolve();
             });
         }, "miniapp-data-delete").start();
+    }
+
+    private static void deleteTree(java.io.File file) {
+        java.io.File[] children = file.listFiles();
+        if (children != null) for (java.io.File child : children) deleteTree(child);
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     private interface CleanupDone { void done(String error); }
@@ -330,6 +361,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(IsolatedBrowserActivity.EXTRA_NETWORK_MODE, call.getString("networkMode", ""));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_COLOR_SCHEME, call.getString("colorScheme", "dark"));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_MEDIA_AUTOPLAY, Boolean.TRUE.equals(call.getBoolean("mediaAutoplay", false)));
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_PROXY_READ_ACCESS, !Boolean.FALSE.equals(call.getBoolean("proxyReadAccess", true)));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_CROSS_ORIGIN_ISOLATED, Boolean.TRUE.equals(call.getBoolean("crossOriginIsolated", false)));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_HANG_DELAY, requiredLong(call, "hangTerminationDelayMs"));
             intent.putExtra(PageAgentHost.EXTRA_ENABLED, !Boolean.FALSE.equals(call.getBoolean("pageAgent", Boolean.TRUE)));

@@ -38,9 +38,10 @@ export const storageManagerFeature: WebApiFeature = {
       capability: 'storageManager',
       run: async (context) => {
         const session = requireSession(context);
-        const { sandboxFilesystemUsage } = await import('../app-browser');
-        const usage = await sandboxFilesystemUsage(nativeKit, session.app.id);
-        return { usage: usage.bytes, quota: SANDBOX_QUOTA_BYTES };
+        const { appStorageUsage } = await import('../app-browser');
+        const usage = await appStorageUsage(nativeKit, session.app.id);
+        // The same total the app's Storage page shows: data + cache (the bundle is not the page's).
+        return { usage: usage.data + usage.cache, quota: SANDBOX_QUOTA_BYTES };
       },
     },
     'storageManager.persist': {

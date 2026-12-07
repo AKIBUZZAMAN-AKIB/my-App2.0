@@ -62,6 +62,8 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
       'fileSystem.list': { kind: 'handle', tier: 'medium' },
       'fileSystem.getEntry': { kind: 'handle', tier: 'medium' },
       'fileSystem.removeEntry': { kind: 'handle', tier: 'medium' },
+      // readwrite on a handle opened read-only: the system picker (a folder) is the consent.
+      'fileSystem.requestPermission': { kind: 'handle', tier: 'userVisible' },
       'fileSystem.release': { kind: 'handle', tier: 'light' },
     },
   },

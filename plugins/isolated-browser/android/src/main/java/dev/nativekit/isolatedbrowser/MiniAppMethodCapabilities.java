@@ -142,6 +142,7 @@ final class MiniAppMethodCapabilities {
         methods.put("fileSystem.read", "fileSystemAccess");
         methods.put("fileSystem.release", "fileSystemAccess");
         methods.put("fileSystem.removeEntry", "fileSystemAccess");
+        methods.put("fileSystem.requestPermission", "fileSystemAccess");
         methods.put("fileSystem.showDirectoryPicker", "fileSystemAccess");
         methods.put("fileSystem.showOpenFilePicker", "fileSystemAccess");
         methods.put("fileSystem.showSaveFilePicker", "fileSystemAccess");
@@ -347,6 +348,7 @@ final class MiniAppMethodCapabilities {
         handle.add("fileSystem.list");
         handle.add("fileSystem.getEntry");
         handle.add("fileSystem.removeEntry");
+        handle.add("fileSystem.requestPermission");
         handle.add("fileSystem.release");
         handle.add("webPush.getSubscription");
         handle.add("webPush.unsubscribe");

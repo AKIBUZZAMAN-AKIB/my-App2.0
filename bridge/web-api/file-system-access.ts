@@ -19,7 +19,15 @@ export const FS_CHUNK_BYTES = 1024 * 1024;
 export const FS_MAX_FILE_BYTES = 64 * 1024 * 1024;
 const FS_LIST_PAGE = 500;
 
-type FsEntry = { uri: string; name: string; kind: 'file' | 'directory'; writable: boolean; root: boolean; key: string };
+/**
+ * writable: the page holds readwrite permission now. canWrite: the grant and the provider allow
+ * a write, so requestPermission({ mode: 'readwrite' }) can upgrade without a new picker.
+ */
+type FsEntry = {
+  uri: string; name: string; kind: 'file' | 'directory'; writable: boolean; canWrite: boolean; root: boolean; key: string;
+  /** The folder listing one entries() walk pages through: fetched at offset 0, reused after. */
+  listing?: Array<{ name: string; kind: 'file' | 'directory' }>;
+};
 type FsWriter = { writer: string; file: string };
 
 const MIME = /^(\*|[a-z0-9!#$&^_.+-]+)\/(\*|[a-z0-9!#$&^_.+-]+)$/i;
@@ -60,9 +68,15 @@ function keyFor(session: WebApiSession, uri: string): string {
   return key;
 }
 
-function publish(session: WebApiSession, raw: any, root: boolean, writableDefault = false) {
+/**
+ * Read-only by default (the File System Access permission model): `writable` is true only when
+ * the caller says so (a save picker, a folder picked with mode 'readwrite', a child of a
+ * readwrite folder that the provider lets us write).
+ */
+function publish(session: WebApiSession, raw: any, root: boolean, writable = false) {
   const kind = raw?.kind === 'directory' ? 'directory' : 'file';
-  const entry: FsEntry = { uri: String(raw?.uri ?? ''), name: String(raw?.name ?? ''), kind, writable: raw?.writable === true || writableDefault, root, key: '' };
+  const canWrite = raw?.writable === true;
+  const entry: FsEntry = { uri: String(raw?.uri ?? ''), name: String(raw?.name ?? ''), kind, writable: writable && (canWrite || (root && kind === 'file')), canWrite, root, key: '' };
   if (!entry.uri) throw webApiError('OPERATION', 'The picker returned no document');
   entry.key = keyFor(session, entry.uri);
   const handle = putHandle(session, kind === 'directory' ? 'fsdir' : 'fsfile', entry);
@@ -79,17 +93,23 @@ async function pick(context: any, mode: 'open' | 'save' | 'directory', options: 
   const mimeTypes = mode === 'directory' ? [] : pickerMimeTypes(options?.types);
   const suggestedName = options?.suggestedName == null ? undefined : validEntryName(options.suggestedName);
   return exclusive(session, 'file picker', async () => {
-    const result = await plugin.fsPick({ appId: session.app.id, sessionId: session.id, mode, multiple: mode === 'open' && options?.multiple === true, mimeTypes, ...(suggestedName ? { suggestedName } : {}) });
+    // A folder is read-only unless the page asked for mode 'readwrite' (then the system picker
+    // asks for write access too); an opened file starts read-only, a saved file is writable.
+    const readwrite = mode === 'save' || (mode === 'directory' && options?.mode === 'readwrite');
+    const result = await plugin.fsPick({
+      appId: session.app.id, sessionId: session.id, mode, multiple: mode === 'open' && options?.multiple === true, mimeTypes,
+      ...(suggestedName ? { suggestedName } : {}), ...(mode === 'directory' ? { writeAccess: readwrite } : {}),
+    });
     const entries = Array.isArray(result?.entries) ? result.entries : [];
     if (!entries.length) throw webApiError('ABORTED', 'The user aborted a request.');
-    return entries.slice(0, mode === 'open' && options?.multiple === true ? 100 : 1).map((raw: any) => publish(session, raw, true, mode === 'save'));
+    return entries.slice(0, mode === 'open' && options?.multiple === true ? 100 : 1).map((raw: any) => publish(session, raw, true, readwrite));
   });
 }
 
 export const fileSystemAccessFeature: WebApiFeature = {
   id: 'fileSystemAccess',
   shims: ['showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker', 'FileSystemHandle', 'FileSystemFileHandle', 'FileSystemDirectoryHandle', 'FileSystemWritableFileStream'],
-  longMethods: ['fileSystem.showOpenFilePicker', 'fileSystem.showSaveFilePicker', 'fileSystem.showDirectoryPicker'],
+  longMethods: ['fileSystem.showOpenFilePicker', 'fileSystem.showSaveFilePicker', 'fileSystem.showDirectoryPicker', 'fileSystem.requestPermission'],
   methods: () => ({
     'fileSystem.showOpenFilePicker': { capability: 'fileSystemAccess', run: (context, [options]) => pick(context, 'open', options) },
     'fileSystem.showSaveFilePicker': { capability: 'fileSystemAccess', run: (context, [options]) => pick(context, 'save', options) },
@@ -141,10 +161,18 @@ export const fileSystemAccessFeature: WebApiFeature = {
         const session = requireSession(context);
         const dir = getHandle<FsEntry>(session, 'fsdir', options?.handle);
         const offset = boundedInt(options?.offset, 0, 10_000, 0);
-        const result = await webPlatformPlugin().fsList({ uri: dir.uri });
-        const all = (Array.isArray(result?.entries) ? result.entries : []).slice(0, 10_000);
-        const page = all.slice(offset, offset + FS_LIST_PAGE).map((item: any) => ({ name: String(item.name), kind: item.kind === 'directory' ? 'directory' : 'file' }));
-        return { entries: page, done: offset + FS_LIST_PAGE >= all.length };
+        // The folder is listed once per walk (offset 0); later pages come from that listing
+        // instead of listing the whole folder again for every page.
+        if (offset === 0 || !dir.listing) {
+          const result = await webPlatformPlugin().fsList({ uri: dir.uri });
+          dir.listing = (Array.isArray(result?.entries) ? result.entries : []).slice(0, 10_000)
+            .map((item: any) => ({ name: String(item.name), kind: item.kind === 'directory' ? 'directory' as const : 'file' as const }));
+        }
+        const all = dir.listing;
+        const page = all.slice(offset, offset + FS_LIST_PAGE);
+        const done = offset + FS_LIST_PAGE >= all.length;
+        if (done) dir.listing = undefined;
+        return { entries: page, done };
       },
     },
     'fileSystem.getEntry': {
@@ -155,8 +183,10 @@ export const fileSystemAccessFeature: WebApiFeature = {
         const name = validEntryName(options?.name);
         const kind = options?.kind === 'directory' ? 'directory' : 'file';
         const create = options?.create === true;
+        if (create && !dir.writable) throw webApiError('NOT_ALLOWED', 'The folder was not opened for writing; call requestPermission({ mode: "readwrite" }) first');
         const result = await webPlatformPlugin().fsGetEntry({ uri: dir.uri, name, kind, create });
-        return publish(session, { ...result, kind }, false, dir.writable || result?.writable === true);
+        // A child is writable only inside a readwrite folder, and only when the provider allows it.
+        return publish(session, { ...result, kind }, false, dir.writable);
       },
     },
     'fileSystem.removeEntry': {
@@ -164,8 +194,34 @@ export const fileSystemAccessFeature: WebApiFeature = {
       run: async (context, [options]) => {
         const session = requireSession(context);
         const dir = getHandle<FsEntry>(session, 'fsdir', options?.handle);
+        if (!dir.writable) throw webApiError('NOT_ALLOWED', 'The folder was not opened for writing; call requestPermission({ mode: "readwrite" }) first');
         await webPlatformPlugin().fsRemoveEntry({ uri: dir.uri, name: validEntryName(options?.name), recursive: options?.recursive === true });
         return {};
+      },
+    },
+    'fileSystem.requestPermission': {
+      capability: 'fileSystemAccess',
+      run: async (context, [options]) => {
+        const session = requireSession(context);
+        const [entry] = anyEntry(session, options?.handle);
+        if (options?.mode !== 'readwrite' || entry.writable) return { state: entry.writable || options?.mode !== 'readwrite' ? 'granted' : 'denied', writable: entry.writable };
+        // The grant already allows writing (a file the provider can write): upgrade in place.
+        if (entry.canWrite && entry.kind === 'file') { entry.writable = true; return { state: 'granted', writable: true }; }
+        // A picked folder held read-only: ask the system picker again, with write access, at that
+        // folder. The user picking the same folder is the consent.
+        if (entry.kind === 'directory' && entry.root) {
+          const plugin = webPlatformPlugin();
+          const result = await exclusive(session, 'file picker', () => plugin.fsPick({
+            appId: session.app.id, sessionId: session.id, mode: 'directory', multiple: false, mimeTypes: [], writeAccess: true, initialUri: entry.uri,
+          }));
+          const picked = Array.isArray(result?.entries) ? result.entries[0] : undefined;
+          if (picked && String(picked.uri ?? '') === entry.uri && picked.writable === true) {
+            entry.writable = true; entry.canWrite = true;
+            return { state: 'granted', writable: true };
+          }
+          if (picked?.uri && String(picked.uri) !== entry.uri) { try { await plugin.fsRelease({ uris: [String(picked.uri)] }); } catch { /* best effort */ } }
+        }
+        return { state: 'denied', writable: false };
       },
     },
     'fileSystem.release': {
@@ -232,11 +288,14 @@ export const fileSystemAccessFeature: WebApiFeature = {
         async queryPermission(descriptor) {
           const mode = descriptor && descriptor.mode === 'readwrite' ? 'readwrite' : 'read';
           await resolveHandle(this);
-          return mode === 'read' || state(this).writable ? 'granted' : 'denied';
+          // readwrite not held yet: requestPermission (or the first write) asks the user.
+          return mode === 'read' || state(this).writable ? 'granted' : 'prompt';
         }
         async requestPermission(descriptor) {
           requireActivation('requestPermission');
-          return this.queryPermission(descriptor);
+          const mode = descriptor && descriptor.mode === 'readwrite' ? 'readwrite' : 'read';
+          if (mode === 'read') { await resolveHandle(this); return 'granted'; }
+          return askWrite(this);
         }
       }
       class FileSystemFileHandle extends FileSystemHandle {
@@ -256,20 +315,41 @@ export const fileSystemAccessFeature: WebApiFeature = {
           return new File(parts, state(this).name, { type: (meta && meta.type) || '', lastModified: (meta && meta.lastModified) || Date.now() });
         }
         async createWritable(options) {
+          await ensureWritable(this);
           const handle = await resolveHandle(this);
           const opened = await callDom('fileSystem.write', [{ op: 'open', handle, keepExistingData: !!(options && options.keepExistingData) }], 'NotAllowedError');
           return makeWritable(opened.writer, Number(opened.size) || 0);
         }
+      }
+      // Every write (createWritable, getFileHandle({ create }), removeEntry) asks for readwrite
+      // first on a read-only handle; a denied prompt is a NotAllowedError.
+      async function askWrite(target) {
+        const handle = await resolveHandle(target);
+        if (state(target).writable) return 'granted';
+        try {
+          const result = await callDom('fileSystem.requestPermission', [{ handle, mode: 'readwrite' }], 'NotAllowedError');
+          if (result && result.writable === true) state(target).writable = true;
+          return result && result.state === 'granted' ? 'granted' : 'denied';
+        } catch (error) {
+          return 'denied';
+        }
+      }
+      async function ensureWritable(target) {
+        if (state(target).writable) return;
+        const result = await askWrite(target);
+        if (result !== 'granted') throw new DOMException('Write permission was not granted.', 'NotAllowedError');
       }
       class FileSystemDirectoryHandle extends FileSystemHandle {
         async getFileHandle(name, options) { return this.__child(name, 'file', options); }
         async getDirectoryHandle(name, options) { return this.__child(name, 'directory', options); }
         async __child(name, kind, options) {
           const text = checkName(name);
+          if (options && options.create) await ensureWritable(this);
           const result = await callDom('fileSystem.getEntry', [{ handle: await resolveHandle(this), name: text, kind, create: !!(options && options.create) }], 'NotFoundError');
           return fromResult(Object.assign({}, result, { kind }));
         }
         async removeEntry(name, options) {
+          await ensureWritable(this);
           await callDom('fileSystem.removeEntry', [{ handle: await resolveHandle(this), name: checkName(name), recursive: !!(options && options.recursive) }], 'NotFoundError');
         }
         async resolve(possibleDescendant) {
