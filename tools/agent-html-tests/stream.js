@@ -209,7 +209,8 @@ async function history(browser, w, hh, mobile, dark, tag) {
   // after each step settles, again from a ResizeObserver made then, so that reading too lands
   // after the app's compensation in the next frame. A rAF or plain timer reading would also see
   // the in-between layout no frame shows: on a busy machine a diagram can finish drawing just
-  // before the timer, and a synchronous read sees it a frame before the compensation.
+  // before the timer, and a synchronous read sees it a frame before the compensation. The
+  // starting position of each step is taken the same way, for the same reason.
   const up = await p.evaluate(async () => {
     const vp = document.querySelector('.aui-thread-viewport');
     let anchor = null; let y0 = 0; let max = 0;
@@ -221,10 +222,21 @@ async function history(browser, w, hh, mobile, dark, tag) {
       anchor = null;
       vp.scrollBy({ top: -700, behavior: 'instant' });
       await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-      const top = vp.getBoundingClientRect().top;
-      anchor = [...vp.querySelectorAll('.aui-md h3')].find((e) => e.getBoundingClientRect().top > top);
+      // Pick the anchor and its start position at paint time as well: a block that finished
+      // rendering just before this task has its new height, but the app's compensation for it
+      // runs in the next ResizeObserver pass. Read synchronously, the start is a layout no frame
+      // shows, and the compensation then shows up as a jump of the block's height change.
+      await new Promise((r) => {
+        const o = new ResizeObserver(() => {
+          o.disconnect();
+          const top = vp.getBoundingClientRect().top;
+          const a = [...vp.querySelectorAll('.aui-md h3')].find((e) => e.getBoundingClientRect().top > top);
+          if (a) { y0 = a.getBoundingClientRect().top; anchor = a; }
+          r();
+        });
+        o.observe(vp);
+      });
       if (!anchor) continue;
-      y0 = anchor.getBoundingClientRect().top;
       await new Promise((r) => setTimeout(r, 600));
       await painted();
     }
