@@ -27,7 +27,10 @@ name: iOS validation and IPA
 
 on:
   push:
-    branches: [main]
+    # web-api: the Simulator compile gate also runs on pushes there, so the isolated-browser
+    # Swift code (popup login, CSP) is compiled before the branch reaches main. Signed IPA export
+    # stays tags / dispatch only (see the signing gate below).
+    branches: [main, web-api]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
