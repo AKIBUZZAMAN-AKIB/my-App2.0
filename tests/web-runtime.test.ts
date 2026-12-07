@@ -1,13 +1,15 @@
 /**
- * Web runtime of the isolated renderer (WEB_API_TODO.md items 20-25): service worker routing,
- * COOP/COEP, the host proxy, 'wasm-unsafe-eval', workers, the probe rows and the page helpers
- * (NativeKit.webRuntime, NativeKit.http.fetch) run in a VM context.
+ * Web runtime of the isolated renderer (WEB_API_TODO.md items 20-31): service worker routing,
+ * opt-in COOP/COEP, popup login, the host proxy and its SSRF guard, 'wasm-unsafe-eval', workers,
+ * the stale service worker reset, the probe rows and the page helpers (NativeKit.webRuntime,
+ * NativeKit.http.fetch) run in a VM context.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { WEB_API_PRELUDE } from '../bridge/web-api/prelude';
-import { isStaleHostPwaWorker, webRuntimeFeature, WEB_RUNTIME_CAPABILITY_KEYS } from '../bridge/web-api/web-runtime';
+import { BUNDLE_MARKER_KEY, BUNDLE_RESET_SESSION_KEY, isStaleHostPwaWorker, serviceWorkerBundleResetSource, webRuntimeFeature, WEB_RUNTIME_CAPABILITY_KEYS } from '../bridge/web-api/web-runtime';
+import { crossOriginIsolationRequested, normalizeAppBrowserCrossOriginIsolation } from '../bridge/app-browser';
 import { WEB_API_FEATURES } from '../bridge/web-api';
 import { WEB_API_SHIMS, WEB_API_SHIM_SKIPPED } from '../bridge/mini-app-web-shims';
 
@@ -27,7 +29,7 @@ function androidPolicies(): string[] {
 }
 
 type Call = { method: string; args: any[] };
-function runtimePage(options: { isolated?: boolean; globals?: Record<string, unknown>; navigator?: Record<string, unknown>; http?: boolean; result?: any } = {}) {
+function runtimePage(options: { isolated?: boolean; requested?: boolean; sent?: { coop: string; coep: string }; globals?: Record<string, unknown>; navigator?: Record<string, unknown>; http?: boolean; result?: any } = {}) {
   const calls: Call[] = [];
   const kit: any = {
     call: (method: string, ...args: any[]) => {
@@ -39,7 +41,9 @@ function runtimePage(options: { isolated?: boolean; globals?: Record<string, unk
     capabilities: () => Promise.resolve({ appEnabled: true, capabilityDecisions: {}, methodDecisions: {} }),
   };
   if (options.http !== false) kit.http = { request: () => Promise.resolve({}) };
+  if (options.requested !== undefined) Object.defineProperty(kit, 'runtimeConfig', { value: Object.freeze({ crossOriginIsolation: 'opt-in', crossOriginIsolationRequested: options.requested }), enumerable: false });
   const window: any = { NativeKit: kit, crossOriginIsolated: options.isolated === true, isSecureContext: true };
+  if (options.sent) window.__NativeKitIsolation = Object.freeze({ ...options.sent });
   class Navigator {}
   const navigator: any = Object.assign(new Navigator(), options.navigator ?? {});
   const context: any = {
@@ -81,8 +85,8 @@ describe('item 20: service worker', () => {
     expect(source).toContain('if (!serviceWorkersRouted) WebViewCompat.addDocumentStartJavaScript(webView, SERVICE_WORKER_UNAVAILABLE, origins);');
     expect(source).toContain("'NotSupportedError'");
     expect(source).toContain('if (serviceWorkerOwner == this) serviceWorkerOwner = null;');
-    // The old inline routing is gone: one routeRequest for page + worker.
-    expect(source.match(/public WebResourceResponse shouldInterceptRequest/g)).toHaveLength(2);
+    // One routeRequest for page + worker; the third interceptor is the login popup's (item 27).
+    expect(source.match(/public WebResourceResponse shouldInterceptRequest/g)).toHaveLength(3);
   });
 
   it('keeps push and sync on NativeKit and documents iOS as unsupported', () => {
@@ -94,17 +98,72 @@ describe('item 20: service worker', () => {
   });
 });
 
-describe('item 21: COOP + COEP from the host', () => {
-  it('adds the isolation headers next to the CSP on every bundle response', () => {
+describe('items 21 + 26: opt-in COOP + COEP from the host', () => {
+  it('sends COOP and COEP only for an app that opted in, next to the CSP', () => {
     const source = activity();
     const csp = source.indexOf('headers.put("Content-Security-Policy"');
-    const coop = source.indexOf('headers.put("Cross-Origin-Opener-Policy", "same-origin");');
-    const coep = source.indexOf('headers.put("Cross-Origin-Embedder-Policy", "require-corp");');
+    const gate = source.indexOf('if (crossOriginIsolated && embedderPolicy != null) {', csp);
+    const coop = source.indexOf('headers.put("Cross-Origin-Opener-Policy", OPENER_POLICY_ISOLATED);', csp);
+    const coep = source.indexOf('headers.put("Cross-Origin-Embedder-Policy", embedderPolicy);', csp);
     expect(csp).toBeGreaterThan(0);
-    expect(coop).toBeGreaterThan(csp);
+    expect(gate).toBeGreaterThan(csp);
+    expect(coop).toBeGreaterThan(gate);
     expect(coep).toBeGreaterThan(coop);
+    // No unconditional isolation header anywhere any more.
+    expect(source).not.toContain('headers.put("Cross-Origin-Opener-Policy", "same-origin");');
+    expect(source).not.toContain('headers.put("Cross-Origin-Embedder-Policy", "require-corp");');
     expect(source).toContain('headers.put("Cross-Origin-Resource-Policy", "same-origin");');
-    expect(read('docs/MINI-APP-WEB-RUNTIME.md')).toContain('Why `require-corp` and not `credentialless`');
+    expect(source).toContain('crossOriginIsolated = intent.getBooleanExtra(EXTRA_CROSS_ORIGIN_ISOLATED, false);');
+    expect(source).toContain('embedderPolicy = crossOriginIsolated ? chooseEmbedderPolicy() : null;');
+  });
+
+  it('uses COOP same-origin (the only value that isolates) and COEP credentialless from WebView 110', () => {
+    const source = activity();
+    expect(source).toContain('static final String OPENER_POLICY_ISOLATED = "same-origin";');
+    expect(source).not.toMatch(/put\("Cross-Origin-Opener-Policy", "same-origin-allow-popups"\)/);
+    expect(source).toContain('static final int COEP_CREDENTIALLESS_MIN_CHROMIUM = 110;');
+    expect(source).toContain('WebViewCompat.getCurrentWebViewPackage(this)');
+    expect(source).toContain('return major >= COEP_CREDENTIALLESS_MIN_CHROMIUM ? "credentialless" : "require-corp";');
+    const doc = read('docs/MINI-APP-WEB-RUNTIME.md');
+    expect(doc).toContain('Why COOP `same-origin` and not `same-origin-allow-popups`');
+    expect(doc).toContain('Why `credentialless` first, `require-corp` as the fallback');
+  });
+
+  it('passes the opt-in from the manifest or the user to the native host and the page', () => {
+    expect(crossOriginIsolationRequested({}, undefined)).toBe(false);
+    expect(crossOriginIsolationRequested({ crossOriginIsolated: true }, { crossOriginIsolation: 'manifest' })).toBe(true);
+    expect(crossOriginIsolationRequested({ crossOriginIsolated: true }, { crossOriginIsolation: 'off' })).toBe(false);
+    expect(crossOriginIsolationRequested({}, { crossOriginIsolation: 'on' })).toBe(true);
+    expect(normalizeAppBrowserCrossOriginIsolation('maybe')).toBe('manifest');
+    const broker = read('bridge/app-browser.ts');
+    expect(broker).toContain('crossOriginIsolated: crossOriginIsolationRequested(app.manifest, policy),');
+    expect(broker).toContain('bootstrap: bootstrapSource(token, app, { crossOriginIsolationRequested: crossOriginIsolationRequested(app.manifest, policy) }),');
+    expect(broker).toContain("if (typeof value !== 'boolean') throw new Error('crossOriginIsolated must be true or false');");
+    expect(broker).toContain('setCrossOriginIsolation: async (appId: string, mode: string) => {');
+    expect(read('plugins/isolated-browser/android/src/main/java/dev/nativekit/isolatedbrowser/NativeKitIsolatedBrowserPlugin.java'))
+      .toContain('intent.putExtra(IsolatedBrowserActivity.EXTRA_CROSS_ORIGIN_ISOLATED, Boolean.TRUE.equals(call.getBoolean("crossOriginIsolated", false)));');
+    expect(read('plugins/isolated-browser/index.d.ts')).toContain('crossOriginIsolated?: boolean;');
+    expect(activity()).toContain('if (crossOriginIsolated && embedderPolicy != null) WebViewCompat.addDocumentStartJavaScript(webView, isolationInfoScript(), origins);');
+  });
+});
+
+describe('item 27: popup login', () => {
+  it('opens user-gesture popups in a WebView of the same profile that keeps window.opener', () => {
+    const source = activity();
+    expect(source).toContain('settings.setSupportMultipleWindows(popupsAllowed());');
+    expect(source).toContain('settings.setJavaScriptCanOpenWindowsAutomatically(false);');
+    expect(source).toContain('if (view != webView || !isUserGesture || !popupsAllowed() || resultMsg == null) return false;');
+    expect(source).toContain('transport.setWebView(popup);');
+    expect(source).toContain('WebViewCompat.setProfile(popup, IsolatedAppStore.profileName(appId));');
+    expect(source).toContain('@Override public void onCloseWindow(WebView window) {');
+    expect(source).toContain('if (request.isForMainFrame() && !popupNavigationAllowed(url)) return blockedResponse();');
+    expect(read('docs/MINI-APP-WEB-RUNTIME.md')).toContain('## 27. Popup login');
+  });
+
+  it('sets the WebView profile before any other WebView call', () => {
+    const source = activity();
+    const created = source.indexOf('webView = new WebView(this);');
+    expect(source.indexOf('WebViewCompat.setProfile(webView,', created)).toBeLessThan(source.indexOf('webView.addJavascriptInterface(', created));
   });
 });
 
@@ -112,6 +171,11 @@ describe('item 22: host proxy', () => {
   it('proxies external GET subresources only, never documents or bodies', () => {
     const source = activity();
     expect(source).toContain('"GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders())');
+    // Browser-like loading by default: the proxy only for require-corp isolation and for
+    // passive resources outside allowedHosts in hosts mode (item 28).
+    expect(source).toContain('if (proxiable && "require-corp".equals(embedderPolicy)) {');
+    const route = source.slice(source.indexOf('WebResourceResponse routeRequest('), source.indexOf('private String chooseEmbedderPolicy()'));
+    expect(route.indexOf('if (MODE_FULL.equals(networkMode)) { trackNetwork(url); return null; }')).toBeLessThan(route.lastIndexOf('if (proxiable) {'));
     expect(source).toContain('new ExternalResourceProxy(origin, this::hostBlocked, this::hostAllowed, MODE_HOSTS.equals(networkMode))');
     // Sandboxed (and hosts mode without hosts) never gets a proxy.
     expect(source).toContain('return MODE_FULL.equals(networkMode) || (MODE_HOSTS.equals(networkMode) && !allowedHosts.isEmpty());');
@@ -152,6 +216,25 @@ describe('item 22: host proxy', () => {
     expect(sandboxed).toContain("img-src 'self' data: blob:;");
     expect(sandboxed).toContain("connect-src 'self';");
     expect(sandboxed).not.toContain('https');
+  });
+
+  it('refuses private, local and special addresses on every hop and on the connected socket (item 28)', () => {
+    const source = proxy();
+    expect(source).toContain('return hostResolvesPublic(url.getHost());');
+    expect(source).toContain('InetAddress.getAllByName(host)');
+    expect(source).toContain('if (!isPublicAddress(address)) return false;');
+    for (const rule of ['if (a == 10) return false;', 'if (a == 127) return false;', 'if (a == 100 && (b & 0xc0) == 64) return false;', 'if (a == 169 && b == 254) return false;',
+      'if (a == 172 && (b & 0xf0) == 16) return false;', 'if (a == 192 && b == 168) return false;', 'if (a == 0) return false;', 'if ((first & 0xfe) == 0xfc) return false;',
+      'if (first == 0xfe && (second & 0xc0) == 0x80) return false;', 'return isPublicIpv4(raw, 12);']) expect(source).toContain(rule);
+    expect(source).toContain('host.equals("localhost") || host.endsWith(".localhost")');
+    // DNS rebinding: the address really connected to is checked before TLS starts.
+    expect(source).toContain('openConnection(Proxy.NO_PROXY)');
+    expect(source).toContain('((HttpsURLConnection) connection).setSSLSocketFactory(publicOnlyFactory());');
+    expect(source).toContain('@Override public Socket createSocket(Socket socket, String host, int port, boolean autoClose) throws IOException {\n            checked(socket);');
+    // Redirect hops pass the same check (the loop re-enters hopPermitted for every Location).
+    const loop = source.slice(source.indexOf('for (int hop = 0; ; hop++)'), source.indexOf('String contentType = connection.getContentType();'));
+    expect(loop).toContain('if (!hopPermitted(current))');
+    expect(loop).toContain('current = Uri.parse(new URL(new URL(current.toString()), location).toString());');
   });
 
   it('documents bodies and WebSocket instead of intercepting them', () => {
@@ -215,6 +298,18 @@ describe('item 24: workers and the runtime report', () => {
     const plain = runtimePage({ globals: { SharedArrayBuffer } });
     expect(plain.kit.webRuntime.capabilities()).toMatchObject({ crossOriginIsolated: false, sharedArrayBuffer: false, serviceWorker: false, worker: false });
   });
+
+  it('reports isolation as opt-in: requested, really active, and the headers sent (item 26)', () => {
+    const off = runtimePage({ requested: false, globals: { WebAssembly } });
+    expect(off.kit.webRuntime.capabilities().crossOriginIsolation).toEqual({ mode: 'opt-in', requested: false, active: false, coop: null, coep: null });
+    expect(off.kit.webRuntime.capabilities().webAssembly).toBe(true);
+    const on = runtimePage({ requested: true, isolated: true, sent: { coop: 'same-origin', coep: 'credentialless' }, globals: { SharedArrayBuffer } });
+    expect(on.kit.webRuntime.capabilities().crossOriginIsolation).toEqual({ mode: 'opt-in', requested: true, active: true, coop: 'same-origin', coep: 'credentialless' });
+    expect(Object.isFrozen(on.kit.webRuntime.capabilities().crossOriginIsolation)).toBe(true);
+    // Asked for but the WebView does not isolate (Android WebView today): reported, not faked.
+    const asked = runtimePage({ requested: true, isolated: false, sent: { coop: 'same-origin', coep: 'require-corp' }, globals: { SharedArrayBuffer } });
+    expect(asked.kit.webRuntime.capabilities()).toMatchObject({ crossOriginIsolated: false, sharedArrayBuffer: false, crossOriginIsolation: { requested: true, active: false } });
+  });
 });
 
 describe('item 22: NativeKit.http.fetch fallback', () => {
@@ -258,10 +353,80 @@ describe('item 22: NativeKit.http.fetch fallback', () => {
   });
 });
 
+describe('item 29: stale service worker after an app update', () => {
+  function resetPage(options: { marker?: string | null; registrations?: number; caches?: string[]; top?: boolean; session?: string | null } = {}) {
+    const local = new Map<string, string>(); const session = new Map<string, string>();
+    if (options.marker != null) local.set(BUNDLE_MARKER_KEY, options.marker);
+    if (options.session != null) session.set(BUNDLE_RESET_SESSION_KEY, options.session);
+    const unregistered: number[] = []; const deleted: string[] = []; let reloads = 0;
+    const registrations = Array.from({ length: options.registrations ?? 0 }, (_, index) => ({ unregister: () => { unregistered.push(index); return Promise.resolve(true); } }));
+    const names = [...(options.caches ?? [])];
+    const storage = (map: Map<string, string>) => ({ getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => { map.set(key, value); } });
+    const window: any = { localStorage: storage(local), sessionStorage: storage(session) };
+    window.top = options.top === false ? {} : window;
+    const context: any = {
+      window, Promise, Array, JSON,
+      navigator: { serviceWorker: { getRegistrations: () => Promise.resolve(registrations) } },
+      caches: { keys: () => Promise.resolve(names), delete: (name: string) => { deleted.push(name); return Promise.resolve(true); } },
+      location: { reload: () => { reloads++; } },
+    };
+    return { context, local, unregistered, deleted, reloads: () => reloads };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('clears old registrations and caches once when the bundle changes, then reloads', async () => {
+    const page = resetPage({ marker: 'old', registrations: 2, caches: ['v1', 'runtime'] });
+    runInNewContext(serviceWorkerBundleResetSource('new'), page.context);
+    await settle();
+    expect(page.unregistered).toEqual([0, 1]);
+    expect(page.deleted).toEqual(['v1', 'runtime']);
+    expect(page.local.get(BUNDLE_MARKER_KEY)).toBe('new');
+    expect(page.reloads()).toBe(1);
+  });
+
+  it('does nothing for the same bundle, in a subframe, or twice in one session', async () => {
+    const same = resetPage({ marker: 'v', registrations: 1, caches: ['a'] });
+    runInNewContext(serviceWorkerBundleResetSource('v'), same.context);
+    const frame = resetPage({ marker: 'old', registrations: 1, top: false });
+    runInNewContext(serviceWorkerBundleResetSource('new'), frame.context);
+    const again = resetPage({ marker: 'old', registrations: 1, session: 'new' });
+    runInNewContext(serviceWorkerBundleResetSource('new'), again.context);
+    await settle();
+    expect(same.unregistered).toEqual([]);
+    expect(same.deleted).toEqual([]);
+    expect(frame.unregistered).toEqual([]);
+    expect(again.unregistered).toEqual([0]);
+    expect(again.reloads()).toBe(0);
+  });
+
+  it('records the bundle on a first launch without reloading when nothing was cached', async () => {
+    const page = resetPage({});
+    runInNewContext(serviceWorkerBundleResetSource('first'), page.context);
+    await settle();
+    expect(page.local.get(BUNDLE_MARKER_KEY)).toBe('first');
+    expect(page.reloads()).toBe(0);
+  });
+
+  it('runs at document start from the bootstrap, before the app scripts', () => {
+    const broker = read('bridge/app-browser.ts');
+    expect(broker).toContain('${serviceWorkerBundleResetSource(app.integrity)}');
+    expect(read('docs/MINI-APP-WEB-RUNTIME.md')).toContain('## 29. App updates and old service workers');
+  });
+});
+
+describe('item 30: Android compile check in CI', () => {
+  it('compiles the Android project on pushes to web-api without touching Verify', () => {
+    const workflow = read('.github/workflows/android-compile.yml');
+    expect(workflow).toContain('branches: [web-api]');
+    expect(workflow).toContain('./gradlew --no-daemon --max-workers=2 assembleDebug');
+    expect(workflow).toContain('npm run ci:android');
+  });
+});
+
 describe('item 25: probe rows', () => {
   it('lists every runtime row and ships its worker files', () => {
     const page = read('examples/web-api-probe/index.html');
-    for (const row of ['Worker (classic)', 'Worker (module)', 'Worker (blob)', 'SharedWorker', 'MessageChannel (worker to worker)', 'BroadcastChannel', 'Transferable (ArrayBuffer)', 'OffscreenCanvas (worker)', 'crossOriginIsolated', 'SharedArrayBuffer', 'Atomics.wait in a worker', 'WASM compile', 'WASM thread (shared memory)', 'SW register']) {
+    for (const row of ['Cross-origin isolation (opt-in)', 'Worker (classic)', 'Worker (module)', 'Worker (blob)', 'SharedWorker', 'MessageChannel (worker to worker)', 'BroadcastChannel', 'Transferable (ArrayBuffer)', 'OffscreenCanvas (worker)', 'crossOriginIsolated', 'SharedArrayBuffer', 'Atomics.wait in a worker', 'WASM compile', 'WASM thread (shared memory)', 'SW register']) {
       expect(page).toContain(`['${row}',`);
     }
     expect(page).toContain("navigator.serviceWorker.register('sw.js')");

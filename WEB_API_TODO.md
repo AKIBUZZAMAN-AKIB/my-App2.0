@@ -184,16 +184,16 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - iOS: not supported (documented).
 
 ### 21. COOP + COEP (set by the host)
-- [x] Every bundle response: `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin`, next to the CSP. `crossOriginIsolated`, `SharedArrayBuffer`, `Atomics` enabled.
-- `require-corp` chosen over `credentialless`: the host proxy adds CORP to every external subresource, and `require-corp` works on every WebView version (reason in the doc).
+- [x] Superseded by item 26: COOP/COEP are now opt-in per app. Every bundle response keeps `Cross-Origin-Resource-Policy: same-origin` next to the CSP.
 
 ### 22. Host proxy for external resources
+- [x] Narrowed by item 28: the proxy is used only for isolated apps on COEP `require-corp` and for passive resources outside `allowedHosts` in `hosts` mode; otherwise the WebView loads like a browser.
 - [x] `ExternalResourceProxy`: external GET subresources fetched from the device without cookies, answered with `Access-Control-Allow-Origin` (app origin), `Cross-Origin-Resource-Policy: cross-origin`, `nosniff`; https-only redirects, blocked hosts refused on every hop.
 - [x] CSP: images / fonts / media from any `https:` origin, scripts only from the app's allowed hosts (`hosts` and `full` modes); the proxy refuses a JavaScript response from any other host, and in `hosts` mode non-passive types from hosts outside `allowedHosts`.
 - [x] POST/PUT bodies: `NativeKit.http.fetch(input, init)` (fetch-shaped, real `Response`) over the `http` capability. WebSocket is not intercepted (documented).
 
 ### 23. WebAssembly
-- [x] `'wasm-unsafe-eval'` (never `'unsafe-eval'`) in the mini-app CSP: Android, iOS and the iframe fallback. WASM threads work with shared memory on Android. Artifact mode unchanged.
+- [x] `'wasm-unsafe-eval'` (never `'unsafe-eval'`) in the mini-app CSP: Android, iOS and the iframe fallback, with or without isolation. WASM threads need isolation (opt-in, and a WebView that isolates). Artifact mode unchanged.
 
 ### 24. Workers and communication
 - [x] Dedicated Worker (classic, module, blob), MessageChannel / MessagePort worker-to-worker, BroadcastChannel, transferables, OffscreenCanvas run under the CSP (`worker-src 'self' blob:`). `NativeKit.webRuntime.capabilities()` reports real support.
@@ -202,6 +202,33 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 ### 25. Probe + tests
 - [x] Probe runtime rows: Worker, module Worker, blob Worker, SharedWorker, MessageChannel, BroadcastChannel, transferables, OffscreenCanvas, crossOriginIsolated, SharedArrayBuffer, Atomics.wait in a worker, WASM compile, WASM thread, SW register (`probe-worker.js`, `probe-module-worker.js`, `sw.js`).
 - [x] Tests: `tests/web-runtime.test.ts`.
+
+### 26. Opt-in cross-origin isolation
+- [x] Default: no COOP, no COEP (like a normal site). Manifest `"crossOriginIsolated": true` (boolean only) or the user's per-app override `appBrowser.setCrossOriginIsolation(appId, 'manifest' | 'on' | 'off')` turns it on; the broker passes `crossOriginIsolated` to the native host.
+- [x] Opted in: COOP `same-origin` + COEP `credentialless` on WebView/Chromium 110+ (`WebViewCompat.getCurrentWebViewPackage`), else `require-corp` (the proxy adds CORP). Documents and worker scripts alike.
+- [x] `NativeKit.webRuntime.capabilities().crossOriginIsolation` = `{ mode: 'opt-in', requested, active, coop, coep }`; the probe row "Cross-origin isolation (opt-in)" shows it.
+- Documented: Android WebView does not isolate today (single renderer per app; Chromium issue 40914606, Won't Fix), so `active` stays false and SharedArrayBuffer stays unavailable even when requested. Nothing is faked.
+
+### 27. Popup login
+- [x] Android: `window.open()` with a user gesture opens a popup WebView (same per-app profile, `window.opener` kept, `window.close()` works, Close bar + Back), no NativeKit bridge inside it; top-level navigation limited to the app origin and the hosts its network mode allows; none in `sandboxed` mode.
+- Documented: COOP `same-origin-allow-popups` + COEP is NOT cross-origin isolated (HTML spec, MDN, web.dev), so it is never sent; popups keep `window.opener` because isolation is off by default. With isolation on, use the redirect flow or a same-origin callback page + BroadcastChannel.
+- Documented: iOS keeps popups blocked (the popup must share the opener's configuration, which carries the bootstrap).
+
+### 28. Host proxy security + browser-like loading
+- [x] SSRF guard on the first request and every redirect hop: local names refused, every resolved address must be public (private, loopback, link-local, CGNAT, multicast, unspecified, reserved, documentation, ULA, IPv4-mapped / NAT64 / 6to4 judged by the embedded IPv4).
+- [x] DNS rebinding: `Proxy.NO_PROXY` + a TLS socket factory that checks the address actually connected to before TLS.
+- [x] Proxy only where needed (see item 22); everything else is the WebView's own loading.
+
+### 29. Stale service worker after an app update
+- [x] Bootstrap compares the bundle integrity with the one the origin last ran; on change it unregisters all service worker registrations, deletes all Cache Storage, and reloads once (session guard). App data (localStorage, IndexedDB, cookies) kept.
+
+### 30. CI: Android compile check
+- [x] `.github/workflows/android-compile.yml`: on push to `web-api`, `npm ci`, `prepare:native`, `ci:android`, `./gradlew assembleDebug`. `verify.yml` unchanged.
+
+### 31. Native review
+- [x] `IsolatedBrowserActivity`: `WebViewCompat.setProfile` moved before the first other WebView call (androidx.webkit requires it); the old `onCreateWindow` / `onBackPressed` merged into the popup ones. Compiles with `assembleDebug`.
+- [x] `ExternalResourceProxy`: reviewed; SSRF guard added.
+- [x] `IsolatedBrowserViewController.swift`: the only change was `'wasm-unsafe-eval'` inside the CSP strings; correct. iOS compile runs only in `ios.yml` (main / pull requests).
 
 ## SKIP (documented in `WEB_API_SHIM_SKIPPED`)
 
