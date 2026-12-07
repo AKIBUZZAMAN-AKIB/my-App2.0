@@ -14,7 +14,7 @@
  * cleanupApp functions the bridge enforces on every native call.
  */
 
-export const MINI_APP_PANEL_ACTIONS = Object.freeze(['snapshot', 'setCapability', 'setMethod', 'setNetworkMode', 'setAllowedHosts', 'setBlockedHosts', 'clearData', 'clearActivity', 'close'] as const);
+export const MINI_APP_PANEL_ACTIONS = Object.freeze(['snapshot', 'setCapability', 'setMethod', 'setNetworkMode', 'setAllowedHosts', 'setBlockedHosts', 'clearData', 'clearActivity', 'close', 'setProxyReadAccess', 'setSandbox', 'resetPermissions', 'setHostBlocked', 'clearCache'] as const);
 export type MiniAppPanelAction = typeof MINI_APP_PANEL_ACTIONS[number];
 
 export type MiniAppPanelRequest =
@@ -26,7 +26,24 @@ export type MiniAppPanelRequest =
   | { action: 'setBlockedHosts'; hosts: string[] }
   | { action: 'clearData' }
   | { action: 'clearActivity' }
-  | { action: 'close' };
+  | { action: 'close' }
+  | { action: 'setProxyReadAccess'; enabled: boolean }
+  | { action: 'setSandbox'; enabled: boolean }
+  | { action: 'resetPermissions' }
+  | { action: 'setHostBlocked'; host: string; blocked: boolean }
+  | { action: 'clearCache' };
+
+/**
+ * Sensitive capabilities that "Sandbox mode" turns off (device sensors, personal data and
+ * hardware). The previous decisions are kept in the policy and restored when it is turned off.
+ */
+export const SANDBOX_SENSITIVE_CAPABILITIES = Object.freeze([
+  'camera', 'cameraCapture', 'microphone', 'location', 'backgroundLocation', 'geolocation',
+  'contactPicker', 'clipboardRead', 'bluetooth', 'serial', 'nfc', 'fileSystemAccess', 'speechRecognition',
+] as const);
+
+/** Storage use above this share of the quota is flagged on the Storage page. */
+export const STORAGE_WARNING_RATIO = 0.9;
 
 import { WEB_API_POLICY_ITEMS } from './web-api/policy';
 
@@ -127,6 +144,16 @@ export function parseMiniAppPanelRequest(action: unknown, payload: unknown): Min
       }
       return { action, hosts };
     }
+    case 'setProxyReadAccess':
+    case 'setSandbox':
+      if (typeof body.enabled !== 'boolean') throw new Error('enabled must be true or false');
+      return { action, enabled: body.enabled };
+    case 'setHostBlocked': {
+      const host = typeof body.host === 'string' ? body.host.trim() : '';
+      if (!host || host.length > 300 || /[\s/\\]/.test(host)) throw new Error('Invalid site');
+      if (typeof body.blocked !== 'boolean') throw new Error('blocked must be true or false');
+      return { action, host, blocked: body.blocked };
+    }
     default:
       return { action } as MiniAppPanelRequest;
   }
@@ -153,6 +180,8 @@ export type MiniAppPanelInput = {
     blockedHosts?: string[];
     customHosts?: boolean;
     networkMode?: string;
+    proxyReadAccess?: boolean;
+    sandbox?: { networkMode?: string; capabilityDecisions?: Record<string, Decision> } | null;
   };
   capabilities: readonly string[];
   /** method -> capability, from the bridge's method table. */
@@ -162,7 +191,7 @@ export type MiniAppPanelInput = {
   /** Audit rows for this app, any order. */
   audit: Array<{ method: string; capability: string; outcome: string; timestamp: string; durationMs: number; error?: string }>;
   auditLimit: number;
-  netUsage?: { count: number; hosts: Record<string, number>; updatedAt?: string } | null;
+  netUsage?: { count: number; hosts: Record<string, number>; updatedAt?: string; proxied?: number; lastSeen?: Record<string, string>; proxiedHosts?: Record<string, number> } | null;
   usage?: Record<string, any> | null;
   usageError?: string;
   /** Capabilities the host build does not provide (feature flags off). */
@@ -222,7 +251,15 @@ export function buildMiniAppPanelSnapshot(input: MiniAppPanelInput): Record<stri
   const hosts = Object.entries(net.hosts ?? {})
     .filter(([, count]) => Number.isFinite(count) && count > 0)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([host, count]) => ({ host, count }));
+    .map(([host, count]) => {
+      const row: { host: string; count: number; lastSeen?: string; proxied?: number; blocked?: boolean } = { host, count };
+      const seen = net.lastSeen?.[host];
+      if (seen) row.lastSeen = seen;
+      const proxied = Number(net.proxiedHosts?.[host]) || 0;
+      if (proxied > 0) row.proxied = proxied;
+      if (hostIsBlocked(host, policy.blockedHosts ?? [])) row.blocked = true;
+      return row;
+    });
 
   const entries = [...input.audit]
     .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
@@ -255,6 +292,25 @@ export function buildMiniAppPanelSnapshot(input: MiniAppPanelInput): Record<stri
     const active = usage.active ?? {};
     rows.push({ label: 'Active subscriptions', value: String(Number(active.subscriptions) || 0) });
     storage = { ok: true, rows, filesystemBytes: s.filesystem ? Number(s.filesystem.bytes) || 0 : null };
+    // The real on-disk sizes (Android measures the WebView profile, the host proxy cache and the
+    // installed bundle; the sandbox files count as Data everywhere).
+    const sizes = usage.sizes;
+    if (sizes && typeof sizes === 'object') {
+      const bundle = Number(sizes.bundle) || 0; const data = Number(sizes.data) || 0; const cache = Number(sizes.cache) || 0;
+      const quota = Number(sizes.quota) || 0; const used = data + cache;
+      const summary: Array<{ label: string; value: string }> = [
+        { label: 'App size', value: formatBytes(bundle) },
+        { label: 'Data', value: formatBytes(data) },
+        { label: 'Cache', value: formatBytes(cache) },
+        { label: 'Total', value: formatBytes(bundle + data + cache) },
+      ];
+      if (quota > 0) summary.push({ label: 'Storage limit', value: `${formatBytes(used)} of ${formatBytes(quota)} used` });
+      summary.push({ label: 'Protected from cleanup', value: sizes.persisted === true ? 'Yes (the app asked for persistent storage)' : 'No' });
+      storage.summary = summary;
+      storage.bytes = { bundle, data, cache, total: bundle + data + cache, quota };
+      storage.nearQuota = quota > 0 && used >= quota * STORAGE_WARNING_RATIO;
+      if (storage.nearQuota) storage.warning = `This app has used ${Math.round((used / quota) * 100)}% of its ${formatBytes(quota)} storage limit. Clear its cache or data to free space.`;
+    }
   }
 
   const integrity = String(app.integrity ?? '');
@@ -283,10 +339,25 @@ export function buildMiniAppPanelSnapshot(input: MiniAppPanelInput): Record<stri
       /** Sites the user blocked; refused in every mode. */
       blockedHosts: [...(policy.blockedHosts ?? [])],
       totalRequests: Number(net.count) || 0,
+      /** Requests the Android host proxy fetched for the page (counted inside totalRequests). */
+      proxiedRequests: Number(net.proxied) || 0,
+      /** "Allow reading data from external sites" (host proxy CORS); on unless the user turned it off. */
+      proxyReadAccess: policy.proxyReadAccess !== false,
       updatedAt: net.updatedAt ?? '',
       hosts,
     },
+    /** Sandbox mode: no network and the sensitive permissions off, until the user turns it off. */
+    sandbox: policy.sandbox != null && typeof policy.sandbox === 'object',
     audit: { total: input.audit.length, limit: input.auditLimit, entries },
     storage,
   };
+}
+
+/** True when a blocked-site rule covers this host (a rule covers its subdomains and every port). */
+export function hostIsBlocked(host: string, rules: readonly string[]): boolean {
+  const name = String(host).toLowerCase().replace(/:\d+$/, '');
+  return rules.some((rule) => {
+    const base = String(rule).toLowerCase().replace(/:\d+$/, '').replace(/^\*\./, '');
+    return !!base && (name === base || name.endsWith(`.${base}`));
+  });
 }

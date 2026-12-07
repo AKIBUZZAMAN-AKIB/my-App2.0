@@ -30,6 +30,11 @@ async function persistedFlag(appId: string, value?: boolean): Promise<boolean> {
   return memoryFlags.get(appId) === true;
 }
 
+/** The app's persist() flag, for the host's own Storage page (read only). */
+export function readPersistedStorageFlag(appId: string): Promise<boolean> {
+  return persistedFlag(appId);
+}
+
 export const storageManagerFeature: WebApiFeature = {
   id: 'storageManager',
   shims: ['navigator.storage.estimate', 'navigator.storage.persist', 'navigator.storage.persisted'],

@@ -200,6 +200,22 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         }, "miniapp-storage-usage").start();
     }
 
+    /** "Clear cache" on the app's info page: the WebView HTTP cache and the proxy cache only. */
+    @PluginMethod
+    public void clearAppCache(PluginCall call) {
+        final String appId;
+        try {
+            appId = required(call, "appId");
+            if (sessionForApp(appId) != null) throw new IllegalStateException("Close the isolated app before clearing its cache");
+        } catch (Exception error) { call.reject(message(error), error); return; }
+        new Thread(() -> {
+            try {
+                MiniAppProcessSlots.deleteAppCache(getContext(), appId);
+                call.resolve();
+            } catch (Exception error) { call.reject(message(error), error); }
+        }, "miniapp-clear-cache").start();
+    }
+
     @PluginMethod
     public void clearSiteData(PluginCall call) {
         try {

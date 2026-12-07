@@ -115,6 +115,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
   panelResponse(options: { sessionId: string; requestId: string; result?: string; error?: string }): Promise<void>;
   /** Deletes an app's isolated WebView site data (cookies, storage, cache); the app must be closed. */
   clearSiteData(options: { appId: string }): Promise<void>;
+  /** Android: deletes the app's WebView HTTP cache and host proxy cache (the app must be closed). */
+  clearAppCache?(options: { appId: string }): Promise<void>;
   /** Android: real bytes of one app — bundle files, WebView profile data, WebView + proxy cache. */
   appStorageUsage?(options: { appId: string }): Promise<{ bundle: number; data: number; cache: number }>;
   /**

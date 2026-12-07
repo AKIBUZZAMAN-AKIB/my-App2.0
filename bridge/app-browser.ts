@@ -2,7 +2,8 @@ import { unzipSync } from 'fflate';
 import { Capacitor } from '@capacitor/core';
 import { NativeKitIsolatedBrowser } from '@nativekit/isolated-browser';
 import { createNativePolicyAuthority, type NativeCallGrant } from './mini-app-native-policy-client';
-import { buildMiniAppPanelSnapshot, isHostPanelRequest, parseMiniAppPanelRequest } from './mini-app-panel';
+import { buildMiniAppPanelSnapshot, isHostPanelRequest, parseMiniAppPanelRequest, hostIsBlocked, SANDBOX_SENSITIVE_CAPABILITIES } from './mini-app-panel';
+import { readPersistedStorageFlag, SANDBOX_QUOTA_BYTES } from './web-api/storage-manager';
 import {
   ARTIFACT_KINDS,
   NATIVE_ARTIFACT_LIMITS,
@@ -189,6 +190,11 @@ type AppPolicy = {
    */
   proxyReadAccess?: boolean;
   /**
+   * Sandbox mode (panel switch): while set, the app runs with no network and the sensitive
+   * capabilities blocked. Holds what the user had before, restored when it is turned off.
+   */
+  sandbox?: { networkMode: AppBrowserNetworkMode; capabilityDecisions: Record<string, AppBrowserPermissionDecision> };
+  /**
    * The user's own choice for cross-origin isolation: 'manifest' follows the app's
    * `crossOriginIsolated` flag, 'on' / 'off' override it for this app.
    */
@@ -332,10 +338,21 @@ function normalizePolicy(policy: Partial<AppPolicy> & Pick<AppPolicy, 'appId' | 
     networkMode: normalizeAppBrowserNetworkMode(policy.networkMode),
     mediaAutoplay: policy.mediaAutoplay === true,
     ...(policy.proxyReadAccess === false ? { proxyReadAccess: false } : {}),
+    ...(normalizeSandboxState(policy.sandbox) ? { sandbox: normalizeSandboxState(policy.sandbox)! } : {}),
     crossOriginIsolation: normalizeAppBrowserCrossOriginIsolation(policy.crossOriginIsolation),
     colorScheme: normalizeAppBrowserColorScheme(policy.colorScheme),
     updatedAt: typeof policy.updatedAt === 'string' ? policy.updatedAt : new Date().toISOString(),
   };
+}
+
+function normalizeSandboxState(value: unknown): AppPolicy['sandbox'] | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, any>;
+  const capabilityDecisions: Record<string, AppBrowserPermissionDecision> = {};
+  for (const [capability, decision] of Object.entries(raw.capabilityDecisions ?? {})) {
+    if ((APP_BROWSER_CAPABILITIES as readonly string[]).includes(capability) && validPermissionDecision(decision)) capabilityDecisions[capability] = decision;
+  }
+  return { networkMode: normalizeAppBrowserNetworkMode(raw.networkMode), capabilityDecisions };
 }
 
 export function getAppBrowserPermissionDecision(policy: AppPolicy, method: string, capability: AppBrowserCapability): AppBrowserPermissionDecision {
@@ -1281,17 +1298,41 @@ export function isAllowedAppHost(input: string, allowed: string[]): boolean {
   });
 }
 
-type NetUsageRecord = { appId: string; count: number; hosts: Record<string, number>; updatedAt: string };
+/**
+ * Per-app network log: request count per host, when each host was last seen, and how many of
+ * the requests the Android host proxy fetched for the page (proxied, counted in `count` too).
+ */
+type NetUsageRecord = { appId: string; count: number; hosts: Record<string, number>; updatedAt: string; proxied?: number; proxiedHosts?: Record<string, number>; lastSeen?: Record<string, string> };
 const NET_HOST_CAP = 40;
 
-async function bumpNetworkUsage(appId: string, add: number, hosts: Record<string, number>): Promise<void> {
+async function bumpNetworkUsage(appId: string, add: number, hosts: Record<string, number>, proxied = 0, proxiedHosts: Record<string, number> = {}): Promise<void> {
   try {
     const current = (await idbGet<NetUsageRecord>('netstats', appId)) ?? { appId, count: 0, hosts: {}, updatedAt: '' };
+    const now = new Date().toISOString();
     current.count += add;
-    for (const [host, count] of Object.entries(hosts)) current.hosts[host] = (current.hosts[host] ?? 0) + count;
+    current.lastSeen ??= {};
+    current.proxiedHosts ??= {};
+    current.proxied = (Number(current.proxied) || 0) + (Number.isFinite(proxied) && proxied > 0 ? Math.min(10_000, Math.floor(proxied)) : 0);
+    for (const [host, count] of Object.entries(hosts)) {
+      const n = Number(count);
+      if (!host || !Number.isFinite(n) || n <= 0) continue;
+      current.hosts[host] = (current.hosts[host] ?? 0) + n;
+      current.lastSeen![host] = now;
+    }
+    for (const [host, count] of Object.entries(proxiedHosts)) {
+      const n = Number(count);
+      if (!host || !Number.isFinite(n) || n <= 0) continue;
+      current.proxiedHosts![host] = (current.proxiedHosts![host] ?? 0) + n;
+    }
     const entries = Object.entries(current.hosts);
-    if (entries.length > NET_HOST_CAP) { entries.sort((a, b) => b[1] - a[1]); current.hosts = Object.fromEntries(entries.slice(0, NET_HOST_CAP)); }
-    current.updatedAt = new Date().toISOString();
+    if (entries.length > NET_HOST_CAP) {
+      // Keep the busiest hosts, and the most recently seen ones among equals.
+      entries.sort((a, b) => b[1] - a[1] || String(current.lastSeen?.[b[0]] ?? '').localeCompare(String(current.lastSeen?.[a[0]] ?? '')));
+      current.hosts = Object.fromEntries(entries.slice(0, NET_HOST_CAP));
+      current.lastSeen = Object.fromEntries(Object.entries(current.lastSeen ?? {}).filter(([host]) => Object.hasOwn(current.hosts, host)));
+      current.proxiedHosts = Object.fromEntries(Object.entries(current.proxiedHosts ?? {}).filter(([host]) => Object.hasOwn(current.hosts, host)));
+    }
+    current.updatedAt = now;
     await idbPut('netstats', current);
   } catch { /* Usage tracking must never break a network call. */ }
 }
@@ -1300,8 +1341,8 @@ function trackNetworkUsage(appId: string, host: string): void {
   void bumpNetworkUsage(appId, 1, { [host || 'unknown']: 1 });
 }
 
-export async function absorbNativeNetStats(appId: string, add: number, hosts: Record<string, number> = {}): Promise<void> {
-  if (Number.isFinite(add) && add > 0) await bumpNetworkUsage(appId, Math.min(10_000, Math.floor(add)), hosts);
+export async function absorbNativeNetStats(appId: string, add: number, hosts: Record<string, number> = {}, proxied = 0, proxiedHosts: Record<string, number> = {}): Promise<void> {
+  if (Number.isFinite(add) && add > 0) await bumpNetworkUsage(appId, Math.min(10_000, Math.floor(add)), hosts, Math.min(Number(proxied) || 0, add), proxiedHosts);
 }
 
 export type AppNetworkDecision =
@@ -2631,7 +2672,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             if (!session || event.appId !== session.app.id) return;
             const state = String(event.state ?? 'unknown');
             if (state === 'netStats' && typeof event.reason === 'string') {
-              try { const stats = JSON.parse(event.reason) as any; void absorbNativeNetStats(session.app.id, Number(stats?.add), (stats?.hosts && typeof stats.hosts === 'object') ? stats.hosts : {}); } catch { /* Malformed stats are ignored. */ }
+              try { const stats = JSON.parse(event.reason) as any; void absorbNativeNetStats(session.app.id, Number(stats?.add), (stats?.hosts && typeof stats.hosts === 'object') ? stats.hosts : {}, Number(stats?.proxied) || 0, (stats?.proxiedHosts && typeof stats.proxiedHosts === 'object') ? stats.proxiedHosts : {}); } catch { /* Malformed stats are ignored. */ }
             }
             window.dispatchEvent(new CustomEvent('nativekitappbrowserstatus', { detail: { sessionId, appId: session.app.id, renderer: 'isolated', state, reason: event.reason } }));
             if (state === 'rendererGone') {
@@ -3477,6 +3518,13 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     const netUsage = (await idbGet<NetUsageRecord>('netstats', app.id)) ?? null;
     let usage: Record<string, any> | null = null; let usageError = '';
     try { usage = await appUsage(app.id); } catch (error) { usageError = `Storage usage is unavailable: ${error instanceof Error ? error.message : String(error)}`; }
+    if (usage) {
+      // App size / Data / Cache / Total, the sandbox quota and the persist() flag for the Storage page.
+      try {
+        const sizes = await appStorageUsage(nativeKit, app.id);
+        usage.sizes = { ...sizes, quota: SANDBOX_QUOTA_BYTES, persisted: await readPersistedStorageFlag(app.id).catch(() => false) };
+      } catch { /* The summary rows are left out; the counts above still show. */ }
+    }
     const session = Array.from(sessions.values()).find((item) => item.app.id === app.id);
     return buildMiniAppPanelSnapshot({
       app: app as any,
@@ -3558,12 +3606,141 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         await clearAppDataFromPanel(appId);
         return result;
       }
+      case 'clearCache': {
+        // The WebView HTTP cache can only be deleted while the app's process is gone.
+        const running = Array.from(sessions.values()).some((item) => item.app.id === appId);
+        if (!running) { await clearAppCache(appId); return answer({ snapshot: await panelSnapshot(app) }); }
+        const result = await answer({ closing: true });
+        await stopAppSessions(appId);
+        await clearAppCache(appId);
+        return result;
+      }
+      case 'setProxyReadAccess': {
+        const policy = await getPolicy(app);
+        if ((policy.proxyReadAccess !== false) === request.enabled) return answer({ snapshot: await panelSnapshot(app) });
+        const running = Array.from(sessions.values()).some((item) => item.app.id === appId);
+        if (!running) { await setProxyReadAccess(appId, request.enabled); return answer({ snapshot: await panelSnapshot(app) }); }
+        // The setting is read when the app starts: close it so the next launch uses it.
+        const result = await answer({ closing: true });
+        await setProxyReadAccess(appId, request.enabled);
+        return result;
+      }
+      case 'setHostBlocked': {
+        const policy = await getPolicy(app);
+        const host = normalizeUserHostEntries([request.host])[0];
+        if (!host) throw new Error('Invalid site');
+        const bare = host.replace(/^\*\./, '').replace(/:\d+$/, '');
+        // Unblocking removes every rule that covers the site (a rule covers its subdomains);
+        // blocking adds the site itself once.
+        const rest = request.blocked
+          ? policy.blockedHosts.filter((rule) => rule.replace(/^\*\./, '').replace(/:\d+$/, '') !== bare)
+          : policy.blockedHosts.filter((rule) => !hostIsBlocked(bare, [rule]));
+        const next = request.blocked ? [...rest, bare] : rest;
+        const running = Array.from(sessions.values()).some((item) => item.app.id === appId);
+        if (next.join('\n') === policy.blockedHosts.join('\n')) return answer({ snapshot: await panelSnapshot(app) });
+        if (!running) { await setUserHosts(appId, 'blockedHosts', next); return answer({ snapshot: await panelSnapshot(app) }); }
+        const result = await answer({ closing: true });
+        await setUserHosts(appId, 'blockedHosts', next);
+        return result;
+      }
+      case 'resetPermissions':
+        await resetPermissions(appId);
+        return answer({ snapshot: await panelSnapshot(app) });
+      case 'setSandbox': {
+        const policy = await getPolicy(app);
+        if ((policy.sandbox != null) === request.enabled) return answer({ snapshot: await panelSnapshot(app) });
+        const result = await answer({ closing: true });
+        await setSandboxMode(appId, request.enabled);
+        return result;
+      }
       case 'close': {
         const result = await answer({ closing: true });
         if (sessionId) await stop(sessionId); else await stopAppSessions(appId);
         return result;
       }
     }
+  }
+
+  /** "Allow reading data from external sites" (host proxy CORS). Read at launch, so running sessions stop. */
+  async function setProxyReadAccess(appId: string, enabled: boolean): Promise<AppPolicy> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    if ((policy.proxyReadAccess !== false) === !!enabled) return policy;
+    policy.proxyReadAccess = !!enabled;
+    policy.updatedAt = new Date().toISOString();
+    const normalized = normalizePolicy(policy);
+    await idbPut('policies', normalized);
+    await stopAppSessions(appId);
+    return normalized;
+  }
+
+  /**
+   * "Reset all permissions": every grant goes back to asking. Allowed capabilities become
+   * 'ask' and per-method allows are removed; blocks stay (a reset never widens access, so no
+   * trusted confirmation is needed for any of it).
+   */
+  async function resetPermissions(appId: string): Promise<void> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    for (const [method, decision] of Object.entries(policy.methodDecisions)) {
+      if (decision === 'allow') await setMethodDecision(appId, method, 'inherit');
+    }
+    for (const capability of APP_BROWSER_CAPABILITIES) {
+      if (policy.capabilityDecisions[capability] === 'allow') await setCapabilityDecision(appId, capability, 'ask');
+    }
+  }
+
+  /**
+   * Sandbox mode: the app runs offline with every sensitive capability blocked. What the user
+   * had is saved in the policy and put back when sandbox mode is turned off. Turning it on only
+   * lowers access; turning it off restores the earlier decisions (native policy asks the user in
+   * trusted UI for any that raise access again).
+   */
+  async function setSandboxMode(appId: string, enabled: boolean): Promise<AppPolicy> {
+    const app = await getApp(appId); const policy = await getPolicy(app);
+    if ((policy.sandbox != null) === enabled) return policy;
+    await stopAppSessions(appId);
+    if (enabled) {
+      const saved: Record<string, AppBrowserPermissionDecision> = {};
+      for (const capability of SANDBOX_SENSITIVE_CAPABILITIES) {
+        const decision = policy.capabilityDecisions[capability as AppBrowserCapability];
+        if (decision) saved[capability] = decision;
+      }
+      const marked = normalizePolicy({ ...policy, sandbox: { networkMode: policy.networkMode ?? 'full', capabilityDecisions: saved }, updatedAt: new Date().toISOString() });
+      await idbPut('policies', marked);
+      for (const capability of SANDBOX_SENSITIVE_CAPABILITIES) {
+        if (saved[capability] && saved[capability] !== 'block') await setCapabilityDecision(appId, capability as AppBrowserCapability, 'block');
+      }
+      await setNetworkMode(appId, 'sandboxed');
+    } else {
+      const state = policy.sandbox!;
+      const cleared = await getPolicy(app);
+      delete cleared.sandbox;
+      await idbPut('policies', normalizePolicy({ ...cleared, updatedAt: new Date().toISOString() }));
+      await setNetworkMode(appId, state.networkMode);
+      for (const [capability, decision] of Object.entries(state.capabilityDecisions)) {
+        if (decision !== 'block') {
+          try { await setCapabilityDecision(appId, capability as AppBrowserCapability, decision); }
+          catch { /* The user can raise it again from the Permissions list. */ }
+        }
+      }
+    }
+    return getPolicy(app);
+  }
+
+  /**
+   * "Clear cache": the WebView HTTP cache, the host proxy's cache and the app's sandbox Cache
+   * directory. Saved data (files, preferences, databases, site storage) is kept.
+   */
+  async function clearAppCache(appId: string): Promise<void> {
+    const errors: Error[] = [];
+    if (typeof (NativeKitIsolatedBrowser as any)?.clearAppCache === 'function') {
+      try { await (NativeKitIsolatedBrowser as any).clearAppCache({ appId }); }
+      catch (error) { errors.push(cleanupError('WebView cache', error)); }
+    }
+    if (nativeKit.config.features.filesystem === true) {
+      try { await nativeKit.filesystem.rmdir({ directory: 'Cache', path: safeRelativeDataPath(appId, ''), recursive: true }); }
+      catch (error) { if (!isMissingResourceError(error)) errors.push(cleanupError('sandbox cache', error)); }
+    }
+    throwCleanupErrors(errors, `The cache of ${appId} could not be cleared completely`);
   }
 
   async function setMethodDecision(appId: string, method: string, decision: AppBrowserPermissionDecision | 'inherit'): Promise<AppPolicy> {
@@ -3991,15 +4168,10 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       return normalized;
     },
     /** "Allow reading data from external sites" through the host proxy (default on); the app restarts. */
-    setProxyReadAccess: async (appId: string, enabled: boolean) => {
-      const app = await getApp(appId); const policy = await getPolicy(app);
-      policy.proxyReadAccess = !!enabled;
-      policy.updatedAt = new Date().toISOString();
-      const normalized = normalizePolicy(policy);
-      await idbPut('policies', normalized);
-      await stopAppSessions(appId);
-      return normalized;
-    },
+    setProxyReadAccess: async (appId: string, enabled: boolean) => setProxyReadAccess(appId, enabled),
+    setSandboxMode: async (appId: string, enabled: boolean) => setSandboxMode(appId, enabled),
+    resetPermissions: async (appId: string) => { await resetPermissions(appId); return getPolicy(await getApp(appId)); },
+    clearCache: async (appId: string) => { await stopAppSessions(appId); await clearAppCache(appId); },
     networkStats: async (appId?: string) => {
       if (appId) return (await idbGet<NetUsageRecord>('netstats', appId)) ?? { appId, count: 0, hosts: {}, updatedAt: '' };
       return idbGetAll<NetUsageRecord>('netstats');

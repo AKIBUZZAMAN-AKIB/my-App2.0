@@ -308,6 +308,16 @@ final class MiniAppControlPanel {
         JSONArray allowed = net.optJSONArray("allowedHosts");
         if (allowed != null && allowed.length() > 0) infoRow(network, "Approved sites", join(allowed));
         infoRow(network, "Requests seen", String.valueOf(net.optLong("totalRequests")));
+        if (net.optLong("proxiedRequests") > 0) infoRow(network, "Fetched by the host proxy", String.valueOf(net.optLong("proxiedRequests")));
+        final boolean proxyRead = net.optBoolean("proxyReadAccess", true);
+        switchRow(network, "Allow reading data from external sites",
+            proxyRead ? "Page script can read responses from any site the app reaches. Turning this off closes the app."
+                      : "Page script can read only the app's approved sites and web fonts. Turning this on closes the app.",
+            proxyRead, checked -> {
+                JSONObject payload = new JSONObject();
+                put(payload, "enabled", checked);
+                act("setProxyReadAccess", payload);
+            });
         JSONArray hosts = net.optJSONArray("hosts");
         if (hosts == null || hosts.length() == 0) {
             TextView none = text("No network traffic recorded yet.", 14, theme.muted, false);
@@ -316,7 +326,7 @@ final class MiniAppControlPanel {
         } else {
             for (int i = 0; i < hosts.length(); i++) {
                 JSONObject h = hosts.optJSONObject(i);
-                if (h != null) infoRow(network, h.optString("host"), h.optLong("count") + (h.optLong("count") == 1 ? " request" : " requests"));
+                if (h != null) hostRow(network, h);
             }
         }
 
@@ -336,6 +346,26 @@ final class MiniAppControlPanel {
             "Saving switches network access to \"Allowed hosts\", so the app can reach only these sites. One site per line, e.g. api.example.com or *.example.com",
             allowedList, "hosts"));
         sites.addView(editAllowed, wrapParams(dp(8)));
+
+        // ---- Sandbox mode and permission reset
+        final boolean sandbox = snapshot.optBoolean("sandbox");
+        LinearLayout safety = section("Safety", null);
+        switchRow(safety, "Sandbox mode",
+            sandbox ? "On: no internet and the sensitive permissions (camera, microphone, location, contacts, Bluetooth and more) are off. Turning it off restores your earlier choices."
+                    : "Run the app with no internet and every sensitive permission off, to try it safely. Changing this closes the app.",
+            sandbox, checked -> {
+                JSONObject payload = new JSONObject();
+                put(payload, "enabled", checked);
+                act("setSandbox", payload);
+            });
+        TextView reset = MiniAppUi.outlinedButton(activity, theme, "Reset all permissions", false);
+        reset.setOnClickListener(v -> new AlertDialog.Builder(activity)
+            .setTitle("Reset permissions for " + name + "?")
+            .setMessage("Everything you allowed goes back to \"Ask\", so the app has to ask again. Blocked permissions stay blocked.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset", (d, w) -> act("resetPermissions", new JSONObject()))
+            .show());
+        safety.addView(reset, wrapParams(dp(8)));
 
         // ---- Activity
         JSONObject audit = snapshot.optJSONObject("audit");
@@ -360,12 +390,31 @@ final class MiniAppControlPanel {
         if (storage == null || !storage.optBoolean("ok", false)) {
             store.addView(text(storage == null ? "Storage usage is unavailable." : storage.optString("error", "Storage usage is unavailable."), 14, theme.muted, false));
         } else {
+            if (!storage.optString("warning").isEmpty()) {
+                TextView warn = text(storage.optString("warning"), 14, theme.error, false);
+                warn.setPadding(dp(12), dp(10), dp(12), dp(10));
+                warn.setBackground(MiniAppUi.shape(BrowserTheme.alpha(theme.error, 0x22), dp(12), 0, 0));
+                store.addView(warn, fullParams(dp(4)));
+            }
+            JSONArray summary = storage.optJSONArray("summary");
+            if (summary != null) for (int i = 0; i < summary.length(); i++) {
+                JSONObject row = summary.optJSONObject(i);
+                if (row != null) infoRow(store, row.optString("label"), row.optString("value"));
+            }
             JSONArray rows = storage.optJSONArray("rows");
             if (rows != null) for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (row != null) infoRow(store, row.optString("label"), row.optString("value"));
             }
         }
+        TextView clearCache = MiniAppUi.outlinedButton(activity, theme, "Clear cache", false);
+        clearCache.setOnClickListener(v -> new AlertDialog.Builder(activity)
+            .setTitle("Clear cache for " + name + "?")
+            .setMessage("This deletes downloaded copies of pages, images and other cached files. Saved data is kept. If the app is open, it closes first.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Clear cache", (d, w) -> act("clearCache", new JSONObject()))
+            .show());
+        store.addView(clearCache, wrapParams(dp(12)));
         TextView clearData = MiniAppUi.outlinedButton(activity, theme, "Clear app data", true);
         clearData.setOnClickListener(v -> new AlertDialog.Builder(activity)
             .setTitle("Clear data for " + name + "?")
@@ -454,6 +503,70 @@ final class MiniAppControlPanel {
         v.setTextIsSelectable(true);
         row.addView(v);
         row.setContentDescription(label + ": " + (value == null ? "" : value));
+        parent.addView(row);
+    }
+
+    interface OnToggle { void toggle(boolean checked); }
+
+    /** A Material switch row (48dp target); the switch only sends the change, the snapshot redraws it. */
+    private void switchRow(LinearLayout parent, String label, String supporting, boolean checked, OnToggle onToggle) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        row.setMinimumHeight(dp(56));
+        LinearLayout titles = new LinearLayout(activity);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.addView(text(label, 16, theme.text, false));
+        if (supporting != null) titles.addView(text(supporting, 12, theme.muted, false));
+        row.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        android.widget.Switch toggle = new android.widget.Switch(activity);
+        toggle.setChecked(checked);
+        toggle.setThumbTintList(ColorStateList.valueOf(checked ? theme.accent : theme.outline));
+        toggle.setTrackTintList(ColorStateList.valueOf(checked ? BrowserTheme.alpha(theme.accent, 0x66) : BrowserTheme.alpha(theme.outline, 0x55)));
+        toggle.setContentDescription(label);
+        toggle.setOnCheckedChangeListener((button, isChecked) -> {
+            if (busy) { button.setChecked(!isChecked); return; }
+            onToggle.toggle(isChecked);
+        });
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+        sp.leftMargin = dp(12);
+        row.addView(toggle, sp);
+        row.setOnClickListener(v -> toggle.toggle());
+        parent.addView(row);
+    }
+
+    /** One host in the network log: request count, when it was last seen, and a block switch. */
+    private void hostRow(LinearLayout parent, JSONObject h) {
+        String hostName = h.optString("host");
+        long count = h.optLong("count");
+        StringBuilder detail = new StringBuilder().append(count).append(count == 1 ? " request" : " requests");
+        if (h.optLong("proxied") > 0) detail.append(" · ").append(h.optLong("proxied")).append(" via proxy");
+        if (!h.optString("lastSeen").isEmpty()) detail.append(" · last ").append(formatDate(h.optString("lastSeen")));
+        boolean blocked = h.optBoolean("blocked");
+        if (blocked) detail.append(" · blocked");
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        row.setMinimumHeight(dp(48));
+        LinearLayout titles = new LinearLayout(activity);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text(hostName, 15, theme.text, false);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        titles.addView(title);
+        titles.addView(text(detail.toString(), 12, blocked ? theme.error : theme.muted, false));
+        row.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView button = MiniAppUi.outlinedButton(activity, theme, blocked ? "Unblock" : "Block", !blocked);
+        button.setContentDescription((blocked ? "Unblock " : "Block ") + hostName);
+        button.setOnClickListener(v -> {
+            JSONObject payload = new JSONObject();
+            put(payload, "host", hostName);
+            put(payload, "blocked", !blocked);
+            act("setHostBlocked", payload);
+        });
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.leftMargin = dp(8);
+        row.addView(button, bp);
         parent.addView(row);
     }
 

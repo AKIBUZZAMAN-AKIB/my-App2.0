@@ -234,6 +234,8 @@ public class IsolatedBrowserActivity extends Activity {
     private long hangTerminationDelayMs;
     private int networkRequests;
     private final Map<String, Integer> networkHosts = new HashMap<>();
+    private int proxiedRequests;
+    private final Map<String, Integer> proxiedHosts = new HashMap<>();
     private Runnable pendingTermination;
     /**
      * Web permission asks waiting for the HOST's answer (MSG_WEB_PERMISSION_DECISION). This
@@ -819,7 +821,7 @@ public class IsolatedBrowserActivity extends Activity {
         ExternalResourceProxy current = proxy;
         boolean proxiable = current != null && !mainFrame && "GET".equalsIgnoreCase(request.getMethod()) && !ExternalResourceProxy.isDocumentRequest(request.getRequestHeaders());
         if (proxiable && "require-corp".equals(embedderPolicy)) {
-            trackNetwork(url);
+            trackNetwork(url, true);
             return current.fetch(url, request.getRequestHeaders());
         }
         // Browser-like: the WebView loads it itself (no isolation, or COEP credentialless, which
@@ -1022,13 +1024,21 @@ public class IsolatedBrowserActivity extends Activity {
         return "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' data: blob: 'wasm-unsafe-eval'" + https + "; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:" + https + "; media-src 'self' data: blob:" + https + "; font-src 'self' data: blob:" + https + "; connect-src 'self'" + https + wss + "; worker-src 'self' blob:; frame-src 'self' data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'";
     }
 
-    private synchronized void trackNetwork(Uri url) {
+    private void trackNetwork(Uri url) { trackNetwork(url, false); }
+
+    /** Counts a request for the app's network log; proxied = fetched by the host proxy for the page. */
+    private synchronized void trackNetwork(Uri url, boolean proxied) {
         networkRequests += 1;
+        if (proxied) proxiedRequests += 1;
         String host = url.getHost();
         if (host != null) {
             String key = host.toLowerCase(Locale.US);
             Integer current = networkHosts.get(key);
             networkHosts.put(key, (current == null ? 0 : current) + 1);
+            if (proxied) {
+                Integer p = proxiedHosts.get(key);
+                proxiedHosts.put(key, (p == null ? 0 : p) + 1);
+            }
         }
         if (networkRequests % 10 == 0) flushNetworkStats();
     }
@@ -1043,8 +1053,18 @@ public class IsolatedBrowserActivity extends Activity {
             JSONObject payload = new JSONObject();
             payload.put("add", networkRequests);
             payload.put("hosts", hosts);
+            if (proxiedRequests > 0) {
+                JSONObject viaProxy = new JSONObject();
+                for (Map.Entry<String, Integer> entry : proxiedHosts.entrySet()) if (hosts.has(entry.getKey())) viaProxy.put(entry.getKey(), entry.getValue());
+                payload.put("proxied", proxiedRequests);
+                payload.put("proxiedHosts", viaProxy);
+            }
             sendStatus("netStats", payload.toString());
+            // Each report carries only the requests since the last one.
             networkRequests = 0;
+            proxiedRequests = 0;
+            networkHosts.clear();
+            proxiedHosts.clear();
         } catch (Exception ignored) {}
     }
 
