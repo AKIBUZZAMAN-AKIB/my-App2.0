@@ -187,6 +187,24 @@ final class MiniAppProcessSlots {
         }
     }
 
+    /**
+     * Deletes only the app's WebView HTTP cache (and its host proxy cache). Its process is
+     * stopped first so Chromium never has the cache open; saved site data is kept.
+     */
+    static void deleteAppCache(Context context, String appId) throws IOException {
+        synchronized (LOCK) {
+            int slot = allocator.slotOf(appId);
+            if (slot != MiniAppSlotAllocator.NONE) {
+                allocator.release(slot, appId);
+                ActivityManager.RunningAppProcessInfo info = find(processTable(context), processName(context, slot));
+                if (info != null && !killAndReap(context, slot, info.pid)) throw new IOException("The app's process could not be stopped");
+            }
+            String suffix = MiniAppDataDirectories.suffixFor(appId);
+            MiniAppDataDirectories.deleteTree(MiniAppDataDirectories.cacheDirectory(context.getCacheDir(), suffix).toPath());
+            MiniAppDataDirectories.deleteTree(new File(context.getCacheDir(), "proxy-http/" + suffix).toPath());
+        }
+    }
+
     static File dataDir(Context context) {
         return new File(context.getApplicationInfo().dataDir);
     }

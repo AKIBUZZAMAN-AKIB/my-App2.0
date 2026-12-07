@@ -17,11 +17,75 @@
  *   node --experimental-strip-types scripts/gen-mini-app-policy-tables.mts
  */
 
+/**
+ * Web-platform API capabilities (Web Share files, File System Access, Wake Lock, ...). See
+ * WEB_API_TODO.md. Each one is its own capability, starts at "ask" (prompt by default) and is
+ * never allowed by default; the native gate also refuses them unless the request comes from
+ * the app's own origin. Entry calls go through the host's trusted prompt; follow-up calls on
+ * something the user already granted in this session are MINI_APP_HANDLE_POLICY_KEYS.
+ */
+import { WEB_API_POLICY_ITEMS } from './web-api/policy.ts';
+
+export const MINI_APP_WEB_API_CAPABILITIES: readonly string[] = Object.freeze(WEB_API_POLICY_ITEMS.map((item) => item.capability));
+
+/** Web-platform broker methods -> capability (merged into MINI_APP_METHOD_CAPABILITIES). */
+export const MINI_APP_WEB_API_METHODS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
+  WEB_API_POLICY_ITEMS.flatMap((item) => Object.keys(item.methods).map((method) => [method, item.capability])),
+));
+
+/** Web-platform `@subscribe` events -> capability (merged into MINI_APP_SUBSCRIPTION_CAPABILITIES). */
+export const MINI_APP_WEB_API_SUBSCRIPTIONS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
+  WEB_API_POLICY_ITEMS.flatMap((item) => Object.keys(item.events ?? {}).map((event) => [event, item.capability])),
+));
+
+/**
+ * Handle policy keys: calls that only act on something the user granted in this session
+ * through an entry call (an open file, a connected device, a running recognition). The
+ * native gate passes them WITHOUT a prompt only while their capability is not blocked and
+ * the app is enabled; host JS then checks the handle belongs to the calling session. They
+ * can never reach anything the entry call did not grant.
+ */
+export const MINI_APP_HANDLE_POLICY_KEYS: readonly string[] = Object.freeze(WEB_API_POLICY_ITEMS.flatMap((item) => [
+  ...Object.entries(item.methods).filter(([, entry]) => entry.kind === 'handle').map(([method]) => method),
+  ...Object.entries(item.events ?? {}).filter(([, entry]) => entry.kind === 'handle').map(([event]) => `events.${event}`),
+]));
+
+/** The text the host's trusted prompt shows for a web-platform entry call (policy key -> text). */
+export const MINI_APP_WEB_API_PROMPTS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(WEB_API_POLICY_ITEMS.flatMap((item) => [
+  ...Object.entries(item.methods).filter(([, entry]) => entry.kind === 'entry' && entry.prompt).map(([method, entry]) => [method, entry.prompt as string]),
+  ...Object.entries(item.events ?? {}).filter(([, entry]) => entry.kind === 'entry' && entry.prompt).map(([event, entry]) => [`events.${event}`, entry.prompt as string]),
+])));
+
 export const MINI_APP_POLICY_CAPABILITIES: readonly string[] = Object.freeze([
   'permissions', 'http', 'camera', 'location', 'backgroundLocation', 'haptics', 'notifications', 'alarms',
   'background', 'preferences', 'secureStorage', 'sqlite', 'filesystem', 'fileTransfer', 'browser', 'sharing',
   'networkStatus', 'appInfo', 'pushNotifications', 'miniUI', 'floatingUI', 'homeWidget', 'identity', 'messaging',
-  'dataSharing',
+  'dataSharing', 'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
+  ...MINI_APP_WEB_API_CAPABILITIES,
+]);
+
+/**
+ * Web-platform permissions a mini app's WebView asks for (getUserMedia, navigator.geolocation,
+ * <input type=file>). They are not broker methods: the slot's WebChromeClient sends a
+ * payload-free ask (resource kinds only) and the HOST decides it under these policy keys,
+ * shows its trusted prompt, requests the Android runtime permission and answers. A slot can
+ * never call them through the broker (they are not in MINI_APP_METHOD_CAPABILITIES).
+ */
+export const MINI_APP_WEB_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
+  'web.microphone': 'microphone',
+  'web.cameraCapture': 'cameraCapture',
+  'web.geolocation': 'geolocation',
+  'web.fileChooser': 'fileChooser',
+});
+
+/**
+ * Capabilities that start at "ask" even when the manifest does not request them, like a
+ * browser's "prompt" state for web permissions. They never start at allow: the user still
+ * answers the host's trusted prompt, and can block them in the control panel.
+ */
+export const MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES: readonly string[] = Object.freeze([
+  'microphone', 'cameraCapture', 'geolocation', 'fileChooser',
+  ...MINI_APP_WEB_API_CAPABILITIES,
 ]);
 
 /** Broker method -> capability. Every method the in-app NativeKit object exposes is listed. */
@@ -133,6 +197,7 @@ export const MINI_APP_METHOD_CAPABILITIES: Readonly<Record<string, string>> = Ob
   'data.sharedList': 'dataSharing',
   'data.sharedSet': 'dataSharing',
   'data.sharedDelete': 'dataSharing',
+  ...MINI_APP_WEB_API_METHODS,
 });
 
 /** `@subscribe` event name -> capability. */
@@ -148,6 +213,7 @@ export const MINI_APP_SUBSCRIPTION_CAPABILITIES: Readonly<Record<string, string>
   'push.received': 'pushNotifications',
   'push.action': 'pushNotifications',
   'apps.message': 'messaging',
+  ...MINI_APP_WEB_API_SUBSCRIPTIONS,
 });
 
 /** The policy key a subscription is decided under (matches the audited method name). */
@@ -308,6 +374,7 @@ export function capabilityForMiniAppPolicyKey(key: string): string | undefined {
   const parsed = parseMiniAppPolicyKey(key);
   if (parsed) return parsed.capability;
   if (MINI_APP_METHOD_CAPABILITIES[key]) return MINI_APP_METHOD_CAPABILITIES[key];
+  if (MINI_APP_WEB_PERMISSIONS[key]) return MINI_APP_WEB_PERMISSIONS[key];
   if (key.startsWith('events.')) return MINI_APP_SUBSCRIPTION_CAPABILITIES[key.slice(7)];
   return MINI_APP_SUBSCRIPTION_CAPABILITIES[key];
 }
@@ -330,7 +397,17 @@ export function renderJavaMiniAppPolicyTables(): string {
   lines.push('    static final Map<String, String> SUBSCRIPTIONS;');
   lines.push('    /** Methods decided under an argument-derived key: method -> "identity" | "message" | "share" | "sread" | "swrite". */');
   lines.push('    static final Map<String, String> KEYED;');
-  lines.push('    static final java.util.Set<String> CONTROL;', '');
+  lines.push('    static final java.util.Set<String> CONTROL;');
+  lines.push('    /** Web-platform permission policy keys (web.*) -> capability. Decided by the host only; never broker methods. */');
+  lines.push('    static final Map<String, String> WEB_PERMISSIONS;');
+  lines.push('    /** Capabilities that start at ask even when not requested (never at allow). */');
+  lines.push('    static final java.util.Set<String> PROMPT_BY_DEFAULT;');
+  lines.push('    /** Web-platform API capabilities: own-origin only, prompt by default. */');
+  lines.push('    static final java.util.Set<String> WEB_API;');
+  lines.push('    /** Handle policy keys: no prompt, but still refused when blocked or disabled. */');
+  lines.push('    static final java.util.Set<String> HANDLE;');
+  lines.push('    /** Trusted-prompt text for web-platform entry calls (policy key -> text). */');
+  lines.push('    static final Map<String, String> PROMPTS;', '');
   lines.push('    static {');
   lines.push('        Map<String, String> methods = new HashMap<>();');
   for (const [method, capability] of sortedEntries(MINI_APP_METHOD_CAPABILITIES)) lines.push(`        methods.put("${method}", "${capability}");`);
@@ -344,6 +421,21 @@ export function renderJavaMiniAppPolicyTables(): string {
   lines.push('        java.util.Set<String> control = new java.util.HashSet<>();');
   for (const method of MINI_APP_CONTROL_METHODS) lines.push(`        control.add("${method}");`);
   lines.push('        CONTROL = Collections.unmodifiableSet(control);');
+  lines.push('        Map<String, String> web = new HashMap<>();');
+  for (const [method, capability] of sortedEntries(MINI_APP_WEB_PERMISSIONS)) lines.push(`        web.put("${method}", "${capability}");`);
+  lines.push('        WEB_PERMISSIONS = Collections.unmodifiableMap(web);');
+  lines.push('        java.util.Set<String> prompt = new java.util.HashSet<>();');
+  for (const capability of MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES) lines.push(`        prompt.add("${capability}");`);
+  lines.push('        PROMPT_BY_DEFAULT = Collections.unmodifiableSet(prompt);');
+  lines.push('        java.util.Set<String> webApi = new java.util.HashSet<>();');
+  for (const capability of MINI_APP_WEB_API_CAPABILITIES) lines.push(`        webApi.add("${capability}");`);
+  lines.push('        WEB_API = Collections.unmodifiableSet(webApi);');
+  lines.push('        java.util.Set<String> handle = new java.util.HashSet<>();');
+  for (const key of MINI_APP_HANDLE_POLICY_KEYS) lines.push(`        handle.add("${key}");`);
+  lines.push('        HANDLE = Collections.unmodifiableSet(handle);');
+  lines.push('        Map<String, String> prompts = new HashMap<>();');
+  for (const [key, text] of sortedEntries(MINI_APP_WEB_API_PROMPTS)) lines.push(`        prompts.put("${key}", ${JSON.stringify(text)});`);
+  lines.push('        PROMPTS = Collections.unmodifiableMap(prompts);');
   lines.push('    }', '');
   lines.push('    private MiniAppMethodCapabilities() {}', '}', '');
   return lines.join('\n');
@@ -369,6 +461,27 @@ export function renderSwiftMiniAppPolicyTables(): string {
   lines.push('    ]', '');
   lines.push('    static let control: Set<String> = [');
   for (const method of MINI_APP_CONTROL_METHODS) lines.push(`        "${method}",`);
-  lines.push('    ]', '}', '');
+  lines.push('    ]', '');
+  lines.push('    /// Web-platform permission policy keys (web.*) -> capability. Decided by the host only; never broker methods.');
+  lines.push('    static let webPermissions: [String: String] = [');
+  for (const [method, capability] of sortedEntries(MINI_APP_WEB_PERMISSIONS)) lines.push(`        "${method}": "${capability}",`);
+  lines.push('    ]', '');
+  lines.push('    /// Capabilities that start at ask even when not requested (never at allow).');
+  lines.push('    static let promptByDefault: Set<String> = [');
+  for (const capability of MINI_APP_PROMPT_BY_DEFAULT_CAPABILITIES) lines.push(`        "${capability}",`);
+  lines.push('    ]', '');
+  lines.push('    /// Web-platform API capabilities: own-origin only, prompt by default.');
+  lines.push(MINI_APP_WEB_API_CAPABILITIES.length ? '    static let webApi: Set<String> = [' : '    static let webApi: Set<String> = []');
+  if (MINI_APP_WEB_API_CAPABILITIES.length) { for (const capability of MINI_APP_WEB_API_CAPABILITIES) lines.push(`        "${capability}",`); lines.push('    ]'); }
+  lines.push('');
+  lines.push('    /// Handle policy keys: no prompt, but still refused when blocked or disabled.');
+  lines.push(MINI_APP_HANDLE_POLICY_KEYS.length ? '    static let handle: Set<String> = [' : '    static let handle: Set<String> = []');
+  if (MINI_APP_HANDLE_POLICY_KEYS.length) { for (const key of MINI_APP_HANDLE_POLICY_KEYS) lines.push(`        "${key}",`); lines.push('    ]'); }
+  lines.push('');
+  lines.push('    /// Trusted-prompt text for web-platform entry calls (policy key -> text).');
+  const prompts = sortedEntries(MINI_APP_WEB_API_PROMPTS);
+  lines.push(prompts.length ? '    static let prompts: [String: String] = [' : '    static let prompts: [String: String] = [:]');
+  if (prompts.length) { for (const [key, text] of prompts) lines.push(`        "${key}": ${JSON.stringify(text)},`); lines.push('    ]'); }
+  lines.push('}', '');
   return lines.join('\n');
 }

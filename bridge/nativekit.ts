@@ -27,6 +27,7 @@ import {
   deviceServerConfig,
   DEVICE_SERVER_NAME,
 } from './device-tools';
+import { isStaleHostPwaWorker } from './web-api/web-runtime';
 
 interface NativeKitBuildConfig {
   app: { name: string; id: string; versionName: string; versionCode: number; buildNumber: string };
@@ -1848,9 +1849,14 @@ declare global {
 if (window.NativeKit) console.warn('window.NativeKit already existed and has been replaced by the bundled trusted bridge.');
 Object.defineProperty(window, 'NativeKit', { value: NativeKit, enumerable: true, configurable: false, writable: false });
 
-// A native build already bundles its UI. Do not leave an old PWA worker controlling Android's local origin.
+// A native build already bundles its UI, so only the host's own generated PWA worker
+// (nativekit-sw.js on the host origin) is retired. Nothing else is unregistered any more: a mini
+// app registers a real service worker on its own origin (https://<app>.nativekit.app), routed
+// from its bundle by the native host (WEB_API_TODO.md item 20).
 if (isNative && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.getRegistrations().then((items) => Promise.all(items.map((item) => item.unregister()))).catch(() => undefined);
+  navigator.serviceWorker.getRegistrations()
+    .then((items) => Promise.all(items.filter((item) => isStaleHostPwaWorker(item)).map((item) => item.unregister())))
+    .catch(() => undefined);
 }
 
 window.dispatchEvent(new CustomEvent('nativekitready', { detail: { platform, version: NativeKit.version } }));

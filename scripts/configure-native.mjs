@@ -46,7 +46,11 @@ function androidPermissions() {
   const a = config.android;
   const permissions = new Set([
     'android.permission.INTERNET',
-    'android.permission.ACCESS_NETWORK_STATE'
+    'android.permission.ACCESS_NETWORK_STATE',
+    // Voice input (composer dictation, the device speech tool, mini-app SpeechRecognition):
+    // MainActivity asks for RECORD_AUDIO at runtime, so it must be declared.
+    'android.permission.RECORD_AUDIO',
+    'android.permission.MODIFY_AUDIO_SETTINGS'
   ]);
 
   if (f.camera) permissions.add('android.permission.CAMERA');
@@ -186,6 +190,17 @@ function androidManifest() {
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 ${permissions}${legacyStorage}${nearbyPermissions}${floatingPermissions}${cameraFeature}${locationFeature}
+
+    <!-- Android 11+ package visibility: without this SpeechRecognizer.isRecognitionAvailable()
+         returns false and voice input (composer dictation, device speech tool) cannot start. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -535,7 +550,16 @@ def nativeKitSigningReady = nativeKitKeystorePath && System.getenv("ANDROID_KEYS
   const mainFiles = await findFiles(javaRoot, 'MainActivity.java');
   const target = path.join(javaRoot, ...config.app.id.split('.'), 'MainActivity.java');
   await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, mainActivity(config.app.id));
+  // The committed MainActivity is the one that ships (it carries nkRoute reminder routing, the
+  // display cutout and text zoom handling and more than the template): CI must build that file,
+  // so it is only generated when the app id has none yet. A MainActivity under another package
+  // (app id changed) is moved to the new package instead of being regenerated from the template.
+  const existing = await fs.readFile(target, 'utf8').catch(() => null);
+  if (existing === null) {
+    const previous = mainFiles.find((file) => path.resolve(file) !== path.resolve(target));
+    const moved = previous ? await fs.readFile(previous, 'utf8').catch(() => null) : null;
+    await fs.writeFile(target, moved ? moved.replace(/^package\s+[\w.]+;/m, `package ${config.app.id};`) : mainActivity(config.app.id));
+  }
   for (const file of mainFiles) if (path.resolve(file) !== path.resolve(target)) await fs.rm(file);
 
   // Widget providers (receiver + provider-info XML + generated subclass) + floating service.

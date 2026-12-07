@@ -14,7 +14,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
     private var loadError: String?
     private var busy = false
 
-    private enum Section: Int, CaseIterable { case about, permissions, network, activity, storage, actions }
+    private enum Section: Int, CaseIterable { case about, permissions, network, safety, activity, storage, actions }
 
     init(title: String, request: @escaping Request, onCloseApp: @escaping () -> Void) {
         self.request = request
@@ -75,7 +75,10 @@ final class MiniAppControlPanelViewController: UITableViewController {
     private var hosts: [[String: Any]] { network["hosts"] as? [[String: Any]] ?? [] }
     private var audit: [String: Any] { snapshot?["audit"] as? [String: Any] ?? [:] }
     private var auditEntries: [[String: Any]] { audit["entries"] as? [[String: Any]] ?? [] }
-    private var storageRows: [[String: Any]] { (snapshot?["storage"] as? [String: Any])?["rows"] as? [[String: Any]] ?? [] }
+    private var storage: [String: Any] { snapshot?["storage"] as? [String: Any] ?? [:] }
+    /// App size / Data / Cache / Total first (when measured), then the per-store counts.
+    private var storageRows: [[String: Any]] { (storage["summary"] as? [[String: Any]] ?? []) + (storage["rows"] as? [[String: Any]] ?? []) }
+    private var sandboxOn: Bool { (snapshot?["sandbox"] as? Bool) == true }
 
     private var aboutRows: [(String, String)] {
         var rows: [(String, String)] = [("App ID", app["id"] as? String ?? "")]
@@ -96,6 +99,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
         case .about: return "About"
         case .permissions: return "Permissions"
         case .network: return "Network"
+        case .safety: return "Safety"
         case .activity: return "Recent activity"
         case .storage: return "Storage"
         case .actions: return nil
@@ -108,6 +112,8 @@ final class MiniAppControlPanelViewController: UITableViewController {
         case .permissions: return "Allow: runs without asking. Ask: you confirm each use. Block: always refused. Changes apply immediately."
         case .network: return "Apps work like a normal browser unless you restrict them. Blocked sites are refused in every mode; \"Only allow\" switches the app to approved sites. Changes close the app; open it again to use the new rule."
         case .activity: return "\(audit["total"] as? Int ?? 0) native calls logged"
+        case .safety: return sandboxOn ? "Sandbox mode is on: no internet and the sensitive permissions are off. Turning it off restores your earlier choices." : "Sandbox mode runs the app with no internet and every sensitive permission off. Changing it closes the app. Reset puts every allowed permission back to Ask."
+        case .storage: return (storage["warning"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         default: return nil
         }
     }
@@ -119,7 +125,8 @@ final class MiniAppControlPanelViewController: UITableViewController {
         case .permissions: return capabilities.count
         case .network: return 4 + max(1, hosts.count)
         case .activity: return max(1, auditEntries.count) + (auditEntries.isEmpty ? 0 : 1)
-        case .storage: return storageRows.count + 1
+        case .safety: return 2
+        case .storage: return storageRows.count + 2
         case .actions: return 1
         }
     }
@@ -178,8 +185,30 @@ final class MiniAppControlPanelViewController: UITableViewController {
                 cell.textLabel?.textColor = .secondaryLabel
             } else {
                 let host = hosts[indexPath.row - 4]
+                let blocked = (host["blocked"] as? Bool) == true
                 cell.textLabel?.text = host["host"] as? String
-                cell.detailTextLabel?.text = "\(host["count"] as? Int ?? 0) requests"
+                var detail = "\(host["count"] as? Int ?? 0) requests"
+                if let seen = host["lastSeen"] as? String, !seen.isEmpty { detail += " · last \(seen)" }
+                if blocked { detail += " · blocked" }
+                cell.detailTextLabel?.text = detail
+                if blocked { cell.detailTextLabel?.textColor = .systemRed }
+                cell.selectionStyle = .default
+                cell.accessibilityTraits = .button
+                cell.accessibilityHint = blocked ? "Unblock this site" : "Block this site"
+            }
+        case .safety:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "Sandbox mode"
+                let toggle = UISwitch()
+                toggle.isOn = sandboxOn
+                toggle.accessibilityLabel = "Sandbox mode"
+                toggle.addTarget(self, action: #selector(sandboxChanged(_:)), for: .valueChanged)
+                cell.accessoryView = toggle
+            } else {
+                cell.textLabel?.text = "Reset all permissions"
+                cell.textLabel?.textColor = .tintColor
+                cell.selectionStyle = .default
+                cell.accessibilityTraits = .button
             }
         case .activity:
             if auditEntries.isEmpty {
@@ -203,6 +232,11 @@ final class MiniAppControlPanelViewController: UITableViewController {
                 let row = storageRows[indexPath.row]
                 cell.textLabel?.text = row["value"] as? String
                 cell.detailTextLabel?.text = row["label"] as? String
+            } else if indexPath.row == storageRows.count {
+                cell.textLabel?.text = "Clear cache"
+                cell.textLabel?.textColor = .tintColor
+                cell.selectionStyle = .default
+                cell.accessibilityTraits = .button
             } else {
                 cell.textLabel?.text = "Clear app data"
                 cell.textLabel?.textColor = .systemRed
@@ -231,7 +265,30 @@ final class MiniAppControlPanelViewController: UITableViewController {
             editSiteList(blocked: indexPath.row == 1)
         case .activity where !auditEntries.isEmpty && indexPath.row == auditEntries.count:
             act("clearActivity", [:])
+        case .network where indexPath.row >= 4 && indexPath.row - 4 < hosts.count:
+            let host = hosts[indexPath.row - 4]
+            let name = host["host"] as? String ?? ""
+            let blocked = (host["blocked"] as? Bool) == true
+            let sheet = UIAlertController(title: name, message: blocked ? "This site is blocked for this app." : "Block this app from reaching this site (subdomains included)? This closes the app.", preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: blocked ? "Unblock" : "Block", style: blocked ? .default : .destructive) { [weak self] _ in
+                self?.act("setHostBlocked", ["host": name, "blocked": !blocked])
+            })
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            if let popover = sheet.popoverPresentationController, let cell = tableView.cellForRow(at: indexPath) { popover.sourceView = cell; popover.sourceRect = cell.bounds }
+            present(sheet, animated: true)
+        case .safety where indexPath.row == 1:
+            let name = app["name"] as? String ?? fallbackTitle
+            let alert = UIAlertController(title: "Reset permissions for \(name)?", message: "Everything you allowed goes back to \"Ask\", so the app has to ask again. Blocked permissions stay blocked.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Reset", style: .destructive) { [weak self] _ in self?.act("resetPermissions", [:]) })
+            present(alert, animated: true)
         case .storage where indexPath.row == storageRows.count:
+            let name = app["name"] as? String ?? fallbackTitle
+            let alert = UIAlertController(title: "Clear cache for \(name)?", message: "This deletes cached files. Saved data is kept. If the app is open, it closes first.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Clear cache", style: .default) { [weak self] _ in self?.act("clearCache", [:]) })
+            present(alert, animated: true)
+        case .storage where indexPath.row == storageRows.count + 1:
             let name = app["name"] as? String ?? fallbackTitle
             let alert = UIAlertController(title: "Clear data for \(name)?", message: "This closes the app and permanently deletes its saved files, preferences, secure storage, databases and site storage. Permissions and the installed package are kept.", preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -275,6 +332,10 @@ final class MiniAppControlPanelViewController: UITableViewController {
             self?.act(action, payload)
         })
         present(alert, animated: true)
+    }
+
+    @objc private func sandboxChanged(_ sender: UISwitch) {
+        act("setSandbox", ["enabled": sender.isOn])
     }
 
     @objc private func networkChanged(_ sender: UISegmentedControl) {

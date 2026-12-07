@@ -1,0 +1,48 @@
+{
+  "id": "dev.nativekit.webapiprobe",
+  "name": "Web API Probe",
+  "version": "1.0.0",
+  "description": "Mini App-এর ভেতরে কোন standard web API আছে, কোনটা NativeKit shim, আর কোনটা নেই তা দেখায়",
+  "entry": "index.html",
+  "requestedCapabilities": [
+    "notifications",
+    "sharing",
+    "haptics",
+    "microphone",
+    "cameraCapture",
+    "geolocation",
+    "fileChooser",
+    "shareFiles",
+    "networkInformation",
+    "storageManager",
+    "fileSystemAccess",
+    "webPush",
+    "backgroundSync",
+    "speechRecognition",
+    "speechSynthesis",
+    "wakeLock",
+    "mediaSession",
+    "screenOrientation",
+    "pictureInPicture",
+    "nfc",
+    "clipboardRead",
+    "contactPicker",
+    "badging",
+    "barcodeDetector",
+    "shareTarget",
+    "bluetooth",
+    "serial"
+  ],
+  "share_target": {
+    "action": "index.html",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{ "name": "files", "accept": ["image/*", "text/plain", "application/pdf"] }]
+    }
+  },
+  "allowedHosts": [],
+  "crossOriginIsolated": true
+}

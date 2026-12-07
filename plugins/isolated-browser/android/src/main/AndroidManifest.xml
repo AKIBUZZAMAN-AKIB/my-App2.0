@@ -1,10 +1,31 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Web API items 2, 6, 7 (WEB_API_TODO.md): network state for navigator.connection, the
+         microphone for SpeechRecognition (asked at runtime through
+         MiniAppRuntimePermissionActivity after the trusted prompt), and Android 11+ package
+         visibility for the speech recognizer and the text-to-speech engines. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
   <!-- Screen recording (MediaProjection) from the browser's menu. -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <!-- Lets the trusted mini-app consent UI hide non-system overlays (Android 12+, normal permission). -->
   <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+  <!-- Web NFC (item 18), Web Bluetooth (item 17), USB serial (item 19). All optional hardware;
+       the Bluetooth runtime permissions are declared by the app (Nearby Chat). -->
+  <uses-permission android:name="android.permission.NFC" />
+  <uses-feature android:name="android.hardware.nfc" android:required="false" />
+  <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+  <uses-feature android:name="android.hardware.usb.host" android:required="false" />
   <application>
     <service
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserBrokerService"
@@ -88,6 +109,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot1"
@@ -97,6 +120,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot2"
@@ -106,6 +131,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot3"
@@ -115,6 +142,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot4"
@@ -124,6 +153,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <activity
       android:name="dev.nativekit.isolatedbrowser.IsolatedBrowserActivity$Slot5"
@@ -133,6 +164,8 @@
       android:launchMode="singleTask"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:supportsPictureInPicture="true"
+      android:resizeableActivity="true"
       android:theme="@style/NativeKitIsolatedAppTheme" />
     <!-- Trusted consent UI: permission prompts and the mini-app control panel. No
          android:process, so it runs in the HOST process with the broker, never in a
@@ -144,5 +177,55 @@
       android:launchMode="standard"
       android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
       android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- Android runtime permission requests for mini-app web permissions (microphone,
+         camera, location). HOST process only, opened by the host after its trusted prompt
+         with a one-time in-memory nonce; slot processes never request permissions. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppRuntimePermissionActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="false"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- System pickers (SAF, contacts, ...) opened for a mini app. HOST process only, opened
+         by the host after its trusted prompt with a one-time in-memory nonce, so the system
+         UI shows above the mini app. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppActivityResultActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- Host chooser (Bluetooth device, USB port, share-target app). HOST process only,
+         one-time nonce, never exported. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppChooserActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="standard"
+      android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+      android:theme="@style/NativeKitTrustedUiTheme" />
+    <!-- Web Share Target (item 16): what other apps share to. HOST process, no UI; the host
+         chooser then asks which mini app (with a matching share_target) receives it. -->
+    <activity
+      android:name="dev.nativekit.isolatedbrowser.MiniAppShareTargetActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:label="Mini app"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.SEND_MULTIPLE" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+      </intent-filter>
+    </activity>
   </application>
 </manifest>

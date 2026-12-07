@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Web API Probe</title>
+  <style>
+    body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; background: #0f1115; color: #e8eaf0; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    p { color: #9aa3b2; margin: 0 0 12px; }
+    table { width: 100%; border-collapse: collapse; }
+    td { padding: 6px 4px; border-bottom: 1px solid #222733; vertical-align: top; }
+    .ok, .works { color: #5fd38d; } .failed { color: #ff7a7a; } .shim { color: #f0c05a; } .missing { color: #ff7a7a; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    button { background: #2a64f6; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; }
+    pre { white-space: pre-wrap; background: #171a21; padding: 8px; border-radius: 8px; min-height: 2em; }
+  </style>
+</head>
+<body>
+  <h1>Web API Probe</h1>
+  <p><span class="ok">available</span> = WebView-এর নিজের, <span class="shim">shim</span> = NativeKit দিয়ে বানানো, <span class="missing">missing</span> = নেই।</p>
+  <div class="row">
+    <button id="mic">Microphone</button>
+    <button id="cam">Camera</button>
+    <button id="geo">Location</button>
+    <button id="notify">Notification</button>
+    <button id="share">Share</button>
+    <button id="vibrate">Vibrate</button>
+    <button id="full">Fullscreen</button>
+    <label><input id="file" type="file" multiple></label>
+    <button id="shareFile">Share file</button>
+    <button id="net">Connection</button>
+    <button id="storage">Storage</button>
+    <button id="openFile">Open file</button>
+    <button id="saveFile">Save file</button>
+    <button id="openDir">Open folder</button>
+    <button id="push">Push</button>
+    <button id="sync">Sync</button>
+    <button id="listen">Listen</button>
+    <button id="speak">Speak</button>
+    <button id="wake">Wake lock</button>
+    <button id="media">Media controls</button>
+    <button id="orient">Lock landscape</button>
+    <button id="pip">Picture-in-picture</button>
+    <button id="nfc">NFC scan</button>
+    <button id="clipread">Read clipboard</button>
+    <button id="contacts">Pick contact</button>
+    <button id="badge">App badge</button>
+    <button id="barcode">Barcode</button>
+    <button id="sharein">Shared files</button>
+    <button id="ble">Bluetooth device</button>
+    <button id="serial">USB serial</button>
+    <button id="runtime">Runtime checks</button>
+    <button id="copy">Copy JSON</button>
+  </div>
+  <pre id="log"></pre>
+  <table id="table"></table>
+  <script>
+    'use strict';
+    // Feature detection for mini apps. Shimmed APIs carry no [native code] marker in their
+    // source, so they are reported as "shim" rather than "available".
+    const native = (fn) => typeof fn === 'function' && /\[native code\]/.test(Function.prototype.toString.call(fn));
+    const state = (value) => value === undefined || value === null ? 'missing' : (typeof value === 'function' && !native(value) ? 'shim' : 'available');
+    const probes = [
+      ['navigator.mediaDevices.getUserMedia', () => navigator.mediaDevices && navigator.mediaDevices.getUserMedia],
+      ['navigator.mediaDevices.enumerateDevices', () => navigator.mediaDevices && navigator.mediaDevices.enumerateDevices],
+      ['navigator.mediaDevices.getDisplayMedia', () => navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia],
+      ['MediaRecorder', () => window.MediaRecorder],
+      ['navigator.geolocation.getCurrentPosition', () => navigator.geolocation && navigator.geolocation.getCurrentPosition],
+      ['Notification', () => window.Notification],
+      ['navigator.share', () => navigator.share],
+      ['navigator.canShare', () => navigator.canShare],
+      ['navigator.vibrate', () => navigator.vibrate],
+      ['navigator.clipboard.writeText', () => navigator.clipboard && navigator.clipboard.writeText],
+      ['navigator.clipboard.readText', () => navigator.clipboard && navigator.clipboard.readText],
+      ['navigator.permissions.query', () => navigator.permissions && navigator.permissions.query],
+      ['Element.requestFullscreen', () => Element.prototype.requestFullscreen],
+      ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
+      ['navigator.wakeLock', () => navigator.wakeLock && navigator.wakeLock.request],
+      ['navigator.mediaSession', () => navigator.mediaSession && navigator.mediaSession.setActionHandler],
+      ['screen.orientation.lock', () => screen.orientation && screen.orientation.lock],
+      ['requestPictureInPicture', () => window.HTMLVideoElement && HTMLVideoElement.prototype.requestPictureInPicture],
+      ['NDEFReader', () => window.NDEFReader],
+      ['navigator.clipboard.readText', () => navigator.clipboard && navigator.clipboard.readText],
+      ['navigator.contacts', () => navigator.contacts && navigator.contacts.select],
+      ['navigator.setAppBadge', () => navigator.setAppBadge],
+      ['BarcodeDetector', () => window.BarcodeDetector],
+      ['NativeKit.shareTarget.files', () => window.NativeKit && window.NativeKit.shareTarget && window.NativeKit.shareTarget.files],
+      ['navigator.bluetooth', () => navigator.bluetooth && navigator.bluetooth.requestDevice],
+      ['NativeKit.serial', () => window.NativeKit && window.NativeKit.serial && window.NativeKit.serial.requestPort],
+      ['navigator.contacts (Contact Picker)', () => navigator.contacts && navigator.contacts.select],
+      ['PushManager', () => window.PushManager],
+      ['navigator.serviceWorker', () => navigator.serviceWorker && navigator.serviceWorker.register],
+      ['navigator.bluetooth', () => navigator.bluetooth && navigator.bluetooth.requestDevice],
+      ['navigator.usb', () => navigator.usb && navigator.usb.requestDevice],
+      ['navigator.serial', () => navigator.serial && navigator.serial.requestPort],
+      ['navigator.hid', () => navigator.hid && navigator.hid.requestDevice],
+      ['NDEFReader (Web NFC)', () => window.NDEFReader],
+      ['PaymentRequest', () => window.PaymentRequest],
+      ['showOpenFilePicker', () => window.showOpenFilePicker],
+      ['SpeechRecognition', () => window.SpeechRecognition || window.webkitSpeechRecognition],
+      ['speechSynthesis', () => window.speechSynthesis && window.speechSynthesis.speak],
+      ['indexedDB', () => window.indexedDB && window.indexedDB.open],
+      ['WebSocket', () => window.WebSocket],
+      ['RTCPeerConnection', () => window.RTCPeerConnection],
+      ['navigator.share (files)', () => navigator.canShare && navigator.canShare({ files: [new File(['x'], 'probe.txt', { type: 'text/plain' })] }) ? navigator.share : undefined],
+      ['navigator.connection', () => navigator.connection ? Object.getOwnPropertyDescriptor(Navigator.prototype, 'connection').get : undefined],
+      ['navigator.onLine', () => Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine') && Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine').get],
+      ['navigator.storage.estimate', () => navigator.storage && navigator.storage.estimate],
+      ['navigator.storage.persist', () => navigator.storage && navigator.storage.persist],
+      ['navigator.storage.persisted', () => navigator.storage && navigator.storage.persisted],
+      ['showSaveFilePicker', () => window.showSaveFilePicker],
+      ['showDirectoryPicker', () => window.showDirectoryPicker],
+      ['FileSystemFileHandle', () => window.FileSystemFileHandle],
+      ['NativeKit.webPush.subscribe', () => window.NativeKit && window.NativeKit.webPush && window.NativeKit.webPush.subscribe],
+      ['NativeKit.backgroundSync.register', () => window.NativeKit && window.NativeKit.backgroundSync && window.NativeKit.backgroundSync.register],
+      ['SpeechSynthesisUtterance', () => window.SpeechSynthesisUtterance],
+      ['NativeKit', () => window.NativeKit && window.NativeKit.call],
+    ];
+    const results = probes.map(([name, read]) => { let value; try { value = read(); } catch { value = undefined; } return { name, state: state(value) }; });
+    const table = document.getElementById('table');
+    for (const { name, state: s } of results) {
+      const row = table.insertRow();
+      row.insertCell().textContent = name;
+      const cell = row.insertCell(); cell.textContent = s; cell.className = s;
+    }
+    window.__webApiProbe = results;
+
+    // Runtime rows (WEB_API_TODO.md items 20-25): these really run the feature (worker round trips,
+    // shared memory, WASM, service worker) and report "works" or "failed: <reason>".
+    const WASM_ADD = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b]);
+    // (import "env" "mem" (memory 1 1 shared)) (func (export "inc") (result i32) (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))
+    const WASM_ATOMIC_INC = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x0d, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x03, 0x01, 0x01, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x69, 0x6e, 0x63, 0x00, 0x00, 0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x41, 0x00, 0x41, 0x01, 0xfe, 0x1e, 0x02, 0x00, 0x0b]);
+    const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after ' + ms + ' ms')), ms))]);
+    // Resolves with the first worker message for which accept(data) is true.
+    const ask = (target, message, transfer, accept) => new Promise((resolve, reject) => {
+      const port = target.port || target;
+      port.onmessage = (event) => { if (!accept || accept(event.data)) { if (event.data && event.data.ok) resolve(event.data.value); else reject(new Error(event.data && event.data.value)); } };
+      if (target.onerror !== undefined) target.onerror = (event) => reject(new Error(event.message || 'worker error'));
+      port.postMessage(message, transfer || []);
+    });
+    const done = (worker, value) => { try { worker.terminate(); } catch {} return value; };
+    const runtimeProbes = [
+      ['Cross-origin isolation (opt-in)', async () => { const info = window.NativeKit && NativeKit.webRuntime ? NativeKit.webRuntime.capabilities().crossOriginIsolation : null; if (!info) throw new Error('NativeKit.webRuntime missing'); return (info.requested ? 'requested by this app' : 'not requested (default: no COOP/COEP, like a normal site)') + '; active=' + info.active + '; COOP=' + (info.coop || 'none') + '; COEP=' + (info.coep || 'none'); }],
+      ['Popup login (window.open)', async () => { if (typeof window.open !== 'function') throw new Error('window.open missing'); const w = window.open('', '_blank'); if (!w) return 'no popup without a user gesture (popup blocker works); a login button tap opens one'; let opener = false; try { opener = w.opener === window; } catch {} try { w.close(); } catch {} return 'popup opened from a user gesture; window.opener kept=' + opener + '; closed again'; }],
+      ['Worker (classic)', async () => { const w = new Worker('probe-worker.js'); return done(w, await ask(w, { mode: 'ping' })); }],
+      ['Worker (module)', async () => { const w = new Worker('probe-module-worker.js', { type: 'module' }); return done(w, await ask(w, { mode: 'ping' })); }],
+      ['Worker (blob)', async () => { const url = URL.createObjectURL(new Blob(["onmessage = () => postMessage({ ok: true, value: 'pong from blob worker' });"], { type: 'text/javascript' })); const w = new Worker(url); try { return done(w, await ask(w, {})); } finally { URL.revokeObjectURL(url); } }],
+      ['SharedWorker', async () => { if (typeof SharedWorker !== 'function') throw new Error('not supported by this WebView (not faked)'); const s = new SharedWorker('probe-worker.js'); s.port.start(); return ask(s, { mode: 'ping' }); }],
+      ['MessageChannel (worker to worker)', async () => { const a = new Worker('probe-worker.js'); const b = new Worker('probe-worker.js'); const channel = new MessageChannel(); const got = ask(b, { mode: 'port-b', port: channel.port2 }, [channel.port2]); a.postMessage({ mode: 'port-a', port: channel.port1 }, [channel.port1]); const value = await got; a.terminate(); return done(b, value); }],
+      ['BroadcastChannel', async () => { const one = new BroadcastChannel('web-api-probe'); const two = new BroadcastChannel('web-api-probe'); const got = new Promise((resolve) => { two.onmessage = (event) => resolve('received ' + JSON.stringify(event.data)); }); one.postMessage('hi'); try { return await got; } finally { one.close(); two.close(); } }],
+      ['Transferable (ArrayBuffer)', async () => { const w = new Worker('probe-worker.js'); const buffer = new ArrayBuffer(1024); const value = await ask(w, { mode: 'transfer', buffer }, [buffer]); return done(w, 'moved ' + value + ' B, sender now ' + buffer.byteLength + ' B'); }],
+      ['OffscreenCanvas (worker)', async () => { const canvas = document.createElement('canvas'); canvas.width = 32; canvas.height = 32; const offscreen = canvas.transferControlToOffscreen(); const w = new Worker('probe-worker.js'); return done(w, await ask(w, { mode: 'offscreen', canvas: offscreen }, [offscreen])); }],
+      ['crossOriginIsolated', async () => { if (window.crossOriginIsolated !== true) throw new Error('crossOriginIsolated=' + window.crossOriginIsolated); return 'true'; }],
+      ['SharedArrayBuffer', async () => { const sab = new SharedArrayBuffer(16); const w = new Worker('probe-worker.js'); const echo = await ask(w, { mode: 'ping', sab }); return done(w, sab.byteLength + ' B shared (' + echo + ')'); }],
+      ['Atomics.wait in a worker', async () => { const sab = new SharedArrayBuffer(4); const cells = new Int32Array(sab); const w = new Worker('probe-worker.js'); await ask(w, { mode: 'atomics', sab }, [], (d) => d && d.value === 'waiting'); const final = new Promise((resolve, reject) => { w.onmessage = (event) => event.data.ok ? resolve(event.data.value) : reject(new Error(event.data.value)); }); setTimeout(() => { Atomics.store(cells, 0, 1); Atomics.notify(cells, 0); }, 50); return done(w, await final); }],
+      ['WASM compile', async () => { const { instance } = await WebAssembly.instantiate(await WebAssembly.compile(WASM_ADD)); return 'add(2, 3) = ' + instance.exports.add(2, 3); }],
+      ['WASM thread (shared memory)', async () => { const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }); const module = await WebAssembly.compile(WASM_ATOMIC_INC); const { exports } = await WebAssembly.instantiate(module, { env: { mem: memory } }); const w = new Worker('probe-worker.js'); const count = 1000; const fromWorker = ask(w, { mode: 'wasm-thread', bytes: WASM_ATOMIC_INC.buffer.slice(0), memory, count }); for (let i = 0; i < count; i++) exports.inc(); await fromWorker; const total = new Int32Array(memory.buffer)[0]; done(w); if (total < 2 * count) throw new Error('counter ' + total + ' < ' + 2 * count); return 'counter ' + total + ' after page + worker'; }],
+      ['SW register', async () => { const registration = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready; const answer = navigator.serviceWorker.controller ? await (await fetch('__sw_probe')).text() : 'not controlling yet (reload)'; return 'scope ' + registration.scope + '; ' + answer; }],
+    ];
+    const runtimeRows = new Map();
+    const runRuntime = async () => {
+      for (const [name, probe] of runtimeProbes) {
+        let row = runtimeRows.get(name);
+        if (!row) { row = table.insertRow(); row.insertCell().textContent = 'runtime: ' + name; row.insertCell(); runtimeRows.set(name, row); }
+        let entry;
+        try { entry = { name: 'runtime: ' + name, state: 'works', detail: String(await withTimeout(probe(), 5000)) }; }
+        catch (error) { entry = { name: 'runtime: ' + name, state: 'failed', detail: (error && (error.name + ': ' + error.message)) || String(error) }; }
+        const cell = row.cells[1]; cell.textContent = entry.state + ' - ' + entry.detail; cell.className = entry.state;
+        const index = results.findIndex((item) => item.name === entry.name);
+        if (index >= 0) results[index] = entry; else results.push(entry);
+      }
+      return runtimeProbes.length + ' runtime checks done';
+    };
+    runRuntime();
+    const log = (line) => { document.getElementById('log').textContent = line; };
+    const run = (id, fn) => document.getElementById(id).addEventListener('click', async () => {
+      try { log(id + ': ' + (await fn())); } catch (error) { log(id + ' failed: ' + (error && (error.name + ': ' + error.message))); }
+    });
+    run('mic', async () => { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); const n = s.getAudioTracks().length; s.getTracks().forEach((t) => t.stop()); return n + ' audio track(s)'; });
+    run('cam', async () => { const s = await navigator.mediaDevices.getUserMedia({ video: true }); const n = s.getVideoTracks().length; s.getTracks().forEach((t) => t.stop()); return n + ' video track(s)'; });
+    run('geo', () => new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition((p) => resolve(p.coords.latitude.toFixed(3) + ', ' + p.coords.longitude.toFixed(3)), (e) => reject(Object.assign(new Error(e.message), { name: 'GeolocationError ' + e.code })), { timeout: 20000 })));
+    run('notify', async () => { const p = await Notification.requestPermission(); if (p === 'granted') new Notification('Web API Probe', { body: 'Notification shim works' }); return p; });
+    run('share', async () => { await navigator.share({ title: 'Web API Probe', text: 'Shared from a mini app', url: 'https://example.com/' }); return 'shared'; });
+    run('vibrate', async () => String(navigator.vibrate([100, 50, 100])));
+    run('full', async () => { await document.documentElement.requestFullscreen(); return 'fullscreen'; });
+    run('shareFile', async () => { await navigator.share({ files: [new File(['Hello from a mini app'], 'probe.txt', { type: 'text/plain' })], title: 'Web API Probe' }); return 'shared a file'; });
+    run('net', async () => { const c = navigator.connection; return 'onLine=' + navigator.onLine + (c ? ' type=' + c.type + ' effectiveType=' + c.effectiveType + ' downlink=' + c.downlink + ' saveData=' + c.saveData : ' (no navigator.connection)'); });
+    run('storage', async () => { const e = await navigator.storage.estimate(); const p = await navigator.storage.persist(); return e.usage + ' of ' + e.quota + ' bytes, persisted=' + p + '/' + (await navigator.storage.persisted()); });
+    run('openFile', async () => { const [h] = await showOpenFilePicker(); const f = await h.getFile(); return h.name + ' (' + f.size + ' B, ' + (f.type || 'no type') + ')'; });
+    run('saveFile', async () => { const h = await showSaveFilePicker({ suggestedName: 'probe.txt', types: [{ description: 'Text', accept: { 'text/plain': ['.txt'] } }] }); const w = await h.createWritable(); await w.write('Written by the Web API Probe at ' + new Date().toISOString()); await w.close(); return 'saved ' + h.name; });
+    run('openDir', async () => { const d = await showDirectoryPicker(); const names = []; for await (const [name, h] of d.entries()) { names.push(h.kind === 'directory' ? name + '/' : name); if (names.length >= 10) break; } return d.name + ': ' + names.join(', '); });
+    run('push', async () => { const s = await NativeKit.webPush.subscribe(); NativeKit.webPush.onMessage((m) => log('push: ' + JSON.stringify(m))); return 'subscribed ' + s.endpoint.slice(0, 24) + '…'; });
+    run('sync', async () => { NativeKit.backgroundSync.onSync((e) => log('sync fired: ' + e.tag)); await NativeKit.backgroundSync.register('probe-sync'); return 'registered probe-sync; tags=' + (await NativeKit.backgroundSync.getTags()).join(','); });
+    run('listen', () => new Promise((resolve, reject) => { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const r = new R(); r.lang = 'en-US'; r.interimResults = true; let text = ''; r.onresult = (e) => { text = Array.from(e.results).map((x) => x[0].transcript).join(' '); log('listen: ' + text); }; r.onerror = (e) => reject(Object.assign(new Error(e.message || e.error), { name: e.error })); r.onend = () => resolve(text || '(nothing heard)'); r.start(); }));
+    run('speak', () => new Promise((resolve, reject) => { const u = new SpeechSynthesisUtterance('Hello from the Web API Probe'); u.onend = () => resolve('spoken'); u.onerror = (e) => reject(Object.assign(new Error(e.error), { name: 'SpeechSynthesisError' })); speechSynthesis.speak(u); }));
+    run('wake', async () => { const s = await navigator.wakeLock.request('screen'); setTimeout(() => s.release(), 10000); return 'screen stays on for 10 s (released=' + s.released + ')'; });
+    run('media', async () => { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Web API Probe', artist: 'NativeKit', album: 'Probe' }); navigator.mediaSession.playbackState = 'playing'; for (const a of ['play', 'pause', 'nexttrack', 'previoustrack']) navigator.mediaSession.setActionHandler(a, (d) => log('media action: ' + d.action)); return 'media controls shown'; });
+    run('orient', async () => { await screen.orientation.lock('landscape'); setTimeout(() => screen.orientation.unlock(), 5000); return 'locked to landscape for 5 s'; });
+    run('pip', async () => { const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = 'data:video/mp4;base64,'; document.body.append(v); await new Promise((r) => { v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 1500); }); const w = await v.requestPictureInPicture(); return 'pip window ' + w.width + 'x' + w.height; });
+    run('nfc', async () => { const r = new NDEFReader(); await r.scan(); r.onreading = (e) => log('nfc ' + e.serialNumber + ': ' + e.message.records.map((x) => x.recordType).join(',')); return 'hold a tag to the device'; });
+    run('clipread', async () => 'clipboard: ' + JSON.stringify(await navigator.clipboard.readText()));
+    run('contacts', async () => JSON.stringify(await navigator.contacts.select(['name', 'email', 'tel'], { multiple: false })));
+    run('badge', async () => { await navigator.setAppBadge(3); return 'badge 3 set (see More)'; });
+    run('sharein', async () => { const q = new URLSearchParams(location.search); const files = await NativeKit.shareTarget.files(); return 'title=' + (q.get('title') || '') + ' text=' + (q.get('text') || '') + ' url=' + (q.get('url') || '') + ', files: ' + files.map((f) => f.name + ' ' + f.size).join(', '); });
+    run('ble', async () => { const d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ['battery_service'] }); await d.gatt.connect(); let level = 'n/a'; try { const c = await (await d.gatt.getPrimaryService('battery_service')).getCharacteristic('battery_level'); level = (await c.readValue()).getUint8(0) + '%'; } catch (e) { level = e.name; } d.gatt.disconnect(); return (d.name || d.id) + ' battery ' + level; });
+    run('serial', async () => { const p = await NativeKit.serial.requestPort(); await p.open({ baudRate: 115200 }); const w = p.writable.getWriter(); await w.write(new TextEncoder().encode('hello\r\n')); w.releaseLock(); const info = p.getInfo(); await p.close(); return 'wrote to ' + info.usbVendorId.toString(16) + ':' + info.usbProductId.toString(16); });
+    run('barcode', async () => { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const found = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); return 'formats: ' + (await BarcodeDetector.getSupportedFormats()).length + ', found ' + found.length; });
+    run('runtime', runRuntime);
+    run('copy', async () => { await navigator.clipboard.writeText(JSON.stringify(results, null, 2)); return 'copied'; });
+    document.getElementById('file').addEventListener('change', (event) => log('picked ' + event.target.files.length + ' file(s): ' + Array.from(event.target.files).map((f) => f.name + ' (' + f.size + ' B)').join(', ')));
+  </script>
+</body>
+</html>

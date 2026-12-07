@@ -178,6 +178,44 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
      * IndexedDB, cache) for one app while keeping its staged package. Used by the
      * mini-app control panel's "Clear app data" after the session has closed.
      */
+    /**
+     * The real storage of one app, the same numbers the settings page and
+     * navigator.storage.estimate() show: bundle, WebView data and WebView + proxy cache.
+     */
+    @PluginMethod
+    public void appStorageUsage(PluginCall call) {
+        final String appId;
+        try { appId = required(call, "appId"); } catch (Exception error) { call.reject(message(error), error); return; }
+        new Thread(() -> {
+            try {
+                long[] web = MiniAppDataDirectories.usage(MiniAppProcessSlots.dataDir(getContext()), getContext().getCacheDir(), appId);
+                long proxyCache = MiniAppDataDirectories.treeSize(new java.io.File(getContext().getCacheDir(), "proxy-http/" + MiniAppDataDirectories.suffixFor(appId)));
+                long bundle = MiniAppDataDirectories.treeSize(new java.io.File(new java.io.File(IsolatedAppStore.root(getContext()), "apps"), IsolatedAppStore.appKey(appId)));
+                JSObject result = new JSObject();
+                result.put("bundle", bundle);
+                result.put("data", web[0]);
+                result.put("cache", web[1] + proxyCache);
+                call.resolve(result);
+            } catch (Exception error) { call.reject(message(error), error); }
+        }, "miniapp-storage-usage").start();
+    }
+
+    /** "Clear cache" on the app's info page: the WebView HTTP cache and the proxy cache only. */
+    @PluginMethod
+    public void clearAppCache(PluginCall call) {
+        final String appId;
+        try {
+            appId = required(call, "appId");
+            if (sessionForApp(appId) != null) throw new IllegalStateException("Close the isolated app before clearing its cache");
+        } catch (Exception error) { call.reject(message(error), error); return; }
+        new Thread(() -> {
+            try {
+                MiniAppProcessSlots.deleteAppCache(getContext(), appId);
+                call.resolve();
+            } catch (Exception error) { call.reject(message(error), error); }
+        }, "miniapp-clear-cache").start();
+    }
+
     @PluginMethod
     public void clearSiteData(PluginCall call) {
         try {
@@ -202,6 +240,8 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
                 // process is killed and reaped first, then the directories are deleted
                 // and confirmed gone, else this rejects (fail closed).
                 MiniAppProcessSlots.deleteAppData(getContext(), appId);
+                // The host proxy's per-app HTTP cache goes with the rest of the app's data.
+                deleteTree(new java.io.File(getContext().getCacheDir(), "proxy-http/" + MiniAppDataDirectories.suffixFor(appId)));
             } catch (Exception error) {
                 call.reject(message(error), error);
                 return;
@@ -211,6 +251,13 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
                 else call.resolve();
             });
         }, "miniapp-data-delete").start();
+    }
+
+    private static void deleteTree(java.io.File file) {
+        java.io.File[] children = file.listFiles();
+        if (children != null) for (java.io.File child : children) deleteTree(child);
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     private interface CleanupDone { void done(String error); }
@@ -322,6 +369,7 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(IsolatedBrowserActivity.EXTRA_TITLE, title);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_INTEGRITY, integrity);
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ENTRY, entry);
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_START_QUERY, IsolatedBrowserActivity.validStartQuery(call.getString("startQuery", "")));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_BOOTSTRAP, required(call, "bootstrap"));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_ALLOWED_HOSTS, stringArray(call.getArray("allowedHosts")));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_BLOCKED_HOSTS, stringArray(call.getArray("blockedHosts")));
@@ -329,6 +377,8 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             intent.putExtra(IsolatedBrowserActivity.EXTRA_NETWORK_MODE, call.getString("networkMode", ""));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_COLOR_SCHEME, call.getString("colorScheme", "dark"));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_MEDIA_AUTOPLAY, Boolean.TRUE.equals(call.getBoolean("mediaAutoplay", false)));
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_PROXY_READ_ACCESS, !Boolean.FALSE.equals(call.getBoolean("proxyReadAccess", true)));
+            intent.putExtra(IsolatedBrowserActivity.EXTRA_CROSS_ORIGIN_ISOLATED, Boolean.TRUE.equals(call.getBoolean("crossOriginIsolated", false)));
             intent.putExtra(IsolatedBrowserActivity.EXTRA_HANG_DELAY, requiredLong(call, "hangTerminationDelayMs"));
             intent.putExtra(PageAgentHost.EXTRA_ENABLED, !Boolean.FALSE.equals(call.getBoolean("pageAgent", Boolean.TRUE)));
             intent.putExtra(PageAgentHost.EXTRA_LANGUAGE, call.getString("pageAgentLanguage", "en-US"));
@@ -529,6 +579,31 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         }
     }
 
+    /**
+     * Host JS -> slot window control (wake lock, orientation, PiP, NFC). Host JS calls this
+     * only after its own authorize() passed for the session's broker call; the action list
+     * is fixed in IsolatedBrowserBrokerService.SLOT_CONTROL_ACTIONS.
+     */
+    @PluginMethod
+    public void slotControl(PluginCall call) {
+        String sessionId = required(call, "sessionId");
+        String action = required(call, "action");
+        com.getcapacitor.JSObject args = call.getObject("args", new com.getcapacitor.JSObject());
+        if (sessionId.isEmpty() || action.isEmpty()) { call.reject("sessionId and action required"); return; }
+        String controlId = java.util.UUID.randomUUID().toString();
+        call.setKeepAlive(true);
+        boolean queued = IsolatedBrowserBrokerService.requestSlotControl(sessionId, controlId, action, args == null ? "{}" : args.toString(), (result, error) -> {
+            call.setKeepAlive(false);
+            if (error != null) {
+                call.reject(error, error);
+            } else {
+                try { call.resolve(new com.getcapacitor.JSObject(result == null || result.isEmpty() ? "{}" : result)); }
+                catch (Exception parse) { call.resolve(); }
+            }
+        });
+        if (!queued) { call.setKeepAlive(false); call.reject("The mini app window is not available", "UNAVAILABLE"); }
+    }
+
     @PluginMethod
     public void getSnapshot(PluginCall call) {
         if (android.os.Build.VERSION.SDK_INT < 28) { call.reject("Requires API 28+"); return; }
@@ -598,6 +673,22 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
             denyRequest(sessionId, appId, token, call, "POLICY_DENIED", "Native API is not exposed to App Browser: " + call.method);
             return;
         }
+        if (!MiniAppPolicyGate.originAllowed(call, origin, expectedAppOrigin(appId))) {
+            denyRequest(sessionId, appId, token, call, "SECURITY_ORIGIN", "Web platform APIs are only available to the app's own origin");
+            return;
+        }
+        if (call.kind == MiniAppPolicyGate.Kind.HANDLE) {
+            // Follow-up on something granted in this session: no prompt, but a block or a
+            // disabled app still stops it natively. Host JS checks the handle is this session's.
+            JSONObject record = MiniAppPolicyStore.get(getContext(), appId);
+            if (record == null || !record.optBoolean("enabled", false)
+                || MiniAppPolicyStore.BLOCK.equals(MiniAppPolicyStore.effectiveIgnoringEnabled(record, call.policyMethod, call.capability))) {
+                denyRequest(sessionId, appId, token, call, "POLICY_DENIED", "Native API blocked for " + appId + ": " + call.policyMethod);
+                return;
+            }
+            forwardRequest(sessionId, appId, token, origin, request, call, "handle");
+            return;
+        }
         MiniSession titled = activeMiniSession(sessionId, appId);
         // Sandboxed means no internet: refuse every network broker call natively too (the
         // host bridge's checkAppUrl refuses them again), so no prompt is ever shown for it.
@@ -617,6 +708,10 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
                     denyRequest(sessionId, appId, token, call, code, message);
                 }
             });
+    }
+
+    private static String expectedAppOrigin(String appId) {
+        try { return "https://" + IsolatedAppStore.originHost(appId); } catch (Exception error) { return null; }
     }
 
     private interface GateResult {
@@ -906,6 +1001,93 @@ public final class NativeKitIsolatedBrowserPlugin extends Plugin implements Isol
         String title = open.title == null ? "Mini app" : open.title;
         TrustedUiRegistry.Ticket ticket = TrustedUiRegistry.issuePanel(sessionId, appId, title);
         if (ticket != null && !launchTrustedUi(ticket.nonce)) TrustedUiRegistry.cancel(ticket.nonce, "unavailable");
+    }
+
+    /**
+     * The slot's WebView asked for web-platform permissions (getUserMedia, geolocation, file
+     * picker). The ask names resource kinds only; each kind is decided here, in the host, under
+     * its own policy key (web.&lt;kind&gt;) through the same native path as broker calls: stored
+     * allow / block, else the trusted prompt in MiniAppTrustedUiActivity. Allowed kinds that need
+     * an Android runtime permission get it from MiniAppRuntimePermissionActivity (host process).
+     * The slot only ever receives the final list and applies it to the WebView request.
+     */
+    @Override public void onSlotEvent(String sessionId, String appId, String event, String dataJson) {
+        JSObject payload = new JSObject();
+        payload.put("sessionId", sessionId);
+        payload.put("appId", appId);
+        payload.put("event", event);
+        try { payload.put("data", new JSObject(dataJson)); } catch (Exception error) { payload.put("data", new JSObject()); }
+        notifyListeners("isolatedBrowserSlotEvent", payload);
+    }
+
+    @Override public void onWebPermissionAsk(String sessionId, String appId, String askId, List<String> kinds) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> onWebPermissionAsk(sessionId, appId, askId, kinds)); return; }
+        MiniSession open = activeMiniSession(sessionId, appId);
+        if (open == null || !IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) {
+            IsolatedBrowserBrokerService.sendWebPermissionDecision(sessionId, askId, java.util.Collections.emptyList());
+            return;
+        }
+        String title = open.title == null ? appId : open.title;
+        decideWebPermissions(sessionId, appId, title, askId, new ArrayList<>(kinds), 0, new ArrayList<>());
+    }
+
+    private void decideWebPermissions(String sessionId, String appId, String title, String askId, List<String> kinds, int index, List<String> allowed) {
+        if (index >= kinds.size()) { finishWebPermissions(sessionId, appId, askId, allowed); return; }
+        String kind = kinds.get(index);
+        decideNatively(sessionId, appId, title, kind, "web." + kind, webPermissionSummary(kind),
+            () -> IsolatedBrowserBrokerService.isRegistered(sessionId, appId),
+            new GateResult() {
+                @Override public void allowed(String authorization) {
+                    allowed.add(kind);
+                    decideWebPermissions(sessionId, appId, title, askId, kinds, index + 1, allowed);
+                }
+                @Override public void denied(String code, String message) {
+                    decideWebPermissions(sessionId, appId, title, askId, kinds, index + 1, allowed);
+                }
+            });
+    }
+
+    private void finishWebPermissions(String sessionId, String appId, String askId, List<String> allowed) {
+        List<String> runtime = new ArrayList<>();
+        for (String kind : allowed) runtime.addAll(androidPermissionsFor(kind));
+        if (allowed.isEmpty() || runtime.isEmpty() || !IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) {
+            IsolatedBrowserBrokerService.sendWebPermissionDecision(sessionId, askId, IsolatedBrowserBrokerService.isRegistered(sessionId, appId) ? allowed : java.util.Collections.emptyList());
+            return;
+        }
+        MiniAppRuntimePermissionActivity.request(getContext(), runtime, granted -> {
+            List<String> result = new ArrayList<>();
+            for (String kind : allowed) {
+                List<String> needed = androidPermissionsFor(kind);
+                boolean ok = needed.isEmpty();
+                // Geolocation works with either precise or approximate location.
+                for (String permission : needed) if (granted.contains(permission)) ok = true;
+                if (ok) result.add(kind);
+            }
+            if (!IsolatedBrowserBrokerService.isRegistered(sessionId, appId)) result.clear();
+            IsolatedBrowserBrokerService.sendWebPermissionDecision(sessionId, askId, result);
+        });
+    }
+
+    /** Visible for tests: the Android runtime permissions a web permission kind needs (any one of them is enough). */
+    static List<String> androidPermissionsFor(String kind) {
+        List<String> out = new ArrayList<>();
+        if ("microphone".equals(kind)) out.add(android.Manifest.permission.RECORD_AUDIO);
+        else if ("cameraCapture".equals(kind)) out.add(android.Manifest.permission.CAMERA);
+        else if ("geolocation".equals(kind)) {
+            out.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+            out.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        return out;
+    }
+
+    private static String webPermissionSummary(String kind) {
+        switch (kind) {
+            case "microphone": return "Use your microphone in the page (getUserMedia audio)";
+            case "cameraCapture": return "Use your camera in the page (getUserMedia video)";
+            case "geolocation": return "Read your location in the page (navigator.geolocation)";
+            case "fileChooser": return "Open the file picker (<input type=file>); only the files you pick are shared";
+            default: return kind;
+        }
     }
 
     /**
