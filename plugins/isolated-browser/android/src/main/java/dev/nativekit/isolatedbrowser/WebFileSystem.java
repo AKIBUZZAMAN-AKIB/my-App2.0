@@ -105,6 +105,12 @@ final class WebFileSystem {
                 intent.putExtra(Intent.EXTRA_TITLE, name == null || name.isEmpty() ? "Untitled" : name);
                 intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             } else if (multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            // requestPermission({ mode: 'readwrite' }) on an opened file re-opens the picker at it:
+            // the user picking the same file again is the consent to write it.
+            String initial = call.getString("initialUri", "");
+            if (!"save".equals(mode) && initial != null && !initial.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(initial));
+            }
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         }
         MiniAppActivityResultActivity.launch(context, intent, (resultCode, data) -> {

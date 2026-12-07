@@ -6,7 +6,8 @@
  * false in a WebView. The shim fills only the methods that are missing or that the WebView
  * cannot answer (per-method detection), and keeps the real ones otherwise.
  *
- * - estimate(): usage = the app's sandbox filesystem bytes (Data + Cache), quota = the
+ * - estimate(): usage = the app's whole on-device footprint (bundle + Data + Cache, the same
+ *   total its Storage page shows), quota = the
  *   64 MiB sandbox quota the filesystem broker enforces.
  * - persist(): the user's grant, stored per app in the host (NativeKitWebPlatform.storagePersist).
  *   Resolves false when refused (never rejects for a refusal, spec).
@@ -45,8 +46,8 @@ export const storageManagerFeature: WebApiFeature = {
         const session = requireSession(context);
         const { appStorageUsage } = await import('../app-browser');
         const usage = await appStorageUsage(nativeKit, session.app.id);
-        // The same total the app's Storage page shows: data + cache (the bundle is not the page's).
-        return { usage: usage.data + usage.cache, quota: SANDBOX_QUOTA_BYTES };
+        // The same total the app's Storage page shows: bundle + data + cache.
+        return { usage: usage.bundle + usage.data + usage.cache, quota: SANDBOX_QUOTA_BYTES };
       },
     },
     'storageManager.persist': {

@@ -574,6 +574,13 @@ final class WebBluetooth {
                 op.timeout = () -> {
                     if (device.current != op) return;
                     device.current = null;
+                    if (op.kind == OpKind.MTU) {
+                        // A peripheral that never answers the MTU exchange keeps the default MTU:
+                        // the connection stays up (a late onMtuChanged only updates the MTU, it
+                        // answers no other op kind) and the queue goes on.
+                        pump(device);
+                        return;
+                    }
                     failOp(op, "NETWORK", "GATT operation timed out.");
                     // Android still runs the timed-out op; its late callback must not answer the
                     // next op, so the connection is dropped and every queued op fails.

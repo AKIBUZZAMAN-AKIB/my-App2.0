@@ -205,8 +205,24 @@ export const fileSystemAccessFeature: WebApiFeature = {
         const session = requireSession(context);
         const [entry] = anyEntry(session, options?.handle);
         if (options?.mode !== 'readwrite' || entry.writable) return { state: entry.writable || options?.mode !== 'readwrite' ? 'granted' : 'denied', writable: entry.writable };
-        // The grant already allows writing (a file the provider can write): upgrade in place.
-        if (entry.canWrite && entry.kind === 'file') { entry.writable = true; return { state: 'granted', writable: true }; }
+        // An opened file held read-only: never upgraded silently (the plan's readwrite prompt).
+        // The system picker opens again at that file; the user picking the same file, with a
+        // grant the provider lets us write, is the consent. A child of a read-only folder is
+        // upgraded through its folder instead.
+        if (entry.kind === 'file') {
+          if (!entry.root) return { state: 'denied', writable: false };
+          const plugin = webPlatformPlugin();
+          const result = await exclusive(session, 'file picker', () => plugin.fsPick({
+            appId: session.app.id, sessionId: session.id, mode: 'open', multiple: false, mimeTypes: [], initialUri: entry.uri,
+          }));
+          const picked = Array.isArray(result?.entries) ? result.entries[0] : undefined;
+          if (picked && String(picked.uri ?? '') === entry.uri && picked.writable === true) {
+            entry.writable = true; entry.canWrite = true;
+            return { state: 'granted', writable: true };
+          }
+          if (picked?.uri && String(picked.uri) !== entry.uri) { try { await plugin.fsRelease({ uris: [String(picked.uri)] }); } catch { /* best effort */ } }
+          return { state: 'denied', writable: false };
+        }
         // A picked folder held read-only: ask the system picker again, with write access, at that
         // folder. The user picking the same folder is the consent.
         if (entry.kind === 'directory' && entry.root) {
