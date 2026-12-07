@@ -206,7 +206,7 @@ describe('4. File System Access', () => {
     const file = await handle.getFile();
     expect(await file.text()).toBe('hello');
     expect(file.type).toBe('text/plain');
-    await expect(handle.queryPermission({ mode: 'readwrite' })).resolves.toBe('denied');
+    await expect(handle.queryPermission({ mode: 'readwrite' })).resolves.toBe('prompt');
     const dir = await window.showDirectoryPicker();
     const names: string[] = [];
     for await (const [name, child] of dir.entries()) names.push(`${name}:${child.kind}`);
