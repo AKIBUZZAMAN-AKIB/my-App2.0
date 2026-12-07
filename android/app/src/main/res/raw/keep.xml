@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Resource shrinking (app-size branch).
+
+  shrinkMode="safe": any resource whose name could be built from a string in the
+  code is kept, not only the ones referenced as R.xxx.
+
+  tools:keep: resources that are looked up by NAME at runtime, so the shrinker
+  cannot see them. All of them stay in the APK:
+   - mini-app widget slots and widget layouts/drawables
+     (NativeKitWidgetProvider: getIdentifier(layoutName, "layout"),
+      getIdentifier(image, "drawable"); res/xml/nativekit_miniapp_slot_*),
+   - every layout, drawable, mipmap, xml, raw, font and anim of the app and of
+     our plugins (developer-supplied widget designs and icons are named in JS),
+   - ic_stat_nativekit (notification small icon, named in capacitor.config),
+   - local-notification sounds (SoundResolver: getIdentifier(name, "raw")),
+   - Cordova res/xml/config.xml.
+  This file itself is not packaged (the shrinker strips keep.xml).
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:shrinkMode="safe"
+    tools:keep="@layout/*,@xml/*,@raw/*,@font/*,@mipmap/*,@drawable/ic_*,@drawable/nk_*,@drawable/widget_*,@drawable/floating_*,@drawable/splash*,@drawable/nativekit_*,@anim/nativekit_*,@string/*,@color/widget_*,@color/nk_*,@dimen/widget_*,@id/widget_*,@style/*Widget*,@style/AppTheme*" />

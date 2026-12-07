@@ -250,6 +250,15 @@ async function main() {
   }
   console.log(`  · ${navPages.length} page(s) tagged with the shared bottom bar`);
 
+  // Production minification of the staged copy (www/ itself is never changed).
+  // Opt-in with --minify; native:sync passes it for the app builds.
+  if (target === 'native' && process.argv.includes('--minify') && process.env.NATIVEKIT_NO_MINIFY !== '1') {
+    const { minifyStagedWeb } = await import('./minify-web.mjs');
+    const stats = await minifyStagedWeb(destination);
+    const kb = (bytes) => `${Math.round(bytes / 1024)} KB`;
+    console.log(`  · minified ${stats.changed} file(s): ${kb(stats.before)} → ${kb(stats.after)}`);
+  }
+
   const files = await listFiles(destination);
   const hasUserServiceWorkerCode = /serviceWorker\s*\.\s*register\s*\(/.test(indexHtml) && !indexHtml.includes(SW_MARKER);
   if (target === 'native' && hasUserServiceWorkerCode) {

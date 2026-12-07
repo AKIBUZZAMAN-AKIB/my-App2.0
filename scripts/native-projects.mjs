@@ -19,7 +19,8 @@ function run(command, args, cwd = root) {
 }
 
 run(process.execPath, ['scripts/validate-config.mjs']);
-run(process.execPath, ['scripts/prepare-web.mjs', '--target', 'native']);
+// --minify: production minification of the staged web copy (see scripts/minify-web.mjs).
+run(process.execPath, ['scripts/prepare-web.mjs', '--target', 'native', '--minify']);
 
 if (!existsSync(path.join(root, 'android'))) {
   if (mode !== 'init') {

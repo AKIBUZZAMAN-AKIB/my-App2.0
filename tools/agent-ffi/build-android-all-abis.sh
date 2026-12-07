@@ -190,8 +190,11 @@ fi
 # ── release profile: small, LTO'd, stripped (matches the shipped arm64 slice) ─
 # NOTE: never add panic=abort here. UniFFI converts Rust panics into JS
 # exceptions with catch_unwind; abort would turn a panic into a process kill.
-export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
-export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}"
+# app-size: opt-level z (smallest code) + full ("fat") LTO across all crates.
+# The UniFFI #[no_mangle] extern "C" exports are part of the cdylib's public
+# interface, so LTO and strip keep them (verify step checks the contract symbol).
+export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}"
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
 export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
 export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-false}"

@@ -41,7 +41,11 @@ libgit2 = ["dep:git2"]
 # scaffolding comes from uniffi::setup_scaffolding!() (proc macros). The old
 # `uniffi` build-dependency was unused (Rust 1.100: cargo::unused_dependencies).
 
+# Size-first release profile. Never panic = "abort": UniFFI turns Rust panics
+# into exceptions with catch_unwind. The #[no_mangle] UniFFI exports survive LTO
+# and strip because they are the cdylib's exported interface.
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = true
+codegen-units = 1
 strip = true

@@ -40,8 +40,24 @@ android {
     buildTypes {
         release {
             if (nativeKitSigningReady) signingConfig signingConfigs.release
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // app-size: R8 shrinks unused library code. proguard-rules.pro turns
+            // obfuscation off (-dontobfuscate), so no class or method is renamed and
+            // every JS/JNA/JNI bridge still finds its classes by their real names.
+            minifyEnabled true
+            // Unused resources are dropped in "safe" mode; res/raw/keep.xml keeps every
+            // resource that is looked up by name at runtime (widgets, mini-app slots,
+            // notification icons, Cordova config).
+            shrinkResources true
+            // Optimized default rules (still no renaming: -dontobfuscate below wins).
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    packaging {
+        jniLibs {
+            // app-size: store the .so libraries compressed inside the APK instead of
+            // uncompressed. Every ABI and every library is still in the APK; Android
+            // unpacks them once at install time. Smaller APK file / download.
+            useLegacyPackaging true
         }
     }
 }
