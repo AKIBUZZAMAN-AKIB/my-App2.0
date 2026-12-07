@@ -1,0 +1,70 @@
+name: Android compile check
+
+# Compiles the Android project (all Capacitor plugins, including the isolated-browser plugin's
+# IsolatedBrowserActivity and ExternalResourceProxy) on pushes to web-api, so Java / Kotlin
+# errors are caught before the branch reaches main. The full signed APK/AAB release build stays
+# in android.yml (main, tags, pull requests); Verify (verify.yml) is unchanged.
+
+on:
+  push:
+    branches: [web-api]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22.x'
+  JAVA_VERSION: '21'
+
+jobs:
+  compile:
+    name: Gradle assembleDebug
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          package-manager-cache: false
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Ensure Gradle wrapper is executable
+        shell: bash
+        run: chmod +x android/gradlew
+
+      - name: Install locked JavaScript dependencies
+        run: npm ci
+
+      # Stages the web bundle into the native staging dir (the webDir that cap sync copies).
+      - name: Stage the web bundle
+        run: npm run prepare:native
+
+      # Writes the native configuration and runs `cap sync android`, which the Gradle build needs
+      # (capacitor.settings.gradle, the web assets and the plugin list).
+      - name: Sync the Android project
+        run: npm run ci:android
+
+      - name: Compile (assembleDebug)
+        working-directory: android
+        run: ./gradlew --no-daemon --max-workers=2 assembleDebug
