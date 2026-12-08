@@ -1577,6 +1577,12 @@ const NativeKit: any = {
                   query: (name: string, statement: string, values?: any[]) => NativeKit.sqlite.query(name, statement, values),
                   run: (name: string, statement: string, values?: any[]) => NativeKit.sqlite.run(name, statement, values),
                 },
+                appTools: {
+                  list: () => NativeKit.appBrowser.tools.list(),
+                  skill: (appId: string) => NativeKit.appBrowser.tools.skill(appId),
+                  call: (target: string, input: unknown) => NativeKit.appBrowser.tools.call(target, input),
+                  result: (requestId: string) => NativeKit.appBrowser.tools.result(requestId),
+                },
                 miniapp: {
                   install: (pkg: Parameters<typeof NativeKit.appBrowser.install>[0]) => NativeKit.appBrowser.install(pkg),
                   launch: (appId: string, target: HTMLElement) => NativeKit.appBrowser.launch(appId, target),

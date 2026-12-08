@@ -14,7 +14,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
     private var loadError: String?
     private var busy = false
 
-    private enum Section: Int, CaseIterable { case about, permissions, network, activity, storage, actions }
+    private enum Section: Int, CaseIterable { case about, permissions, network, dataAccess, activity, storage, actions }
 
     init(title: String, request: @escaping Request, onCloseApp: @escaping () -> Void) {
         self.request = request
@@ -75,6 +75,9 @@ final class MiniAppControlPanelViewController: UITableViewController {
     private var hosts: [[String: Any]] { network["hosts"] as? [[String: Any]] ?? [] }
     private var audit: [String: Any] { snapshot?["audit"] as? [String: Any] ?? [:] }
     private var auditEntries: [[String: Any]] { audit["entries"] as? [[String: Any]] ?? [] }
+    private var toolAccess: [String: Any] { snapshot?["toolAccess"] as? [String: Any] ?? [:] }
+    private var appTools: [[String: Any]] { toolAccess["tools"] as? [[String: Any]] ?? [] }
+    private var toolGrants: [[String: Any]] { toolAccess["grants"] as? [[String: Any]] ?? [] }
     private var storageRows: [[String: Any]] { (snapshot?["storage"] as? [String: Any])?["rows"] as? [[String: Any]] ?? [] }
 
     private var aboutRows: [(String, String)] {
@@ -96,6 +99,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
         case .about: return "About"
         case .permissions: return "Permissions"
         case .network: return "Network"
+        case .dataAccess: return "Data access"
         case .activity: return "Recent activity"
         case .storage: return "Storage"
         case .actions: return nil
@@ -107,6 +111,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
         switch s {
         case .permissions: return "Allow: runs without asking. Ask: you confirm each use. Block: always refused. Changes apply immediately."
         case .network: return "Apps work like a normal browser unless you restrict them. Blocked sites are refused in every mode; \"Only allow\" switches the app to approved sites. Changes close the app; open it again to use the new rule."
+        case .dataAccess: return "Tools let the assistant and other apps read or write this app's data. Reading needs your OK once; every write asks you unless you chose Always. Tap a grant to revoke it."
         case .activity: return "\(audit["total"] as? Int ?? 0) native calls logged"
         default: return nil
         }
@@ -118,6 +123,7 @@ final class MiniAppControlPanelViewController: UITableViewController {
         case .about: return aboutRows.count
         case .permissions: return capabilities.count
         case .network: return 4 + max(1, hosts.count)
+        case .dataAccess: return appTools.count + max(1, toolGrants.count) + (toolGrants.isEmpty ? 0 : 1)
         case .activity: return max(1, auditEntries.count) + (auditEntries.isEmpty ? 0 : 1)
         case .storage: return storageRows.count + 1
         case .actions: return 1
@@ -181,6 +187,28 @@ final class MiniAppControlPanelViewController: UITableViewController {
                 cell.textLabel?.text = host["host"] as? String
                 cell.detailTextLabel?.text = "\(host["count"] as? Int ?? 0) requests"
             }
+        case .dataAccess:
+            if indexPath.row < appTools.count {
+                let tool = appTools[indexPath.row]
+                cell.textLabel?.text = "\(tool["name"] as? String ?? "") · \((tool["mode"] as? String) == "write" ? "writes data" : "reads data")"
+                cell.detailTextLabel?.text = tool["description"] as? String
+            } else if toolGrants.isEmpty {
+                cell.textLabel?.text = "No access granted yet."
+                cell.textLabel?.textColor = .secondaryLabel
+            } else if indexPath.row - appTools.count < toolGrants.count {
+                let grant = toolGrants[indexPath.row - appTools.count]
+                let caller = grant["callerLabel"] as? String ?? grant["caller"] as? String ?? ""
+                let target = grant["targetLabel"] as? String ?? grant["target"] as? String ?? ""
+                cell.textLabel?.text = "\(caller) → \(target).\(grant["tool"] as? String ?? "")"
+                cell.detailTextLabel?.text = "\(grant["summary"] as? String ?? "") · Tap to revoke"
+                cell.selectionStyle = .default
+                cell.accessibilityTraits = .button
+            } else {
+                cell.textLabel?.text = "Revoke all data access"
+                cell.textLabel?.textColor = .systemRed
+                cell.selectionStyle = .default
+                cell.accessibilityTraits = .button
+            }
         case .activity:
             if auditEntries.isEmpty {
                 cell.textLabel?.text = "No native API calls yet."
@@ -229,6 +257,14 @@ final class MiniAppControlPanelViewController: UITableViewController {
         switch s {
         case .network where indexPath.row == 1 || indexPath.row == 2:
             editSiteList(blocked: indexPath.row == 1)
+        case .dataAccess where !toolGrants.isEmpty && indexPath.row >= appTools.count:
+            let index = indexPath.row - appTools.count
+            if index < toolGrants.count {
+                let grant = toolGrants[index]
+                act("revokeToolGrant", ["caller": grant["caller"] as? String ?? "", "target": grant["target"] as? String ?? "", "tool": grant["tool"] as? String ?? ""])
+            } else {
+                act("revokeToolGrant", [:])
+            }
         case .activity where !auditEntries.isEmpty && indexPath.row == auditEntries.count:
             act("clearActivity", [:])
         case .storage where indexPath.row == storageRows.count:

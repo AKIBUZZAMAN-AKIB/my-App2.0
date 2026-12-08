@@ -377,8 +377,20 @@ final class IsolatedBrowserViewController: UIViewController, WKNavigationDelegat
         webView.evaluateJavaScript("window.__NativeKitIsolatedReceive?.(\(json));") { _, error in completion(error) }
     }
 
+    /** True while the page runs headless for a tool call (added as a hidden child, not presented). */
+    var runsHidden = false
+
     func close(completion: (() -> Void)? = nil) {
         stopWatchdog()
+        if runsHidden {
+            willMove(toParent: nil)
+            view.removeFromSuperview()
+            removeFromParent()
+            disposeWebView()
+            onClose?()
+            completion?()
+            return
+        }
         dismiss(animated: true) { [weak self] in
             self?.disposeWebView()
             completion?()

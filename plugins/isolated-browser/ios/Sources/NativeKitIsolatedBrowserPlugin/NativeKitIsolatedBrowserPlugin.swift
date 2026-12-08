@@ -50,7 +50,7 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
     }
     private var pendingPermissions: [String: PendingPermission] = [:]
     private var pendingPanel: [String: (sessionId: String, completion: ([String: Any]?, String?) -> Void)] = [:]
-    private static let panelActions: Set<String> = ["snapshot", "setCapability", "setMethod", "setNetworkMode", "setAllowedHosts", "setBlockedHosts", "clearData", "clearActivity", "close"]
+    private static let panelActions: Set<String> = ["snapshot", "setCapability", "setMethod", "setNetworkMode", "setAllowedHosts", "setBlockedHosts", "revokeToolGrant", "clearData", "clearActivity", "close"]
 
     @objc func runtimeInfo(_ call: CAPPluginCall) {
         call.resolve([
@@ -191,6 +191,20 @@ public final class NativeKitIsolatedBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
                 guard let presenter = self.bridge?.viewController else {
                     self.controllers.removeValue(forKey: sessionId)
                     call.reject("Capacitor view controller is unavailable")
+                    return
+                }
+                if call.getBool("hidden") == true {
+                    // Headless tool run (bridge/mini-app-tools.ts): the page runs in an invisible,
+                    // non-interactive child view; close() removes it again.
+                    controller.runsHidden = true
+                    presenter.addChild(controller)
+                    controller.view.frame = presenter.view.bounds
+                    controller.view.alpha = 0
+                    controller.view.isUserInteractionEnabled = false
+                    controller.view.accessibilityElementsHidden = true
+                    presenter.view.insertSubview(controller.view, at: 0)
+                    controller.didMove(toParent: presenter)
+                    call.resolve(["origin": "nativekit-app://\(controller.originHost)"])
                     return
                 }
                 let navigation = UINavigationController(rootViewController: controller)

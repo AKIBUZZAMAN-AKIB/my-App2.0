@@ -14,7 +14,7 @@
  * cleanupApp functions the bridge enforces on every native call.
  */
 
-export const MINI_APP_PANEL_ACTIONS = Object.freeze(['snapshot', 'setCapability', 'setMethod', 'setNetworkMode', 'setAllowedHosts', 'setBlockedHosts', 'clearData', 'clearActivity', 'close'] as const);
+export const MINI_APP_PANEL_ACTIONS = Object.freeze(['snapshot', 'setCapability', 'setMethod', 'setNetworkMode', 'setAllowedHosts', 'setBlockedHosts', 'revokeToolGrant', 'clearData', 'clearActivity', 'close'] as const);
 export type MiniAppPanelAction = typeof MINI_APP_PANEL_ACTIONS[number];
 
 export type MiniAppPanelRequest =
@@ -24,6 +24,8 @@ export type MiniAppPanelRequest =
   | { action: 'setNetworkMode'; mode: 'sandboxed' | 'hosts' | 'full' }
   | { action: 'setAllowedHosts'; hosts: string[]; mode?: 'sandboxed' | 'hosts' | 'full' }
   | { action: 'setBlockedHosts'; hosts: string[] }
+  /** Revokes data-access grants (bridge/mini-app-tools.ts); an empty payload revokes every grant involving the app. */
+  | { action: 'revokeToolGrant'; caller?: string; target?: string; tool?: string }
   | { action: 'clearData' }
   | { action: 'clearActivity' }
   | { action: 'close' };
@@ -119,6 +121,15 @@ export function parseMiniAppPanelRequest(action: unknown, payload: unknown): Min
       }
       return { action, hosts };
     }
+    case 'revokeToolGrant': {
+      const field = (value: unknown, name: string) => {
+        if (value === undefined || value === null || value === '') return undefined;
+        if (typeof value !== 'string' || value.length > 160 || !/^[A-Za-z0-9*][A-Za-z0-9_.*-]*$/.test(value)) throw new Error(`Invalid ${name}`);
+        return value;
+      };
+      const caller = field(body.caller, 'caller'); const target = field(body.target, 'target'); const tool = field(body.tool, 'tool');
+      return { action, ...(caller ? { caller } : {}), ...(target ? { target } : {}), ...(tool ? { tool } : {}) };
+    }
     default:
       return { action } as MiniAppPanelRequest;
   }
@@ -159,6 +170,8 @@ export type MiniAppPanelInput = {
   usageError?: string;
   /** Capabilities the host build does not provide (feature flags off). */
   unavailable?: Record<string, string>;
+  /** Data access (bridge/mini-app-tools.ts): tools this app offers and grants involving it. */
+  toolAccess?: { tools: Array<{ name: string; description: string; mode: string }>; grants: Array<Record<string, unknown>> };
 };
 
 const OUTCOME_LABELS: Record<string, string> = {
@@ -280,5 +293,9 @@ export function buildMiniAppPanelSnapshot(input: MiniAppPanelInput): Record<stri
     },
     audit: { total: input.audit.length, limit: input.auditLimit, entries },
     storage,
+    toolAccess: {
+      tools: (input.toolAccess?.tools ?? []).map((tool) => ({ name: tool.name, description: tool.description, mode: tool.mode })),
+      grants: [...(input.toolAccess?.grants ?? [])],
+    },
   };
 }

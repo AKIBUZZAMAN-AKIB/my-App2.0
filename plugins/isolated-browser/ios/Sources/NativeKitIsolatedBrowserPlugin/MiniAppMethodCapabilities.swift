@@ -40,6 +40,19 @@ enum MiniAppMethodCapabilities {
         "alarms.stop": "alarms",
         "app.info": "appInfo",
         "app.state": "appInfo",
+        "appData.bulk": "preferences",
+        "appData.clear": "preferences",
+        "appData.collections": "preferences",
+        "appData.count": "preferences",
+        "appData.delete": "preferences",
+        "appData.get": "preferences",
+        "appData.getMany": "preferences",
+        "appData.keys": "preferences",
+        "appData.list": "preferences",
+        "appData.patch": "preferences",
+        "appData.put": "preferences",
+        "appData.query": "preferences",
+        "appData.usage": "preferences",
         "apps.reply": "messaging",
         "apps.request": "messaging",
         "apps.send": "messaging",
@@ -135,6 +148,12 @@ enum MiniAppMethodCapabilities {
         "sqlite.open": "sqlite",
         "sqlite.query": "sqlite",
         "sqlite.run": "sqlite",
+        "tools.call": "preferences",
+        "tools.handle": "preferences",
+        "tools.list": "preferences",
+        "tools.respond": "preferences",
+        "tools.result": "preferences",
+        "tools.skill": "preferences",
         "transfer.download": "fileTransfer",
         "transfer.upload": "fileTransfer",
     ]
@@ -142,6 +161,7 @@ enum MiniAppMethodCapabilities {
     static let subscriptions: [String: String] = [
         "alarms.fired": "alarms",
         "app.stateChange": "appInfo",
+        "appData.change": "preferences",
         "apps.message": "messaging",
         "backgroundLocation.location": "backgroundLocation",
         "http.stream": "http",
@@ -151,6 +171,7 @@ enum MiniAppMethodCapabilities {
         "notifications.received": "notifications",
         "push.action": "pushNotifications",
         "push.received": "pushNotifications",
+        "tools.request": "preferences",
     ]
 
     /// Methods decided under an argument-derived key: method -> "identity" | "message" | "share" | "sread" | "swrite".
@@ -170,5 +191,11 @@ enum MiniAppMethodCapabilities {
         "@capabilities",
         "@unsubscribe",
         "apps.reply",
+        "tools.list",
+        "tools.skill",
+        "tools.call",
+        "tools.result",
+        "tools.handle",
+        "tools.respond",
     ]
 }

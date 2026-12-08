@@ -133,6 +133,8 @@ public class IsolatedBrowserActivity extends Activity {
     static final String EXTRA_NETWORK_MODE = "networkMode";
     static final String EXTRA_COLOR_SCHEME = "colorScheme";
     static final String EXTRA_MEDIA_AUTOPLAY = "mediaAutoplay";
+    /** Headless tool run (bridge/mini-app-tools.ts): the window is invisible and takes no input. */
+    static final String EXTRA_HIDDEN = "hidden";
     private static final String MODE_SANDBOXED = "sandboxed";
     private static final String MODE_HOSTS = "hosts";
     private static final String MODE_FULL = "full";
@@ -334,7 +336,26 @@ public class IsolatedBrowserActivity extends Activity {
         ic.setAppearanceLightNavigationBars(lightPage);
     }
 
+    private void applyHiddenWindow(boolean hidden) {
+        Window window = getWindow();
+        if (window == null) return;
+        android.view.WindowManager.LayoutParams params = window.getAttributes();
+        if (hidden) {
+            // A tool call runs the app's handler with no UI: an invisible window that never
+            // takes touches or focus, so the screen underneath keeps working.
+            params.alpha = 0f;
+            params.dimAmount = 0f;
+            window.setAttributes(params);
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        } else if (params.alpha < 1f) {
+            params.alpha = 1f;
+            window.setAttributes(params);
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        }
+    }
+
     private void initializeFromIntent(Intent intent) {
+        applyHiddenWindow(intent.getBooleanExtra(EXTRA_HIDDEN, false));
         applySystemBars(intent.getStringExtra(EXTRA_COLOR_SCHEME));
         if (!decorWatcherArmed) installImmersiveWatcher();
         try {

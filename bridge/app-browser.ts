@@ -19,6 +19,10 @@ import {
 import { createMiniAppArtifactManager, MINI_APP_HOME_WIDGET_SLOT_PREFIX } from './mini-app-artifacts';
 import { MiniAppRateLimiter, resolveRateLimits, type RateLimitConfig, type RateLimitTier } from './mini-app-rate-limit';
 import { MINI_APP_KEYED_METHODS, miniAppPolicyKey, parseMiniAppPolicyKey, messagePolicyKey } from './mini-app-native-policy';
+import { parseManifestTools, MAX_SKILL_BYTES, createToolBroker, type MiniAppToolSpec, type ToolProvider, type ToolCaller, type ToolDecision, type ToolBrokerOptions, type RunInAppResult } from './mini-app-tools';
+import { createAppDataStore, createSqliteAppDataBackend, createIndexedDbAppDataBackend, createMemoryAppDataBackend, type AppDataChange, type AppDataHandle } from './mini-app-app-data';
+import { PROFIT_APP_ID, PROFIT_TOOLS, PROFIT_SKILL, profitToolHandler } from './profit-tools';
+import { MINI_APP_TOOL_CONTROL_METHODS } from './mini-app-native-policy';
 import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
@@ -108,6 +112,10 @@ type AppManifest = {
   identity?: ManifestIdentity;
   /** Named JSON entries this app offers to / reads from other apps (bridge/mini-app-data-sharing.ts). */
   sharing?: ManifestSharing;
+  /** Tools this app offers to the assistant and other apps (bridge/mini-app-tools.ts). */
+  tools?: MiniAppToolSpec[];
+  /** Its SKILL.md text (untrusted: it explains the tools, it grants nothing). */
+  skill?: string;
 };
 type InstalledApp = {
   id: string;
@@ -186,6 +194,10 @@ type RpcSession = {
   rateLimiter: MiniAppRateLimiter;
   subscriptions: Map<string, RpcSubscription>;
   loadCount: number;
+  /** Opened headless for a tool call (bridge/mini-app-tools.ts). */
+  hidden?: boolean;
+  /** Tool names this page registered a handler for (NativeKit.tools.handle). */
+  toolHandlers?: Set<string>;
 };
 type MethodContext = { app: InstalledApp; policy: AppPolicy; session?: RpcSession; callId?: number };
 type MethodDefinition = { capability: AppBrowserCapability; run: (context: MethodContext, args: any[]) => Promise<any> | any };
@@ -751,7 +763,23 @@ function parseManifest(files: PackageFile[], options: Record<string, any>, integ
     ...withOptional('messaging', parseManifestMessaging(raw.messaging, id)),
     ...withOptional('identity', parseManifestIdentity(raw.identity)),
     ...withOptional('sharing', parseManifestSharing(raw.sharing, id)),
+    ...manifestToolsAndSkill(raw, map),
   };
+}
+
+function manifestToolsAndSkill(raw: Record<string, any>, map: Map<string, PackageFile>): { tools?: MiniAppToolSpec[]; skill?: string } {
+  let tools: MiniAppToolSpec[];
+  try { tools = parseManifestTools(raw.tools); }
+  catch (error) { throw new Error(`nativekit.manifest.json ${(error as Error).message}`); }
+  const skillPath = normalizePath(String(raw.skill ?? 'SKILL.md'));
+  const skillFile = map.get(skillPath);
+  if (raw.skill !== undefined && !skillFile) throw new Error(`Skill file not found: ${skillPath}`);
+  let skill: string | undefined;
+  if (skillFile) {
+    if (skillFile.bytes.length > MAX_SKILL_BYTES) throw new Error(`${skillPath} must be at most ${MAX_SKILL_BYTES} bytes`);
+    skill = textDecoder.decode(skillFile.bytes);
+  }
+  return { ...(tools.length ? { tools } : {}), ...(skill ? { skill } : {}) };
 }
 
 function withOptional<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
@@ -1747,6 +1775,9 @@ export const APP_BROWSER_BOOTSTRAP_METHODS: readonly string[] = Object.freeze([
     'homeWidget.publish', 'homeWidget.list', 'homeWidget.get', 'homeWidget.remove', 'homeWidget.activate', 'homeWidget.requestPin',
     'identity.status', 'identity.getToken', 'identity.request',
     'apps.send', 'apps.request', 'apps.reply',
+    'appData.get', 'appData.getMany', 'appData.put', 'appData.patch', 'appData.delete', 'appData.bulk', 'appData.list', 'appData.keys',
+    'appData.query', 'appData.count', 'appData.clear', 'appData.collections', 'appData.usage',
+    'tools.list', 'tools.skill', 'tools.call', 'tools.result', 'tools.handle', 'tools.respond',
     'data.publish', 'data.unpublish', 'data.listPublished', 'data.read',
     'data.storeGet', 'data.storeSet', 'data.storeDelete', 'data.storeList',
     'data.createKey', 'data.listKeys', 'data.revokeKey', 'data.listGrants', 'data.revokeGrant',
@@ -1773,6 +1804,14 @@ function bootstrapSource(token: string, app: InstalledApp): string {
     kit.http.stream=async(options,handlers={})=>{const sub=await kit.subscribe('http.stream',(event)=>{if(event.type==='message')handlers.onMessage?.(event.payload);else if(event.type==='error')handlers.onError?.(Object.assign(new Error(event.payload.message),event.payload));else if(event.type==='end')handlers.onEnd?.(event.payload);},options);return{id:sub.id,close:sub.remove};};
     kit.location.watch=async(callback,options={})=>kit.subscribe('location.watch',(event)=>callback(event.position,event.error),options);
     (kit.apps??={}).onMessage=async(callback)=>kit.subscribe('apps.message',callback);
+    (kit.appData??={}).onChange=async(callback)=>kit.subscribe('appData.change',callback);
+    kit.apps.tool=(target,input)=>call('tools.call',target,input??{});
+    {const handlers=new Map();let sub=null;const respond=(requestId,ok,payload)=>call('tools.respond',requestId,ok,payload).catch(()=>{});
+      (kit.tools??={}).handle=async(name,handler)=>{if(typeof name==='object'&&name){for(const [k,v] of Object.entries(name))handlers.set(k,v);}else handlers.set(String(name),handler);
+        await call('tools.handle',Array.from(handlers.keys()));
+        sub??=await kit.subscribe('tools.request',async(req)=>{const h=handlers.get(req?.tool);if(!h){respond(req?.requestId,false,{code:'TOOL_NOT_FOUND',message:'No handler for '+req?.tool});return;}
+          try{const result=await h(req.input,{caller:req.caller,requestId:req.requestId,queued:!!req.queued});respond(req.requestId,true,result===undefined?null:result);}catch(error){respond(req.requestId,false,{code:String(error?.code||'TOOL_FAILED'),message:String(error?.message||error)});}});
+        return{handling:Array.from(handlers.keys())};};}
     Object.defineProperty(window,'NativeKit',{value:kit,enumerable:true,configurable:false,writable:false});
     dispatchEvent(new CustomEvent('nativekitready',{detail:{app:APP,brokered:true}}));
   })();`;
@@ -2018,6 +2057,199 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
   methods['data.publish'] = { capability: 'dataSharing', run: (ctx, [key, value]) => sharedData.publish({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }, key, value) };
   methods['data.unpublish'] = { capability: 'dataSharing', run: (ctx, [key]) => sharedData.unpublish({ id: ctx.app.id }, key) };
   methods['data.listPublished'] = { capability: 'dataSharing', run: (ctx) => sharedData.listPublished({ id: ctx.app.id, sharing: ctx.app.manifest.sharing }) };
+
+  // ---------------------------------------------------------------------------
+  // appData (native per-app structured storage) + tools/skills broker.
+  // See bridge/mini-app-app-data.ts and bridge/mini-app-tools.ts.
+  // ---------------------------------------------------------------------------
+  const appDataListeners = new Set<(change: AppDataChange) => void>();
+  const appDataBackend = nativeKit.isNative && nativeKit.config?.features?.sqlite !== false && nativeKit.sqlite
+    ? createSqliteAppDataBackend(nativeKit.sqlite)
+    : typeof indexedDB !== 'undefined' ? createIndexedDbAppDataBackend() : createMemoryAppDataBackend();
+  const appDataStore = createAppDataStore({
+    backend: appDataBackend,
+    onChange: (change) => { for (const listener of Array.from(appDataListeners)) { try { listener(change); } catch { /* one listener never breaks another */ } } },
+  });
+  const ownData = (ctx: MethodContext): AppDataHandle => appDataStore.forApp(ctx.app.id);
+  methods['appData.get'] = { capability: 'preferences', run: (ctx, [collection, key]) => ownData(ctx).get(collection, key) };
+  methods['appData.getMany'] = { capability: 'preferences', run: (ctx, [collection, keys]) => ownData(ctx).getMany(collection, keys) };
+  methods['appData.put'] = { capability: 'preferences', run: (ctx, [collection, key, value]) => ownData(ctx).put(collection, key, value) };
+  methods['appData.patch'] = { capability: 'preferences', run: (ctx, [collection, key, value]) => ownData(ctx).patch(collection, key, value) };
+  methods['appData.delete'] = { capability: 'preferences', run: (ctx, [collection, key]) => ownData(ctx).delete(collection, key) };
+  methods['appData.bulk'] = { capability: 'preferences', run: (ctx, [collection, operations]) => ownData(ctx).bulk(collection, operations) };
+  methods['appData.list'] = { capability: 'preferences', run: (ctx, [collection, options]) => ownData(ctx).list(collection, options ?? {}) };
+  methods['appData.keys'] = { capability: 'preferences', run: (ctx, [collection, options]) => ownData(ctx).keys(collection, options ?? {}) };
+  methods['appData.query'] = { capability: 'preferences', run: (ctx, [collection, options]) => ownData(ctx).query(collection, options ?? {}) };
+  methods['appData.count'] = { capability: 'preferences', run: (ctx, [collection, options]) => ownData(ctx).count(collection, options ?? {}) };
+  methods['appData.clear'] = { capability: 'preferences', run: (ctx, [collection]) => ownData(ctx).clear(collection) };
+  methods['appData.collections'] = { capability: 'preferences', run: (ctx) => ownData(ctx).collections() };
+  methods['appData.usage'] = { capability: 'preferences', run: (ctx) => ownData(ctx).usage() };
+
+  const BUILTIN_TOOL_PROVIDERS: ToolProvider[] = [
+    { appId: PROFIT_APP_ID, name: 'ProFit', builtin: true, enabled: true, tools: PROFIT_TOOLS, skill: PROFIT_SKILL },
+  ];
+  async function toolProviders(): Promise<ToolProvider[]> {
+    const installed = await idbGetAll<StoredInstalledApp>('apps').catch(() => [] as StoredInstalledApp[]);
+    const thirdParty = await Promise.all(installed.filter((app) => app.manifest.tools?.length).map(async (app) => {
+      const policy = await getPolicy(app).catch(() => undefined);
+      return { appId: app.id, name: app.manifest.name, builtin: false, enabled: !!policy?.enabled, tools: app.manifest.tools ?? [], ...(app.manifest.skill ? { skill: app.manifest.skill } : {}) };
+    }));
+    return [...BUILTIN_TOOL_PROVIDERS, ...thirdParty];
+  }
+
+  // Requests handed to an app's NativeKit.tools.handle handler, waiting for tools.respond.
+  const pendingToolCalls = new Map<string, { appId: string; sessionId: string; mailbox: boolean; resolve: (outcome: RunInAppResult) => void; timer?: ReturnType<typeof setTimeout> }>();
+  const toolRequestListeners = new Map<string, { sessionId: string; emit: (payload: unknown) => void }>();
+  const toolListenerFor = (appId: string) => {
+    for (const entry of toolRequestListeners.values()) {
+      const session = sessions.get(entry.sessionId);
+      if (session && session.app.id === appId && !stoppingSessions.has(session.id)) return { entry, session };
+    }
+    return undefined;
+  };
+  async function waitForToolListener(appId: string, tool: string, timeoutMs: number): Promise<{ entry: { sessionId: string; emit: (payload: unknown) => void }; session: RpcSession } | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const found = toolListenerFor(appId);
+      if (found && found.session.toolHandlers?.has(tool)) return found;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return undefined;
+  }
+  function deliverToolRequest(target: { entry: { sessionId: string; emit: (payload: unknown) => void } }, appId: string, request: { requestId: string; tool: string; input: unknown; caller: string }, timeoutMs: number, mailbox: boolean): Promise<RunInAppResult> {
+    return new Promise((resolve) => {
+      const pending: { appId: string; sessionId: string; mailbox: boolean; resolve: (outcome: RunInAppResult) => void; timer?: ReturnType<typeof setTimeout> } = { appId, sessionId: target.entry.sessionId, mailbox, resolve };
+      if (!mailbox) pending.timer = setTimeout(() => { pendingToolCalls.delete(request.requestId); resolve({ status: 'failed', error: { code: 'TOOL_TIMEOUT', message: `The app did not answer within ${Math.round(timeoutMs / 1000)} seconds` } }); }, timeoutMs);
+      pendingToolCalls.set(request.requestId, pending);
+      try { target.entry.emit({ requestId: request.requestId, tool: request.tool, input: request.input, caller: request.caller, ...(mailbox ? { queued: true } : {}) }); }
+      catch (error) { if (pending.timer) clearTimeout(pending.timer); pendingToolCalls.delete(request.requestId); resolve({ status: 'unavailable', reason: String((error as Error)?.message ?? error) }); }
+    });
+  }
+  async function runToolInApp(request: { appId: string; tool: string; requestId: string; input: unknown; caller: string; timeoutMs: number }): Promise<RunInAppResult> {
+    // 1. Already open with a handler: call it there.
+    const open = toolListenerFor(request.appId);
+    if (open?.session.toolHandlers?.has(request.tool)) return deliverToolRequest(open, request.appId, request, request.timeoutMs, false);
+    // 2. Headless: open the app hidden, wait for its handler, call it, close it.
+    if (!nativeKit.isNative) return { status: 'unavailable', reason: 'headless apps need the Android or iOS app' };
+    if (open) return { status: 'unavailable', reason: 'the open app has no handler for this tool' };
+    const started = Date.now();
+    let sessionId: string | undefined;
+    try {
+      const launched = await hostSurface.launch(request.appId, document.createElement('div'), { replace: false, hidden: true });
+      sessionId = (launched as any)?.sessionId ?? (launched as any)?.id;
+    } catch (error) {
+      return { status: 'unavailable', reason: String((error as Error)?.message ?? error).slice(0, 200) };
+    }
+    try {
+      const target = await waitForToolListener(request.appId, request.tool, Math.max(500, request.timeoutMs - (Date.now() - started)));
+      if (!target) return { status: 'unavailable', reason: 'the app did not register a handler in time' };
+      sessionId = target.session.id;
+      return await deliverToolRequest(target, request.appId, request, Math.max(500, request.timeoutMs - (Date.now() - started)), false);
+    } finally {
+      const hiddenSession = Array.from(sessions.values()).find((item) => item.app.id === request.appId && item.hidden && (!sessionId || item.id === sessionId));
+      if (hiddenSession) await stop(hiddenSession.id).catch(() => undefined);
+    }
+  }
+
+  // Host-owned consent. App callers get the native dialog over their own window; the
+  // assistant gets a dialog in the host page. Neither can be drawn by an app.
+  async function confirmToolCall(request: Parameters<ToolBrokerOptions['confirm']>[0]): Promise<ToolDecision> {
+    const verb = request.mode === 'write' ? 'change' : 'read';
+    const summary = `${request.callerLabel} wants to ${verb} ${request.targetLabel} data: ${request.tool}${request.mode === 'write' ? ` ${request.summary}` : ''}`.slice(0, 200);
+    if (request.caller.kind === 'app') {
+      const sessionId = request.caller.sessionId ?? Array.from(sessions.values()).find((item) => item.app.id === (request.caller as { appId: string }).appId && item.renderer === 'isolated')?.id;
+      if (!sessionId) return 'deny';
+      try {
+        const answer = await NativeKitIsolatedBrowser.requestPermission({ sessionId, requestId: `tool-${crypto.randomUUID()}`, appName: request.callerLabel, capability: 'messaging', method: `tools.${request.mode}`, argumentSummary: summary, timeoutMs: 60_000 });
+        const action = String(answer?.action ?? '');
+        return action === 'allow_always' ? 'allow_always' : action === 'allow_once' ? 'allow_once' : 'deny';
+      } catch { return 'deny'; }
+    }
+    return showHostToolDialog(request, summary);
+  }
+  function showHostToolDialog(request: Parameters<ToolBrokerOptions['confirm']>[0], summary: string): Promise<ToolDecision> {
+    if (typeof document === 'undefined' || !document.body) return Promise.resolve('deny');
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.setAttribute('role', 'dialog'); overlay.setAttribute('aria-modal', 'true');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif';
+      const card = document.createElement('div');
+      card.style.cssText = 'background:#1c1c1e;color:#fff;border-radius:16px;max-width:420px;width:100%;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.5)';
+      const title = document.createElement('h2'); title.style.cssText = 'margin:0 0 8px;font-size:18px';
+      title.textContent = request.mode === 'write' ? `Allow changes to ${request.targetLabel}?` : `Allow reading ${request.targetLabel}?`;
+      const body = document.createElement('p'); body.style.cssText = 'margin:0 0 6px;font-size:14px;line-height:1.4;color:#d1d1d6'; body.textContent = summary;
+      const detail = document.createElement('p'); detail.style.cssText = 'margin:0 0 16px;font-size:12px;color:#8e8e93'; detail.textContent = request.description.slice(0, 300);
+      const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end';
+      const done = (decision: ToolDecision) => { overlay.remove(); resolve(decision); };
+      const button = (label: string, decision: ToolDecision, primary = false) => {
+        const element = document.createElement('button'); element.type = 'button'; element.textContent = label;
+        element.style.cssText = `border:0;border-radius:10px;padding:10px 14px;font-size:14px;cursor:pointer;${primary ? 'background:#0a84ff;color:#fff' : 'background:#3a3a3c;color:#fff'}`;
+        element.addEventListener('click', () => done(decision));
+        row.appendChild(element);
+      };
+      button('Deny', 'deny');
+      if (request.mode === 'write') button('Always', 'allow_always');
+      button(request.mode === 'write' ? 'Allow once' : 'Allow', request.mode === 'write' ? 'allow_once' : 'allow_always', true);
+      card.append(title, body, detail, row); overlay.appendChild(card); document.body.appendChild(overlay);
+      setTimeout(() => { if (overlay.isConnected) done('deny'); }, 120_000);
+    });
+  }
+
+  const toolBroker = createToolBroker({
+    providers: toolProviders,
+    appData: appDataStore,
+    builtinHandlers: { [PROFIT_APP_ID]: profitToolHandler },
+    runInApp: runToolInApp,
+    confirm: confirmToolCall,
+    storage: { get: async (key) => (await nativeKit.preferences.get(key)) ?? null, set: (key, value) => nativeKit.preferences.set(key, value) },
+    audit: (entry) => {
+      const rows = entry.caller === 'agent' ? [entry.target] : Array.from(new Set([entry.caller, entry.target]));
+      for (const appId of rows) {
+        if (appId === PROFIT_APP_ID) continue; // built-in: its activity is in the tool activity log
+        void saveAudit({
+          appId, appName: appId, capability: 'messaging',
+          method: `tools.${entry.mode}:${entry.caller}>${entry.target}.${entry.tool}`.slice(0, 200),
+          outcome: entry.outcome === 'success' || entry.outcome === 'queued' ? 'success' : 'error', authorization: 'control',
+          timestamp: entry.timestamp, durationMs: 0, ...(entry.error ? { error: entry.error } : {}),
+        }).catch(() => undefined);
+      }
+    },
+  });
+  const appCaller = (ctx: MethodContext): ToolCaller => ({ kind: 'app', appId: ctx.app.id, ...(ctx.session ? { sessionId: ctx.session.id } : {}) });
+  methods['tools.list'] = { capability: 'preferences', run: () => toolBroker.listTools() };
+  methods['tools.skill'] = { capability: 'preferences', run: (_ctx, [appId]) => toolBroker.getSkill(String(appId ?? '')) };
+  methods['tools.call'] = { capability: 'preferences', run: (ctx, [target, input]) => toolBroker.call(appCaller(ctx), target, input ?? {}) };
+  methods['tools.result'] = { capability: 'preferences', run: (ctx, [requestId]) => toolBroker.result(appCaller(ctx), String(requestId ?? '')) };
+  methods['tools.handle'] = {
+    capability: 'preferences',
+    run: (ctx, [names]) => {
+      if (!ctx.session) throw new Error('tools.handle needs an app session');
+      const declared = new Set((ctx.app.manifest.tools ?? []).map((tool) => tool.name));
+      const list = Array.isArray(names) ? names.map(String) : [];
+      const unknown = list.filter((name) => !declared.has(name));
+      if (unknown.length) throw new Error(`Not declared in the manifest tools: ${unknown.join(', ')}`);
+      ctx.session.toolHandlers = new Set(list);
+      return { handling: list };
+    },
+  };
+  methods['tools.respond'] = {
+    capability: 'preferences',
+    run: async (ctx, [requestId, ok, payload]) => {
+      const id = String(requestId ?? '');
+      const outcome = ok === true ? { ok: true as const, result: payload } : { ok: false as const, error: { code: String(payload?.code ?? 'TOOL_FAILED').slice(0, 64), message: String(payload?.message ?? 'The app could not run the tool').slice(0, 500) } };
+      const pending = pendingToolCalls.get(id);
+      if (pending) {
+        if (pending.appId !== ctx.app.id) throw new Error('Unknown tool request');
+        pendingToolCalls.delete(id);
+        if (pending.timer) clearTimeout(pending.timer);
+        if (pending.mailbox) { await toolBroker.complete(ctx.app.id, id, outcome); return { delivered: true }; }
+        pending.resolve(outcome.ok ? { status: 'done', result: outcome.result } : { status: 'failed', error: outcome.error });
+        return { delivered: true };
+      }
+      // A mailbox request answered after a restart.
+      return { delivered: await toolBroker.complete(ctx.app.id, id, outcome) };
+    },
+  };
   methods['data.read'] = {
     capability: 'dataSharing',
     run: (ctx, [owner, key]) => {
@@ -2680,6 +2912,14 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
             const result = messageRouter.reply({ appId: session.app.id, sessionId: session.id }, args[0], args[1], args[2]);
             post(session, { direction: 'response', id, ok: true, result }); outcome = 'success'; return;
           }
+          if (MINI_APP_TOOL_CONTROL_METHODS.includes(method)) {
+            // Control: the tools broker (bridge/mini-app-tools.ts) owns these decisions. Every
+            // cross-app call gets its own host consent; handle/respond only touch this session.
+            auditRecord.authorization = 'control';
+            if (nativePolicy.active() && session.renderer === 'isolated' && nativeGrant?.authorization !== 'control') throw permissionFailure('POLICY_DENIED', `Native policy gate did not pass ${method}`);
+            const result = await definition.run({ app: session.app, policy: await getPolicy(session.app), session, callId: id }, args);
+            post(session, { direction: 'response', id, ok: true, result }); outcome = 'success'; return;
+          }
           // Keyed methods are decided and audited per service / per route, not per method name.
           let policyKey = method;
           if (MINI_APP_KEYED_METHODS[method]) {
@@ -2797,6 +3037,29 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           void messageRouterTarget(session.app.id).then((target) => target && target.sessionId === session.id ? messageRouter.deliverQueued(target) : 0).catch(() => undefined);
         }, 0);
         return { remove: () => { messageListeners.delete(id); } };
+      } },
+      'appData.change': { capability: 'preferences', setup: async () => {
+        // Host-side writes (tools) and the app's own writes in other sessions refresh the UI.
+        const listener = (change: AppDataChange) => {
+          if (change.appId !== session.app.id) return;
+          emit({ collection: change.collection, keys: change.keys.slice(0, 100), op: change.op, source: change.source, ...(change.caller ? { caller: change.caller } : {}), ...(change.tool ? { tool: change.tool } : {}) });
+        };
+        appDataListeners.add(listener);
+        return { remove: () => { appDataListeners.delete(listener); } };
+      } },
+      'tools.request': { capability: 'preferences', setup: async () => {
+        for (const entry of toolRequestListeners.values()) if (entry.sessionId === session.id) throw new Error('tools.request is already subscribed');
+        toolRequestListeners.set(id, { sessionId: session.id, emit: (payload) => emit(payload) });
+        // Mailbox: hand over queued requests once the app has registered its handlers.
+        setTimeout(() => {
+          void toolBroker.pendingFor(session.app.id).then((entries) => {
+            for (const entry of entries) {
+              if (pendingToolCalls.has(entry.requestId) || !session.toolHandlers?.has(entry.tool)) continue;
+              void deliverToolRequest({ entry: { sessionId: session.id, emit: (payload) => emit(payload) } }, session.app.id, { requestId: entry.requestId, tool: entry.tool, input: entry.input, caller: entry.caller }, 0, true);
+            }
+          }).catch(() => undefined);
+        }, 500);
+        return { remove: () => { toolRequestListeners.delete(id); } };
       } },
       'push.action': { capability: 'pushNotifications', setup: () => nativeKit.push.onAction((payload: any) => {
         if (payload?.notification?.data?.nativeKitAppBrowserId === session.app.id) emit({
@@ -3012,6 +3275,12 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     const session = sessions.get(sessionId); if (!session || stoppingSessions.has(sessionId)) return;
     stoppingSessions.add(sessionId);
     cancelPendingPermissions((request) => request.sessionId === sessionId, 'The requesting app session was closed');
+    for (const [requestId, pending] of Array.from(pendingToolCalls.entries())) {
+      if (pending.sessionId !== sessionId) continue;
+      pendingToolCalls.delete(requestId);
+      if (pending.timer) clearTimeout(pending.timer);
+      if (!pending.mailbox) pending.resolve({ status: 'failed', error: { code: 'TOOL_ABORTED', message: 'The app closed before it answered' } });
+    }
     const errors: Error[] = [];
     try {
       try { await cleanupSessionSubscriptions(session); }
@@ -3097,6 +3366,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       ['native resource revocation', () => releaseOwnedNativeState(appId)],
       ['database deletion', () => deleteOwnedDatabases(appId)],
       ['storage and filesystem deletion', () => deleteOwnedStorageAndFiles(appId)],
+      ['app data deletion', async () => { await appDataStore.removeApp(appId); await toolBroker.revokeGrants({ appId }); }],
     ]);
     await deleteAppResources(appId);
   }
@@ -3112,7 +3382,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     throwCleanupErrors(errors, `One or more subscriptions for ${appId} could not be revoked`);
   }
 
-  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message']);
+  const subscriptionMethods = new Set(['location.watch', 'http.stream', 'events.network.change', 'events.app.stateChange', 'events.backgroundLocation.location', 'events.alarms.fired', 'events.notifications.received', 'events.notifications.action', 'events.push.received', 'events.push.action', 'events.apps.message', 'events.appData.change', 'events.tools.request']);
 
   function assertExposedMethod(method: string): void {
     if (parseMiniAppPolicyKey(method)) return; // identity:<service>, msg:<from>><to>:<topic> or share:<reader>><owner>:<key>
@@ -3204,6 +3474,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       netUsage,
       usage,
       usageError,
+      toolAccess: await toolBroker.panelSnapshot(app.id).catch(() => ({ tools: [], grants: [] })),
     });
   }
 
@@ -3266,6 +3537,11 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         const result = await answer({ closing: true });
         await apply();
         return result;
+      }
+      case 'revokeToolGrant': {
+        // Only grants that involve this app can be revoked from its panel.
+        await toolBroker.revokeGrants({ appId, ...(request.caller ? { caller: request.caller } : {}), ...(request.target ? { target: request.target } : {}), ...(request.tool ? { tool: request.tool } : {}) });
+        return answer({ snapshot: await panelSnapshot(app) });
       }
       case 'clearData': {
         const result = await answer({ closing: true });
@@ -3352,6 +3628,44 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
 
   const hostSurface = Object.freeze({
     capabilities: APP_BROWSER_CAPABILITIES,
+    /**
+     * Native per-app structured storage for host pages (built-in apps such as ProFit). The
+     * namespace is the built-in app id; mini apps get their own namespace through the broker.
+     */
+    appData: (appId: string) => {
+      if (!BUILTIN_TOOL_PROVIDERS.some((provider) => provider.appId === appId)) throw new Error(`Not a built-in app: ${appId}`);
+      const data = appDataStore.forApp(appId);
+      return Object.freeze({
+        get: (collection: string, key: string) => data.get(collection, key),
+        getMany: (collection: string, keys: string[]) => data.getMany(collection, keys),
+        put: (collection: string, key: string, value: unknown) => data.put(collection, key, value),
+        patch: (collection: string, key: string, value: unknown) => data.patch(collection, key, value),
+        delete: (collection: string, key: string) => data.delete(collection, key),
+        bulk: (collection: string, operations: unknown) => data.bulk(collection, operations),
+        list: (collection: string, options?: { prefix?: string; limit?: number; offset?: number }) => data.list(collection, options ?? {}),
+        keys: (collection: string, options?: { prefix?: string; limit?: number; offset?: number }) => data.keys(collection, options ?? {}),
+        query: (collection: string, options?: { where?: Record<string, unknown>; prefix?: string; limit?: number; offset?: number }) => data.query(collection, options ?? {}),
+        count: (collection: string, options?: { prefix?: string }) => data.count(collection, options ?? {}),
+        clear: (collection?: string) => data.clear(collection),
+        collections: () => data.collections(),
+        usage: () => data.usage(),
+        onChange: (callback: (change: AppDataChange) => void) => {
+          const listener = (change: AppDataChange) => { if (change.appId === appId) callback(change); };
+          appDataListeners.add(listener);
+          return () => { appDataListeners.delete(listener); };
+        },
+      });
+    },
+    /** Agent-facing tools + skills (discovery and calls); the caller is the assistant. */
+    tools: Object.freeze({
+      list: () => toolBroker.listTools(),
+      skill: (appId: string) => toolBroker.getSkill(appId),
+      call: (target: string, input?: unknown) => toolBroker.call({ kind: 'agent' }, target, input ?? {}),
+      result: (requestId: string) => toolBroker.result({ kind: 'agent' }, requestId),
+      grants: (appId?: string) => toolBroker.listGrants(appId),
+      revoke: (filter?: { caller?: string; target?: string; tool?: string; appId?: string }) => toolBroker.revokeGrants(filter ?? {}),
+      activity: (appId?: string, limit?: number) => toolBroker.activity(appId, limit),
+    }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),
     /**
      * Zero-config quick add: the developer uploads a single web component module (`.js`/`.mjs`)
@@ -3466,7 +3780,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
     closeUrl: stopRemoteUrl,
     urlSessions: () => Array.from(remoteUrlSessions.values()).map(({ id, url, native }) => ({ id, url, native, nativeKit: false })),
-    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[] } = {}) => {
+    launch: async (appId: string, target: HTMLElement, options: { replace?: boolean; className?: string; protectedSessionIds?: string[]; hidden?: boolean } = {}) => {
       if (!(target instanceof HTMLElement)) throw new Error('launch target must be an HTMLElement');
       const app = await getApp(appId); const policy = await getPolicy(app);
       if (!policy.enabled) throw new MiniAppLaunchError('APP_DISABLED', `${app.manifest.name} is turned off. Turn it on in App Browser to open it.`, `Third-party app is disabled: ${appId}`);
@@ -3484,9 +3798,13 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
           // host recycles the least-recently-used background slot when all are taken. With
           // one slot (iOS) the open app is replaced as before.
           const concurrent = await maxConcurrentIsolatedSessions();
+          if (options.hidden && concurrent <= 1 && Array.from(sessions.values()).some((item) => item.renderer === 'isolated' && item.app.id !== app.id)) {
+            // A headless tool run never closes the app the user is looking at.
+            throw new Error('Another app is open; the tool call waits in the mailbox');
+          }
           for (const active of Array.from(sessions.values()).filter((item) => item.renderer === 'isolated' && (concurrent <= 1 || item.app.id === app.id))) await stop(active.id);
           const sessionId = crypto.randomUUID(); const token = crypto.randomUUID();
-          const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0 };
+          const session: RpcSession = { id: sessionId, app, renderer: 'isolated', token, rateLimiter: new MiniAppRateLimiter(rateLimits), subscriptions: new Map(), loadCount: 0, ...(options.hidden ? { hidden: true } : {}) };
           sessions.set(sessionId, session);
           try {
             const opened = await NativeKitIsolatedBrowser.open({
@@ -3509,6 +3827,7 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
               // Slots the native host must not recycle for this launch: sessions waiting on
               // a reply, and the app that asked to open this one.
               protectedSessionIds: Array.from(new Set([...messageRouter.busySessionIds(), ...(options.protectedSessionIds ?? [])])),
+              ...(options.hidden ? { hidden: true } : {}),
             });
             if (session.nativeOrigin && session.nativeOrigin !== opened.origin) throw new Error('Isolated renderer origin changed during launch');
             session.nativeOrigin = opened.origin;

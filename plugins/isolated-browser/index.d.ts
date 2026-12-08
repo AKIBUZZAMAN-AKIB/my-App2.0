@@ -38,6 +38,8 @@ export interface NativeKitIsolatedBrowserPlugin extends Plugin {
     integrity: string;
     entry: string;
     bootstrap: string;
+    /** Headless tool run: invisible, non-interactive window (Android) / hidden child view (iOS). */
+    hidden?: boolean;
     allowedHosts: string[];
     allowDirectNetwork: boolean;
     /** Hosts the user blocked for this app; refused by the renderer in every network mode. */
@@ -132,7 +134,7 @@ export interface IsolatedBrowserPanelRequestEvent {
   sessionId: string;
   appId: string;
   requestId: string;
-  action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'setAllowedHosts' | 'setBlockedHosts' | 'clearData' | 'clearActivity' | 'close';
+  action: 'snapshot' | 'setCapability' | 'setMethod' | 'setNetworkMode' | 'setAllowedHosts' | 'setBlockedHosts' | 'revokeToolGrant' | 'clearData' | 'clearActivity' | 'close';
   /** JSON object string. */
   payload: string;
   /** Always 'host': the request came from the trusted panel the native host draws, never from a mini-app process. */

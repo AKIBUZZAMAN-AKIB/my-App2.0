@@ -51,6 +51,19 @@ final class MiniAppMethodCapabilities {
         methods.put("alarms.stop", "alarms");
         methods.put("app.info", "appInfo");
         methods.put("app.state", "appInfo");
+        methods.put("appData.bulk", "preferences");
+        methods.put("appData.clear", "preferences");
+        methods.put("appData.collections", "preferences");
+        methods.put("appData.count", "preferences");
+        methods.put("appData.delete", "preferences");
+        methods.put("appData.get", "preferences");
+        methods.put("appData.getMany", "preferences");
+        methods.put("appData.keys", "preferences");
+        methods.put("appData.list", "preferences");
+        methods.put("appData.patch", "preferences");
+        methods.put("appData.put", "preferences");
+        methods.put("appData.query", "preferences");
+        methods.put("appData.usage", "preferences");
         methods.put("apps.reply", "messaging");
         methods.put("apps.request", "messaging");
         methods.put("apps.send", "messaging");
@@ -146,12 +159,19 @@ final class MiniAppMethodCapabilities {
         methods.put("sqlite.open", "sqlite");
         methods.put("sqlite.query", "sqlite");
         methods.put("sqlite.run", "sqlite");
+        methods.put("tools.call", "preferences");
+        methods.put("tools.handle", "preferences");
+        methods.put("tools.list", "preferences");
+        methods.put("tools.respond", "preferences");
+        methods.put("tools.result", "preferences");
+        methods.put("tools.skill", "preferences");
         methods.put("transfer.download", "fileTransfer");
         methods.put("transfer.upload", "fileTransfer");
         METHODS = Collections.unmodifiableMap(methods);
         Map<String, String> subscriptions = new HashMap<>();
         subscriptions.put("alarms.fired", "alarms");
         subscriptions.put("app.stateChange", "appInfo");
+        subscriptions.put("appData.change", "preferences");
         subscriptions.put("apps.message", "messaging");
         subscriptions.put("backgroundLocation.location", "backgroundLocation");
         subscriptions.put("http.stream", "http");
@@ -161,6 +181,7 @@ final class MiniAppMethodCapabilities {
         subscriptions.put("notifications.received", "notifications");
         subscriptions.put("push.action", "pushNotifications");
         subscriptions.put("push.received", "pushNotifications");
+        subscriptions.put("tools.request", "preferences");
         SUBSCRIPTIONS = Collections.unmodifiableMap(subscriptions);
         Map<String, String> keyed = new HashMap<>();
         keyed.put("apps.request", "message");
@@ -177,6 +198,12 @@ final class MiniAppMethodCapabilities {
         control.add("@capabilities");
         control.add("@unsubscribe");
         control.add("apps.reply");
+        control.add("tools.list");
+        control.add("tools.skill");
+        control.add("tools.call");
+        control.add("tools.result");
+        control.add("tools.handle");
+        control.add("tools.respond");
         CONTROL = Collections.unmodifiableSet(control);
     }
 

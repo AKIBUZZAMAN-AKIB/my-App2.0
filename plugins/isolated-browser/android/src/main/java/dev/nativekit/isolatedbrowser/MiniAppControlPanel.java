@@ -337,6 +337,52 @@ final class MiniAppControlPanel {
             allowedList, "hosts"));
         sites.addView(editAllowed, wrapParams(dp(8)));
 
+        // ---- Data access (bridge/mini-app-tools.ts): who may read or write this app's data
+        // through its tools, and which tools of other apps this app may use.
+        JSONObject toolAccess = snapshot.optJSONObject("toolAccess");
+        if (toolAccess != null) {
+            JSONArray tools = toolAccess.optJSONArray("tools");
+            JSONArray grants = toolAccess.optJSONArray("grants");
+            int toolCount = tools == null ? 0 : tools.length();
+            LinearLayout data = section("Data access", toolCount == 0
+                ? "This app offers no tools. Grants below are what this app may use from other apps."
+                : "This app offers " + toolCount + (toolCount == 1 ? " tool" : " tools") + " to the assistant and other apps. Reading needs your OK once; every write asks you unless you chose Always.");
+            if (tools != null) {
+                for (int i = 0; i < tools.length(); i++) {
+                    JSONObject tool = tools.optJSONObject(i);
+                    if (tool == null) continue;
+                    String line = tool.optString("name") + " · " + ("write".equals(tool.optString("mode")) ? "writes data" : "reads data");
+                    data.addView(text(line, 14, theme.text, false));
+                    if (!tool.optString("description").isEmpty()) data.addView(text(tool.optString("description"), 12, theme.muted, false));
+                }
+            }
+            if (grants == null || grants.length() == 0) {
+                data.addView(text("No access granted yet.", 14, theme.muted, false), fullParams(dp(8)));
+            } else {
+                for (int i = 0; i < grants.length(); i++) {
+                    JSONObject grant = grants.optJSONObject(i);
+                    if (grant == null) continue;
+                    LinearLayout row = new LinearLayout(activity);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setPadding(0, dp(10), 0, dp(10));
+                    row.addView(text(grant.optString("callerLabel", grant.optString("caller")) + " → " + grant.optString("targetLabel", grant.optString("target")) + "." + grant.optString("tool"), 14, theme.text, false));
+                    row.addView(text(grant.optString("summary"), 12, theme.muted, false));
+                    TextView revoke = MiniAppUi.outlinedButton(activity, theme, "Revoke", false);
+                    final JSONObject payload = new JSONObject();
+                    put(payload, "caller", grant.optString("caller"));
+                    put(payload, "target", grant.optString("target"));
+                    put(payload, "tool", grant.optString("tool"));
+                    revoke.setContentDescription("Revoke " + grant.optString("tool") + " access for " + grant.optString("callerLabel", grant.optString("caller")));
+                    revoke.setOnClickListener(v -> act("revokeToolGrant", payload));
+                    row.addView(revoke, wrapParams(dp(6)));
+                    data.addView(row);
+                }
+                TextView revokeAll = MiniAppUi.outlinedButton(activity, theme, "Revoke all data access", false);
+                revokeAll.setOnClickListener(v -> act("revokeToolGrant", new JSONObject()));
+                data.addView(revokeAll, wrapParams(dp(8)));
+            }
+        }
+
         // ---- Activity
         JSONObject audit = snapshot.optJSONObject("audit");
         if (audit == null) audit = new JSONObject();

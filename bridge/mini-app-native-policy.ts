@@ -112,6 +112,25 @@ export const MINI_APP_METHOD_CAPABILITIES: Readonly<Record<string, string>> = Ob
   'apps.send': 'messaging',
   'apps.request': 'messaging',
   'apps.reply': 'messaging',
+  'appData.get': 'preferences',
+  'appData.getMany': 'preferences',
+  'appData.put': 'preferences',
+  'appData.patch': 'preferences',
+  'appData.delete': 'preferences',
+  'appData.bulk': 'preferences',
+  'appData.list': 'preferences',
+  'appData.keys': 'preferences',
+  'appData.query': 'preferences',
+  'appData.count': 'preferences',
+  'appData.clear': 'preferences',
+  'appData.collections': 'preferences',
+  'appData.usage': 'preferences',
+  'tools.list': 'preferences',
+  'tools.skill': 'preferences',
+  'tools.call': 'preferences',
+  'tools.result': 'preferences',
+  'tools.handle': 'preferences',
+  'tools.respond': 'preferences',
   'data.publish': 'dataSharing',
   'data.unpublish': 'dataSharing',
   'data.listPublished': 'dataSharing',
@@ -148,6 +167,8 @@ export const MINI_APP_SUBSCRIPTION_CAPABILITIES: Readonly<Record<string, string>
   'push.received': 'pushNotifications',
   'push.action': 'pushNotifications',
   'apps.message': 'messaging',
+  'appData.change': 'preferences',
+  'tools.request': 'preferences',
 });
 
 /** The policy key a subscription is decided under (matches the audited method name). */
@@ -161,7 +182,16 @@ export function miniAppSubscriptionPolicyMethod(eventName: string): string {
  * broker itself routed to this exact session, and that request was already decided
  * under the sender's `msg:` key (see bridge/mini-app-messaging.ts).
  */
-export const MINI_APP_CONTROL_METHODS: readonly string[] = Object.freeze(['@capabilities', '@unsubscribe', 'apps.reply']);
+export const MINI_APP_CONTROL_METHODS: readonly string[] = Object.freeze(['@capabilities', '@unsubscribe', 'apps.reply',
+  'tools.list', 'tools.skill', 'tools.call', 'tools.result', 'tools.handle', 'tools.respond']);
+
+/**
+ * Tools broker methods (bridge/mini-app-tools.ts). They are control methods: listing and
+ * skills are public metadata; every tools.call is decided by the broker's own host-owned
+ * consent (read once / write each time) for that caller, target and tool; tools.handle and
+ * tools.respond only register or answer requests the broker routed to this very session.
+ */
+export const MINI_APP_TOOL_CONTROL_METHODS: readonly string[] = Object.freeze(['tools.list', 'tools.skill', 'tools.call', 'tools.result', 'tools.handle', 'tools.respond']);
 
 /**
  * Methods decided under a key built from their arguments rather than the method name, so

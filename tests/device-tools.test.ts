@@ -307,7 +307,7 @@ describe('device tools catalogue', () => {
       'battery_status', 'pick_file',
       'ask_user', 'zip_files', 'unzip_file', 'sql_query',
       'nearby_status', 'nearby_advertise', 'nearby_discover', 'nearby_connect', 'nearby_accept', 'nearby_send',
-      'stage_miniapp', 'list_miniapps', 'stop_miniapps', 'clipboard_write', 'clipboard_read',
+      'stage_miniapp', 'list_app_tools', 'get_app_skill', 'call_app_tool', 'get_app_tool_result', 'list_miniapps', 'stop_miniapps', 'clipboard_write', 'clipboard_read',
       'save_records', 'read_records', 'query_scratchpad', 'update_notes', 'read_notes', 'clear_scratchpad',
       'compress_text', 'extract_data', 'browser_snapshot',
       'list_folders', 'folder_list', 'folder_read', 'folder_search', 'folder_write', 'folder_mkdir', 'folder_move', 'folder_delete', 'folder_copy',
