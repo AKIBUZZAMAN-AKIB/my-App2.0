@@ -4,8 +4,15 @@
 //! `group_create` (home = its own chat), `group_post`, `group_read`,
 //! `list_groups` and `group_members`. It sits in its chat's groups as
 //! `host`: not counted in `MIN_AGENTS`, never woken by `decide()`. What
-//! happens in a group reaches it as a short digest in its own chat
-//! (`ws::digest`), behind the `mainDigest` setting.
+//! happens in a group reaches it on demand: the prompt lists the chat's
+//! groups as a checklist (title, purpose, unread count) and only the groups
+//! checked with `group_checklist` add what is new to its context each turn
+//! (the user's answer to the plan's section 8). `mainDigest` = true brings
+//! back the old always-on digest of every group.
+//!
+//! Groups are mainly a lasting container for shared context: the main agent
+//! hosts them (runs them as an admin: answers join requests, invites) but is
+//! never woken in them and its chat does not fill up with them.
 
 use super::{ParentEnv, SubagentManager};
 use crate::types::ToolDefinition;
@@ -20,7 +27,22 @@ pub const TOOL_MAIN_GROUP_READ: &str = "group_read";
 pub const TOOL_MAIN_LIST_GROUPS: &str = "list_groups";
 pub const TOOL_MAIN_GROUP_MEMBERS: &str = "group_members";
 pub const TOOL_MAIN_GROUP_PLAYBOOK: &str = super::playbooks_bridge::TOOL_GROUP_PLAYBOOK;
-pub const MAIN_GROUP_TOOL_NAMES: &[&str] = &[TOOL_MAIN_GROUP_CREATE, TOOL_MAIN_GROUP_POST, TOOL_MAIN_GROUP_READ, TOOL_MAIN_LIST_GROUPS, TOOL_MAIN_GROUP_MEMBERS, TOOL_MAIN_GROUP_PLAYBOOK];
+pub const TOOL_MAIN_GROUP_CHECKLIST: &str = "group_checklist";
+pub const TOOL_MAIN_GROUP_REQUESTS: &str = "group_requests";
+pub const MAIN_GROUP_TOOL_NAMES: &[&str] = &[
+    TOOL_MAIN_GROUP_CREATE,
+    TOOL_MAIN_GROUP_POST,
+    TOOL_MAIN_GROUP_READ,
+    TOOL_MAIN_LIST_GROUPS,
+    TOOL_MAIN_GROUP_MEMBERS,
+    TOOL_MAIN_GROUP_PLAYBOOK,
+    TOOL_MAIN_GROUP_CHECKLIST,
+    TOOL_MAIN_GROUP_REQUESTS,
+];
+
+/// Key (in the chat conversation's room meta) of the groups checked into
+/// the main agent's context.
+const CHECKLIST_KEY: &str = "contextGroups";
 
 pub fn is_main_group_tool(name: &str) -> bool {
     MAIN_GROUP_TOOL_NAMES.contains(&name)
@@ -67,12 +89,50 @@ impl SubagentManager {
             def(TOOL_MAIN_LIST_GROUPS, "List this chat's groups with their members and rules.", json!({"type": "object", "properties": {}}), None),
             def(
                 TOOL_MAIN_GROUP_MEMBERS,
-                "Add an agent to, or remove one from, one of this chat's groups.",
-                json!({"type": "object", "properties": {"group": {"type": "string"}, "add": {"type": "string", "description": "Agent name or id to add"}, "remove": {"type": "string", "description": "Agent name or id to remove"}}, "required": ["group"]}),
+                "Invite an agent to one of this chat's groups (it is asked first and joins when it accepts), or remove one. Pass role to make a member admin.",
+                json!({"type": "object", "properties": {"group": {"type": "string"}, "add": {"type": "string", "description": "Agent name or id to invite"}, "note": {"type": "string", "description": "Why it is invited"}, "remove": {"type": "string", "description": "Agent name or id to remove"}, "member": {"type": "string", "description": "Member whose role to set"}, "role": {"type": "string", "enum": ["member", "admin", "observer"]}}, "required": ["group"]}),
                 None,
             ),
             super::playbooks_bridge::playbook_tool_definition(),
+            def(
+                TOOL_MAIN_GROUP_CHECKLIST,
+                "Check a group into your context (what is new there is added to each of your turns) or uncheck it. Check only the groups the current work needs; group_read reads one once.",
+                json!({"type": "object", "properties": {"group": {"type": "string"}, "check": {"type": "boolean"}}, "required": ["group", "check"]}),
+                None,
+            ),
+            def(
+                TOOL_MAIN_GROUP_REQUESTS,
+                "Join requests and invites in this chat's groups: list them, or accept or decline one (you host the groups, so you decide like an admin).",
+                json!({"type": "object", "properties": {"request": {"type": "string", "description": "Request id to answer; leave out to list"}, "answer": {"type": "string", "enum": ["accept", "decline"]}}}),
+                None,
+            ),
         ]
+    }
+
+    /// The groups of chat `root` checked into its main agent's context.
+    pub fn checked_groups(&self, root: &str) -> Vec<String> {
+        let Some(conn) = self.ws_conn() else { return Vec::new() };
+        let _ = crate::ws::board::ensure_tables(&conn);
+        crate::ws::board::room_meta_get(&conn, &digest::session_conversation(root), CHECKLIST_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default()
+    }
+
+    /// Check (or uncheck) a group of chat `root` into the main context.
+    pub fn set_checked(&self, root: &str, gid: &str, check: bool) -> Result<Vec<String>, String> {
+        let conn = self.ws_conn().ok_or("The message store is not open.")?;
+        crate::ws::board::ensure_tables(&conn).map_err(|e| e.to_string())?;
+        let mut list = self.checked_groups(root);
+        list.retain(|g| g != gid);
+        if check {
+            list.push(gid.to_string());
+            // Start from now: what was before is read with group_read.
+            let _ = digest::mark_read(&conn, gid, root);
+        }
+        crate::ws::board::room_meta_set(&conn, &digest::session_conversation(root), CHECKLIST_KEY, &json!(list).to_string()).map_err(|e| e.to_string())?;
+        Ok(list)
     }
 
     /// The main agent's prompt paragraph for chat `session_key`: its groups,
@@ -81,7 +141,50 @@ impl SubagentManager {
         let Some(conn) = self.ws_conn() else { return String::new() };
         let root = self.root_of(session_key);
         let mut out = groups::for_main(&conn, &root, &self.group_agents());
-        if self.settings().main_digest {
+        if !self.settings().main_digest {
+            // On demand: a checklist; only checked groups add their news.
+            let ids = groups::of_home(&conn, &root).unwrap_or_default();
+            if ids.is_empty() {
+                return out;
+            }
+            let checked = self.checked_groups(&root);
+            let mut lines = Vec::new();
+            let mut news = Vec::new();
+            for gid in &ids {
+                let Ok(Some(g)) = groups::group_row(&conn, gid) else { continue };
+                let on = checked.contains(gid);
+                let unread = digest::unread(&conn, gid, &root).unwrap_or(0);
+                let purpose = g["purpose"].as_str().unwrap_or("");
+                lines.push(format!(
+                    "- [{}] #{} (id {gid}){}{}",
+                    if on { "x" } else { " " },
+                    g["name"].as_str().unwrap_or(""),
+                    if purpose.is_empty() { String::new() } else { format!(": {purpose}") },
+                    if unread > 0 && !on { format!(" ({unread} new)") } else { String::new() }
+                ));
+                if on {
+                    if let Ok(Some(t)) = digest::take_group(&conn, gid, &root) {
+                        news.push(format!("- {t}"));
+                    }
+                }
+            }
+            let requests = crate::ws::group_social::open_requests(&conn, None, None)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| ids.iter().any(|g| r["group"] == g.as_str()))
+                .count();
+            out.push_str("\nGroup checklist (checked groups are in your context; check one with group_checklist only when the work needs it, or read one once with group_read):\n");
+            out.push_str(&lines.join("\n"));
+            if requests > 0 {
+                out.push_str(&format!("\n{requests} join request(s) or invite(s) wait in your groups (group_requests)."));
+            }
+            if !news.is_empty() {
+                out.push_str("\nNew in your checked groups:\n");
+                out.push_str(&news.join("\n"));
+            }
+            return out;
+        }
+        {
             let seen = digest::take_unseen(&conn, &root, session_key, true).unwrap_or_default();
             if !seen.is_empty() {
                 out.push_str("\nSince your last turn in your groups:\n");
@@ -93,6 +196,7 @@ impl SubagentManager {
 
     /// After a post in a group: write the home chat's digest when due.
     pub(crate) fn digest_tick(&self, gid: &str) {
+        // On demand (the default) nothing is pushed to the main chat.
         if !self.settings().main_digest {
             return;
         }
@@ -238,9 +342,23 @@ impl SubagentManager {
                 let gid = my_gid(&s("group"))?;
                 let mut done = Vec::new();
                 if !s("add").is_empty() {
+                    // As in real life: the agent is asked first (an invite
+                    // from the host), and joins when it accepts.
+                    groups::ensure_host(&conn, &gid, &root)?;
                     let pid = self.agent_pid(&root, &s("add"))?;
-                    groups::add_member(&conn, &gid, &pid, None, &agents)?;
-                    done.push(format!("added {}", s("add")));
+                    let out = crate::ws::group_social::invite(&conn, &gid, groups::HOST_PID, &pid, &s("note"), &agents)?;
+                    match out["state"].as_str() {
+                        Some("joined") => done.push(format!("{} joined (it had asked to join)", s("add"))),
+                        _ => {
+                            self.notify_invite(&pid, &out);
+                            done.push(format!("invited {}; it joins when it accepts (invite {})", s("add"), out["request"]["id"].as_str().unwrap_or("")));
+                        }
+                    }
+                }
+                if !s("role").is_empty() && !s("member").is_empty() {
+                    let pid = self.agent_pid(&root, &s("member"))?;
+                    groups::set_member(&conn, &gid, &pid, Some(&s("role")), None)?;
+                    done.push(format!("{} is now {}", s("member"), s("role")));
                 }
                 if !s("remove").is_empty() {
                     let pid = self.agent_pid(&root, &s("remove"))?;
@@ -251,6 +369,31 @@ impl SubagentManager {
                     return Err("Say whom to add or remove.".into());
                 }
                 Ok(format!("Group {gid}: {}.", done.join(", ")))
+            }
+            TOOL_MAIN_GROUP_CHECKLIST => {
+                let gid = my_gid(&s("group"))?;
+                let check = input.get("check").and_then(Value::as_bool).unwrap_or(true);
+                let list = self.set_checked(&root, &gid, check)?;
+                Ok(format!("{} group {gid}. Checked now: {}.", if check { "Checked" } else { "Unchecked" }, if list.is_empty() { "none".to_string() } else { list.join(", ") }))
+            }
+            TOOL_MAIN_GROUP_REQUESTS => {
+                let ids = groups::of_home(&conn, &root)?;
+                if s("request").is_empty() {
+                    let open: Vec<String> = crate::ws::group_social::open_requests(&conn, None, None)?
+                        .into_iter()
+                        .filter(|r| ids.iter().any(|g| r["group"] == g.as_str()))
+                        .map(|r| format!("- {} · {} {} for {} in {} (by {}){}", r["id"].as_str().unwrap_or(""), r["state"].as_str().unwrap_or(""), r["kind"].as_str().unwrap_or(""), r["pid"].as_str().unwrap_or(""), r["group"].as_str().unwrap_or(""), r["by"].as_str().unwrap_or(""), r["note"].as_str().filter(|n| !n.is_empty()).map(|n| format!(": {n}")).unwrap_or_default()))
+                        .collect();
+                    return Ok(if open.is_empty() { "No join requests or invites wait in this chat's groups.".into() } else { open.join("\n") });
+                }
+                let accept = matches!(s("answer").as_str(), "accept" | "yes" | "approve");
+                let out = crate::ws::group_social::decide(&conn, &s("request"), groups::HOST_PID, accept, &agents)?;
+                if out["state"] == "pending" {
+                    if let Some(pid) = out["request"]["pid"].as_str() {
+                        self.notify_invite(pid, &out);
+                    }
+                }
+                Ok(format!("Request {}: {}.", s("request"), out["state"].as_str().unwrap_or("")))
             }
             _ => Err(format!("Unknown group tool {tool}.")),
         })();

@@ -28,6 +28,7 @@ function mock() {
     { id: 'b', name: 'writer', title: '<b>Writer</b>', rootSessionKey: 'chat1' },
     { id: 'c', name: 'critic', title: 'Critic', rootSessionKey: 'chat1' },
     { id: 'd', name: 'dee', rootSessionKey: 'chat2' },
+    { id: 'f', name: 'far', rootSessionKey: 'chat3' },
     { id: 'e', name: 'editor', title: 'Editor', rootSessionKey: 'chat1' },
   ];
   window.__groupsBridge = async (action, req) => {
@@ -80,6 +81,10 @@ function mock() {
         return { active: window.__pb || null, recent: [] };
       }
       case 'groups.rules.preset': window.__preset = req.preset; return { group: g, members, rules: [], pins: [] };
+      case 'groups.requests': return { requests: window.__requests || [{ id: 'jr_1', group: 'g1', pid: 'agent:a', kind: 'join', by: 'agent:a', note: '<b>I can help</b>', state: 'pending', createdAt: 1 }] };
+      case 'groups.decide': window.__requests = []; return { state: req.accept ? 'joined' : 'declined' };
+      case 'groups.invite': window.__requests = [{ id: 'jr_2', group: 'g1', pid: 'agent:' + req.agent, kind: 'invite', by: 'user', note: '', state: 'pending', createdAt: 2 }]; return { state: 'pending', request: window.__requests[0] };
+      case 'groups.policy': window.__visibility = req.visibility; return { visibility: req.visibility, invites: 'members', approveJoins: 'admins' };
       case 'groups.notes': return { members: [{ pid: 'agent:b', name: '<i>Writer</i>', left: false, notes: [{ id: 'n1', key: 'plan', text: 'deploy on friday', updatedAt: 1 }] }] };
       default: return { error: 'unexpected ' + action };
     }
@@ -103,7 +108,7 @@ function mock() {
     check('agent title is escaped', (await page.innerHTML('.gr-sheet')).includes('&lt;b&gt;Writer&lt;/b&gt;'));
     check('create disabled under three', await page.isDisabled('[data-gr=create]'));
     const order = await page.evaluate(() => [...document.querySelectorAll('.gr-sheet [data-agent]')].map((e) => e.getAttribute('data-agent')).join());
-    check("this chat's agents listed first", order === 'b,c,e,a,d', order);
+    check("this chat's agents listed first", order === 'b,c,e,a,d,f', order);
     check('cross-chat non-shareable agent cannot be picked', !(await page.$('[data-gr=pick][data-v=d]')) && /from another chat and not shareable/.test(await page.textContent('[data-agent=d]')));
     const listReq = await page.evaluate(() => window.__calls.find((c) => c.action === 'list'));
     check('agent list is not limited to this chat', listReq && listReq.req.parentSessionKey == null, JSON.stringify(listReq));
@@ -185,6 +190,28 @@ function mock() {
     await page.click('.gr-notes summary');
     check('note text shown', /deploy on friday/.test(await page.textContent('.gr-notes')));
     check('note member name escaped', (await page.innerHTML('.gr-notes')).includes('&lt;i&gt;Writer&lt;/i&gt;'));
+    // Joining as in real life: requests, invites (asked first), who can join.
+    check('members tab asks for requests', await page.evaluate(() => window.__calls.some((c) => c.action === 'groups.requests')));
+    check('join request shown', /researcher asked to join/i.test(await page.textContent('.gr-body')) || /Researcher asked to join/.test(await page.textContent('.gr-body')), await page.textContent('.gr-body'));
+    check('request note escaped', (await page.innerHTML('.gr-body')).includes('&lt;b&gt;I can help&lt;/b&gt;'));
+    await page.click('[data-gr=req-accept][data-v=jr_1]');
+    await page.waitForTimeout(150);
+    check('accept sent', await page.evaluate(() => window.__calls.some((c) => c.action === 'groups.decide' && c.req.request === 'jr_1' && c.req.accept === true)));
+    const inv = await page.$('[data-gr=invite]');
+    check('invite offered for an agent not in the group', !!inv);
+    // Another chat's agent that is not shareable is not offered (dee was
+    // made shareable above, so it is).
+    check('not-shareable agent not offered', !(await page.$('[data-gr=invite][data-v=f]')) && !!(await page.$('[data-gr=invite][data-v=d]')));
+    if (inv) {
+      const who = await inv.getAttribute('data-v');
+      await inv.click();
+      await page.waitForTimeout(150);
+      check('invite sent', await page.evaluate((w) => window.__calls.some((c) => c.action === 'groups.invite' && c.req.agent === w), who));
+      check('invite waits for the agent', /waiting for its answer/.test(await page.textContent('.gr-body')), await page.textContent('.gr-body'));
+    }
+    await page.selectOption('[data-gr=visibility]', 'private');
+    await page.waitForTimeout(150);
+    check('who-can-join saved', await page.evaluate(() => window.__calls.some((c) => c.action === 'groups.policy' && c.req.visibility === 'private')));
     // Mode tab (unified plan, Phase 5): one catalog, start and cancel a playbook.
     await page.click('[data-gr=tab][data-v=mode]');
     await page.waitForTimeout(150);

@@ -151,8 +151,10 @@ pub struct SubagentSettings {
     pub lock_timeout_seconds: u64,
     /// The main agent may message other chats (each send needs approval).
     pub sessions_enabled: bool,
-    /// The main chat gets a short digest of what happens in its groups
-    /// (unified plan, Phase 4). Off: no digest is written or shown.
+    /// Always-on digest: the main chat gets a short digest of what happens
+    /// in every one of its groups. Off (the default, the user's choice):
+    /// group context is on demand, through the group checklist
+    /// (`group_checklist`); nothing is pushed to the main chat.
     pub main_digest: bool,
     pub session_timeout_seconds: u64,
     pub session_token_budget: u64,
@@ -225,7 +227,7 @@ impl Default for SubagentSettings {
             max_parallel_tools: 4,
             lock_timeout_seconds: 120,
             sessions_enabled: true,
-            main_digest: true,
+            main_digest: false,
             session_timeout_seconds: 180,
             session_token_budget: 60_000,
             session_reply_max_chars: 4_000,

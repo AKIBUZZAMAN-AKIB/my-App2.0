@@ -24,6 +24,13 @@ pub const TOOL_GROUP_PIN: &str = "group_pin";
 pub const TOOL_GROUP_CONTEXT: &str = "group_context";
 pub const TOOL_GROUP_PLAYBOOK: &str = super::playbooks_bridge::TOOL_GROUP_PLAYBOOK;
 pub const GROUP_TOOL_NAMES: [&str; 7] = [TOOL_GROUP_POST, TOOL_GROUP_READ, TOOL_GROUP_PASS, TOOL_GROUP_LIST, TOOL_GROUP_PIN, TOOL_GROUP_CONTEXT, TOOL_GROUP_PLAYBOOK];
+/// Groups as in real life (`ws::group_social`): find groups nearby, ask to
+/// join, invite, answer. Given to agents in a group or with groups near them.
+pub const TOOL_GROUP_DISCOVER: &str = "group_discover";
+pub const TOOL_GROUP_REQUEST_JOIN: &str = "group_request_join";
+pub const TOOL_GROUP_INVITE: &str = "group_invite";
+pub const TOOL_GROUP_RESPOND: &str = "group_respond";
+pub const SOCIAL_TOOL_NAMES: [&str; 4] = [TOOL_GROUP_DISCOVER, TOOL_GROUP_REQUEST_JOIN, TOOL_GROUP_INVITE, TOOL_GROUP_RESPOND];
 
 impl SubagentManager {
     /// Keep a main chat's env (its base prompt, provider, model, memory) so a
@@ -128,7 +135,118 @@ impl SubagentManager {
 
     pub(super) fn group_prompt(&self, rec: &SubagentRecord) -> String {
         let Some(conn) = self.ws_conn() else { return String::new() };
-        groups::for_agent(&conn, &format!("agent:{}", rec.id), &self.group_agents())
+        let pid = format!("agent:{}", rec.id);
+        let agents = self.group_agents();
+        let mut out = groups::for_agent(&conn, &pid, &agents);
+        out.push_str(&crate::ws::group_social::nearby_for_agent(&conn, &pid, &agents));
+        out
+    }
+
+    /// Whether `rec` gets the social group tools: it is in a group, or
+    /// there are groups it could join or is invited to.
+    pub(super) fn has_social_tools(&self, rec: &SubagentRecord) -> bool {
+        if self.in_any_group(rec) {
+            return true;
+        }
+        let Some(conn) = self.ws_conn() else { return false };
+        crate::ws::group_social::discover(&conn, &format!("agent:{}", rec.id), &self.group_agents()).is_ok_and(|g| !g.is_empty())
+    }
+
+    /// Run a social group tool for `me` (`ws::group_social`).
+    fn social_tool(&self, conn: &rusqlite::Connection, me: &SubagentRecord, tool: &str, input: &Value) -> Result<String, String> {
+        use crate::ws::group_social as social;
+        let my_pid = format!("agent:{}", me.id);
+        let agents = self.group_agents();
+        let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let state_line = |v: &Value, gname: &str| -> String {
+            match v["state"].as_str().unwrap_or("") {
+                "joined" => format!("Joined #{gname}. You get its tools and messages from now on."),
+                "pending" => format!("Waiting for an answer (request {}).", v["request"]["id"].as_str().unwrap_or("")),
+                "proposed" => format!("Proposed; an admin approves it first (request {}).", v["request"]["id"].as_str().unwrap_or("")),
+                other => format!("Done: {other}."),
+            }
+        };
+        match tool {
+            TOOL_GROUP_DISCOVER => {
+                let found = social::discover(conn, &my_pid, &agents)?;
+                let mine = social::open_requests(conn, None, Some(&my_pid))?;
+                if found.is_empty() && mine.is_empty() {
+                    return Ok("No groups near you that you could join, and nothing waiting on you.".into());
+                }
+                let mut lines: Vec<String> = found
+                    .iter()
+                    .map(|g| {
+                        let tag = if !g["invite"].is_null() {
+                            format!(" [invited: {}]", g["invite"]["id"].as_str().unwrap_or(""))
+                        } else if !g["request"].is_null() {
+                            " [you asked]".into()
+                        } else {
+                            String::new()
+                        };
+                        format!("- #{} (id {}; {} agents; {}): {}{tag}", g["name"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""), g["members"], g["visibility"].as_str().unwrap_or(""), g["purpose"].as_str().unwrap_or(""))
+                    })
+                    .collect();
+                let to_decide: Vec<String> = mine
+                    .iter()
+                    .filter(|r| r["pid"] != my_pid.as_str() && r["by"] != my_pid.as_str())
+                    .map(|r| format!("- {} {} for {} in group {} (request {})", r["state"].as_str().unwrap_or(""), r["kind"].as_str().unwrap_or(""), r["pid"].as_str().unwrap_or(""), r["group"].as_str().unwrap_or(""), r["id"].as_str().unwrap_or("")))
+                    .collect();
+                if !to_decide.is_empty() {
+                    lines.push("Waiting for your decision:".into());
+                    lines.extend(to_decide);
+                }
+                Ok(lines.join("\n"))
+            }
+            TOOL_GROUP_REQUEST_JOIN => {
+                let gid = groups::resolve(conn, &s("group"))?;
+                let out = social::request_join(conn, &gid, &my_pid, &s("note"), &agents)?;
+                let gname = groups::require(conn, &gid)?["name"].as_str().unwrap_or("").to_string();
+                Ok(state_line(&out, &gname))
+            }
+            TOOL_GROUP_INVITE => {
+                let gid = groups::resolve(conn, &s("group"))?;
+                let who = s("agent");
+                let pid = agents
+                    .iter()
+                    .find(|a| a.pid == format!("agent:{}", who.trim_start_matches("agent:")) || a.name.eq_ignore_ascii_case(&who))
+                    .map(|a| a.pid.clone())
+                    .ok_or_else(|| format!("No agent called {who}."))?;
+                let out = social::invite(conn, &gid, &my_pid, &pid, &s("note"), &agents)?;
+                if out["state"] == "pending" {
+                    self.notify_invite(&pid, &out);
+                }
+                let gname = groups::require(conn, &gid)?["name"].as_str().unwrap_or("").to_string();
+                Ok(state_line(&out, &gname))
+            }
+            TOOL_GROUP_RESPOND => {
+                let accept = matches!(s("answer").to_lowercase().as_str(), "accept" | "yes" | "approve");
+                let out = social::decide(conn, &s("request"), &my_pid, accept, &agents)?;
+                if out["state"] == "pending" {
+                    if let Some(pid) = out["request"]["pid"].as_str() {
+                        self.notify_invite(pid, &out);
+                    }
+                }
+                Ok(state_line(&out, out["group"]["name"].as_str().unwrap_or("the group")))
+            }
+            _ => Err(format!("Unknown group tool {tool}.")),
+        }
+    }
+
+    /// Tell an invited agent: it answers with group_respond when it runs.
+    pub(crate) fn notify_invite(&self, pid: &str, out: &Value) {
+        let Some(rec) = pid.strip_prefix("agent:").and_then(|id| self.get(id)) else { return };
+        let Some(conn) = self.ws_conn() else { return };
+        let r = &out["request"];
+        let gid = r["group"].as_str().unwrap_or("");
+        let g = groups::group_row(&conn, gid).ok().flatten().unwrap_or(json!({}));
+        let note = format!(
+            "You are invited to group #{} ({}). Accept or decline with group_respond (request {}, answer accept or decline).{}",
+            g["name"].as_str().unwrap_or(gid),
+            g["purpose"].as_str().unwrap_or(""),
+            r["id"].as_str().unwrap_or(""),
+            r["note"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" Note: {n}")).unwrap_or_default()
+        );
+        self.deliver(&rec, note);
     }
 
     /// The items shared with this agent that it uses now (plan.md 4.5, 5.2).
@@ -447,9 +565,59 @@ impl SubagentManager {
                 .map_err(|e| e.to_string())?;
                 Ok(json!({ "ok": true }))
             }
+            // Groups as in real life (`ws::group_social`).
+            "discover" => Ok(json!({ "groups": crate::ws::group_social::discover(&conn, &s("agent"), &agents)? })),
+            "requests" => {
+                let g = s("group");
+                let g = if g.is_empty() { None } else { Some(groups::resolve(&conn, &g)?) };
+                Ok(json!({ "requests": crate::ws::group_social::open_requests(&conn, g.as_deref(), None)? }))
+            }
+            "request_join" => crate::ws::group_social::request_join(&conn, &gid()?, &s("agent"), &s("note"), &agents),
+            "invite" => {
+                let out = crate::ws::group_social::invite(&conn, &gid()?, "user", &s("agent"), &s("note"), &agents)?;
+                if out["state"] == "pending" {
+                    if let Some(pid) = out["request"]["pid"].as_str() {
+                        self.notify_invite(pid, &out);
+                    }
+                }
+                Ok(out)
+            }
+            "decide" => {
+                let accept = req.get("accept").and_then(Value::as_bool).unwrap_or(false);
+                let out = crate::ws::group_social::decide(&conn, &s("request"), "user", accept, &agents)?;
+                if out["state"] == "pending" {
+                    if let Some(pid) = out["request"]["pid"].as_str() {
+                        self.notify_invite(pid, &out);
+                    }
+                }
+                Ok(out)
+            }
+            "policy" => crate::ws::group_social::set_policy(&conn, &gid()?, "user", req),
             other => Err(format!("Unknown group action {other}.")),
         })();
         Some(r)
+    }
+
+    pub(super) fn social_tool_definitions() -> Vec<ToolDefinition> {
+        let def = |name: &str, description: &str, schema: Value| ToolDefinition { name: name.into(), description: description.into(), input_schema: schema, webview_only: false, approval_policy: None };
+        vec![
+            def(TOOL_GROUP_DISCOVER, "List the groups near you that you could join (title, purpose, size), invites to you, and join requests waiting for your decision.", json!({"type": "object", "properties": {}})),
+            def(
+                TOOL_GROUP_REQUEST_JOIN,
+                "Ask to join a group you can see, when its work fits your task. Open groups let you in at once; others wait for an admin. A pending invite to you is accepted.",
+                json!({"type": "object", "properties": {"group": {"type": "string", "description": "Group id or name"}, "note": {"type": "string", "description": "Why you want to join, one line"}}, "required": ["group"]}),
+            ),
+            def(
+                TOOL_GROUP_INVITE,
+                "Invite an agent to a group you are in. The agent is asked first and joins only if it accepts; in some groups an admin approves your invite first.",
+                json!({"type": "object", "properties": {"group": {"type": "string"}, "agent": {"type": "string", "description": "Agent name or id"}, "note": {"type": "string"}}, "required": ["group", "agent"]}),
+            ),
+            def(
+                TOOL_GROUP_RESPOND,
+                "Answer a request: accept or decline an invite to you, or (as an admin) a join request or a proposed invite. Declining your own request withdraws it.",
+                json!({"type": "object", "properties": {"request": {"type": "string", "description": "Request id (jr_…)"}, "answer": {"type": "string", "enum": ["accept", "decline"]}}, "required": ["request", "answer"]}),
+            ),
+        ]
     }
 
     pub(super) fn group_tool_definitions() -> Vec<ToolDefinition> {
@@ -495,6 +663,12 @@ impl SubagentManager {
             let mine = groups::groups_of(&conn, &my_pid)?.iter().any(|g| g["id"] == gid.as_str());
             if mine { Ok(gid) } else { Err("You are not a member of that group.".into()) }
         };
+        if SOCIAL_TOOL_NAMES.contains(&tool) {
+            return match self.social_tool(&conn, me, tool, input) {
+                Ok(t) => (t, false),
+                Err(e) => (e, true),
+            };
+        }
         let r: Result<String, String> = (|| match tool {
             TOOL_GROUP_LIST => {
                 let gs = groups::list(&conn, Some(&my_pid), &agents)?;

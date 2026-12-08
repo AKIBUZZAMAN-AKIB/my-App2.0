@@ -29,7 +29,7 @@ const TEMPLATE_CAP: usize = 200;
 const PARENT_CONTEXT_CHARS: usize = 60_000;
 
 pub fn is_team_tool(name: &str) -> bool {
-    TEAM_TOOL_NAMES.contains(&name) || channels::COMMS_TOOL_NAMES.contains(&name) || super::groups_bridge::GROUP_TOOL_NAMES.contains(&name)
+    TEAM_TOOL_NAMES.contains(&name) || channels::COMMS_TOOL_NAMES.contains(&name) || super::groups_bridge::GROUP_TOOL_NAMES.contains(&name) || super::groups_bridge::SOCIAL_TOOL_NAMES.contains(&name)
 }
 
 /// The one topology normaliser lives in `channels` (unified plan, Phase 3).
@@ -357,6 +357,9 @@ impl SubagentManager {
         if self.in_any_group(rec) {
             out.extend(super::groups_bridge::GROUP_TOOL_NAMES.iter().map(|t| t.to_string()));
         }
+        if self.has_social_tools(rec) {
+            out.extend(super::groups_bridge::SOCIAL_TOOL_NAMES.iter().map(|t| t.to_string()));
+        }
         out
     }
 
@@ -396,6 +399,7 @@ impl SubagentManager {
         ];
         v.extend(Self::comms_tool_definitions());
         v.extend(Self::group_tool_definitions());
+        v.extend(Self::social_tool_definitions());
         v
     }
 
@@ -479,7 +483,7 @@ impl SubagentManager {
         if channels::COMMS_TOOL_NAMES.contains(&tool) {
             return self.handle_comms_tool(me, tool, input, env).await;
         }
-        if super::groups_bridge::GROUP_TOOL_NAMES.contains(&tool) {
+        if super::groups_bridge::GROUP_TOOL_NAMES.contains(&tool) || super::groups_bridge::SOCIAL_TOOL_NAMES.contains(&tool) {
             return self.handle_group_tool(&me, tool, input, &env);
         }
         match tool {

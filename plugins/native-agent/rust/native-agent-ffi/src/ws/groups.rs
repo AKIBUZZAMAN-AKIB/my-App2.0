@@ -94,6 +94,7 @@ pub fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS ws_group_dispatch_gid ON ws_group_dispatch(group_id, pid, decision, at);")?;
+    super::group_social::ensure_tables(conn)?;
     super::runs::ensure_tables(conn)
 }
 
@@ -213,11 +214,11 @@ pub fn reason_text(r: &str) -> &'static str {
     }
 }
 
-fn find<'a>(agents: &'a [AgentInfo], pid: &str) -> Option<&'a AgentInfo> {
+pub(crate) fn find<'a>(agents: &'a [AgentInfo], pid: &str) -> Option<&'a AgentInfo> {
     agents.iter().find(|a| a.pid == pid)
 }
 
-fn group_row(conn: &Connection, id: &str) -> Result<Option<Value>, String> {
+pub(crate) fn group_row(conn: &Connection, id: &str) -> Result<Option<Value>, String> {
     ensure_tables(conn).map_err(e2s)?;
     conn.query_row("SELECT id, name, purpose, home_root, created_by, state, preset, settings_json, created_at, updated_at FROM ws_groups WHERE id = ?1", params![id], |r| {
         Ok(json!({
@@ -232,7 +233,7 @@ fn group_row(conn: &Connection, id: &str) -> Result<Option<Value>, String> {
     .map_err(e2s)
 }
 
-fn require(conn: &Connection, id: &str) -> Result<Value, String> {
+pub(crate) fn require(conn: &Connection, id: &str) -> Result<Value, String> {
     let id = id.strip_prefix("group:").unwrap_or(id);
     match group_row(conn, id)? {
         Some(g) if g["state"] != "deleted" => Ok(g),
@@ -264,10 +265,10 @@ pub fn resolve(conn: &Connection, r: &str) -> Result<String, String> {
 }
 
 #[derive(Debug, Clone)]
-struct MemberRow {
-    pid: String,
-    role: String,
-    membership: String,
+pub(crate) struct MemberRow {
+    pub(crate) pid: String,
+    pub(crate) role: String,
+    pub(crate) membership: String,
     suspended_reason: Option<String>,
     engaged_until: Option<i64>,
     last_spoke_at: Option<i64>,
@@ -284,7 +285,7 @@ impl MemberRow {
     }
 }
 
-fn member_rows(conn: &Connection, gid: &str, include_left: bool) -> Result<Vec<MemberRow>, String> {
+pub(crate) fn member_rows(conn: &Connection, gid: &str, include_left: bool) -> Result<Vec<MemberRow>, String> {
     let mut st = conn
         .prepare(
             "SELECT pid, role, membership, suspended_reason, engaged_until, last_spoke_at, last_woken_at, can_post, muted_until, joined_at
@@ -429,7 +430,7 @@ pub fn system_post(conn: &Connection, gid: &str, text: &str) -> Result<Posted, S
     system_message(conn, gid, text)
 }
 
-fn system_message(conn: &Connection, gid: &str, text: &str) -> Result<Posted, String> {
+pub(crate) fn system_message(conn: &Connection, gid: &str, text: &str) -> Result<Posted, String> {
     let env = Envelope::new(format!("group:{gid}"), Party::new("user", "You"), vec![]).kind("system");
     envelope::post(conn, &env, text, &[])
 }
@@ -619,7 +620,7 @@ pub fn list(conn: &Connection, member: Option<&str>, agents: &[AgentInfo]) -> Re
     Ok(out)
 }
 
-fn touch_group(conn: &Connection, gid: &str) -> Result<(), String> {
+pub(crate) fn touch_group(conn: &Connection, gid: &str) -> Result<(), String> {
     conn.execute("UPDATE ws_groups SET updated_at = ?2 WHERE id = ?1", params![gid, now_ms()]).map_err(e2s)?;
     Ok(())
 }
@@ -1504,7 +1505,7 @@ pub fn for_main(conn: &Connection, root: &str, agents: &[AgentInfo]) -> String {
         );
     }
     format!(
-        "\n\n## Groups\nGroups of this chat: {}. Use group_post to talk there and group_read for the thread; group_create needs {MIN_AGENTS} agents and only when the user asks; group_members adds or removes one. You are not woken by group messages: a digest of what happened reaches you in this chat.",
+        "\n\n## Groups\nGroups of this chat: {}. Use group_post to talk there and group_read for the thread; group_create needs {MIN_AGENTS} agents and only when the user asks; group_members invites one (it is asked first) or removes one; group_requests answers join requests. You are not woken by group messages: a group's news comes into your context only while it is checked on your group checklist.",
         parts.join("; ")
     )
 }

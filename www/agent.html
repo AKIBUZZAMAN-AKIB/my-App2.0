@@ -28020,7 +28020,7 @@ const GroupsUI = (() => {
       if (action.startsWith('groups.rules')) loadRulesSide().then(paint);
       const op = action.replace(/^groups\./, '');
       if (op.startsWith('rules') || op.startsWith('members')) st.tab = op.startsWith('rules') ? 'rules' : 'members';
-      if (st.tab === 'members') loadNotes().then(paint);
+      if (st.tab === 'members') Promise.all([loadNotes(), loadJoining()]).then(paint);
       paint();
     } catch (e) { fail(e); }
   }
@@ -28060,6 +28060,17 @@ const GroupsUI = (() => {
     if (a === 'ai-context') return groupSide('groups.settings', { settings: { aiContext: t.value } });
     if (a === 'ctx-state') return groupSide('groups.context.set', { itemId: t.getAttribute('data-v'), state: t.value });
     if (a === 'ctx-lock') return groupSide('groups.context.set', { itemId: t.getAttribute('data-v'), state: t.getAttribute('data-state') || 'in', lock: t.checked });
+    if (a === 'visibility') return joinOp('groups.policy', { visibility: t.value }, true);
+  }
+
+  async function joinOp(action, extra, reloadGroup) {
+    try {
+      await call(action, { group: st.group.id, ...(extra || {}) });
+      st.error = '';
+      if (reloadGroup || action !== 'groups.policy') st.detail = await call('groups.get', { group: st.group.id });
+      await loadJoining();
+      paint();
+    } catch (e) { fail(e); }
   }
 
   async function groupSide(action, extra) {
@@ -28094,15 +28105,18 @@ const GroupsUI = (() => {
     if (a === 'reply-clear') { st.replyTo = null; paint(); schedulePreview(); return; }
     if (a === 'pb-start') return startPlaybook(v);
     if (a === 'pb-cancel') return call('groups.playbook', { group: st.group.id, op: 'cancel' }).then(loadMode).then(paint).catch(fail);
-    if (a === 'tab') { st.tab = v; st.ruleScope = ''; if (v === 'rules') { st.draft = null; st.validation = null; loadRulesSide().then(paint); } if (v === 'members') loadNotes().then(paint); if (v === 'mode') loadMode().then(paint); return paint(); }
+    if (a === 'tab') { st.tab = v; st.ruleScope = ''; if (v === 'rules') { st.draft = null; st.validation = null; loadRulesSide().then(paint); } if (v === 'members') Promise.all([loadNotes(), loadJoining()]).then(paint); if (v === 'mode') loadMode().then(paint); return paint(); }
     if (a === 'preset') return groupOp('groups.rules.preset', { preset: v });
-    if (a === 'rule-toggle' || a === 'rule-param' || a === 'rule-scope' || a === 'rule-add' || a === 'ai-context' || a === 'ctx-state' || a === 'ctx-lock') return;
+    if (a === 'rule-toggle' || a === 'rule-param' || a === 'rule-scope' || a === 'rule-add' || a === 'ai-context' || a === 'ctx-state' || a === 'ctx-lock' || a === 'visibility') return;
     if (a === 'rule-up' || a === 'rule-down') { const i = Number(t.getAttribute('data-i')); const j = a === 'rule-up' ? i - 1 : i + 1; return editDraft((rules) => { if (rules[i] && rules[j]) [rules[i], rules[j]] = [rules[j], rules[i]]; }); }
     if (a === 'rule-del') { const i = Number(t.getAttribute('data-i')); return editDraft((rules) => rules.splice(i, 1)); }
     if (a === 'rules-save') return saveDraft();
     if (a === 'member-rules') { st.tab = 'rules'; st.draft = null; st.validation = null; st.ruleScope = v; loadRulesSide().then(paint); return paint(); }
     if (a === 'rule-scope-all') { st.ruleScope = ''; return paint(); }
     if (a === 'rules-reset') { st.draft = null; st.validation = null; return paint(); }
+    if (a === 'invite') return joinOp('groups.invite', { agent: v });
+    if (a === 'req-accept') return joinOp('groups.decide', { request: v, accept: true });
+    if (a === 'req-decline') return joinOp('groups.decide', { request: v, accept: false });
     if (a === 'remove') return groupOp('groups.members.remove', { pid: v });
     if (a === 'mute') return groupOp('groups.members.mute', { pid: v, until: Date.now() + 3600e3 });
     if (a === 'unmute') return groupOp('groups.members.mute', { pid: v, until: null });
@@ -28174,7 +28188,40 @@ const GroupsUI = (() => {
     return `<h3 class="gr-h">Members\u2019 notes</h3>${rows || '<p class="gr-empty">No member has saved a note in this group yet.</p>'}`;
   }
   function membersTab(d) {
-    return membersList(d) + notesSection();
+    return membersList(d) + joiningSection(d) + notesSection();
+  }
+
+  // ------------------------------------------------------------ joining (as in real life)
+  // Who can find and join, requests waiting for an answer, and invites:
+  // an invited agent is always asked first and joins when it accepts.
+  async function loadJoining() {
+    if (!st.group) return;
+    try { st.requests = ((await call('groups.requests', { group: st.group.id })) || {}).requests || []; } catch (e) { st.requests = []; }
+    try {
+      const r = await call('list', { status: 'all' });
+      st.inviteable = (r.items || r.subagents || []).filter((a) => a && a.id && !a.hidden);
+    } catch (e) { st.inviteable = []; }
+  }
+  const VISIBILITY = [['request', 'Listed; joining needs an admin'], ['open', 'Listed; anyone can join'], ['private', 'Hidden; invite only']];
+  function joiningSection(d) {
+    const set = (d.group && d.group.settings) || {};
+    const vis = set.visibility || 'request';
+    const name = (pid) => { const a = (st.inviteable || []).find((x) => 'agent:' + x.id === pid); return a ? a.name : pid.replace(/^agent:/, ''); };
+    const reqs = (st.requests || []).map((r) => {
+      const what = r.kind === 'join' ? `${esc(name(r.pid))} asked to join` : r.state === 'proposed' ? `${esc(name(r.by))} proposed inviting ${esc(name(r.pid))}` : `${esc(name(r.pid))} is invited, waiting for its answer`;
+      return `<div class="gr-member gr-req"><span class="gr-name">${what}</span>${r.note ? `<span class="gr-sub">“${esc(r.note)}”</span>` : ''}<button type="button" data-gr="req-accept" data-v="${esc(r.id)}">${r.kind === 'invite' && r.state === 'pending' ? 'Accept for it' : 'Accept'}</button><button type="button" data-gr="req-decline" data-v="${esc(r.id)}">Decline</button></div>`;
+    }).join('');
+    const inGroup = new Set((d.members || []).filter((m) => m.membership !== 'left').map((m) => m.pid));
+    const waiting = new Set((st.requests || []).map((r) => r.pid));
+    const here = currentChat();
+    const cands = (st.inviteable || []).filter((a) => !inGroup.has('agent:' + a.id) && !waiting.has('agent:' + a.id) && canJoin(a));
+    const invite = cands.length
+      ? `<div class="gr-invite">${cands.map((a) => `<button type="button" class="gr-mini" data-gr="invite" data-v="${esc(a.id)}">Invite ${esc(a.name)}</button>`).join('')}</div>`
+      : '<p class="gr-empty">No other agent can be invited right now.</p>';
+    const opts = VISIBILITY.map(([v, label]) => `<option value="${v}"${v === vis ? ' selected' : ''}>${esc(label)}</option>`).join('');
+    return `<h3 class="gr-h">Joining</h3><label class="gr-field">Who can join <select data-gr="visibility" aria-label="Who can join">${opts}</select></label>`
+      + (st.requests ? (reqs || '<p class="gr-empty">No join requests or invites waiting.</p>') : '<p class="gr-empty">Loading…</p>')
+      + `<h3 class="gr-h">Invite an agent</h3><p class="gr-sub">The agent is asked first and joins when it accepts.</p>${st.inviteable ? invite : ''}`;
   }
   function membersList(d) {
     return (d.members || []).filter((m) => m.pid !== 'user').map((m) => `<div class="gr-member">${presenceDot(m.presence)}<span class="gr-name">${esc(m.name)}</span><span class="gr-sub">${esc(m.role)}${m.crossChat ? ' · from another chat' : ''}${m.suspendedText ? ' · suspended: ' + esc(m.suspendedText) : ''}${m.engaged ? ' · in the conversation' : ''}${m.rules && m.rules.length ? ' · rules: ' + esc(m.rules.join(', ')) : ''}</span>${m.membership === 'left' ? '' : `${m.mutedUntil && m.mutedUntil > Date.now() ? `<button type="button" data-gr="unmute" data-v="${esc(m.pid)}">Unmute</button>` : `<button type="button" data-gr="mute" data-v="${esc(m.pid)}">Mute 1 h</button>`}<button type="button" data-gr="member-rules" data-v="${esc(m.pid)}" aria-label="Rules for ${esc(m.name)}">Rules</button><button type="button" data-gr="remove" data-v="${esc(m.pid)}">Remove</button>`}</div>`).join('');

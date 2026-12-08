@@ -131,3 +131,74 @@ async fn batch_runs_as_a_playbook_when_unified() {
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM ws_playbooks WHERE engine = 'playbook' AND kind = 'pipeline' AND room LIKE 'batch:%' AND state = 'done'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
 }
+
+// ── Groups as in real life, and group context on demand ───────────────────
+
+async fn crew(mgr: &Arc<SubagentManager>, env: &ParentEnv) -> String {
+    agents(mgr, env, &["writer", "critic", "editor", "tester"]).await;
+    let (out, err) = mgr.handle_main_group_tool(TOOL_MAIN_GROUP_CREATE, &json!({"name": "Review", "purpose": "review the launch post", "members": ["writer", "critic", "editor"]}), env);
+    assert!(!err, "{out}");
+    let conn = mgr.ws_conn().unwrap();
+    groups::of_home(&conn, &mgr.root_of(&env.session_key)).unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn main_add_is_an_invite_the_agent_accepts() {
+    let (mgr, env) = setup();
+    let gid = crew(&mgr, &env).await;
+    let (out, err) = mgr.handle_main_group_tool(TOOL_MAIN_GROUP_MEMBERS, &json!({"group": gid, "add": "tester", "note": "we need tests"}), &env);
+    assert!(!err && out.contains("invited tester"), "{out}");
+    let conn = mgr.ws_conn().unwrap();
+    let tester = mgr.list().into_iter().find(|r| r.name == "tester").unwrap();
+    let pid = format!("agent:{}", tester.id);
+    assert!(crate::ws::group_social::role_of(&conn, &gid, &pid).is_none(), "not in before it accepts");
+    // The tester sees the invite and the social tools, and accepts.
+    assert!(mgr.has_social_tools(&tester));
+    assert!(mgr.group_prompt(&tester).contains("You are invited to"));
+    let req = crate::ws::group_social::open_requests(&conn, Some(&gid), None).unwrap().remove(0);
+    let (out, err) = mgr.handle_group_tool(&tester, crate::subagents::groups_bridge::TOOL_GROUP_RESPOND, &json!({"request": req["id"], "answer": "accept"}), &env);
+    assert!(!err && out.contains("Joined"), "{out}");
+    assert!(crate::ws::group_social::role_of(&conn, &gid, &pid).is_some());
+}
+
+#[tokio::test]
+async fn agent_finds_group_and_host_approves_request() {
+    let (mgr, env) = setup();
+    let gid = crew(&mgr, &env).await;
+    let tester = mgr.list().into_iter().find(|r| r.name == "tester").unwrap();
+    let (found, err) = mgr.handle_group_tool(&tester, crate::subagents::groups_bridge::TOOL_GROUP_DISCOVER, &json!({}), &env);
+    assert!(!err && found.to_lowercase().contains("#review") && found.contains("review the launch post"), "{found}");
+    let (out, err) = mgr.handle_group_tool(&tester, crate::subagents::groups_bridge::TOOL_GROUP_REQUEST_JOIN, &json!({"group": gid, "note": "I write tests"}), &env);
+    assert!(!err && out.contains("Waiting"), "{out}");
+    // The main agent hosts the group: its checklist mentions the request,
+    // and it can accept it.
+    assert!(mgr.main_group_prompt(&env.session_key).contains("join request"), "{}", mgr.main_group_prompt(&env.session_key));
+    let (list, _) = mgr.handle_main_group_tool(TOOL_MAIN_GROUP_REQUESTS, &json!({}), &env);
+    let id = list.split_whitespace().find(|w| w.starts_with("jr_")).unwrap().to_string();
+    let (out, err) = mgr.handle_main_group_tool(TOOL_MAIN_GROUP_REQUESTS, &json!({"request": id, "answer": "accept"}), &env);
+    assert!(!err && out.contains("joined"), "{out}");
+}
+
+#[tokio::test]
+async fn group_context_is_on_demand_via_checklist() {
+    let (mgr, env) = setup();
+    assert!(!mgr.settings().main_digest, "on demand is the default");
+    let gid = crew(&mgr, &env).await;
+    let writer = mgr.list().into_iter().find(|r| r.name == "writer").unwrap();
+    mgr.group_post(&gid, SubagentManager::party_of(&writer), "draft one is ready", None, Vec::new(), Vec::new(), &env).unwrap();
+    // Not checked: listed with its unread count, but the text stays out.
+    let p = mgr.main_group_prompt(&env.session_key);
+    assert!(p.contains("[ ] #Review") && p.contains("(1 new)"), "{p}");
+    assert!(!p.contains("draft one is ready"), "{p}");
+    // Checked: only what is new from now on comes in, once.
+    let (out, err) = mgr.handle_main_group_tool(TOOL_MAIN_GROUP_CHECKLIST, &json!({"group": gid, "check": true}), &env);
+    assert!(!err, "{out}");
+    mgr.group_post(&gid, SubagentManager::party_of(&writer), "draft two is ready", None, Vec::new(), Vec::new(), &env).unwrap();
+    let p = mgr.main_group_prompt(&env.session_key);
+    assert!(p.contains("[x] #Review") && p.contains("draft two is ready") && !p.contains("draft one"), "{p}");
+    assert!(!mgr.main_group_prompt(&env.session_key).contains("draft two"), "shown once");
+    // Unchecked again: nothing comes in.
+    mgr.handle_main_group_tool(TOOL_MAIN_GROUP_CHECKLIST, &json!({"group": gid, "check": false}), &env);
+    mgr.group_post(&gid, SubagentManager::party_of(&writer), "draft three", None, Vec::new(), Vec::new(), &env).unwrap();
+    assert!(!mgr.main_group_prompt(&env.session_key).contains("draft three"));
+}

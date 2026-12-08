@@ -192,3 +192,53 @@ pub fn take_unseen(conn: &Connection, root: &str, session_key: &str, flush: bool
     }
     Ok(list.into_iter().map(|x| x.0).collect())
 }
+
+// ── On demand: the main agent's group checklist ────────────────────────────
+//
+// A checked group adds what is new there to each main-agent turn; the
+// cursor is kept per chat under the key `ctx:<root>` in `ws_digest_state`,
+// apart from the always-on digest's cursor.
+
+fn ctx_key(root: &str) -> String {
+    format!("ctx:{root}")
+}
+
+fn set_cursor(conn: &Connection, gid: &str, key: &str, id: Option<&str>, at: i64) -> Result<(), String> {
+    ensure_tables(conn).map_err(e2s)?;
+    conn.execute(
+        "INSERT INTO ws_digest_state (group_id, session_key, last_message_id, last_message_at, last_sent_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(group_id, session_key) DO UPDATE SET last_message_id = excluded.last_message_id, last_message_at = excluded.last_message_at, last_sent_at = excluded.last_sent_at",
+        params![gid, key, id, at, now_ms()],
+    )
+    .map_err(e2s)?;
+    Ok(())
+}
+
+/// Agent messages in group `gid` the main agent of chat `root` has not had
+/// in its context yet.
+pub fn unread(conn: &Connection, gid: &str, root: &str) -> Result<usize, String> {
+    ensure_tables(conn).map_err(e2s)?;
+    Ok(pending(conn, gid, &ctx_key(root))?.len())
+}
+
+/// Count everything in `gid` so far as read for chat `root`.
+pub fn mark_read(conn: &Connection, gid: &str, root: &str) -> Result<(), String> {
+    ensure_tables(conn).map_err(e2s)?;
+    let last = pending(conn, gid, &ctx_key(root))?.pop();
+    match last {
+        Some(p) => set_cursor(conn, gid, &ctx_key(root), Some(&p.id), p.at),
+        None => Ok(()),
+    }
+}
+
+/// What is new in group `gid` for chat `root` (one line, at most
+/// `DIGEST_CAP` characters), and count it as read. `None` when nothing is.
+pub fn take_group(conn: &Connection, gid: &str, root: &str) -> Result<Option<String>, String> {
+    ensure_tables(conn).map_err(e2s)?;
+    let items = pending(conn, gid, &ctx_key(root))?;
+    let Some(last) = items.last() else { return Ok(None) };
+    let name: String = conn.query_row("SELECT name FROM ws_groups WHERE id = ?1", params![gid], |r| r.get(0)).unwrap_or_else(|_| gid.to_string());
+    let text = render(&name, &items);
+    set_cursor(conn, gid, &ctx_key(root), Some(&last.id), last.at)?;
+    Ok(Some(text))
+}

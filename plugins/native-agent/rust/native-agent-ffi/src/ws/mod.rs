@@ -30,6 +30,9 @@ pub mod projection;
 pub mod refs;
 pub mod registry;
 pub mod runs;
+pub mod group_social;
+#[cfg(test)]
+mod group_social_tests;
 pub mod trash;
 
 #[cfg(test)]
