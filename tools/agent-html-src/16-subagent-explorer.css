@@ -117,19 +117,6 @@
 }
 
 /* batch dialog */
-.sa-batch { display: grid; gap: 14px; }
-.sa-batch-modes { display: inline-flex; flex-wrap: wrap; }
-.sa-batch-modes .icon { width: 14px; height: 14px; margin-right: 4px; }
-.sa-batch-listhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.sa-batch-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: sa-step; }
-.sa-batch-row { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; position: relative; }
-.sa-batch-list[data-mode="pipeline"] .sa-batch-row:not(:last-child)::after { content: ""; position: absolute; left: 22px; bottom: -9px; width: 2px; height: 8px; background: color-mix(in oklab, var(--sa-run, #2563eb) 55%, var(--border)); }
-.sa-batch-rowhead { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.sa-batch-num { font-size: 12px; font-weight: 600; color: var(--muted-foreground); min-width: 52px; }
-.sa-batch-name { height: 30px; max-width: 220px; flex: 1 1 140px; font-size: 13px; }
-.sa-batch-more summary { cursor: pointer; font-size: 13px; color: var(--muted-foreground); padding: 4px 0; }
-.sa-batch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; padding-top: 8px; }
-.sa-fork { display: grid; gap: 12px; }
 
 /* zoom group buttons: 28px targets in a 34px group (was 24px) */
 .sa-x-zoomgroup .aui-button-icon { width: 28px; height: 28px; padding: 6px; }

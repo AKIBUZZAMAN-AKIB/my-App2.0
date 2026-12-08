@@ -26,8 +26,8 @@
    flash on a node whose status just changed. No batches, bulk control,
    timeline or swarm tools there; those stay in the Explorer.
 
-   Also here: the batch dialog (`spawnBatch`) and "Fork into sub-agent" from
-   a chat message (`spawn` with `context: "fork"`). The module keeps no agent
+   New agents (and "Fork into sub-agent" from a chat message) are created
+   only in the Create agent panel (22-create-agent.js). The module keeps no agent
    state of its own: 10-subagents.js hands it a context with the records,
    the last `graph` answer and the engine calls.
    ========================================================================== */
@@ -38,16 +38,8 @@ const SubagentExplorer = (() => {
   const GAP_X = 72, GAP_Y = 22; // left-to-right gaps
   const GAP_X_TB = 26, GAP_Y_TB = 70; // top-to-bottom gaps
   const K_MIN = 0.2, K_MAX = 2.5;
-  const MAX_BATCH = 12;
   const STATUS_FILTERS = [['all', 'All statuses'], ['active', 'Running or queued'], ['running', 'Running'], ['queued', 'Queued'], ['waiting_approval', 'Needs approval'], ['finished', 'Finished'], ['error', 'Failed'], ['cancelled', 'Stopped'], ['paused', 'Paused']];
   const MODE_TEXT = { parallel: 'Parallel', gather: 'Gather', pipeline: 'Pipeline', race: 'Race', review: 'Review' };
-  const MODE_HELP = {
-    parallel: 'All start together. You get every report.',
-    gather: 'All but the last start together. The last agent combines their reports, and you get only its one answer.',
-    pipeline: 'One after another. Each step gets the report of the step before it.',
-    race: 'All start together. The first to finish wins; the others stop.',
-    review: 'A worker and a reviewer. The reviewer checks the work and sends feedback back until it approves, or the rounds run out.',
-  };
   const REVIEW_ROLE = ['Worker', 'Reviewer'];
   const TH = 30; // topic pill height; its width fits the name and the count
   const topicW = (t) => clamp(Math.round(48 + Math.min(String(t.name).length, 24) * 7 + String(t.total).length * 7), 104, 232);
@@ -596,7 +588,11 @@ const SubagentExplorer = (() => {
     zoomOut.dataset.slot = 'explorer-zoom-out'; zoomIn.dataset.slot = 'explorer-zoom-in'; fitBtn.dataset.slot = 'explorer-fit';
     const zoomLabel = h('span', { class: 'sa-x-zoom', 'aria-live': 'polite', 'data-slot': 'explorer-zoom' });
     const summary = h('p', { class: 'sa-x-summary', 'data-slot': 'explorer-summary' });
-    const newBatch = h('button', { type: 'button', class: 'btn btn-default btn-sm', 'data-slot': 'explorer-new-batch', onclick: () => batchDialog({ ...ctx, onStarted: (res) => { if (res?.subagents?.[0]) selected = res.subagents[0].id; refreshGraph(true); } }) }, icon('layers'), 'New batch');
+    // New agent: the one Create agent panel (22-create-agent.js); the new agent is selected here once it starts.
+    const openCreate = () => (typeof CreateAgent !== 'undefined'
+      ? CreateAgent.open({ ctx: { ...(typeof Subagents !== 'undefined' ? Subagents.outsideCtx() : {}), ...(ctx.call ? { call: ctx.call } : {}) }, onCreated: (rec) => { if (rec?.id) selected = String(rec.id); refreshGraph(true); } })
+      : toast('Creating agents isn\u2019t available in this build.', { type: 'error' }));
+    const newBatch = h('button', { type: 'button', class: 'btn btn-default btn-sm', 'data-slot': 'explorer-new-agent', onclick: openCreate }, icon('plus'), 'New agent');
     const bulkSel = h('select', { class: 'select sa-x-bulk', 'aria-label': 'Control every agent of this chat', 'data-slot': 'explorer-bulk', onchange: () => { const v = bulkSel.value; bulkSel.value = ''; if (v) runBulk(v); } },
       h('option', { value: '' }, 'All agents\u2026'),
       h('option', { value: 'stop' }, 'Stop all running'),
@@ -1301,7 +1297,7 @@ const SubagentExplorer = (() => {
           kv('Wall time', (() => { const ss = agents.filter((n) => n.startedAt); if (!ss.length) return ''; const a = Math.min(...ss.map((n) => n.startedAt)), b = Math.max(...ss.map((n) => n.startedAt + n.durationMs)); return dur(b - a); })()),
           kv('Agent time', dur(agents.reduce((s, n) => s + n.durationMs, 0)))),
         h('div', { class: 'sa-x-actions', role: 'toolbar', 'aria-label': 'Control every agent' },
-          btn('New batch', 'layers', () => newBatch.click(), { primary: true, slot: 'batch' }),
+          btn('New agent', 'plus', openCreate, { primary: true, slot: 'new-agent' }),
           btn('Stop all', 'square', () => runBulk('stop'), { slot: 'bulk-stop', danger: true, disabled: !agents.some((n) => isActive(n.rawStatus)) }),
           btn('Pause all', 'pause', () => runBulk('pause'), { slot: 'bulk-pause', disabled: !agents.some((n) => isActive(n.rawStatus) && !n.paused) }),
           btn('Resume all', 'play', () => runBulk('resume'), { slot: 'bulk-resume', disabled: !agents.some((n) => n.paused) }),
@@ -1902,153 +1898,6 @@ const SubagentExplorer = (() => {
     return dialog;
   }
 
-  /* ---------- Batch dialog (spawnBatch) ---------- */
-  function batchDialog(ctx, preset = {}) {
-    const s = ctx.settings?.() || {};
-    const room = num(s.maxParallel, 3) + num(s.maxQueue, 20);
-    let mode = preset.mode || 'parallel';
-    let dialog = null;
-    const rows = [];
-    const list = h('ol', { class: 'sa-batch-list', 'data-slot': 'batch-tasks', 'data-mode': mode });
-    const modeHelp = h('p', { class: 'field-hint', 'data-slot': 'batch-mode-help' }, MODE_HELP[mode]);
-    const seg = h('div', { class: 'segmented sa-batch-modes', role: 'radiogroup', 'aria-label': 'How they run' },
-      ...Object.keys(MODE_TEXT).map((m) => h('button', { type: 'button', role: 'radio', class: 'segmented-item', 'data-mode': m, 'aria-checked': String(m === mode), onclick: () => setMode(m) }, icon(m === 'pipeline' ? 'workflow' : m === 'race' ? 'zap' : m === 'review' ? 'shield-check' : m === 'gather' ? 'git-merge' : 'layers'), MODE_TEXT[m])));
-    const rounds = h('select', { class: 'select', id: `sa-batch-rounds-${uid(4)}`, 'data-slot': 'batch-rounds', 'aria-label': 'Review rounds' }, ...[1, 2, 3, 4, 5].map((n) => h('option', { value: String(n), selected: n === 3 || undefined }, `${n} round${n === 1 ? '' : 's'}`)));
-    const roundsField = h('div', { class: 'field', 'data-slot': 'batch-rounds-field', hidden: true }, h('label', { class: 'label', for: rounds.id }, 'Review rounds'), rounds, h('p', { class: 'field-hint' }, 'The most times the reviewer sends the work back before you get the last version.'));
-    function setMode(m) {
-      mode = m; list.dataset.mode = m; modeHelp.textContent = MODE_HELP[m];
-      roundsField.hidden = m !== 'review';
-      if (m === 'review') { while (rows.length < 2) addRow(''); while (rows.length > 2) { const r = rows.pop(); r.li.remove(); } }
-      for (const b of seg.querySelectorAll('[role="radio"]')) b.setAttribute('aria-checked', String(b.dataset.mode === m));
-      renumber();
-    }
-    const addBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm', 'data-slot': 'batch-add', onclick: () => { addRow(''); rows[rows.length - 1]?.ta.focus(); } }, icon('plus'), 'Add agent');
-    function renumber() {
-      rows.forEach((r, i) => {
-        const last = mode === 'gather' && i === rows.length - 1;
-        r.num.textContent = mode === 'pipeline' ? `Step ${i + 1}` : mode === 'review' ? REVIEW_ROLE[i] || `Agent ${i + 1}` : last ? 'Gatherer' : mode === 'gather' ? `Part ${i + 1}` : `Agent ${i + 1}`;
-        r.ta.placeholder = mode === 'review' ? (i === 0 ? 'What the worker makes' : 'What the reviewer checks it for') : last ? 'How to combine the reports' : 'What this agent does';
-        r.ta.setAttribute('aria-label', `${r.num.textContent}: brief`);
-        r.rm.disabled = rows.length <= 1 || mode === 'review';
-        r.up.disabled = i === 0; r.down.disabled = i === rows.length - 1;
-        r.up.hidden = r.down.hidden = mode !== 'pipeline' && mode !== 'gather';
-      });
-      addBtn.disabled = rows.length >= Math.min(MAX_BATCH, room) || mode === 'review';
-      count.textContent = `${rows.length} of at most ${Math.min(MAX_BATCH, room)}`;
-    }
-    function move(row, d) {
-      const i = rows.indexOf(row), j = i + d;
-      if (j < 0 || j >= rows.length) return;
-      rows.splice(i, 1); rows.splice(j, 0, row);
-      setChildren(list, ...rows.map((r) => r.li)); renumber(); row.ta.focus();
-    }
-    function addRow(text = '', name = '') {
-      if (rows.length >= Math.min(MAX_BATCH, room)) return;
-      const row = {};
-      row.num = h('span', { class: 'sa-batch-num' });
-      row.ta = h('textarea', { class: 'textarea', rows: '2', maxlength: '8000', placeholder: 'What this agent does', 'data-slot': 'batch-task', oninput: () => { row.ta.removeAttribute('aria-invalid'); err.hidden = true; } });
-      row.ta.value = text;
-      row.name = h('input', { class: 'input sa-batch-name', type: 'text', maxlength: '60', placeholder: 'Name (optional)', 'aria-label': 'Name (optional)', 'data-slot': 'batch-name', value: name });
-      row.rm = iconButton('Remove', icon('x'), () => { rows.splice(rows.indexOf(row), 1); row.li.remove(); renumber(); });
-      row.up = iconButton('Move up', icon('arrow-up'), () => move(row, -1));
-      row.down = iconButton('Move down', icon('arrow-down'), () => move(row, 1));
-      row.li = h('li', { class: 'sa-batch-row' }, h('div', { class: 'sa-batch-rowhead' }, row.num, row.name, h('span', { class: 'sa-spacer' }), row.up, row.down, row.rm), row.ta);
-      rows.push(row); list.append(row.li); renumber();
-    }
-    const count = h('span', { class: 'field-hint', 'data-slot': 'batch-count' });
-    const shared = h('textarea', { class: 'textarea', id: `sa-batch-shared-${uid(4)}`, rows: '2', maxlength: '8000', placeholder: 'Optional: the goal every agent works toward', 'data-slot': 'batch-shared' });
-    shared.value = preset.task || '';
-    const baseName = h('input', { class: 'input', id: `sa-batch-base-${uid(4)}`, type: 'text', maxlength: '40', placeholder: 'e.g. research', 'data-slot': 'batch-base-name' });
-    const model = h('input', { class: 'input', id: `sa-batch-model-${uid(4)}`, type: 'text', maxlength: '120', placeholder: 'Same as the chat', 'data-slot': 'batch-model' });
-    const ctxSel = h('select', { class: 'select', id: `sa-batch-ctx-${uid(4)}`, 'data-slot': 'batch-context' }, h('option', { value: 'fresh' }, 'Fresh: only its brief'), h('option', { value: 'fork' }, 'Fork: this chat so far, then its brief'));
-    const budget = h('input', { class: 'input', id: `sa-batch-budget-${uid(4)}`, type: 'number', inputmode: 'numeric', min: '0', max: '5000000', step: '1000', placeholder: 'Default', 'data-slot': 'batch-budget' });
-    const err = h('p', { class: 'field-error', role: 'alert', hidden: true, 'data-slot': 'batch-error' });
-    const fld = (label, input, hint) => h('div', { class: 'field' }, h('label', { class: 'label', for: input.id }, label), input, hint ? h('p', { class: 'field-hint' }, hint) : null);
-    const start = h('button', { type: 'button', class: 'btn btn-default btn-sm', 'data-slot': 'batch-start', onclick: async () => {
-      err.hidden = true;
-      const tasks = [];
-      for (const r of rows) {
-        const t = r.ta.value.trim();
-        if (!t) { r.ta.setAttribute('aria-invalid', 'true'); r.ta.focus(); err.textContent = 'Every agent needs a brief (or remove the empty one).'; err.hidden = false; return; }
-        const nm = r.name.value.trim();
-        tasks.push(nm ? { task: t, name: nm } : t);
-      }
-      if (mode === 'review' && tasks.length !== 2) { err.textContent = 'Review takes a worker and a reviewer.'; err.hidden = false; return; }
-      if (mode !== 'pipeline' && tasks.length < 2) { err.textContent = `${MODE_TEXT[mode]} needs at least two agents.`; err.hidden = false; return; }
-      if (tasks.length > room) { err.textContent = `${tasks.length} won't fit: ${s.maxParallel} can run and ${s.maxQueue} can wait.`; err.hidden = false; return; }
-      const b = budget.value.trim();
-      if (b && (!Number.isInteger(Number(b)) || (Number(b) !== 0 && Number(b) < 1000) || Number(b) > 5000000)) { budget.setAttribute('aria-invalid', 'true'); err.textContent = 'Token budget: 0 (no cap) or a whole number from 1,000 to 5,000,000.'; err.hidden = false; budget.focus(); return; }
-      const req = { tasks, mode };
-      if (mode === 'review') req.rounds = Number(rounds.value) || 3;
-      if (ctx.chat) req.parentSessionKey = ctx.chat;
-      if (shared.value.trim()) req.task = shared.value.trim();
-      if (baseName.value.trim()) req.name = baseName.value.trim();
-      if (model.value.trim()) req.model = model.value.trim();
-      if (b) req.tokenBudget = Number(b);
-      if (ctxSel.value === 'fork' && ctx.chat) { req.context = 'fork'; req.forkSession = ctx.chat; }
-      if (swarmF) swarmF.apply(req);
-      start.disabled = true;
-      let res;
-      try { res = await ctx.call('spawnBatch', req); } catch (e) { err.textContent = redactSecrets(e?.message || String(e), 300); err.hidden = false; start.disabled = false; return; }
-      start.disabled = false;
-      for (const r of res?.subagents || []) ctx.upsert(r);
-      ctx.notify?.();
-      toast(`${MODE_TEXT[res?.mode || mode]} batch started: ${(res?.subagents || []).length} agent${(res?.subagents || []).length === 1 ? '' : 's'}.`, { type: 'success' });
-      dialog?.close();
-      ctx.onStarted?.(res);
-      window.__batchLast = req;
-    } }, icon('play'), 'Start');
-    for (const t of preset.tasks && preset.tasks.length ? preset.tasks : ['', '']) addRow(typeof t === 'string' ? t : t.task || '', typeof t === 'string' ? '' : t.name || '');
-    setMode(mode);
-    const swarmF = typeof AgentSwarm !== 'undefined' && ctx.can?.('subagentSwarm') ? AgentSwarm.spawnFields(ctx, { batch: true, hubNames: () => rows.map((r, i) => (r.name?.value || '').trim() || (baseName.value.trim() ? `${baseName.value.trim()}-${i + 1}` : `Agent ${i + 1}`)) }) : null;
-    const body = h('div', { class: 'sa-batch', 'data-slot': 'batch-dialog' },
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'How they run'), seg, modeHelp),
-      roundsField,
-      fld('Shared goal', shared, 'Given to every agent above its own brief.'),
-      h('div', { class: 'field' }, h('div', { class: 'sa-batch-listhead' }, h('span', { class: 'label' }, mode === 'pipeline' ? 'Steps' : 'Agents'), count), list, h('div', { class: 'row-actions' }, addBtn)),
-      swarmF ? h('div', { class: 'field' }, swarmF.el) : null,
-      h('details', { class: 'sa-batch-more' }, h('summary', null, 'More options'),
-        h('div', { class: 'sa-batch-grid' }, fld('Name prefix', baseName, 'Agents are named prefix-1, prefix-2\u2026'), fld('Model', model), fld('Context', ctxSel, 'Fork copies this chat so far into each agent.'), fld('Token budget each', budget))),
-      err);
-    dialog = openDialog({ title: 'New batch of sub-agents', description: 'Start several agents in one go: side by side, gathered into one answer, as a pipeline, as a race, or as a worker with a reviewer.', size: 'lg', align: 'top', body,
-      footer: h('div', { class: 'row-actions' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => dialog.close() }, 'Cancel'), start) });
-    dialog.panel.classList.add('sa-batch-dialog');
-    queueMicrotask(() => rows[0]?.ta.focus());
-    return dialog;
-  }
-
-  /* ---------- Fork into sub-agent (from a chat message) ---------- */
-  function forkDialog(ctx, { sessionKey, userTurns, label = '' }) {
-    let dialog = null;
-    const ta = h('textarea', { class: 'textarea', id: `sa-fork-task-${uid(4)}`, rows: '4', maxlength: '8000', placeholder: 'What should it do with this conversation?', 'data-slot': 'fork-task', oninput: () => { ta.removeAttribute('aria-invalid'); err.hidden = true; } });
-    const name = h('input', { class: 'input', id: `sa-fork-name-${uid(4)}`, type: 'text', maxlength: '60', placeholder: 'e.g. reviewer', 'data-slot': 'fork-name' });
-    const err = h('p', { class: 'field-error', role: 'alert', hidden: true, 'data-slot': 'fork-error' });
-    const forkSwarm = typeof AgentSwarm !== 'undefined' && ctx.can?.('subagentSwarm') ? AgentSwarm.spawnFields(ctx) : null;
-    const go = h('button', { type: 'button', class: 'btn btn-default btn-sm', 'data-slot': 'fork-start', onclick: async () => {
-      const task = ta.value.trim();
-      if (!task) { ta.setAttribute('aria-invalid', 'true'); err.textContent = 'Say what it should do.'; err.hidden = false; ta.focus(); return; }
-      const req = { task, context: 'fork', forkSession: sessionKey, parentSessionKey: sessionKey };
-      if (userTurns > 0) req.forkUserTurns = userTurns;
-      if (name.value.trim()) req.name = name.value.trim();
-      if (forkSwarm) forkSwarm.apply(req);
-      go.disabled = true;
-      let res;
-      try { res = await ctx.call('spawn', req); } catch (e) { err.textContent = redactSecrets(e?.message || String(e), 300); err.hidden = false; go.disabled = false; return; }
-      go.disabled = false;
-      if (res?.subagent) ctx.upsert(res.subagent);
-      ctx.notify?.();
-      window.__forkLast = req;
-      dialog?.close();
-      toast(`Forked into ${res?.subagent?.name || 'a sub-agent'}.`, { type: 'success' });
-      if (res?.subagent?.id) ctx.openAgent?.(res.subagent.id);
-    } }, icon('git-branch-plus'), 'Fork');
-    dialog = openDialog({ title: 'Fork into sub-agent', description: `A new sub-agent starts with this chat ${userTurns > 0 ? `up to ${label || 'this message'} (${userTurns} message${userTurns === 1 ? '' : 's'} from you)` : 'so far'} as its context, then works on its own. This chat goes on unchanged.`, size: 'sm',
-      body: h('div', { class: 'sa-fork', 'data-slot': 'fork-dialog' }, h('div', { class: 'field' }, h('label', { class: 'label', for: ta.id }, 'Task'), ta), h('div', { class: 'field' }, h('label', { class: 'label', for: name.id }, 'Name'), name, h('p', { class: 'field-hint' }, 'Optional.')), err, forkSwarm ? forkSwarm.el : null),
-      footer: h('div', { class: 'row-actions' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => dialog.close() }, 'Cancel'), go) });
-    queueMicrotask(() => ta.focus());
-    return dialog;
-  }
-
-  return { mount, batchDialog, forkDialog, moveDialog, _internal: { buildModel, layout, stateAt, edgePath, MAIN } };
+  return { mount, moveDialog, _internal: { buildModel, layout, stateAt, edgePath, MAIN } };
 })();
 if (typeof window !== 'undefined') window.__subagentExplorer = SubagentExplorer;

@@ -1,0 +1,56 @@
+/* Create agent panel (22-create-agent.js): mobile first, the app's tokens. */
+.ca-dialog { max-width: min(44rem, 100vw); }
+.ca-dialog .dialog-footer { position: sticky; bottom: 0; background: var(--background); border-top: 1px solid var(--border); }
+.ca-form { display: grid; gap: 1rem; }
+.ca-section.ca-basics { display: grid; gap: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); background: var(--background); }
+.ca-grid { display: grid; grid-template-columns: 1fr; gap: 0.875rem; }
+@media (min-width: 560px) { .ca-grid { grid-template-columns: 1fr 1fr; } }
+.ca-field { gap: 0.375rem; min-width: 0; }
+.ca-field[hidden] { display: none; }
+.ca-label-row { display: flex; align-items: center; gap: 0.375rem; min-height: 1.25rem; }
+.ca-req { color: var(--destructive); }
+.ca-opt { color: var(--muted-foreground); font-weight: 400; font-size: 0.8125rem; }
+.ca-count { font-size: 0.75rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.ca-count[data-near="true"] { color: var(--destructive); }
+.ca-hint { margin: 0; font-size: 0.75rem; }
+.ca-error { margin: 0; font-size: 0.8125rem; color: var(--destructive); }
+.ca-field[data-invalid="true"] .input, .ca-field[data-invalid="true"] .textarea, .ca-field[data-invalid="true"] .select { border-color: var(--destructive); box-shadow: 0 0 0 3px color-mix(in oklab, var(--destructive) 18%, transparent); }
+.ca-name-preview { margin: 0; font-size: 0.8125rem; color: var(--muted-foreground); }
+.ca-field[data-warn="true"] .ca-name-preview { color: oklch(0.6 0.15 70); }
+.ca-form .textarea { min-height: 2.75rem; resize: vertical; }
+.ca-form .input, .ca-form .select, .ca-form .sa-pick { min-height: 2.5rem; width: 100%; }
+.ca-more-list { display: grid; gap: 0.5rem; }
+.ca-more { border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); background: var(--background); }
+.ca-more[open] { box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 6%, transparent); }
+.ca-summary { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; cursor: pointer; list-style: none; min-height: 3rem; border-radius: inherit; }
+.ca-summary::-webkit-details-marker { display: none; }
+.ca-summary:focus-visible { outline: 2px solid var(--ring, var(--primary)); outline-offset: 2px; }
+.ca-summary-text { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; flex: 1; }
+.ca-summary-title { font-size: 0.9375rem; font-weight: 600; }
+.ca-summary-sub { font-size: 0.75rem; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ca-badge { font-size: 0.6875rem; font-weight: 600; padding: 0.125rem 0.5rem; border-radius: 999px; background: color-mix(in oklab, var(--primary) 14%, transparent); color: var(--primary); }
+.ca-chev { width: 1rem; height: 1rem; color: var(--muted-foreground); transition: rotate 0.15s ease; }
+.ca-more[open] .ca-chev { rotate: 180deg; }
+.ca-section-body { display: grid; gap: 0.875rem; padding: 0 1rem 1rem; }
+.ca-switch { padding: 0.25rem 0; }
+.ca-tool-head { display: flex; gap: 0.5rem; align-items: center; }
+.ca-tool-search { flex: 1; }
+.ca-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.25rem 0.75rem; max-height: 14rem; overflow: auto; padding: 0.25rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.ca-tool { display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; font-size: 0.8125rem; min-width: 0; cursor: pointer; }
+.ca-tool code { font-size: 0.75rem; }
+.ca-dim { color: var(--muted-foreground); }
+.ca-note, .ca-status, .ca-form-error { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0; padding: 0.625rem 0.75rem; border-radius: var(--radius); font-size: 0.8125rem; background: var(--muted); }
+.ca-note[hidden], .ca-form-error[hidden] { display: none; }
+.ca-note .icon, .ca-status .icon, .ca-form-error .icon { width: 1rem; height: 1rem; flex: none; margin-top: 0.05rem; }
+.ca-status[data-tone="warn"] { background: color-mix(in oklab, oklch(0.75 0.15 70) 16%, transparent); }
+.ca-status[data-tone="error"], .ca-form-error { background: color-mix(in oklab, var(--destructive) 12%, transparent); color: var(--destructive); }
+.ca-footer { display: flex; align-items: center; gap: 0.5rem; width: 100%; flex-wrap: wrap; }
+.ca-create[aria-busy="true"] { opacity: 0.75; }
+@media (max-width: 480px) {
+  .ca-section.ca-basics { padding: 0.75rem; }
+  .ca-footer .btn { flex: 1 1 auto; }
+  .ca-footer .sa-spacer { display: none; }
+  .ca-save-preset { flex-basis: 100%; order: 3; }
+}
+.sa-new-agent .icon { width: 1rem; height: 1rem; }
+.sa-empty .sa-new-agent { margin-top: 0.75rem; }

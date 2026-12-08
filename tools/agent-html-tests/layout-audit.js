@@ -73,7 +73,7 @@ function layoutAudit() {
   const rows = [...document.querySelectorAll('[data-wf-row]')].filter(vis).map((n) => n.getBoundingClientRect());
   for (let i = 1; i < rows.length; i++) if (rows[i].top < rows[i - 1].bottom - 2 && hit(rows[i], rows[i - 1]) > 20) out.push(`timeline-row-overlap ${i}`);
   // visible boxes that should hold content but are empty
-  for (const e of document.querySelectorAll('[data-slot=subagent-explorer], [data-slot=explorer-inspector], .dialog-body, [role=tabpanel], [data-slot=batch-dialog], [data-slot=compare-dialog]')) {
+  for (const e of document.querySelectorAll('[data-slot=subagent-explorer], [data-slot=explorer-inspector], .dialog-body, [role=tabpanel], [data-slot=create-agent-dialog], [data-slot=compare-dialog]')) {
     if (!vis(e)) continue; const r = e.getBoundingClientRect(); if (r.height < 40) continue;
     if (!e.textContent.trim() && !e.querySelector('svg, img, canvas, input, textarea')) out.push(`empty ${label(e)} ${Math.round(r.width)}x${Math.round(r.height)}`);
   }

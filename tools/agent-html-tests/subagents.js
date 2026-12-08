@@ -181,13 +181,14 @@ async function testScreen(browser) {
   await sleep(150);
   check('duplicate preset name (any case) rejected', (await p.evaluate(() => JSON.parse(localStorage.getItem('agent.subagents.presets.v1')).length)) === 1);
   // Run the preset: empty task blocked, then spawn with the preset's spec.
-  await p.click('.sa-list button:has-text("Run")');
-  await p.waitForSelector('.dialog textarea[aria-label="Task"]');
-  await p.click('.dialog button:has-text("Start")');
+  // Use opens the one Create agent panel with the preset filled in.
+  await p.click('[data-slot="preset-use"]');
+  await p.waitForSelector('[data-slot="create-task"]');
+  await p.click('[data-slot="create-submit"]');
   await sleep(150);
   check('Run with empty task blocked', (await calls(p)).filter((x) => x.action === 'spawn').length === 0);
-  await p.fill('.dialog textarea[aria-label="Task"]', 'Summarise chapter 3');
-  const start = p.locator('.dialog button:has-text("Start")');
+  await p.fill('[data-slot="create-task"]', 'Summarise chapter 3');
+  const start = p.locator('[data-slot="create-submit"]');
   await start.click(); await start.click({ force: true }).catch(() => {});
   await sleep(500);
   const spawns = (await calls(p)).filter((x) => x.action === 'spawn');

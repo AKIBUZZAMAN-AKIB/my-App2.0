@@ -1,6 +1,6 @@
 // Playwright suite for the advanced sub-agent UI (engine feature `subagentAdvanced`):
 // the Explorer graph (layout, edges, batch boxes, filters, zoom, keyboard, replay, inspector, bulk),
-// the batch dialog, "Fork into sub-agent", the Settings edits (title, description, shareable, move
+// the Create agent panel, "Fork into sub-agent", the Settings edits (title, description, shareable, move
 // to another chat) and the Goals and Memory tabs. Runs against the mock engine in mock-subagents.js
 // and mock-memory.js, whose replies follow the shapes in subagents/advanced.rs.
 // Run: node subagent-advanced.js   (ONLY=testExplorer,... to pick tests)
@@ -217,105 +217,37 @@ async function testExplorer(browser) {
   }
 }
 
-async function testBatchDialog(browser) {
+async function testCreatePanel(browser) {
   const { p, ctx, errs } = await open(browser);
   await seed(p);
   await openExplorer(p);
-  await p.locator('[data-slot=explorer-new-batch]').click();
+  check('the Explorer has no New batch button any more', (await p.locator('[data-slot=explorer-new-batch]').count()) === 0);
+  await p.locator('[data-slot=explorer-new-agent]').click();
   await sleep(300);
-  const dlg = p.locator('[data-slot=batch-dialog]');
-  const errText = () => p.evaluate(() => { const e = document.querySelector('[data-slot=batch-error]'); return e && !e.hidden ? e.textContent : ''; });
-  check('New batch opens the batch dialog with two agent rows', (await dlg.isVisible().catch(() => false)) && (await p.locator('[data-slot=batch-task]').count()) === 2);
-  check('Parallel is the default mode', (await p.locator('[data-slot=batch-dialog] [role=radio][data-mode=parallel]').getAttribute('aria-checked')) === 'true');
-  await p.locator('[data-slot=batch-start]').click();
+  const dlg = p.locator('[data-slot=create-agent-dialog]');
+  check('New agent opens the Create agent panel', await dlg.isVisible().catch(() => false));
+  const before = (await subCalls(p, 'spawn')).length;
+  await p.locator('[data-slot=create-submit]').click();
   await sleep(200);
-  const err = await errText();
-  check('starting with empty briefs shows an error and sends nothing', /brief/.test(err) && (await subCalls(p, 'spawnBatch')).length === 0, err);
-  await p.locator('[data-slot=batch-dialog] [role=radio][data-mode=pipeline]').click();
-  await sleep(150);
-  const help = await p.locator('[data-slot=batch-mode-help]').textContent();
-  check('picking Pipeline changes the help text', /previous|before|one after|in turn|order/i.test(help), help);
-  await p.locator('[data-slot=batch-add]').click();
-  await sleep(150);
-  const rows = p.locator('[data-slot=batch-task]');
-  check('Add agent adds a third row and updates the count', (await rows.count()) === 3 && /3 of/.test(await p.locator('[data-slot=batch-count]').textContent()));
-  for (let i = 0; i < 3; i++) await rows.nth(i).fill(`step ${i + 1} brief`);
-  await p.locator('[data-slot=batch-name]').nth(0).fill('collector');
-  await p.locator('[data-slot=batch-tasks] [aria-label="Move up"]').nth(2).click();
-  await sleep(150);
-  const order = await p.evaluate(() => [...document.querySelectorAll('[data-slot=batch-task]')].map((t) => t.value));
-  check('Move up reorders the steps', order.join('|') === 'step 1 brief|step 3 brief|step 2 brief', order.join('|'));
-  await p.locator('[data-slot=batch-dialog] .sa-batch-more > summary').click();
-  await p.locator('[data-slot=batch-shared]').fill('Launch plan for the app');
-  await p.locator('[data-slot=batch-budget]').fill('500');
-  await p.locator('[data-slot=batch-start]').click();
+  check('an empty task is refused with an inline error', (await subCalls(p, 'spawn')).length === before && !(await p.locator('[data-slot=create-task-error]').isHidden()));
+  await p.locator('[data-slot=create-task]').fill('Summarise the launch plan');
+  await p.locator('[data-slot=create-name]').fill('\u0997\u09ac\u09c7\u09b7\u0995');
+  await sleep(100);
+  check('a Bangla name warns that it is saved as agent-xxxx', /agent-xxxx/.test(await p.locator('[data-slot=create-name-preview]').textContent()));
+  await p.locator('[data-section=limits] > summary').click();
+  await p.locator('[data-slot=create-timeoutSeconds]').fill('5000');
+  await p.locator('[data-slot=create-submit]').click();
   await sleep(200);
-  check('a token budget under 1,000 is refused', /Token budget/.test(await errText()) && (await subCalls(p, 'spawnBatch')).length === 0, await errText());
-  await p.locator('[data-slot=batch-budget]').fill('20000');
-  await p.locator('[data-slot=batch-start]').click();
+  check('a timeout over the spawn limit (3,600) is refused', (await subCalls(p, 'spawn')).length === before && !(await p.locator('[data-slot=create-timeoutSeconds-error]').isHidden()));
+  await p.locator('[data-slot=create-timeoutSeconds]').fill('900');
+  await p.locator('[data-slot=create-submit]').click();
   await sleep(600);
-  const sb = await subCalls(p, 'spawnBatch');
-  const last = sb[sb.length - 1] || {};
-  const names = (last.tasks || []).map((t) => (typeof t === 'string' ? t : `${t.name}:${t.task}`));
-  check('Start sends spawnBatch in pipeline mode with the steps in order', last.mode === 'pipeline' && names.join('|') === 'collector:step 1 brief|step 3 brief|step 2 brief', JSON.stringify(last).slice(0, 300));
-  check('spawnBatch carries the shared goal, budget and the open chat', last.task === 'Launch plan for the app' && last.tokenBudget === 20000 && !!last.parentSessionKey, JSON.stringify(last).slice(0, 300));
-  check('batch dialog closes after a start', !(await dlg.isVisible().catch(() => false)));
-  await sleep(400);
-  const g = await graphState(p);
-  check('the new batch shows up in the graph as a third box', g.nodes === 10 && g.groups.length === 3, JSON.stringify({ nodes: g.nodes, groups: g.groups }));
-  // a race needs two agents
-  await p.locator('[data-slot=explorer-new-batch]').click();
-  await sleep(300);
-  await p.locator('[data-slot=batch-dialog] [role=radio][data-mode=race]').click();
-  await p.locator('[data-slot=batch-tasks] [aria-label="Remove"]').last().click();
-  await sleep(150);
-  await p.locator('[data-slot=batch-task]').first().fill('only one');
-  const before = (await subCalls(p, 'spawnBatch')).length;
-  await p.locator('[data-slot=batch-start]').click();
-  await sleep(300);
-  const after = (await subCalls(p, 'spawnBatch')).length;
-  check('a race with one agent is refused with a reason', after === before && /at least two/.test(await errText()), `${before}->${after} ${await errText()}`);
-  await p.keyboard.press('Escape');
-  await sleep(300);
-  // review: a worker and a reviewer, with rounds
-  await p.locator('[data-slot=explorer-new-batch]').click();
-  await sleep(300);
-  await p.locator('[data-slot=batch-dialog] [role=radio][data-mode=review]').click();
-  await sleep(150);
-  const roles = await p.evaluate(() => [...document.querySelectorAll('[data-slot=batch-tasks] .sa-batch-num')].map((x) => x.textContent));
-  check('Review shows exactly a Worker and a Reviewer row', roles.join('|') === 'Worker|Reviewer', roles.join('|'));
-  check('Review shows the rounds picker and hides Add agent', !(await p.locator('[data-slot=batch-rounds-field]').isHidden()) && (await p.locator('[data-slot=batch-add]').isDisabled()));
-  await p.locator('[data-slot=batch-task]').nth(0).fill('Write the release notes');
-  await p.locator('[data-slot=batch-task]').nth(1).fill('Check them for accuracy and tone');
-  await p.locator('[data-slot=batch-rounds]').selectOption('2');
-  await p.locator('[data-slot=batch-start]').click();
-  await sleep(600);
-  const rv = (await subCalls(p, 'spawnBatch')).pop() || {};
-  check('Start sends a review batch with rounds 2', rv.mode === 'review' && rv.rounds === 2 && rv.tasks.length === 2, JSON.stringify(rv).slice(0, 300));
-  const rg = await graphState(p);
-  check('the review batch shows as a Review box and the reviewer waits for the worker', rg.groups.some((x) => /Review/.test(x)) && rg.dep >= 3, JSON.stringify({ groups: rg.groups, dep: rg.dep }));
-  // gather: parts at once, the last agent combines their reports
-  await p.locator('[data-slot=explorer-new-batch]').click();
-  await sleep(300);
-  await p.locator('[data-slot=batch-dialog] [role=radio][data-mode=gather]').click();
-  await sleep(150);
-  check('Gather explains that the last agent combines the reports', /last agent combines/.test(await p.locator('[data-slot=batch-mode-help]').textContent()));
-  await p.locator('[data-slot=batch-add]').click();
-  await sleep(150);
-  const groles = await p.evaluate(() => [...document.querySelectorAll('[data-slot=batch-tasks] .sa-batch-num')].map((x) => x.textContent));
-  check('Gather labels the parts and the last row Gatherer', groles.length >= 3 && groles[groles.length - 1] === 'Gatherer' && groles.slice(0, -1).every((x, i) => x === `Part ${i + 1}`), groles.join('|'));
-  const gtas = p.locator('[data-slot=batch-task]');
-  const gn = await gtas.count();
-  for (let i = 0; i < gn; i++) await gtas.nth(i).fill(i === gn - 1 ? 'Merge the findings into one brief' : `Research angle ${i + 1}`);
-  await p.locator('[data-slot=batch-start]').click();
-  await sleep(600);
-  const gb = (await subCalls(p, 'spawnBatch')).pop() || {};
-  check('Start sends a gather batch with the gatherer last', gb.mode === 'gather' && gb.tasks.length === gn && /Merge the findings/.test(JSON.stringify(gb.tasks[gn - 1])), JSON.stringify(gb).slice(0, 300));
-  const gg = await graphState(p);
-  check('the gather batch shows as a Gather box and the gatherer waits for every part', gg.groups.some((x) => /Gather/.test(x)) && gg.dep >= 3 + gn - 1, JSON.stringify({ groups: gg.groups, dep: gg.dep }));
-  const ovr = await overflow(p);
-  check('no horizontal overflow with five modes', ovr.ok, JSON.stringify(ovr));
-  check('batch dialog: no page errors', !errs.length, errs.join(' | '));
+  const sp = await subCalls(p, 'spawn');
+  const c = sp[sp.length - 1] || {};
+  check('Create sends one spawn with the task, timeout and the open chat', sp.length === before + 1 && c.task === 'Summarise the launch plan' && c.timeoutSeconds === 900 && !!c.parentSessionKey, JSON.stringify(c).slice(0, 300));
+  check('a Bangla name is kept as the display title', c.title === '\u0997\u09ac\u09c7\u09b7\u0995', JSON.stringify(c).slice(0, 300));
+  check('the panel closes after a start', !(await dlg.isVisible().catch(() => false)));
+  check('create panel: no page errors', !errs.length, errs.join(' | '));
   await ctx.close();
 }
 
@@ -335,13 +267,13 @@ async function testFork(browser) {
   check('the message menu offers Fork into sub-agent', await item.count() === 1);
   await item.click();
   await sleep(300);
-  const dlg = p.locator('[data-slot=fork-dialog]');
-  check('Fork into sub-agent opens the fork dialog', await dlg.isVisible().catch(() => false));
-  await p.locator('[data-slot=fork-start]').click();
+  const dlg = p.locator('[data-slot=create-agent-dialog]');
+  check('Fork into sub-agent opens the Create agent panel with Context = Fork', await dlg.isVisible().catch(() => false));
+  await p.locator('[data-slot=create-submit]').click();
   await sleep(200);
   check('an empty brief is refused', (await subCalls(p, 'spawn')).filter((c) => c.context === 'fork').length === 0);
   await dlg.locator('textarea').first().fill('Review the plan so far');
-  await p.locator('[data-slot=fork-start]').click();
+  await p.locator('[data-slot=create-submit]').click();
   await sleep(500);
   const sp = (await subCalls(p, 'spawn')).filter((c) => c.context === 'fork');
   const c = sp[sp.length - 1] || {};
@@ -356,7 +288,7 @@ async function testFork(browser) {
   await p.getByRole('menuitem', { name: 'Fork into sub-agent' }).click();
   await sleep(300);
   await dlg.locator('textarea').first().fill('Carry on from the latest');
-  await p.locator('[data-slot=fork-start]').click();
+  await p.locator('[data-slot=create-submit]').click();
   await sleep(500);
   const sp2 = (await subCalls(p, 'spawn')).filter((x) => x.context === 'fork');
   const c2 = sp2[sp2.length - 1] || {};

@@ -84,14 +84,11 @@ const jobs = {
       const { p, ctx } = await open(browser, env);
       await seedDemo(p);
       await openExplorer(p);
-      await p.locator('[data-slot=explorer-new-batch]').click();
+      await p.locator('[data-slot=explorer-new-agent]').click();
       await sleep(400);
-      const rows = p.locator('[data-slot=batch-task]');
-      await rows.nth(0).fill('Draft the launch announcement for the new sync feature');
-      await rows.nth(1).fill('Review the draft for accuracy and tone');
-      await p.locator('[data-slot=batch-dialog] [role=radio][data-mode=review]').click().catch(() => {});
+      await p.locator('[data-slot=create-task]').fill('Draft the launch announcement for the new sync feature');
       await sleep(300);
-      await snap(p, `07-batch-review-${tag}`);
+      await snap(p, `07-create-agent-${tag}`);
       await ctx.close();
     }
   },
@@ -107,8 +104,8 @@ const jobs = {
     await snap(p, '08-fork-menu-1280-light');
     await p.getByRole('menuitem', { name: 'Fork into sub-agent' }).click();
     await sleep(400);
-    await p.locator('[data-slot=fork-dialog] textarea').first().fill('Stress-test this plan and list the three biggest risks');
-    await snap(p, '09-fork-dialog-1280-light');
+    await p.locator('[data-slot=create-agent-dialog] textarea').first().fill('Stress-test this plan and list the three biggest risks');
+    await snap(p, '09-fork-create-agent-1280-light');
     await ctx.close();
   },
   async chat(browser) {

@@ -816,8 +816,9 @@ const Subagents = (() => {
         filterSel.classList.add('sa-filter');
         const cross = engine.has('crossSession') && typeof CrossSession !== 'undefined'
           ? h('button', { type: 'button', class: 'btn btn-ghost btn-icon btn-sm', 'aria-label': 'Message a chat', title: 'Message a chat', 'data-slot': 'message-chat', onclick: () => CrossSession.openMessageDialog() }, icon('messages-square')) : null;
+        const newBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm sa-new-agent', 'data-slot': 'new-agent', 'aria-label': 'New agent', title: 'New agent', onclick: () => newAgent() }, icon('plus'), h('span', { class: 'sa-new-agent-label' }, 'New'));
         setChildren(listHead, listSummary,
-          h('div', { class: 'sa-toolbar' }, h('span', { class: 'sa-search-wrap' }, icon('search'), searchInput), filterSel, selectBtn, refreshBtn, cross));
+          h('div', { class: 'sa-toolbar' }, h('span', { class: 'sa-search-wrap' }, icon('search'), searchInput), filterSel, selectBtn, refreshBtn, cross, newBtn));
         setChildren(panel, listHead, listBody);
       }
       // Counts in the filter menu, updated in place so the open head is never rebuilt.
@@ -877,7 +878,8 @@ const Subagents = (() => {
 
       let lists;
       if (!shown.length) {
-        lists = h('div', { class: 'sa-empty' }, icon('bot'), h('p', null, !all.length ? 'No sub-agents yet. The agent starts them for big jobs, or you can start one from a preset.' : q ? 'No agent matches this search.' : 'Nothing matches this filter.'));
+        lists = h('div', { class: 'sa-empty' }, icon('bot'), h('p', null, !all.length ? 'No sub-agents yet. The agent starts them for big jobs, or you can create one.' : q ? 'No agent matches this search.' : 'Nothing matches this filter.'),
+          !all.length ? h('button', { type: 'button', class: 'btn btn-default btn-sm sa-new-agent', 'data-slot': 'new-agent-empty', onclick: () => newAgent() }, icon('plus'), 'New agent') : null);
       } else if (filter === 'all') {
         // Running first; Finished folds away when it is long and something is still running.
         const live = shown.filter(isRunning);
@@ -1714,7 +1716,7 @@ const Subagents = (() => {
             h('span', { class: 'sa-row-text' }, h('span', { class: 'sa-row-name truncate' }, p.name), h('span', { class: 'sa-row-sub truncate' }, p.role || 'Default settings'))),
           AgentUiKit.infoTip(() => AgentUiKit.facts([['Role', p.role], ['Model', p.model || 'Same as main agent'], ['Memory', (MEMORY_MODES.find((m) => m[0] === p.memory) || [])[2]], ['Token budget', p.tokenBudget ? fmtTokens(p.tokenBudget) : 'No cap'], ['Max steps', p.maxSteps], ['Tools', (p.tools || []).length ? p.tools.join(', ') : 'Same as main agent']]), p.name),
           h('div', { class: 'sa-preset-actions' },
-            h('button', { type: 'button', class: 'btn btn-default btn-xs', onclick: () => runPreset(p) }, icon('play'), 'Run'), moreBtn));
+            h('button', { type: 'button', class: 'btn btn-default btn-xs', 'data-slot': 'preset-use', onclick: () => newAgent({ presetId: p.id }) }, icon('play'), 'Use'), moreBtn));
       }) : [h('li', { class: 'sa-empty' }, h('p', null, 'No presets yet. A preset saves a role, a prompt and limits you reuse.'))]));
       // The form is folded behind a "New preset" row once presets exist; with none it is the page.
       let formOpen = !presets.length;
@@ -1760,22 +1762,12 @@ const Subagents = (() => {
       }
       renderList(); renderForm();
       listEl.classList.add('provider-list');
-      setChildren(panel, h('section', { class: 'provider-group sa-group' }, h('h3', { class: 'provider-group-label sa-field-head' }, 'Presets', AgentUiKit.infoTip('A preset saves a role, instructions, a model and limits. Run starts a sub-agent from it with a task you type.', 'presets')), listEl), formHost);
+      setChildren(panel, h('section', { class: 'provider-group sa-group' }, h('h3', { class: 'provider-group-label sa-field-head' }, 'Presets', AgentUiKit.infoTip('A preset saves a role, instructions, a model and limits. Use opens New agent with it filled in.', 'presets')), listEl), formHost);
     }
-    function runPreset(p) {
-      const task = h('textarea', { class: 'textarea', rows: '4', maxlength: '8000', placeholder: 'What should it do?', 'aria-label': 'Task' });
-      let dlg = null;
-      const swarmF = typeof AgentSwarm !== 'undefined' && can('subagentSwarm') ? AgentSwarm.spawnFields({ call, can, chatKey: currentChat(), records }) : null;
-      const go2 = h('button', { type: 'button', class: 'btn btn-default', onclick: async () => {
-        if (!task.value.trim()) { task.setAttribute('aria-invalid', 'true'); task.focus(); return; }
-        if (go2.disabled) return;
-        go2.disabled = true;
-        const spec = presetToSpec(p, task.value); if (swarmF) swarmF.apply(spec);
-        const r = await act('spawn', spec, `${p.name} started.`);
-        go2.disabled = false;
-        if (r) { dlg.close(); const id = r.subagent?.id; if (id) { upsert(r.subagent); go('agents', String(id)); } else go('agents'); }
-      } }, icon('play'), 'Start');
-      dlg = openDialog({ title: `Run ${p.name}`, description: 'It works on its own with only this task, then sends back one short report.', body: swarmF ? h('div', { class: 'sw-form' }, task, swarmF.el) : task, size: 'sm', footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), go2], initialFocus: task });
+    /** The one way to create an agent from the UI: the Create agent panel (22-create-agent.js). */
+    function newAgent(opts = {}) {
+      if (typeof CreateAgent === 'undefined') { toast('Creating agents isn\u2019t available in this build.', { type: 'error' }); return; }
+      CreateAgent.open({ ...opts, ctx: { ...outsideCtx(), openAgent: (id) => { if (alive) go('agents', id); else open(appRef, { id }); } } });
     }
 
     function paintSettings() {
@@ -1958,7 +1950,7 @@ const Subagents = (() => {
   /** Context for dialogs opened outside the Agents screen (Fork into sub-agent, batches). */
   const outsideCtx = () => ({ call, act, upsert, notify, can, settings: () => settings, chat: currentChat(), records: () => recordsOf(currentChat()), appRef: () => appRef,
     openAgent: (id) => open(appRef, { id }), openExplorer: () => open(appRef, { tab: advancedOn() ? 'explorer' : 'agents' }) });
-  const api = { advancedOn, outsideCtx, graphData, call, recordsOf, chatOf, isRunning, diagramBox, labelOf, knownToolNames, SUBAGENT_TOOLS, install, open, refresh, onEvent, records, log, treeSource, sequenceSource, diagramSources, loadGraph, parentOf, available, subscribe, presetToSpec, loadPresets, get settings() { return settings; } };
+  const api = { advancedOn, outsideCtx, graphData, call, recordsOf, chatOf, isRunning, diagramBox, labelOf, knownToolNames, SUBAGENT_TOOLS, install, open, refresh, onEvent, records, log, treeSource, sequenceSource, diagramSources, loadGraph, parentOf, available, subscribe, presetToSpec, loadPresets, savePresets, newAgent: (opts = {}) => (typeof CreateAgent !== 'undefined' ? CreateAgent.open(opts) : null), get settings() { return settings; } };
   if (typeof window !== 'undefined') window.__subagents = api;
   return api;
 })();

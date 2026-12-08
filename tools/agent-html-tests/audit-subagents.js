@@ -53,8 +53,8 @@ async function audit(p, scopeSel, tag) {
     all.push(...await audit(p, '[role=dialog], .sa-panel, [data-slot=subagents-panel]', tag + ' panel'));
     for (const t of ['overview', 'settings', 'goals', 'memory', 'team', 'activity', 'tools', 'context']) { await p.evaluate(([i, t]) => window.__subagents.open(window.__app, { id: i, agentTab: t }), [ids.draft, t]); await sleep(400); all.push(...await audit(p, '[role=dialog], .sa-panel, [data-slot=subagents-panel]', `${tag} tab-${t}`)); }
     await p.evaluate(() => window.__subagents.open(window.__app, { tab: 'explorer' })); await sleep(500);
-    await p.locator('[data-slot=explorer-new-batch]').click(); await sleep(400);
-    all.push(...await audit(p, '[data-slot=batch-dialog]', tag + ' batch'));
+    await p.locator('[data-slot=explorer-new-agent]').click(); await sleep(400);
+    all.push(...await audit(p, '[data-slot=create-agent-dialog]', tag + ' create agent'));
     await ctx.close();
   }
   await browser.close();

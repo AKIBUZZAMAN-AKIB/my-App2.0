@@ -219,7 +219,6 @@
   .dialog.sa-docked .sa-agent-tab-main { min-height: 2rem; }
   .dialog.sa-docked .sa-agent-tab-close { min-width: 1.75rem; min-height: 2rem; align-items: center; justify-content: center; }
   .sa-x-cmp-dialog .btn.btn-sm, .sa-x-cmp-dialog .aui-button-icon { min-height: 2rem; }
-  .sa-batch-dialog .segmented-item, .sa-batch-dialog input, .sa-batch-dialog .aui-button-icon { min-height: 2rem; min-width: 2rem; }
   .dialog.sa-docked .sa-agent-tab-close { min-width: 2rem; }
 }
 /* render_in_chat (context tree stage 7): a sub-agent's answer shown in the chat as its own message. */
