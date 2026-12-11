@@ -372,6 +372,7 @@ fn sample_set() -> SkillSet {
     SkillSet {
         skills: vec![pdf, hidden, plain],
         warnings: vec![],
+        root: String::new(),
     }
 }
 
@@ -716,4 +717,488 @@ fn end_to_end_through_the_checklist() {
         "an off skill has no live node"
     );
     let _ = std::fs::remove_file(&db);
+}
+
+// ─── Extra files as checklist rows ───────────────────────────────────────────
+
+/// A workspace with one skill folder holding every kind of extra file.
+fn files_workspace(tag: &str) -> (PathBuf, SkillSet) {
+    let ws = tmp_workspace(tag);
+    write(&ws, "skills/pdf-processing/SKILL.md", PDF_SKILL);
+    write(
+        &ws,
+        "skills/pdf-processing/references/REFERENCE.md",
+        "# Reference\n\nUse pypdf for forms.",
+    );
+    write(&ws, "skills/pdf-processing/scripts/extract.py", "print('extract')\n");
+    write(&ws, "skills/pdf-processing/assets/form.json", "{\"a\": 1}");
+    std::fs::write(
+        ws.join("skills/pdf-processing/assets/logo.png"),
+        [0x89u8, b'P', b'N', b'G', 0, 0, 1],
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("skills/pdf-processing/assets/blob.dat"),
+        [b'a', 0, b'b'],
+    )
+    .unwrap();
+    write(&ws, "skills/notes.md", "# Notes\n\nTake tidy notes.");
+    write(&ws, "skills/stray.txt", "not part of notes");
+    let set = discover(ws.to_str().unwrap());
+    (ws, set)
+}
+
+fn read_call(id: &str, path: &str, result: &str) -> Vec<crate::types::Message> {
+    use crate::types::{ContentBlock, Message, MessageContent, Role};
+    vec![
+        Message::assistant_blocks(vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: "read_file".into(),
+            input: json!({ "path": path }),
+            provider_metadata: None,
+        }]),
+        {
+            let mut m = Message::user("");
+            m.role = Role::User;
+            m.content = MessageContent::Blocks(vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: result.into(),
+                is_error: false,
+            }]);
+            m
+        },
+    ]
+}
+
+#[test]
+fn discovery_records_each_file_with_size_and_kind() {
+    let (ws, set) = files_workspace("file-info");
+    let pdf = set.find("pdf-processing").unwrap();
+    assert!(pdf.owns_folder);
+    assert_eq!(set.root, ws.to_str().unwrap());
+    let kinds: Vec<(&str, &str)> = pdf
+        .file_info
+        .iter()
+        .map(|f| (f.path.as_str(), f.kind.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("assets/blob.dat", "binary"),
+            ("assets/form.json", "text"),
+            ("assets/logo.png", "binary"),
+            ("references/REFERENCE.md", "text"),
+            ("scripts/extract.py", "script"),
+        ]
+    );
+    let r = pdf.find_file("references/REFERENCE.md").unwrap();
+    assert_eq!(r.bytes, "# Reference\n\nUse pypdf for forms.".len() as u64);
+    assert!(r.loadable() && r.estimate_tokens() > 0);
+    assert!(!pdf.find_file("assets/logo.png").unwrap().loadable());
+    assert_eq!(pdf.find_file("assets/logo.png").unwrap().estimate_tokens(), 0);
+    // The lookup takes a folder path, the workspace path or the node id.
+    assert!(pdf
+        .find_file("skills/pdf-processing/scripts/extract.py")
+        .is_some());
+    assert!(pdf
+        .find_file("sys/skill.pdf-processing/assets/form.json")
+        .is_some());
+    assert!(pdf.find_file("../secret").is_none());
+    assert!(!set.find("notes").unwrap().owns_folder);
+    let _ = std::fs::remove_dir_all(ws);
+}
+
+#[test]
+fn file_nodes_are_on_demand_and_out_until_needed() {
+    let (ws, set) = files_workspace("file-nodes");
+    let count = |s: &str| s.chars().count();
+    let mut prefs = no_prefs();
+    // Even an `on` skill starts with only its body: files stay out.
+    prefs.insert("pdf-processing".into(), SkillMode::On);
+    let items = file_tree_items(&set, &prefs, &HashMap::new(), &count);
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "sys/skill.pdf-processing/assets/form.json",
+            "sys/skill.pdf-processing/references/REFERENCE.md",
+            "sys/skill.pdf-processing/scripts/extract.py",
+        ],
+        "binary files get no node"
+    );
+    for it in &items {
+        assert_eq!(it.initial_state, ItemState::Out);
+        assert_eq!(it.source, "skill-file");
+        assert!(it.order > 4096, "files sort after every body");
+        assert!(it.tokens > 0);
+    }
+    // An in node is measured from the real prompt text.
+    let mut states = HashMap::new();
+    states.insert(
+        "sys/skill.pdf-processing/references/REFERENCE.md".to_string(),
+        ItemState::In,
+    );
+    let measured = file_tree_items(&set, &prefs, &states, &count);
+    let r = measured
+        .iter()
+        .find(|i| i.id.ends_with("REFERENCE.md"))
+        .unwrap();
+    let text = render_file(
+        &set,
+        set.find("pdf-processing").unwrap(),
+        &set.find("pdf-processing")
+            .unwrap()
+            .find_file("references/REFERENCE.md")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(r.tokens as usize, text.chars().count());
+    // An `off` skill has no file nodes.
+    prefs.insert("pdf-processing".into(), SkillMode::Off);
+    assert!(file_tree_items(&set, &prefs, &HashMap::new(), &count).is_empty());
+    let _ = std::fs::remove_dir_all(ws);
+}
+
+#[test]
+fn a_long_path_gets_a_short_node_id() {
+    let s = Skill {
+        id: "x".into(),
+        ..sample_set().skills[0].clone()
+    };
+    let long = format!("references/{}.md", "a".repeat(200));
+    let id = s.file_node_id(&long);
+    assert!(id.starts_with("sys/skill.x/#"), "{id}");
+    assert!(id.len() < 40);
+    assert_eq!(id, s.file_node_id(&long), "stable");
+    assert_eq!(s.file_node_id("a.md"), "sys/skill.x/a.md");
+}
+
+#[test]
+fn compose_adds_in_files_after_their_body_and_never_twice() {
+    let (ws, set) = files_workspace("file-compose");
+    let mut states = HashMap::new();
+    states.insert("sys/skill.pdf-processing".to_string(), ItemState::In);
+    let none = compose_with("Base.", &set, &states, &HashSet::new());
+    assert!(!none.contains("### Skill file:"), "nothing beyond the body");
+
+    states.insert(
+        "sys/skill.pdf-processing/references/REFERENCE.md".to_string(),
+        ItemState::In,
+    );
+    states.insert(
+        "sys/skill.pdf-processing/scripts/extract.py".to_string(),
+        ItemState::In,
+    );
+    let out = compose_with("Base.", &set, &states, &HashSet::new());
+    let body_at = out.find("## Skill: pdf-processing").unwrap();
+    let ref_at = out
+        .find("### Skill file: pdf-processing / references/REFERENCE.md")
+        .unwrap();
+    assert!(body_at < ref_at);
+    assert!(out.contains("Use pypdf for forms."));
+    // The script is text with the rule that it never runs, fenced.
+    assert!(out.contains("python script. It never runs here"));
+    assert!(out.contains("```\nprint('extract')\n```"));
+
+    // A file whose read_file result is still in the request is a pointer.
+    let mut read = HashSet::new();
+    read.insert("skills/pdf-processing/references/REFERENCE.md".to_string());
+    let out = compose_with("Base.", &set, &states, &read);
+    assert!(!out.contains("Use pypdf for forms."));
+    assert!(out.contains("is loaded: its text is the read_file result"));
+    let _ = std::fs::remove_dir_all(ws);
+}
+
+#[test]
+fn read_file_of_a_skill_file_is_linked_to_its_skill() {
+    use crate::context_tree::wiring::TurnNumbers;
+    let (ws, set) = files_workspace("file-reads");
+    let abs = format!("{}/skills/pdf-processing/references/REFERENCE.md", ws.display());
+    let mut view = vec![crate::types::Message::user("help with pdf")];
+    view.extend(read_call("t1", "./skills/pdf-processing/SKILL.md", PDF_SKILL));
+    view.extend(read_call("t2", &abs, "# Reference\n\nUse pypdf for forms."));
+    view.extend(read_call("t3", "skills/stray.txt", "not part of notes"));
+    view.extend(read_call("t4", "skills/notes.md", "# Notes"));
+    view.push(crate::types::Message::assistant_text("done"));
+    let reads = reads_in_view(&set, &view, &TurnNumbers::contiguous(4));
+    let got: Vec<(&str, &str, u32, u32)> = reads
+        .iter()
+        .map(|r| (r.skill.as_str(), r.path.as_str(), r.turn, r.call_index))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("pdf-processing", "SKILL.md", 5, 1),
+            ("pdf-processing", "references/REFERENCE.md", 5, 2),
+            ("notes", "notes.md", 5, 4),
+        ],
+        "a stray file next to a plain skill file is no skill's"
+    );
+    assert_eq!(reads[1].tool_use_id, "t2");
+    let _ = std::fs::remove_dir_all(ws);
+}
+
+#[test]
+fn reads_are_stored_and_a_rewind_drops_later_ones() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let r = |turn: u32, path: &str| SkillRead {
+        skill: "pdf-processing".into(),
+        path: path.into(),
+        turn,
+        call_index: 1,
+        tool_use_id: format!("t{turn}"),
+    };
+    record_reads(&conn, "s", &[r(1, "a.md"), r(3, "b.md")], 3).unwrap();
+    // The next request only sees turn 3 (turn 1 summarized): turn 1 stays.
+    record_reads(&conn, "s", &[r(3, "b.md")], 3).unwrap();
+    assert_eq!(load_reads(&conn, "s").len(), 2);
+    // A rewind to two turns drops the read from turn 3.
+    record_reads(&conn, "s", &[], 2).unwrap();
+    let left = load_reads(&conn, "s");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].path, "a.md");
+    assert!(load_reads(&conn, "other").is_empty());
+}
+
+#[test]
+fn file_rows_show_each_state() {
+    use crate::context_tree::model::{Node, NodeId, Pin, Provenance};
+    let node = |state: ItemState, loaded: bool| Node {
+        id: NodeId::parse("sys/skill.x/a.md").unwrap(),
+        session_key: "s".into(),
+        kind: NodeKind::SysPart,
+        parent: NodeKind::SysPart.home_category().into(),
+        tags: vec![],
+        order: 0,
+        title: "f".into(),
+        state,
+        pin: Pin::None,
+        owner: Owner::System,
+        tokens_full: 10,
+        tokens_note: 1,
+        token_model: String::new(),
+        note: None,
+        provenance: Provenance::default(),
+        created_at: 1,
+        last_used_at: None,
+        loaded_at: loaded.then_some(5),
+        turn: None,
+        rev: 1,
+        deleted: false,
+    };
+    let read = SkillRead {
+        skill: "x".into(),
+        path: "a.md".into(),
+        turn: 2,
+        call_index: 1,
+        tool_use_id: "t".into(),
+    };
+    let mut states = HashMap::new();
+    states.insert("turn/t2".to_string(), ItemState::In);
+    let n_in = node(ItemState::In, true);
+    let n_out = node(ItemState::Out, false);
+    let n_left = node(ItemState::Out, true);
+    assert_eq!(file_state(Some(&n_in), true, &[], &states), "sent");
+    assert_eq!(file_state(Some(&n_out), true, &[&read], &states), "read");
+    assert_eq!(file_state(Some(&n_left), true, &[], &states), "leftOut");
+    assert_eq!(file_state(Some(&n_out), true, &[], &states), "notRead");
+    assert_eq!(file_state(None, false, &[], &states), "binary");
+    // The read's turn was summarized (or its call left out): read earlier.
+    states.insert("turn/t2/call/1".to_string(), ItemState::Out);
+    assert_eq!(file_state(Some(&n_out), true, &[&read], &states), "readEarlier");
+    states.remove("turn/t2/call/1");
+    states.insert("turn/t2".to_string(), ItemState::Out);
+    assert_eq!(file_state(Some(&n_out), true, &[&read], &states), "readEarlier");
+}
+
+#[test]
+fn skill_load_with_a_file() {
+    let (ws, set) = files_workspace("file-load");
+    let prefs = no_prefs();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let include = |id: &str| -> Result<bool, String> {
+        seen.borrow_mut().push(id.to_string());
+        Ok(true)
+    };
+    let (out, err) = answer_load(
+        &set,
+        &prefs,
+        &json!({"name": "pdf-processing", "file": "references/REFERENCE.md"}),
+        Some(&include),
+    );
+    assert!(!err, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["loaded"], "system_prompt");
+    assert_eq!(
+        seen.borrow().as_slice(),
+        ["sys/skill.pdf-processing/references/REFERENCE.md".to_string()],
+        "only the file goes in, not the body"
+    );
+    // Tree off: the text comes back in the result; a script stays text.
+    let (out, err) = answer_load(
+        &set,
+        &prefs,
+        &json!({"name": "pdf-processing", "file": "scripts/extract.py"}),
+        None,
+    );
+    assert!(!err);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["loaded"], "result");
+    assert_eq!(v["scriptsRunnable"], false);
+    assert!(v["content"].as_str().unwrap().contains("print('extract')"));
+    // Binary and unknown files are refused.
+    let (out, err) = answer_load(
+        &set,
+        &prefs,
+        &json!({"name": "pdf-processing", "file": "assets/logo.png"}),
+        None,
+    );
+    assert!(err && out.contains("binary"), "{out}");
+    let (out, err) = answer_load(
+        &set,
+        &prefs,
+        &json!({"name": "pdf-processing", "file": "nope.md"}),
+        None,
+    );
+    assert!(err && out.contains("has no file"), "{out}");
+    // The skill file itself loads the body.
+    seen.borrow_mut().clear();
+    let (out, _) = answer_load(
+        &set,
+        &prefs,
+        &json!({"name": "pdf-processing", "file": "SKILL.md"}),
+        Some(&include),
+    );
+    assert!(out.contains("system_prompt"));
+    assert_eq!(seen.borrow().as_slice(), ["sys/skill.pdf-processing".to_string()]);
+    // The tool schema offers `file`.
+    assert!(tool_definition().input_schema["properties"]["file"].is_object());
+    let _ = std::fs::remove_dir_all(ws);
+}
+
+#[test]
+fn files_go_through_the_checklist_end_to_end() {
+    use crate::context_tree::{reading::ReadItem, wiring};
+    let (ws, set) = files_workspace("file-e2e");
+    let db = ws.join("t.db").to_str().unwrap().to_string();
+    wiring::set_enabled(&db, true).unwrap();
+    let prefs = no_prefs();
+    let base = with_catalog("Core rules.".into(), &set, &prefs);
+    let count = |s: &str| s.chars().count();
+    let items_now = || {
+        let mut items = crate::context_tree::catalog::items(&base, &count, 0);
+        items.extend(tree_items(&set, &prefs, &count));
+        items.extend(file_tree_items(&set, &prefs, &session_states(&db, "s1"), &count));
+        items.push(ReadItem::turn(1, "turn", 100, true));
+        items
+    };
+    wiring::before_request(
+        &db, "s1", &items_now(), 128_000, 8_000, 1_000, 70, "m", 1_000, 1, None,
+    )
+    .expect("tree on");
+    let file_id = "sys/skill.pdf-processing/references/REFERENCE.md";
+    assert_eq!(session_states(&db, "s1").get(file_id), Some(&ItemState::Out));
+    assert!(!compose_for_session(&base, &set, &db, "s1").contains("Use pypdf"));
+
+    // The model loads one file through skill_load.
+    let include = |id: &str| include_node(&db, "s1", id, 2_000);
+    let (out, err) = answer_load(
+        &set,
+        &prefs,
+        &json!({"name": "pdf-processing", "file": "references/REFERENCE.md"}),
+        Some(&include),
+    );
+    assert!(!err, "{out}");
+    wiring::before_request(
+        &db, "s1", &items_now(), 128_000, 8_000, 1_000, 70, "m", 3_000, 2, None,
+    )
+    .expect("tree on");
+    assert_eq!(session_states(&db, "s1").get(file_id), Some(&ItemState::In));
+    let prompt = compose_for_session(&base, &set, &db, "s1");
+    assert!(prompt.contains("Use pypdf for forms."));
+    assert!(!prompt.contains("## Skill: pdf-processing"), "body not loaded");
+
+    // The checklist snapshot shows every file with its state.
+    let conn = crate::db::open_db(&db).unwrap();
+    record_reads(
+        &conn,
+        "s1",
+        &[SkillRead {
+            skill: "pdf-processing".into(),
+            path: "assets/form.json".into(),
+            turn: 1,
+            call_index: 1,
+            tool_use_id: "t1".into(),
+        }],
+        1,
+    )
+    .unwrap();
+    let mut snap = json!({"items": []});
+    annotate_session(&mut snap, &set, &prefs, Some(&conn), "s1");
+    let pdf = snap["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "pdf-processing")
+        .unwrap()
+        .clone();
+    let state_of = |p: &str| {
+        pdf["fileList"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == p)
+            .map(|f| f["state"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    assert_eq!(state_of("references/REFERENCE.md"), "sent");
+    assert_eq!(state_of("assets/form.json"), "read");
+    assert_eq!(state_of("scripts/extract.py"), "notRead");
+    assert_eq!(state_of("assets/logo.png"), "binary");
+    assert_eq!(pdf["body"]["path"], "SKILL.md");
+    assert_eq!(pdf["body"]["state"], "notRead");
+    let script = pdf["fileList"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "scripts/extract.py")
+        .unwrap();
+    assert_eq!(script["script"], "python");
+    assert_eq!(snap["skillReads"][0]["node"], "sys/skill.pdf-processing/assets/form.json");
+    assert_eq!(snap["skillReads"][0]["inContext"], true);
+    assert_eq!(snap["skillReads"][0]["call"], 1);
+
+    // The person unticks the file: it leaves the prompt, row shows "left out".
+    let ops = crate::context_tree::ops::parse_ops(&json!([{ "id": file_id, "action": "exclude" }]))
+        .unwrap();
+    let env = crate::context_tree::ops::BatchEnv {
+        session_key: "s1",
+        now_ms: 4_000,
+        now_turn: None,
+        step: None,
+        actor: "user",
+        tool: "ctx.set",
+    };
+    let r = crate::context_tree::ops::apply_batch(&conn, &env, &ops, None, false).unwrap();
+    assert_eq!(r.refused, 0);
+    assert_eq!(session_states(&db, "s1").get(file_id), Some(&ItemState::Out));
+    {
+        assert!(!compose_for_session(&base, &set, &db, "s1").contains("Use pypdf"));
+        let mut snap = json!({"items": []});
+        annotate_session(&mut snap, &set, &prefs, Some(&conn), "s1");
+        let row = snap["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "pdf-processing")
+            .unwrap()["fileList"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "references/REFERENCE.md")
+            .unwrap()
+            .clone();
+        assert_eq!(row["state"], "leftOut");
+    }
+    let _ = std::fs::remove_dir_all(ws);
 }

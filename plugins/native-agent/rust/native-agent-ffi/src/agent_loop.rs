@@ -1009,6 +1009,23 @@ async fn run_agent_turn_inner(
                     &skill_prefs,
                     &|text: &str| meter.text(text),
                 ));
+                if !skill_set.is_empty() {
+                    // One OnDemand node per extra file of a skill folder
+                    // (`sys/skill.<id>/<path>`), and the skill files the model
+                    // read with read_file, linked to their skill.
+                    items.extend(crate::skills::file_tree_items(
+                        &skill_set,
+                        &skill_prefs,
+                        &crate::skills::session_states(&ctx.config.db_path, &ctx.session_key),
+                        &|text: &str| meter.text(text),
+                    ));
+                    crate::skills::record_reads_at(
+                        &ctx.config.db_path,
+                        &ctx.session_key,
+                        &crate::skills::reads_in_view(&skill_set, &messages, &tree_nums),
+                        tree_turns_total,
+                    );
+                }
                 items.extend(crate::context_tree::wiring::summary_items(
                     &messages,
                     &meter,
@@ -1056,10 +1073,11 @@ async fn run_agent_turn_inner(
                     let skill_base = if skill_set.is_empty() {
                         tree_prompt_base.clone()
                     } else {
-                        crate::skills::compose(
+                        crate::skills::compose_for_session(
                             &tree_prompt_base,
                             &skill_set,
-                            &crate::skills::node_states(&ctx.config.db_path, &ctx.session_key),
+                            &ctx.config.db_path,
+                            &ctx.session_key,
                         )
                     };
                     system_prompt = format!("{}\n\n{}", skill_base, parts.prompt);
@@ -1113,7 +1131,13 @@ async fn run_agent_turn_inner(
                                 tree_window,
                                 &tree_model,
                             );
-                            crate::skills::annotate_with(&mut snap, &skill_set, &skill_prefs);
+                            crate::skills::annotate_session_at(
+                                &mut snap,
+                                &skill_set,
+                                &skill_prefs,
+                                &ctx.config.db_path,
+                                &ctx.session_key,
+                            );
                             snap
                         },
                     );
@@ -3199,7 +3223,13 @@ async fn run_agent_turn_inner(
                                 tree_window,
                                 &tree_model,
                             );
-                            crate::skills::annotate_with(&mut snap, &skill_set, &skill_prefs);
+                            crate::skills::annotate_session_at(
+                                &mut snap,
+                                &skill_set,
+                                &skill_prefs,
+                                &ctx.config.db_path,
+                                &ctx.session_key,
+                            );
                             snap
                         },
                     );

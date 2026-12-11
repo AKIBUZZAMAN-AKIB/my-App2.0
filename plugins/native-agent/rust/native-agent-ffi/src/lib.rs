@@ -2679,7 +2679,14 @@ pub(crate) fn memory_action(
             let mut snap = context_tree::wiring::snapshot_on(conn, key, None, window, "");
             // The Skills group: every SKILL.md in the workspace with its mode,
             // source and scripts (skills.rs).
-            skills::annotate_with(&mut snap, &skills::discover(ws), &skills::load_prefs(conn));
+            // Each skill's files with their state and the reads linked to them.
+            skills::annotate_session(
+                &mut snap,
+                &skills::discover(ws),
+                &skills::load_prefs(conn),
+                Some(conn),
+                key,
+            );
             snap
         }
         "ctx.skills" => {

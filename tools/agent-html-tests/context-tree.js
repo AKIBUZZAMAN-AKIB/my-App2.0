@@ -579,6 +579,90 @@ async function open(browser, { w = 390, feature = true } = {}) {
     check('skills: the description is escaped text', sk.escaped, JSON.stringify(sk));
     check('skills: the mode buttons ask the engine with ctx.skillMode', sk.modeCall && sk.modeCall.skill === 'pdf-processing' && sk.modeCall.mode === 'off' && sk.modeNow === 'off', JSON.stringify(sk));
 
+    // ------------------------------------------------------- skill files
+    // Every file of a skill folder is a row under its skill (skills.rs
+    // annotate_session): SKILL.md, each extra file with its size and state
+    // (sent / read / read earlier / left out / not read / binary), a box for
+    // the files that have a node, "N more", and the read_file call that read a
+    // skill file names its skill in the conversation.
+    const sf = await page.evaluate(async () => {
+      const CT = window.__contextTree;
+      const sent = [];
+      window.__runtime = {
+        action: async (name, payload) => {
+          sent.push({ name, payload });
+          if (name === 'ctx.set') { const op = payload.ops[0]; return { ok: true, results: [{ id: op.id, ok: true, state: op.action === 'exclude' ? 'out' : 'in' }] }; }
+          if (name === 'ctx.tree') return {};
+          return { settings: { enabled: true, thresholdPercent: 70 } };
+        },
+      };
+      const P = 'sys/skill.pdf-processing';
+      CT.onEvent('context.tree', { rev: 40, items: [
+        { id: 'sys/skills', kind: 'sysPart', title: 'Skills catalog', state: 'in', pin: 'none', tokens: 120 },
+        { id: P, kind: 'sysPart', title: 'Skill: pdf-processing', state: 'in', pin: 'none', tokens: 2400, source: 'skill' },
+        { id: P + '/references/REFERENCE.md', kind: 'sysPart', title: 'Skill file: pdf-processing / references/REFERENCE.md', state: 'in', pin: 'none', tokens: 800, source: 'skill-file' },
+        { id: P + '/assets/form.json', kind: 'sysPart', title: 'Skill file: pdf-processing / assets/form.json', state: 'out', pin: 'none', tokens: 60, source: 'skill-file' },
+        { id: P + '/scripts/extract.py', kind: 'sysPart', title: 'Skill file: pdf-processing / scripts/extract.py', state: 'out', pin: 'none', tokens: 90, source: 'skill-file' },
+        { id: P + '/notes/old.md', kind: 'sysPart', title: 'Skill file: pdf-processing / notes/old.md', state: 'out', pin: 'none', tokens: 40, source: 'skill-file' },
+        { id: 'turn/t1', kind: 'turn', title: 'read the form', state: 'in', pin: 'none', tokens: 50 },
+        { id: 'turn/t1/call/1', kind: 'turnPart', title: 'read_file skills/pdf-processing/assets/form.json', state: 'in', pin: 'none', tokens: 30 },
+      ], skills: [
+        { id: P, name: 'pdf-processing', description: 'PDFs', source: 'workspace', file: 'skills/pdf-processing/SKILL.md', mode: 'auto', scripts: [{ path: 'skills/pdf-processing/scripts/extract.py', kind: 'python' }], scriptKinds: ['python'], warnings: [], moreFiles: 3,
+          body: { path: 'SKILL.md', node: P, state: 'sent', readTurns: [] },
+          fileList: [
+            { path: 'assets/form.json', full: 'skills/pdf-processing/assets/form.json', bytes: 2048, tokens: 60, kind: 'text', script: null, loadable: true, node: P + '/assets/form.json', state: 'read', readTurns: [1] },
+            { path: 'assets/logo.png', full: 'skills/pdf-processing/assets/logo.png', bytes: 5000, tokens: 0, kind: 'binary', script: null, loadable: false, node: null, state: 'binary', readTurns: [] },
+            { path: 'notes/old.md', full: 'skills/pdf-processing/notes/old.md', bytes: 120, tokens: 40, kind: 'text', script: null, loadable: true, node: P + '/notes/old.md', state: 'leftOut', readTurns: [] },
+            { path: 'references/REFERENCE.md', full: 'skills/pdf-processing/references/REFERENCE.md', bytes: 3100, tokens: 800, kind: 'text', script: null, loadable: true, node: P + '/references/REFERENCE.md', state: 'sent', readTurns: [] },
+            { path: 'scripts/extract.py', full: 'skills/pdf-processing/scripts/extract.py', bytes: 300, tokens: 90, kind: 'script', script: 'python', loadable: true, node: P + '/scripts/extract.py', state: 'notRead', readTurns: [] },
+          ] },
+      ], skillWarnings: [], skillReads: [{ turn: 1, call: 1, skill: P, name: 'pdf-processing', path: 'assets/form.json', node: P + '/assets/form.json', inContext: true }] });
+      CT.open(null, 'items');
+      await new Promise((r) => setTimeout(r, 60));
+      const root = document.querySelector('.cc-card') || document.querySelector('.ct-panel');
+      const grpTw = root.querySelector('[data-group="skills"] [data-tw]');
+      if (grpTw && !root.querySelector('[data-group="skills"] .cc-kids')) grpTw.click();
+      await new Promise((r) => setTimeout(r, 60));
+      let g = root.querySelector('[data-group="skills"]');
+      // Files are not loose rows of the group: they sit under their skill.
+      const looseFiles = [...g.querySelectorAll(':scope > .cc-kids > .ct-item')].filter((e) => /^sys\/skill\.[^/]+\//.test(e.dataset.node || '')).length;
+      const headCost = (g.querySelector('.cc-head .ct-cost') || {}).textContent || '';
+      const tw = root.querySelector('[data-skill-id="' + P + '"] [data-tw]');
+      if (tw && !root.querySelector('[data-skill-id="' + P + '"] [data-slot="skill-files"]')) tw.click();
+      await new Promise((r) => setTimeout(r, 60));
+      g = root.querySelector('[data-group="skills"]');
+      const box = g.querySelector('[data-slot="skill-files"]');
+      const rows = box ? [...box.querySelectorAll('.cc-skill-file')] : [];
+      const paths = rows.map((e) => e.dataset.skillFile || (e.classList.contains('cc-skill-more') ? 'more' : ''));
+      const stateOfRow = (p) => { const r = rows.find((e) => e.dataset.skillFile === p); const b = r && r.querySelector('.cc-skill-fstate'); return b ? b.textContent.trim() : ''; };
+      const rowOf = (p) => rows.find((e) => e.dataset.skillFile === p);
+      const states = { body: stateOfRow('SKILL.md'), form: stateOfRow('assets/form.json'), logo: stateOfRow('assets/logo.png'), old: stateOfRow('notes/old.md'), ref: stateOfRow('references/REFERENCE.md'), py: stateOfRow('scripts/extract.py') };
+      const refBox = rowOf('references/REFERENCE.md') && rowOf('references/REFERENCE.md').querySelector('.ct-check');
+      const logoBox = !!(rowOf('assets/logo.png') && rowOf('assets/logo.png').querySelector('.ct-check'));
+      const pyBadge = ((rowOf('scripts/extract.py') && rowOf('scripts/extract.py').querySelector('.cc-skill-scripts')) || {}).textContent || '';
+      const size = ((rowOf('assets/form.json') && rowOf('assets/form.json').querySelector('.cc-skill-fsize')) || {}).textContent || '';
+      const moreText = ((box && box.querySelector('.cc-skill-more')) || {}).textContent || '';
+      const header = ((box && box.querySelector('.cc-detail-k')) || {}).textContent || '';
+      // Untick a sent file, tick an unread one: both through ctx.set.
+      if (refBox) { refBox.checked = false; refBox.dispatchEvent(new Event('change', { bubbles: true })); }
+      await new Promise((r) => setTimeout(r, 80));
+      const ok = await CT.setItem(P + '/scripts/extract.py', true);
+      const sets = sent.filter((x) => x.name === 'ctx.set').map((x) => x.payload.ops[0]);
+      // The read_file call in the conversation names its skill.
+      const turnTw = root.querySelector('[data-tw$="turn/t1"]');
+      if (turnTw && !root.querySelector('[data-call="1/1"]')) turnTw.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const readBy = ((root.querySelector('[data-call="1/1"] .cc-skill-readby')) || {}).textContent || '';
+      return { looseFiles, headCost, paths, states, refBox: !!refBox, logoBox, pyBadge, size, moreText, header, ok, sets, readBy, hasTurnTw: !!turnTw };
+    });
+    check('skill files: every file of the folder is a row under its skill, SKILL.md first, then "N more"', JSON.stringify(sf.paths) === '["SKILL.md","assets/form.json","assets/logo.png","notes/old.md","references/REFERENCE.md","scripts/extract.py","more"]' && sf.looseFiles === 0 && /3 more/.test(sf.moreText), JSON.stringify(sf));
+    check('skill files: each row shows its state (sent / read with its turn / left out / not read / binary)', sf.states.body === 'sent' && sf.states.ref === 'sent' && sf.states.form === 'read t1' && sf.states.old === 'left out' && sf.states.py === 'not read' && sf.states.logo === 'binary', JSON.stringify(sf));
+    check('skill files: size, folder counts and a "+N" of sent files on the group', sf.size === '2.0 KB' && /9 in folder, 1 sent, 1 read/.test(sf.header) && /\+1/.test(sf.headCost), JSON.stringify(sf));
+    check('skill files: a file with a node has a box, a binary file has none', sf.refBox && !sf.logoBox, JSON.stringify(sf));
+    check('skill files: a script row is read only with a "can\'t run" badge', /python/.test(sf.pyBadge) && /can't run/.test(sf.pyBadge), JSON.stringify(sf));
+    check('skill files: untick and tick a file through ctx.set', sf.ok === true && sf.sets.some((o) => o.id === 'sys/skill.pdf-processing/references/REFERENCE.md' && o.action === 'exclude') && sf.sets.some((o) => o.id === 'sys/skill.pdf-processing/scripts/extract.py' && o.action === 'include'), JSON.stringify(sf));
+    check('skill files: the read_file call that read a skill file names its skill', /skill: pdf-processing/.test(sf.readBy), JSON.stringify(sf));
+
     // ---------------------------------------------------------------- layout
     // The context card opens from the brain button in the top bar, as a sheet below
     // the header: never in the message list, no old chip left in the composer, and

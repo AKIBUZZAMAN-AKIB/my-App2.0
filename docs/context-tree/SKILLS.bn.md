@@ -35,7 +35,7 @@ workspace/
 3. প্রতিটি skill-এর body একটা OnDemand item: `sys/skill.<id>`। শুরুতে `out` (পাঠানো হয় না), token খরচ দেখা যায়।
 4. মডেল কাজ মিলে গেলে `skill_load {name, arguments?}` ডাকে। Checklist চালু থাকলে item-টা checklist-এর নিজের batch (`ctx set` যেটা ব্যবহার করে) দিয়ে `in` হয়, আর পরের request থেকে body system prompt-এ থাকে। Checklist বন্ধ বা refuse করলে body সরাসরি tool result-এ ফেরত যায়।
 5. Body-র মাথায় বলা থাকে: base folder, ফাইলের তালিকা, `allowed-tools` (এটা permission নয়, শুধু ঘোষণা), আর script থাকলে "এগুলো চালাবে না, read_file দিয়ে পড়ে logic বোঝো"।
-6. বাকি ফাইল মডেল সাধারণ `read_file` দিয়ে পড়ে (`skills/<name>/references/x.md`)। নতুন কোনো file tool লাগেনি।
+6. বাকি প্রতিটা ফাইল checklist-এ নিজের একটা item (`sys/skill.<id>/<path>`), শুরুতে `out`। মডেল সাধারণ `read_file` দিয়ে পড়ে, অথবা `skill_load {name, file}` দিয়ে system prompt-এ আনে। বিস্তারিত নিচে ৩.৬-এ।
 
 ### ৩.১ Checklist-এ "Skills" group
 
@@ -72,6 +72,61 @@ workspace/
 
 - `skill_load` low-risk (approval লাগে না), কারণ এটা শুধু পড়ে।
 - কোনো session-এর allow-list-এ `skill_load` না থাকলে, বা ইউজার permission-এ এটা বন্ধ করলে, পুরো skills অংশ (catalog, tool, item) বন্ধ থাকে।
+
+### ৩.৬ Skill-এর বাকি ফাইল checklist-এ
+
+আগে checklist-এ শুধু catalog (`sys/skills`) আর প্রতিটা skill-এর body (`sys/skill.<id>`) দেখা যেত। Skill ফোল্ডারের বাকি ফাইল (`references/`, example, `assets/`, `scripts/`) মডেল কবে পড়েছে বা পরের request-এ যাবে কি না, সেটা বোঝার উপায় ছিল না। এখন:
+
+**প্রতিটা ফাইলের একটা সারি।** Skill খুললে তালিকার মাথায় `Files · N in folder, X sent, Y read`। তারপর সারিগুলো এই ক্রমে আসে: আগে `SKILL.md` (body), তারপর প্রতিটা বাড়তি ফাইল। ৬০টার বেশি ফাইল থাকলে (`MAX_LISTED_FILES`) শেষে একটা `N more files not listed` সারি থাকে। প্রতিটা সারিতে দেখায়:
+- path আর size, যেমন `2.0 KB`
+- token: পাঠানো ফাইলের জন্য আসল হিসাব, বাকিগুলোর জন্য size থেকে আন্দাজ (প্রায় ৪ byte = ১ token)
+- state badge, ব্যাখ্যা নিচে
+- script হলে লাল `python · can't run` badge
+
+| State | মানে |
+|---|---|
+| `sent` | item `in`: শেষ request-এ গেছে, পরের request-এও যাবে |
+| `read tN` | মডেল turn N-এ `read_file` দিয়ে পড়েছে, আর সেই result পরের request-এ যাবে |
+| `read earlier tN` | পড়েছিল, কিন্তু সেই turn summarize হয়ে গেছে বা call-টা বাদ দেওয়া হয়েছে |
+| `left out` | একবার পাঠানো হয়েছিল, পরে বাদ দেওয়া হয়েছে |
+| `not read` | যায়নি, পড়াও হয়নি। মডেল শুধু path জানে (body-র `Files:` লাইন থেকে) |
+| `binary` | ছবি, archive, font ইত্যাদি। শুধু তালিকায় থাকে, কখনো পাঠানো হয় না, তাই checkbox নেই |
+
+**টিক দিয়ে আনা বা বাদ দেওয়া।** প্রতিটা text বা script ফাইলের checkbox থাকে। টিক দিলে `ctx.set include`, তুলে দিলে `exclude`। এটা অন্য সব item-এর মতো একই batch দিয়ে যায়। `in` থাকলে ফাইলটা system prompt-এ তার skill-এর body-র ঠিক পরে বসে, `### Skill file: <skill> / <path>` header দিয়ে। Header-এ path থাকে, আর লেখা থাকে যে ফাইলটা read only। খুব বড় ফাইল ৬০,০০০ অক্ষরে কাটা হয় (`MAX_FILE_CHARS`), আর বলা থাকে বাকিটা `read_file` দিয়ে পড়তে। Skill নিজে `on` থাকলেও প্রথমে শুধু তার body যায়, ফাইল যায় না। তাই progressive disclosure ঠিক থাকে: catalog-এর বেশি কিছুই দরকার ছাড়া যায় না।
+
+**মডেলের দিক থেকে।**
+- `skill_load {"name": "pdf-processing", "file": "references/REFERENCE.md"}` দিলে শুধু ওই ফাইলের item `in` হয়, body নয়। Checklist বন্ধ থাকলে লেখাটা tool result-এ ফেরত আসে।
+- `file` হিসেবে ফোল্ডারের ভেতরের path, workspace path বা node id, তিনটাই চলে।
+- `SKILL.md` দিলে body লোড হয়।
+- Binary ফাইল, বড় ফাইল আর অচেনা path refuse হয়।
+- `ctx set` দিয়েও মডেল একই node id চালু বা বন্ধ করতে পারে।
+
+**`read_file` কোন skill-এর, সেটা জানা।** প্রতি request-এ `skills::reads_in_view` view-এর `read_file`/`read`/`view` call-গুলো স্ক্যান করে। এর জন্য checklist-এর নিজের `duplicate_calls_abs` ব্যবহার করা হয়, তাই turn নম্বর tree-র `turn/tN/call/K`-এর সঙ্গে মেলে। যে path কোনো skill ফোল্ডারের ভেতরে পড়ে, সেটা নতুন `skill_file_reads` table-এ রাখা হয়। ফলে turn summarize হয়ে গেলেও জানা থাকে যে ফাইলটা আগে পড়া হয়েছিল। Rewind হলে পরের turn-এর সারিগুলো মুছে যায়। Conversation-এ ওই tool call-এর সারিতে `skill: <name>` badge দেখায়।
+
+একটা ফাইল যদি টিক দেওয়া থাকে আর তার `read_file` result-ও এখনো request-এ থাকে, তাহলে system prompt-এ লেখাটা আবার দেওয়া হয় না। তার বদলে এক লাইনের pointer যায়, যাতে একই লেখা দুবার না যায়।
+
+**Script।** Script ফাইলও টিক দিয়ে পাঠানো যায়, তবে শুধু লেখা হিসেবে। Header-এ লেখা থাকে "It never runs here", আর কোড fence-এর ভেতরে যায়। কোনো পথেই script চালানো হয় না।
+
+**Snapshot-এ কী যোগ হলো** (`skills::annotate_session`, `ctx.tree`-র সঙ্গে)। প্রতিটা skill-এ যোগ হয়েছে:
+- `body`: path, node, state, `readTurns`
+- `fileList`: path, full, bytes, tokens, kind (`text`/`script`/`binary`), script, loadable, node, state, `readTurns`
+- `moreFiles`
+
+পুরো snapshot-এ যোগ হয়েছে `skillReads`: প্রতিটা `turn`/`call` কোন skill-এর কোন ফাইল পড়েছে, আর সেটা এখনো context-এ আছে কি না (`inContext`)।
+
+**এই ধাপে বদলানো ফাইল:**
+- `skills.rs`:
+  - নতুন: `SkillFile`/`FileKind`, `file_info`, `owns_folder`, `file_node_id`, `find_file`
+  - নতুন: `file_tree_items`, `render_file`, `compose_with`/`compose_for_session`
+  - নতুন: `reads_in_view`, `link_reads`, `record_reads`/`load_reads`, `file_state`, `annotate_session`
+  - বদলানো: `skill_load`-এ এখন `file` দেওয়া যায়
+- `agent_loop.rs`: file node যোগ, read রেকর্ড করা, আর `compose_for_session`
+- `lib.rs`: `ctx.tree` snapshot-এ `annotate_session`
+- `58-context-tree.js`/`.css`: ফাইলের সারি, state badge, group-এর মাথায় `+N` (কয়টা ফাইল পাঠানো হচ্ছে), call সারিতে `skill:` badge
+- Test:
+  - `skills/tests.rs`: ৯টা নতুন test, একটা আসল database দিয়ে end-to-end
+  - `tools/agent-html-tests/context-tree.js`: ৭টা নতুন check
+  - `tests/agent-subagents.test.ts`: ফাইল node-এর `ctx.set` pass-through
 
 ## ৪. ফাইল অনুযায়ী পরিবর্তন
 
@@ -128,4 +183,6 @@ See references/REFERENCE.md. The logic is in scripts/extract.py.
 - Built-in page আর store-এর SKILL.md workspace-এ না থাকলে Rust দেখতে পায় না।
 - Claude Code-এর `context: fork`, `hooks`, `model`, `!command` (shell injection) চালানো হয় না; field-গুলো শুধু পড়ে রাখা হয়।
 - `allowed-tools` permission দেয় না, শুধু মডেলকে জানানো হয়।
+- Skill ফাইলের read শুধু তখনই ধরা পড়ে যখন tool-এর input-এ `path`/`file_path` থাকে (checklist-এর নিজের read স্ক্যানার যা চেনে)। `grep` বা `list_dir` দিয়ে দেখা ধরা হয় না।
+- File node আর তার state-এর হিসাব প্রতিটা request-এর আগে হয়। Request চলার মাঝখানে টিক দিলে সেটা পরের request থেকে কাজ করে।
 - Workspace skill প্রতি turn-এ একবার পড়া হয়; turn চলাকালীন ফাইল বদলালে পরের turn-এ দেখা যাবে।

@@ -178,6 +178,19 @@ describe('NativeKit.agent.subagents', () => {
       expect(sent[1]).toMatchObject({ sessionKey: 'chat-1', skill: 'pdf-processing', mode: 'on' });
       expect(sent[2]).toMatchObject({ skill: 'notes', mode: 'off' });
     }
+    {
+      // A skill's extra file is its own checklist node (`sys/skill.<id>/<path>`):
+      // ticking or unticking it is a plain ctx.set for that chat, passed through as is.
+      agent.subagents.mockClear();
+      const ops = [
+        { id: 'sys/skill.pdf-processing/references/REFERENCE.md', action: 'include' },
+        { id: 'sys/skill.pdf-processing/scripts/extract.py', action: 'exclude' },
+      ];
+      await NativeKit.agent.subagents({ action: 'ctx.set', sessionKey: 'chat-1', ops });
+      const sent = agent.subagents.mock.calls.map((c: any) => JSON.parse(c[0].requestJson));
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ action: 'ctx.set', sessionKey: 'chat-1', ops });
+    }
   });
 
   it('routes the Context Policies actions (policy.*) to the engine', async () => {

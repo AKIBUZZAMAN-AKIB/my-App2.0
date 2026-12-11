@@ -31,7 +31,7 @@ const ContextTree = (() => {
   };
   const ACTOR_LABEL = { model: 'Model', policy: 'Engine policy', user: 'You', engine: 'Engine' };
 
-  let state = { rev: 0, counts: null, tokens: null, items: [], log: [], stage: '', model: '', memory: null, requests: null, checklists: { user: [], ai: [] }, skills: [], skillWarnings: [] };
+  let state = { rev: 0, counts: null, tokens: null, items: [], log: [], stage: '', model: '', memory: null, requests: null, checklists: { user: [], ai: [] }, skills: [], skillWarnings: [], skillReads: [] };
   /** Memory rows waiting for the engine's answer: rid -> action. */
   const pendingMem = new Map();
   // null = the engine has not told us yet, so the panel shows the tree (the
@@ -122,6 +122,8 @@ const ContextTree = (() => {
         // The workspace skills (skills.rs): every SKILL.md with its mode, source and scripts.
         skills: Array.isArray(p.skills) ? p.skills : (state.skills || []),
         skillWarnings: Array.isArray(p.skillWarnings) ? p.skillWarnings : (state.skillWarnings || []),
+        // Which tool call read which skill file (skills.rs annotate_session).
+        skillReads: Array.isArray(p.skillReads) ? p.skillReads : (state.skillReads || []),
       };
       if (p.settings) applySettings(p.settings);
       else if (typeof p.enabled === 'boolean') settings = { enabled: true, thresholdPercent: settings ? settings.thresholdPercent : null };
@@ -664,7 +666,7 @@ const ContextTree = (() => {
   const policyOn = () => { try { const p = policyApi(); return !!(p && p.available()); } catch (e) { return false; } };
   const tabList = () => BASE_TABS.filter(([id]) => id !== 'policy' || policyOn());
   const INFO = {
-    skills: 'Skills are folders with a SKILL.md (Claude Code / Agent Skills format) in the workspace: skills/, .claude/skills/ or .agents/skills/. The catalog row is the one-line list the model always sees; each skill below is its full instructions, sent only while ticked. The model ticks one with skill_load when a task needs it. Auto lets the model decide, On sends it in every chat, Off hides it. A red badge means the skill ships Python or Node scripts: they never run here (iOS cannot start processes; Android has no python/node), so the model reads them for their logic instead.',
+    skills: 'Skills are folders with a SKILL.md (Claude Code / Agent Skills format) in the workspace: skills/, .claude/skills/ or .agents/skills/. The catalog row is the one-line list the model always sees; each skill below is its full instructions, sent only while ticked. The model ticks one with skill_load when a task needs it. Auto lets the model decide, On sends it in every chat, Off hides it. Open a skill to see every file of its folder: whether it is sent, was read with read_file (and in which turn), was left out or was never read. Tick a file to send it to the model, untick it to leave it out; the model can load one with skill_load and a file path. A red badge means the skill ships Python or Node scripts: they never run here (iOS cannot start processes; Android has no python/node), so the model reads them for their logic instead.',
     mycl: 'Checklists you make. + makes one (a title, an optional token cap); Select rows, then the list icon, files them in one. Untick a list to leave all its items out; a cap sends its items in order until it is full. Deleting a list puts its items back where they were.',
     aicl: 'Categories and task picks the model made with ctx. Untick one to leave its items out (a task pick off means the task runs with full context). Tap the spark to see why the model made it.',
     meter: 'Tokens the next request carries, by kind, against the model\u2019s window. Below, tick an item to include it and untick to leave it out; nothing is deleted. \u25cf in \u00b7 \u25cb out \u00b7 \u25d0 note only \u00b7 \u2726 replaced by a summary \u00b7 \u26bf locked.',
@@ -730,8 +732,13 @@ const ContextTree = (() => {
   const pk = (it) => `${(it && it._key) || ''}|${it && it.id}`;
   const stateOf = (it) => (pendingSet.has(pk(it)) ? pendingSet.get(pk(it)) : (it.state || 'out'));
   const sentOf = (it) => { const st = stateOf(it); return st === 'in' ? (it.tokens || 0) : st === 'note' ? noteCost(it) : 0; };
-  /** The skill catalog (`sys/skills`) and each skill body (`sys/skill.<name>`), skills.rs. */
+  /** The skill catalog (`sys/skills`), each skill body (`sys/skill.<name>`) and
+   * each extra file of a skill folder (`sys/skill.<name>/<path>`), skills.rs. */
   const isSkillId = (id) => { const v = String(id || ''); return v === 'sys/skills' || v.startsWith('sys/skill.'); };
+  /** An extra file of a skill (`sys/skill.<name>/<path>`), not the body itself. */
+  const isSkillFileId = (id) => /^sys\/skill\.[^/]+\/.+/.test(String(id || ''));
+  /** The body node a skill file node belongs to. */
+  const skillOfFileId = (id) => { const m = /^(sys\/skill\.[^/]+)\//.exec(String(id || '')); return m ? m[1] : null; };
   // Skill nodes are the one part of `sys/` the person (and the model) may switch.
   const switchable = (it) => it.pin !== 'locked' && it.pin !== 'policy' && it.kind !== 'system' && (!String(it.id || '').startsWith('sys/') || isSkillId(it.id));
   const cssId = (id) => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -918,7 +925,6 @@ const ContextTree = (() => {
     if (meta.license) kv.push(['License', meta.license]);
     if (meta.compatibility) kv.push(['Needs', meta.compatibility]);
     if (meta.argumentHint) kv.push(['Arguments', meta.argumentHint]);
-    if (meta.files) kv.push(['Files', String(meta.files)]);
     if (meta.modelInvocable === false) kv.push(['Start', 'By you only (disable-model-invocation)']);
     rows.push(`<dl class="cc-skill-kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(clip(v, 300))}</dd>`).join('')}</dl>`);
     if (Array.isArray(meta.scripts) && meta.scripts.length) {
@@ -930,8 +936,52 @@ const ContextTree = (() => {
     rows.push(skillModeSeg(meta));
     return `<div class="cc-detail cc-skill-detail">${rows.join('')}</div>`;
   }
+  /* What a file row says about its file (skills.rs file_state), in the
+     checklist's own words: the state symbol, a short badge and a hint. */
+  const FILE_STATE = {
+    sent: [SYMBOL.in, 'sent', 'Sent: in every request while ticked (the last one and the next one)'],
+    read: [SYMBOL.in, 'read', 'Read with read_file: its result is in the next request'],
+    readEarlier: [SYMBOL.temp, 'read earlier', 'Read with read_file earlier; that result is no longer sent (summarized or left out)'],
+    leftOut: [SYMBOL.out, 'left out', 'Was sent, then left out: not in the next request'],
+    notRead: [SYMBOL.out, 'not read', 'Not sent and never read: the model sees only its path'],
+    binary: [SYMBOL.out, 'binary', 'Not text: listed only, never sent'],
+  };
+  const fmtBytes = (b) => { const n = Number(b) || 0; return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`; };
+  /** The tool calls that read one file of a skill, as "t3, t5". */
+  const readTurnsText = (f) => (Array.isArray(f && f.readTurns) && f.readTurns.length ? f.readTurns.map((t) => 't' + t).join(', ') : '');
+  /** One file of a skill folder: SKILL.md (its body node) or an extra file (its own node). */
+  function skillFileRow(f, it, opts = {}) {
+    const st = String((f && f.state) || 'notRead');
+    const [sym, word, hint] = FILE_STATE[st] || FILE_STATE.notRead;
+    const turns = readTurnsText(f);
+    const ctl = it ? control(it) : `<span class="ct-sym" title="${esc(hint)}" aria-label="${esc(hint)}">${sym}</span>`;
+    const script = f && f.script ? `<span class="cc-badge cc-bad cc-skill-scripts" title="${esc(`A ${f.script} script: read only, it never runs on this device. Tick it to send its text to the model.`)}">${esc(f.script)} \u00b7 can't run</span>` : '';
+    const stBadge = `<span class="cc-badge cc-skill-fstate cc-fs-${esc(st)}" title="${esc(hint + (turns ? ` (${turns})` : ''))}">${esc(word)}${turns && (st === 'read' || st === 'readEarlier') ? ' ' + esc(turns) : ''}</span>`;
+    const size = f && f.bytes ? `<span class="cc-skill-fsize">${esc(fmtBytes(f.bytes))}</span>` : '';
+    const tok = it ? sentOf(it) || it.tokens || 0 : (f && f.tokens) || 0;
+    const cost = `<span class="ct-cost" title="${esc(`${hint}${tok ? ' \u00b7 about ' + num(tok) + ' tokens when sent' : ''}`)}">${tok ? esc(short(tok)) : '\u2013'}</span>`;
+    const path = String((f && f.path) || '');
+    return `<div class="ct-item cc-row cc-g-skills cc-skill-file ct-state-${esc(it ? stateOf(it) : 'out')} cc-fs-row-${esc(st)}${opts.body ? ' cc-skill-bodyfile' : ''}" data-node="${esc((it && it.id) || (f && f.node) || '')}" data-skill-file="${esc(path)}">${noTwisty}${ctl}<span class="ct-title" title="${esc((f && f.full) || path)}"><code>${esc(path)}</code></span><span class="cc-meta">${size}${stBadge}${script}</span>${cost}</div>`;
+  }
+  /** Every file of a skill: SKILL.md first, then each extra file, then "N more". */
+  function skillFiles(meta, bodyIt, fileItems) {
+    const list = Array.isArray(meta && meta.fileList) ? meta.fileList : [];
+    const byNode = new Map((fileItems || []).map((it) => [it.id, it]));
+    const rows = [];
+    const body = (meta && meta.body) || { path: String((meta && meta.file) || '').split('/').pop() || 'SKILL.md', state: bodyIt && ['in', 'note', 'temp'].includes(stateOf(bodyIt)) ? 'sent' : 'notRead' };
+    rows.push(skillFileRow(body, null, { body: true }));
+    for (const f of list) rows.push(skillFileRow(f, f && f.node ? byNode.get(f.node) || null : null));
+    const more = Number((meta && meta.moreFiles) || 0);
+    if (more > 0) rows.push(`<div class="ct-item cc-row cc-g-skills cc-skill-file cc-skill-more">${noTwisty}<span class="ct-sym">\u2026</span><span class="ct-title">${esc(`${more} more file${more === 1 ? '' : 's'} not listed`)}</span><span class="ct-cost"></span></div>`);
+    const sentN = list.filter((f) => f && f.state === 'sent').length;
+    const readN = list.filter((f) => f && (f.state === 'read' || f.state === 'readEarlier')).length;
+    return `<div class="cc-skill-files" data-slot="skill-files"><div class="cc-detail-k">Files \u00b7 ${esc(`${list.length + 1 + more} in folder, ${sentN} sent, ${readN} read`)}</div>${rows.join('')}</div>`;
+  }
+  /** The skill file a tool call read, for its row in the conversation (`skillReads`). */
+  const skillReadOf = (n, k) => (state.skillReads || []).find((r) => r && Number(r.turn) === Number(n) && Number(r.call) === Number(k)) || null;
+
   /** One skill: its body node (when it has one) or, for an `off` skill, its name alone. */
-  function skillRow(it, meta) {
+  function skillRow(it, meta, fileItems = []) {
     const id = (it && it.id) || (meta && meta.id) || '';
     const tw = 'skill/' + id;
     const open = panel.expanded.has(tw);
@@ -943,7 +993,7 @@ const ContextTree = (() => {
     const cost = it ? `<span class="ct-cost" title="${esc(STATE_LABEL[st] || st)}${it.tokens ? ' \u00b7 ' + num(it.tokens) + ' tokens when loaded' : ''}">${esc(short(it.tokens || 0))}</span>` : '<span class="ct-cost">\u2013</span>';
     return `<div class="cc-node cc-skill${open ? ' open' : ''}" data-skill-id="${esc(id)}">
       <div class="ct-item cc-row cc-g-skills ct-state-${esc(st)}" data-node="${esc(id)}">${meta ? twisty(tw, name) : noTwisty}${ctl}<span class="ct-title" title="${esc((meta && meta.description) || name)}">${esc(name)}</span><span class="cc-meta">${mode}${scriptBadge(meta)}${warn}</span>${cost}</div>
-      ${open && meta ? skillDetail(meta) : ''}
+      ${open && meta ? skillDetail(meta) + skillFiles(meta, it, fileItems) : ''}
     </div>`;
   }
   /** The Skills group: the catalog row, then every skill (also `off` ones, which have no node). */
@@ -953,21 +1003,24 @@ const ContextTree = (() => {
     const id = NS + 'grp/skills';
     const open = panel.expanded.has(id);
     const catalog = items.find((it) => it.id === 'sys/skills') || null;
-    const bodies = items.filter((it) => it.id !== 'sys/skills');
+    const bodies = items.filter((it) => it.id !== 'sys/skills' && !isSkillFileId(it.id));
+    // Extra file nodes go under their skill, not beside it.
+    const filesOf = (sid) => items.filter((it) => isSkillFileId(it.id) && skillOfFileId(it.id) === sid);
     const seen = new Set(bodies.map((it) => it.id));
     const offOnly = NS ? [] : metas.filter((m) => m && !seen.has(m.id));
     const sent = items.reduce((n, it) => n + sentOf(it), 0);
     const loaded = bodies.filter((it) => stateOf(it) === 'in').length;
+    const filesSent = items.filter((it) => isSkillFileId(it.id) && stateOf(it) === 'in').length;
     const total = bodies.length + offOnly.length;
     const warns = NS ? [] : (state.skillWarnings || []);
     const kids = open ? [
       catalog ? leafRow(catalog, `<span class="cc-meta"><span class="cc-badge" title="One line per skill, always sent unless unticked">catalog</span></span>`) : '',
-      ...bodies.map((it) => skillRow(it, skillMeta(it.id))),
+      ...bodies.map((it) => skillRow(it, skillMeta(it.id), filesOf(it.id))),
       ...offOnly.map((m) => skillRow(null, m)),
       warns.length ? `<ul class="cc-skill-list cc-skill-warn">${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '',
     ].join('') : '';
     return `<div class="cc-node cc-group cc-g-skills" data-group="skills">
-      <div class="cc-row cc-head">${twisty(id, 'Skills')}<span class="cc-dot"></span><span class="ct-title cc-group-name">Skills</span><span class="ct-cost">${loaded}/${total} \u00b7 ${esc(short(sent))}</span>${infoBtn('skills')}</div>
+      <div class="cc-row cc-head">${twisty(id, 'Skills')}<span class="cc-dot"></span><span class="ct-title cc-group-name">Skills</span><span class="ct-cost" title="${esc(`${loaded} of ${total} skills loaded${filesSent ? `, ${filesSent} extra file${filesSent === 1 ? '' : 's'} sent` : ''}`)}">${loaded}/${total}${filesSent ? ' +' + filesSent : ''} \u00b7 ${esc(short(sent))}</span>${infoBtn('skills')}</div>
       ${tip('skills')}
       ${open ? `<div class="cc-kids">${kids}</div>` : ''}
     </div>`;
@@ -1018,6 +1071,9 @@ const ContextTree = (() => {
     const args = part ? (part.argsText || asText(part.args)) : (node && node.title ? String(node.title).slice(name.length).trim() : '');
     const st = node ? stateOf(node) : (turnOut ? 'out' : 'in');
     const err = part && part.isError;
+    // A read_file of a skill file says which skill it belongs to.
+    const sr = skillReadOf(n, k);
+    const srBadge = sr ? `<span class="cc-badge cc-skill-readby" data-skill-node="${esc(sr.skill)}" title="${esc(`Reads ${sr.path} of the skill '${sr.name}'${sr.inContext ? '; its result is in the next request' : '; no longer sent'}`)}">skill: ${esc(sr.name)}</span>` : '';
     const body = open ? `<div class="cc-detail">
         ${args && args !== '{}' ? `<div class="cc-detail-k">Input</div><pre class="cc-pre">${esc(clip(args, 800))}</pre>` : ''}
         <div class="cc-detail-k">Result${err ? ' (error)' : ''}</div>
@@ -1025,7 +1081,7 @@ const ContextTree = (() => {
       </div>` : '';
     const ctl = node ? control(node) : `<span class="ct-sym" title="Follows its turn">${SYMBOL[st] || '\u00b7'}</span>`;
     return `<div class="cc-node cc-call ct-state-${esc(st)}" data-call="${esc(n + '/' + k)}">
-      <div class="ct-item cc-row cc-g-calls" data-node="${esc(node ? node.id : `turn/t${n}/call/${k}`)}">${twisty(id, name)}${ctl}<span class="ct-title"><span class="cc-tool">${esc(name)}</span> <span class="cc-args">${esc(clip(args.replace(/\s+/g, ' '), 60))}</span></span><span class="cc-meta">${err ? mi('alert', 'Tool error', null, 'cc-mi-bad') : ''}</span><span class="ct-cost">${node ? esc(costText(node)) : ''}</span></div>
+      <div class="ct-item cc-row cc-g-calls" data-node="${esc(node ? node.id : `turn/t${n}/call/${k}`)}">${twisty(id, name)}${ctl}<span class="ct-title"><span class="cc-tool">${esc(name)}</span> <span class="cc-args">${esc(clip(args.replace(/\s+/g, ' '), 60))}</span></span><span class="cc-meta">${srBadge}${err ? mi('alert', 'Tool error', null, 'cc-mi-bad') : ''}</span><span class="ct-cost">${node ? esc(costText(node)) : ''}</span></div>
       ${body}
     </div>`;
   }

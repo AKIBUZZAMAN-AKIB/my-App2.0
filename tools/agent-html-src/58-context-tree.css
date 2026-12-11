@@ -887,3 +887,18 @@ button.cc-cl-empty { cursor: pointer; color: var(--cc-always, #0ea5e9); }
 .cc-skill-mode + .cc-skill-mode { border-left: 1px solid var(--border); }
 .cc-skill-mode.on { background: color-mix(in srgb, var(--cc-skills) 22%, transparent); color: var(--foreground); font-weight: 600; }
 .cc-skill-mode:disabled { opacity: 0.5; cursor: default; }
+
+/* Skill files: every file of a skill folder under its skill (skills.rs fileList). */
+.cc-skill-files { padding: 0 6px 8px 22px; display: grid; gap: 1px; }
+.cc-skill-files > .cc-detail-k { padding-left: 12px; }
+.cc-skill-file .ct-title code { font-size: 0.6875rem; overflow-wrap: anywhere; }
+.cc-skill-file .cc-meta { display: inline-flex; gap: 4px; align-items: center; flex-wrap: nowrap; overflow: hidden; flex: 0 1 auto; min-width: 0; }
+.cc-skill-fsize { color: var(--muted-foreground); font-size: 0.625rem; white-space: nowrap; }
+.cc-skill-fstate { white-space: nowrap; }
+.cc-fs-sent, .cc-fs-read { background: color-mix(in srgb, var(--cc-skills) 22%, transparent); color: var(--foreground); }
+.cc-fs-readEarlier { color: var(--cc-summary); }
+.cc-fs-leftOut { text-decoration: line-through; color: var(--muted-foreground); }
+.cc-fs-notRead, .cc-fs-binary { color: var(--muted-foreground); }
+.cc-fs-row-binary .ct-title, .cc-fs-row-notRead .ct-title { opacity: 0.8; }
+.cc-skill-more .ct-title { color: var(--muted-foreground); font-style: italic; }
+.cc-skill-readby { white-space: nowrap; background: color-mix(in srgb, var(--cc-skills) 18%, transparent); }
