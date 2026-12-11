@@ -511,6 +511,74 @@ async function open(browser, { w = 390, feature = true } = {}) {
     check('unticking asks the engine with ctx.set exclude', list.ok === true && list.sent[0] && list.sent[0].payload.ops[0].action === 'exclude' && list.t5 === 'out', JSON.stringify(list));
     check('a refused change is said and the item keeps its state', list.refused === false && /locked/.test(list.err) && list.t2 === 'in', JSON.stringify(list));
 
+    // --------------------------------------------------------------- skills
+    // SKILL.md folders (skills.rs): a Skills group with the catalog row and one row
+    // per skill body, a box that asks the engine like any item, a red badge for
+    // scripts that cannot run here, and the per-skill mode (auto / on / off).
+    const sk = await page.evaluate(async () => {
+      const CT = window.__contextTree;
+      const sent = [];
+      window.__runtime = {
+        action: async (name, payload) => {
+          sent.push({ name, payload });
+          if (name === 'ctx.set') { const op = payload.ops[0]; return { ok: true, results: [{ id: op.id, ok: true, state: op.action === 'exclude' ? 'out' : 'in' }] }; }
+          if (name === 'ctx.skillMode') return { skill: payload.skill, mode: payload.mode, id: 'sys/skill.' + payload.skill };
+          if (name === 'ctx.tree') return {};
+          return { settings: { enabled: true, thresholdPercent: 70 } };
+        },
+      };
+      CT.onEvent('context.tree', { rev: 30, items: [
+        { id: 'sys/core', kind: 'sysPart', title: 'Core', state: 'in', pin: 'locked', tokens: 900 },
+        { id: 'sys/skills', kind: 'sysPart', title: 'Skills catalog', state: 'in', pin: 'none', tokens: 120 },
+        { id: 'sys/skill.pdf-processing', kind: 'sysPart', title: 'Skill: pdf-processing', state: 'out', pin: 'none', tokens: 2400, source: 'skill' },
+        { id: 'sys/skill.notes', kind: 'sysPart', title: 'Skill: notes', state: 'in', pin: 'none', tokens: 300, source: 'skill' },
+        { id: 'turn/t1', kind: 'turn', title: 'hi', state: 'in', pin: 'none', tokens: 50 },
+      ], skills: [
+        { id: 'sys/skill.pdf-processing', name: 'pdf-processing', description: 'Extract text from PDFs <b>now</b>', source: 'workspace', file: 'skills/pdf-processing/SKILL.md', mode: 'auto', allowedTools: ['Read'], scripts: [{ path: 'skills/pdf-processing/scripts/x.py', kind: 'python' }], scriptKinds: ['python'], warnings: [] },
+        { id: 'sys/skill.notes', name: 'notes', description: 'Take notes', source: 'claude', file: '.claude/skills/notes/SKILL.md', mode: 'on', scripts: [], scriptKinds: [], warnings: ['name does not match its folder'] },
+        { id: 'sys/skill.hidden', name: 'hidden', description: 'Off skill', source: 'agents', file: '.agents/skills/hidden/SKILL.md', mode: 'off', scripts: [], scriptKinds: [], warnings: [] },
+      ], skillWarnings: ['skills/empty: no SKILL.md in the folder; skipped'] });
+      CT.open(null, 'items');
+      await new Promise((r) => setTimeout(r, 60));
+      const root = document.querySelector('.cc-card') || document.querySelector('.ct-panel');
+      const grpTw = root.querySelector('[data-group="skills"] [data-tw]');
+      const hadGroup = !!root.querySelector('[data-group="skills"]');
+      if (grpTw && !root.querySelector('[data-group="skills"] .cc-kids')) grpTw.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const g = root.querySelector('[data-group="skills"]');
+      const rows = g ? [...g.querySelectorAll('.cc-skill')].map((e) => e.dataset.skillId) : [];
+      const catalogBox = !!(g && g.querySelector('.ct-check[data-id="sys/skills"]'));
+      const pdfBox = g && g.querySelector('.ct-check[data-id="sys/skill.pdf-processing"]');
+      const badge = (g && g.querySelector('[data-skill-id="sys/skill.pdf-processing"] .cc-skill-scripts') || {}).textContent || '';
+      const noBadge = !(g && g.querySelector('[data-skill-id="sys/skill.notes"] .cc-skill-scripts'));
+      const offRow = g && g.querySelector('[data-skill-id="sys/skill.hidden"]');
+      const offHasBox = !!(offRow && offRow.querySelector('.ct-check'));
+      const groupWarn = /no SKILL\.md/.test(g ? g.textContent : '');
+      const inRules = !!root.querySelector('[data-group="rules"] [data-node="sys/skills"]');
+      const ok = await CT.setItem('sys/skill.pdf-processing', true);
+      const pdfState = CT.state().items.find((x) => x.id === 'sys/skill.pdf-processing').state;
+      // Details: description escaped, and the mode buttons.
+      const tw = root.querySelector('[data-skill-id="sys/skill.pdf-processing"] [data-tw]');
+      if (tw) tw.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const detail = root.querySelector('[data-skill-id="sys/skill.pdf-processing"] .cc-skill-detail');
+      const escaped = detail ? !detail.querySelector('b') && /<b>now<\/b>/.test(detail.textContent) : false;
+      const offBtn = detail && detail.querySelector('[data-skill-mode="off"]');
+      if (offBtn) offBtn.click();
+      await new Promise((r) => setTimeout(r, 80));
+      const modeCall = sent.find((x) => x.name === 'ctx.skillMode');
+      const modeNow = (CT.state().skills || []).find((s) => s.name === 'pdf-processing').mode;
+      return { hadGroup, rows, catalogBox, pdfBox: !!pdfBox, badge, noBadge, offRow: !!offRow, offHasBox, groupWarn, inRules, ok, pdfState, escaped, modeCall: modeCall && modeCall.payload, modeNow, set: sent.filter((x) => x.name === 'ctx.set').map((x) => x.payload.ops[0]) };
+    });
+    check('skills: a Skills group lists every skill, off ones too', sk.hadGroup && JSON.stringify(sk.rows) === '["sys/skill.pdf-processing","sys/skill.notes","sys/skill.hidden"]', JSON.stringify(sk));
+    check('skills: the catalog and each body have a box; an off skill has none', sk.catalogBox && sk.pdfBox && sk.offRow && !sk.offHasBox, JSON.stringify(sk));
+    check('skills: the catalog row is in Skills, not in Rules', !sk.inRules, JSON.stringify(sk));
+    check('skills: a skill with python scripts gets a "cannot run" badge, others none', /python/.test(sk.badge) && /can't run/.test(sk.badge) && sk.noBadge, JSON.stringify(sk));
+    check('skills: discovery warnings are shown in the group', sk.groupWarn, JSON.stringify(sk));
+    check('skills: ticking a skill asks the engine with ctx.set include', sk.ok === true && sk.pdfState === 'in' && sk.set.some((o) => o.id === 'sys/skill.pdf-processing' && o.action === 'include'), JSON.stringify(sk));
+    check('skills: the description is escaped text', sk.escaped, JSON.stringify(sk));
+    check('skills: the mode buttons ask the engine with ctx.skillMode', sk.modeCall && sk.modeCall.skill === 'pdf-processing' && sk.modeCall.mode === 'off' && sk.modeNow === 'off', JSON.stringify(sk));
+
     // ---------------------------------------------------------------- layout
     // The context card opens from the brain button in the top bar, as a sheet below
     // the header: never in the message list, no old chip left in the composer, and

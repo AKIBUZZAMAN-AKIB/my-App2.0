@@ -31,7 +31,7 @@ const ContextTree = (() => {
   };
   const ACTOR_LABEL = { model: 'Model', policy: 'Engine policy', user: 'You', engine: 'Engine' };
 
-  let state = { rev: 0, counts: null, tokens: null, items: [], log: [], stage: '', model: '', memory: null, requests: null, checklists: { user: [], ai: [] } };
+  let state = { rev: 0, counts: null, tokens: null, items: [], log: [], stage: '', model: '', memory: null, requests: null, checklists: { user: [], ai: [] }, skills: [], skillWarnings: [] };
   /** Memory rows waiting for the engine's answer: rid -> action. */
   const pendingMem = new Map();
   // null = the engine has not told us yet, so the panel shows the tree (the
@@ -119,6 +119,9 @@ const ContextTree = (() => {
         requests: p.requests && typeof p.requests === 'object' && Array.isArray(p.requests.turns) ? p.requests : state.requests,
         // The person's checklists and the model's own (store.rs ucl/…, cat/…, task/pick).
         checklists: p.checklists && typeof p.checklists === 'object' ? p.checklists : (state.checklists || { user: [], ai: [] }),
+        // The workspace skills (skills.rs): every SKILL.md with its mode, source and scripts.
+        skills: Array.isArray(p.skills) ? p.skills : (state.skills || []),
+        skillWarnings: Array.isArray(p.skillWarnings) ? p.skillWarnings : (state.skillWarnings || []),
       };
       if (p.settings) applySettings(p.settings);
       else if (typeof p.enabled === 'boolean') settings = { enabled: true, thresholdPercent: settings ? settings.thresholdPercent : null };
@@ -661,6 +664,7 @@ const ContextTree = (() => {
   const policyOn = () => { try { const p = policyApi(); return !!(p && p.available()); } catch (e) { return false; } };
   const tabList = () => BASE_TABS.filter(([id]) => id !== 'policy' || policyOn());
   const INFO = {
+    skills: 'Skills are folders with a SKILL.md (Claude Code / Agent Skills format) in the workspace: skills/, .claude/skills/ or .agents/skills/. The catalog row is the one-line list the model always sees; each skill below is its full instructions, sent only while ticked. The model ticks one with skill_load when a task needs it. Auto lets the model decide, On sends it in every chat, Off hides it. A red badge means the skill ships Python or Node scripts: they never run here (iOS cannot start processes; Android has no python/node), so the model reads them for their logic instead.',
     mycl: 'Checklists you make. + makes one (a title, an optional token cap); Select rows, then the list icon, files them in one. Untick a list to leave all its items out; a cap sends its items in order until it is full. Deleting a list puts its items back where they were.',
     aicl: 'Categories and task picks the model made with ctx. Untick one to leave its items out (a task pick off means the task runs with full context). Tap the spark to see why the model made it.',
     meter: 'Tokens the next request carries, by kind, against the model\u2019s window. Below, tick an item to include it and untick to leave it out; nothing is deleted. \u25cf in \u00b7 \u25cb out \u00b7 \u25d0 note only \u00b7 \u2726 replaced by a summary \u00b7 \u26bf locked.',
@@ -682,6 +686,7 @@ const ContextTree = (() => {
   // Colour groups, in the order they are listed and drawn in the bar.
   const GROUPS = [
     ['rules', 'Rules'],
+    ['skills', 'Skills'],
     ['memory', 'Memory'],
     ['summary', 'Summaries'],
     ['turns', 'Turns'],
@@ -697,6 +702,7 @@ const ContextTree = (() => {
     return KIND_OF_PREFIX[id.split('/')[0]] || 'other';
   }
   function groupOf(it) {
+    if (isSkillId(it && it.id)) return 'skills';
     const k = kindOf(it);
     if (k === 'sysPart' || k === 'strategy' || k === 'system') return 'rules';
     if (k === 'summary' || k === 'tempSummary') return 'summary';
@@ -724,7 +730,10 @@ const ContextTree = (() => {
   const pk = (it) => `${(it && it._key) || ''}|${it && it.id}`;
   const stateOf = (it) => (pendingSet.has(pk(it)) ? pendingSet.get(pk(it)) : (it.state || 'out'));
   const sentOf = (it) => { const st = stateOf(it); return st === 'in' ? (it.tokens || 0) : st === 'note' ? noteCost(it) : 0; };
-  const switchable = (it) => it.pin !== 'locked' && it.pin !== 'policy' && it.kind !== 'system' && !String(it.id || '').startsWith('sys/');
+  /** The skill catalog (`sys/skills`) and each skill body (`sys/skill.<name>`), skills.rs. */
+  const isSkillId = (id) => { const v = String(id || ''); return v === 'sys/skills' || v.startsWith('sys/skill.'); };
+  // Skill nodes are the one part of `sys/` the person (and the model) may switch.
+  const switchable = (it) => it.pin !== 'locked' && it.pin !== 'policy' && it.kind !== 'system' && (!String(it.id || '').startsWith('sys/') || isSkillId(it.id));
   const cssId = (id) => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
   const clip = (t, n) => { const v = String(t == null ? '' : t); return v.length > n ? v.slice(0, n) + '\u2026' : v; };
   const asText = (v) => { if (v == null) return ''; if (typeof v === 'string') return v; try { return JSON.stringify(v, null, 1); } catch (e) { return String(v); } };
@@ -877,6 +886,107 @@ const ContextTree = (() => {
       ${legend ? `<ul class="cc-legend">${legend}</ul>` : ''}
       ${selectionLine()}
     </div>`;
+  }
+
+  /* ---------- Skills: SKILL.md folders (skills.rs) ----------
+     The catalog row (`sys/skills`) and one row per skill body (`sys/skill.<id>`),
+     ticked with the same ctx.set as every other item. Each skill also has a
+     standing mode for every chat (auto / on / off) kept by the engine. */
+  const SKILL_MODES = [['auto', 'Auto', 'The model loads it when a task needs it'], ['on', 'On', 'Sent in every chat'], ['off', 'Off', 'Hidden from the model']];
+  const SKILL_SOURCE = { workspace: 'skills/', claude: '.claude/skills/', agents: '.agents/skills/' };
+  /** The engine's metadata for a skill node id (`sys/skill.<id>`). */
+  const skillMeta = (id) => (state.skills || []).find((s) => s && s.id === id) || null;
+  /** A red badge when a skill ships scripts this device cannot run. */
+  function scriptBadge(meta) {
+    const kinds = (meta && Array.isArray(meta.scriptKinds)) ? meta.scriptKinds : [];
+    if (!kinds.length) return '';
+    const n = Array.isArray(meta.scripts) ? meta.scripts.length : kinds.length;
+    const t = `${n} script${n === 1 ? '' : 's'} (${kinds.join(', ')}) cannot run on this device: iOS cannot start processes and Android has no python/node. Scripts never run by themselves; the model reads them for their logic.`;
+    return `<span class="cc-badge cc-bad cc-skill-scripts" title="${esc(t)}" aria-label="${esc(t)}">${esc(kinds.join('/'))} \u00b7 can't run</span>`;
+  }
+  function skillModeSeg(meta) {
+    const mode = (meta && meta.mode) || 'auto';
+    return `<span class="cc-skill-modes" role="group" aria-label="Mode for every chat">${SKILL_MODES.map(([m, label, hint]) => `<button type="button" class="cc-skill-mode${m === mode ? ' on' : ''}" data-skill="${esc(meta.name)}" data-skill-mode="${m}" aria-pressed="${m === mode}" title="${esc(hint)}"${busy ? ' disabled' : ''}>${esc(label)}</button>`).join('')}</span>`;
+  }
+  function skillDetail(meta) {
+    const rows = [];
+    if (meta.description) rows.push(`<p class="cc-skill-desc">${esc(meta.description)}</p>`);
+    const kv = [];
+    kv.push(['File', meta.file]);
+    if (meta.source) kv.push(['Source', SKILL_SOURCE[meta.source] || meta.source]);
+    if (Array.isArray(meta.allowedTools) && meta.allowedTools.length) kv.push(['Tools', meta.allowedTools.join(', ')]);
+    if (meta.license) kv.push(['License', meta.license]);
+    if (meta.compatibility) kv.push(['Needs', meta.compatibility]);
+    if (meta.argumentHint) kv.push(['Arguments', meta.argumentHint]);
+    if (meta.files) kv.push(['Files', String(meta.files)]);
+    if (meta.modelInvocable === false) kv.push(['Start', 'By you only (disable-model-invocation)']);
+    rows.push(`<dl class="cc-skill-kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(clip(v, 300))}</dd>`).join('')}</dl>`);
+    if (Array.isArray(meta.scripts) && meta.scripts.length) {
+      rows.push(`<div class="cc-detail-k">Scripts (read only, never run)</div><ul class="cc-skill-list">${meta.scripts.slice(0, 20).map((x) => `<li><code>${esc(x.path)}</code> <span class="cc-badge">${esc(x.kind)}</span></li>`).join('')}</ul>`);
+    }
+    if (Array.isArray(meta.warnings) && meta.warnings.length) {
+      rows.push(`<div class="cc-detail-k">Warnings</div><ul class="cc-skill-list cc-skill-warn">${meta.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`);
+    }
+    rows.push(skillModeSeg(meta));
+    return `<div class="cc-detail cc-skill-detail">${rows.join('')}</div>`;
+  }
+  /** One skill: its body node (when it has one) or, for an `off` skill, its name alone. */
+  function skillRow(it, meta) {
+    const id = (it && it.id) || (meta && meta.id) || '';
+    const tw = 'skill/' + id;
+    const open = panel.expanded.has(tw);
+    const st = it ? stateOf(it) : 'out';
+    const name = (meta && meta.name) || String((it && it.title) || id).replace(/^Skill:\s*/, '');
+    const warn = meta && Array.isArray(meta.warnings) && meta.warnings.length ? `<span class="cc-badge cc-skill-warnmi" title="${esc(meta.warnings.join('\n'))}">${meta.warnings.length} warning${meta.warnings.length === 1 ? '' : 's'}</span>` : '';
+    const mode = meta && meta.mode && meta.mode !== 'auto' ? `<span class="cc-badge${meta.mode === 'on' ? ' cc-always' : ''}" title="Mode for every chat">${esc(meta.mode)}</span>` : '';
+    const ctl = it ? control(it) : `<span class="ct-sym" title="Off: hidden from the model" aria-label="Off">${SYMBOL.out || '\u00b7'}</span>`;
+    const cost = it ? `<span class="ct-cost" title="${esc(STATE_LABEL[st] || st)}${it.tokens ? ' \u00b7 ' + num(it.tokens) + ' tokens when loaded' : ''}">${esc(short(it.tokens || 0))}</span>` : '<span class="ct-cost">\u2013</span>';
+    return `<div class="cc-node cc-skill${open ? ' open' : ''}" data-skill-id="${esc(id)}">
+      <div class="ct-item cc-row cc-g-skills ct-state-${esc(st)}" data-node="${esc(id)}">${meta ? twisty(tw, name) : noTwisty}${ctl}<span class="ct-title" title="${esc((meta && meta.description) || name)}">${esc(name)}</span><span class="cc-meta">${mode}${scriptBadge(meta)}${warn}</span>${cost}</div>
+      ${open && meta ? skillDetail(meta) : ''}
+    </div>`;
+  }
+  /** The Skills group: the catalog row, then every skill (also `off` ones, which have no node). */
+  function skillsBlock(items) {
+    const metas = state.skills || [];
+    if (!items.length && !metas.length) return '';
+    const id = NS + 'grp/skills';
+    const open = panel.expanded.has(id);
+    const catalog = items.find((it) => it.id === 'sys/skills') || null;
+    const bodies = items.filter((it) => it.id !== 'sys/skills');
+    const seen = new Set(bodies.map((it) => it.id));
+    const offOnly = NS ? [] : metas.filter((m) => m && !seen.has(m.id));
+    const sent = items.reduce((n, it) => n + sentOf(it), 0);
+    const loaded = bodies.filter((it) => stateOf(it) === 'in').length;
+    const total = bodies.length + offOnly.length;
+    const warns = NS ? [] : (state.skillWarnings || []);
+    const kids = open ? [
+      catalog ? leafRow(catalog, `<span class="cc-meta"><span class="cc-badge" title="One line per skill, always sent unless unticked">catalog</span></span>`) : '',
+      ...bodies.map((it) => skillRow(it, skillMeta(it.id))),
+      ...offOnly.map((m) => skillRow(null, m)),
+      warns.length ? `<ul class="cc-skill-list cc-skill-warn">${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '',
+    ].join('') : '';
+    return `<div class="cc-node cc-group cc-g-skills" data-group="skills">
+      <div class="cc-row cc-head">${twisty(id, 'Skills')}<span class="cc-dot"></span><span class="ct-title cc-group-name">Skills</span><span class="ct-cost">${loaded}/${total} \u00b7 ${esc(short(sent))}</span>${infoBtn('skills')}</div>
+      ${tip('skills')}
+      ${open ? `<div class="cc-kids">${kids}</div>` : ''}
+    </div>`;
+  }
+  /** The person's standing choice for one skill (every chat); this chat follows at once. */
+  function setSkillMode(name, mode) {
+    const send = ctxSend();
+    if (!send || !name) return Promise.resolve(false);
+    return Promise.resolve(send('ctx.skillMode', { skill: name, mode }))
+      .then((r) => {
+        if (!r || r.ok === false || r.error) throw new Error((r && (r.error || r.text)) || 'The engine refused the change.');
+        const m = (state.skills || []).find((s) => s && s.name === name);
+        if (m) m.mode = mode;
+        if (lastError && lastError.what === 'skill') lastError = null;
+        say(mode === 'on' ? `${name}: sent in every chat` : mode === 'off' ? `${name}: hidden from the model` : `${name}: the model decides`);
+        return true;
+      })
+      .catch((e) => { lastError = { what: 'skill', message: String((e && e.message) || e) }; return false; })
+      .finally(() => { paint(true); refresh(); });
   }
 
   /** One engine item as a leaf row. */
@@ -1127,7 +1237,7 @@ const ContextTree = (() => {
    * memory, and its turns in order with each range summary right after the
    * turns it covers. */
   function convParts(items, turns, segs) {
-    const plain = { rules: [], memory: [] };
+    const plain = { rules: [], skills: [], memory: [] };
     const turnNodes = new Map(), parts = new Map(), results = new Map(), sums = [];
     let memNode = null;
     for (const it of items) {
@@ -1439,7 +1549,7 @@ const ContextTree = (() => {
     const convo = shown.length
       ? `<div class="cc-node cc-group cc-g-turns" data-group="turns"><div class="cc-row cc-head">${twisty('grp/turns', 'conversations')}<span class="cc-dot"></span><span class="ct-title cc-group-name">Conversations</span><span class="ct-cost">${list.length}</span>${infoBtn('turn')}</div>${tip('turn')}${panel.expanded.has('grp/turns') ? `<div class="cc-kids">${shown.map((t) => convNode(t, cur, q)).join('')}${more}</div>` : ''}</div>`
       : '';
-    return groupBlock('rules', 'Rules', q.plain.rules) + clGroups() + groupBlock('memory', 'Memory', q.plain.memory) + memoryTree() + convo;
+    return groupBlock('rules', 'Rules', q.plain.rules) + skillsBlock(q.plain.skills) + clGroups() + groupBlock('memory', 'Memory', q.plain.memory) + memoryTree() + convo;
   }
 
   // ── The chat memory as checklist groups (always on; memory_checklist.rs).
@@ -2246,6 +2356,7 @@ const ContextTree = (() => {
     const t = ev.target && ev.target.closest ? ev.target.closest('button') : null;
     if (!t) return;
     if (t.dataset.cpOpen) { const cp = policyApi(); if (cp) cp.open(); return; }
+    if (t.dataset.skillMode) { t.disabled = true; setSkillMode(t.dataset.skill, t.dataset.skillMode); return; }
     if (t.dataset.clNew != null) { openClForm('new', '', []); return; }
     if (t.dataset.clSave != null) { saveClForm(); return; }
     if (t.dataset.clCancel != null) { clForm = null; paint(true); return; }

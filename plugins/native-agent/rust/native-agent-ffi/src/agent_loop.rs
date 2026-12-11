@@ -636,6 +636,28 @@ async fn run_agent_turn_inner(
     } else {
         system_prompt
     };
+    // Skills (skills.rs): Claude Code style SKILL.md folders in the workspace.
+    // Found once per turn so the prompt stays the same across its requests;
+    // the catalog joins the prompt, each body is an OnDemand checklist node.
+    // Off where the session allow-list or the user's permissions leave out
+    // `skill_load` (a cron skill with its own tool list, a disabled tool).
+    let skills_enabled = allowed_tools
+        .as_ref()
+        .is_none_or(|allowed| allowed.contains(crate::skills::SKILL_TOOL))
+        && db_permissions
+            .get(crate::skills::SKILL_TOOL)
+            .is_none_or(|(_, enabled)| *enabled);
+    let skill_set = if skills_enabled {
+        crate::skills::discover(&ctx.config.workspace_path)
+    } else {
+        crate::skills::SkillSet::default()
+    };
+    let skill_prefs = if skill_set.is_empty() {
+        Default::default()
+    } else {
+        crate::skills::load_prefs_at(&ctx.config.db_path)
+    };
+    let system_prompt = crate::skills::with_catalog(system_prompt, &skill_set, &skill_prefs);
     // The turn being answered (1-based over the stored transcript), for
     // stored tool results.
     let current_turn = crate::turn_memory::split_turns(&messages).len().max(1) as u32;
@@ -812,6 +834,10 @@ async fn run_agent_turn_inner(
         // is part of the checklist (memory_checklist.rs), so the separate
         // `memory_inspect` tool is gone. `enabled` is false only when the
         // database cannot be opened; then nothing below changes the request.
+        if !skill_set.is_empty() {
+            tools.retain(|tool| tool.name != crate::skills::SKILL_TOOL);
+            tools.push(crate::skills::tool_definition());
+        }
         let tree_enabled =
             crate::context_tree::wiring::enabled(&ctx.config.db_path, &ctx.session_key);
         // The tool is offered only while the tree is on. It is added after the
@@ -977,6 +1003,12 @@ async fn run_agent_turn_inner(
                 // Summarized turns the user chose to send as written (absolute numbers).
                 let tree_raw: std::collections::BTreeSet<u32> =
                     tree_nums.restored().iter().copied().collect();
+                // One OnDemand node per skill body (`sys/skill.<id>`).
+                items.extend(crate::skills::tree_items(
+                    &skill_set,
+                    &skill_prefs,
+                    &|text: &str| meter.text(text),
+                ));
                 items.extend(crate::context_tree::wiring::summary_items(
                     &messages,
                     &meter,
@@ -1019,7 +1051,18 @@ async fn run_agent_turn_inner(
                     tree_turns_total,
                     newest_user.as_deref(),
                 ) {
-                    system_prompt = format!("{}\n\n{}", tree_prompt_base.as_str(), parts.prompt);
+                    // Skills: the bodies whose node is in join the prompt; an
+                    // unticked catalog leaves it.
+                    let skill_base = if skill_set.is_empty() {
+                        tree_prompt_base.clone()
+                    } else {
+                        crate::skills::compose(
+                            &tree_prompt_base,
+                            &skill_set,
+                            &crate::skills::node_states(&ctx.config.db_path, &ctx.session_key),
+                        )
+                    };
+                    system_prompt = format!("{}\n\n{}", skill_base, parts.prompt);
                     // A summarized turn the user asked to send as written is an
                     // explicit choice: the checklist's turn state does not drop it
                     // (its single tool calls can still be taken out).
@@ -1062,13 +1105,17 @@ async fn run_agent_turn_inner(
                     event_bus::emit(
                         ctx.callback.as_deref(),
                         "context.tree",
-                        &crate::context_tree::wiring::snapshot(
-                            &ctx.config.db_path,
-                            &ctx.session_key,
-                            Some(&parts),
-                            tree_window,
-                            &tree_model,
-                        ),
+                        &{
+                            let mut snap = crate::context_tree::wiring::snapshot(
+                                &ctx.config.db_path,
+                                &ctx.session_key,
+                                Some(&parts),
+                                tree_window,
+                                &tree_model,
+                            );
+                            crate::skills::annotate_with(&mut snap, &skill_set, &skill_prefs);
+                            snap
+                        },
                     );
                 }
                 // The prompt grew by the checklist: count the budget again with it.
@@ -2427,6 +2474,43 @@ async fn run_agent_turn_inner(
                 continue;
             }
 
+            if !skill_set.is_empty() && tool_call.name == crate::skills::SKILL_TOOL {
+                event_bus::emit_tool_use(
+                    callback,
+                    &tool_call.name,
+                    &tool_call.id,
+                    &tool_call.input,
+                    &ctx.session_key,
+                );
+                // With the tree on, the body node is included through the
+                // checklist's own batch and joins the next request's prompt;
+                // otherwise the instructions come back in the result.
+                let db_path = ctx.config.db_path.clone();
+                let session_key = ctx.session_key.clone();
+                let include = move |node_id: &str| {
+                    crate::skills::include_node(&db_path, &session_key, node_id, policy_now_ms())
+                };
+                let (content, is_error) = crate::skills::answer_load(
+                    &skill_set,
+                    &skill_prefs,
+                    &tool_call.input,
+                    if tree_enabled { Some(&include) } else { None },
+                );
+                event_bus::emit_tool_result(
+                    callback,
+                    &tool_call.name,
+                    &tool_call.id,
+                    &serde_json::json!({ "content": content, "isError": is_error }),
+                    &ctx.session_key,
+                );
+                tool_results.push(ContentBlock::ToolResult {
+                    tool_use_id: tool_call.id.clone(),
+                    content,
+                    is_error,
+                });
+                continue;
+            }
+
             // The model can fabricate a call that was omitted from the schema.
             // Enforce the same allow-list at dispatch time; hiding a tool from
             // the prompt is not an authorization boundary.
@@ -3107,13 +3191,17 @@ async fn run_agent_turn_inner(
                     event_bus::emit(
                         callback,
                         "context.tree",
-                        &crate::context_tree::wiring::snapshot(
-                            &ctx.config.db_path,
-                            &ctx.session_key,
-                            None,
-                            tree_window,
-                            &tree_model,
-                        ),
+                        &{
+                            let mut snap = crate::context_tree::wiring::snapshot(
+                                &ctx.config.db_path,
+                                &ctx.session_key,
+                                None,
+                                tree_window,
+                                &tree_model,
+                            );
+                            crate::skills::annotate_with(&mut snap, &skill_set, &skill_prefs);
+                            snap
+                        },
                     );
                 }
             }
@@ -4290,6 +4378,11 @@ pub(crate) fn requires_approval(
     // writes notes in the tree's own index); it deletes nothing and leaves the
     // device untouched, so it runs without a prompt unless the user set one.
     if tool_name == crate::context_tree::tools::CTX_TOOL {
+        return false;
+    }
+    // `skill_load` only reads a SKILL.md and switches a checklist node; it
+    // never runs a script.
+    if tool_name == crate::skills::SKILL_TOOL {
         return false;
     }
     // Fallback for tools not yet in DB: builtin read-only = allow, MCP = ask

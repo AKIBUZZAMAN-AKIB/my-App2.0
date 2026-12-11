@@ -69,6 +69,15 @@ pub fn parts() -> Vec<Part> {
             marker: "## Chat memory",
             locked: false,
         },
+        // The skill catalog (skills.rs): one line per skill. Default/auto: in
+        // unless the person or the model takes it out. Each skill's body is
+        // its own OnDemand node, `sys/skill.<id>` (skills::tree_items).
+        Part {
+            id: "skills",
+            title: "Skills catalog",
+            marker: crate::skills::CATALOG_MARKER,
+            locked: false,
+        },
         Part {
             id: "context",
             title: "Context window rules",

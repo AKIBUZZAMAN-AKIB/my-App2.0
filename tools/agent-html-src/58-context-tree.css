@@ -297,8 +297,8 @@
 .cc-card .cc-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 8px 10px 10px; }
 
 /* colour groups: one hue per kind, used by the bar, the dots and the row edge */
-.cc-card { --cc-rules: #8b8f98; --cc-memory: #3fa7a0; --cc-summary: #c08a2e; --cc-turns: #5b8def; --cc-calls: #9b6bdf; --cc-results: #d0607a; }
-.cc-g-rules { --cc-c: var(--cc-rules); } .cc-g-memory { --cc-c: var(--cc-memory); } .cc-g-summary { --cc-c: var(--cc-summary); }
+.cc-card { --cc-rules: #8b8f98; --cc-skills: #4f9d5d; --cc-memory: #3fa7a0; --cc-summary: #c08a2e; --cc-turns: #5b8def; --cc-calls: #9b6bdf; --cc-results: #d0607a; }
+.cc-g-rules { --cc-c: var(--cc-rules); } .cc-g-skills { --cc-c: var(--cc-skills); } .cc-g-memory { --cc-c: var(--cc-memory); } .cc-g-summary { --cc-c: var(--cc-summary); }
 .cc-g-turns { --cc-c: var(--cc-turns); } .cc-g-calls { --cc-c: var(--cc-calls); } .cc-g-results { --cc-c: var(--cc-results); }
 
 .cc-i { flex: none; width: 22px; height: 22px; min-height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: transparent; color: var(--muted-foreground); font: italic 600 12px/20px Georgia, serif; cursor: pointer; position: relative; }
@@ -867,3 +867,23 @@ button.cc-cl-empty { cursor: pointer; color: var(--cc-always, #0ea5e9); }
 .cc-clform-cap { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 6px; border-radius: 7px; background: var(--background, #fff); color: var(--muted-foreground); }
 .cc-clform-cap input { width: 44px; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .cc-selbar-ico { padding: 0 8px; }
+
+/* Skills group (skills.rs): SKILL.md folders, their mode and script badge. */
+.cc-skill .ct-title { min-width: 3.5em; }
+.cc-skill .cc-meta { display: inline-flex; gap: 4px; align-items: center; flex-wrap: nowrap; overflow: hidden; flex: 0 1 auto; min-width: 0; }
+.cc-skill-warnmi { color: var(--cc-summary); white-space: nowrap; }
+.cc-skill-src { font-family: var(--font-mono, ui-monospace, monospace); }
+.cc-skill-scripts { white-space: nowrap; }
+.cc-skill-detail { padding: 6px 10px 10px 34px; display: grid; gap: 6px; }
+.cc-skill-desc { margin: 0; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1.35; }
+.cc-skill-kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; font-size: 0.6875rem; }
+.cc-skill-kv dt { color: var(--muted-foreground); }
+.cc-skill-kv dd { margin: 0; overflow-wrap: anywhere; }
+.cc-skill-list { margin: 0; padding-left: 16px; font-size: 0.6875rem; display: grid; gap: 2px; }
+.cc-skill-list code { font-size: 0.6875rem; overflow-wrap: anywhere; }
+.cc-skill-warn { color: var(--cc-summary); }
+.cc-skill-modes { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; justify-self: start; }
+.cc-skill-mode { border: 0; background: transparent; color: var(--muted-foreground); font-size: 0.6875rem; padding: 3px 10px; cursor: pointer; }
+.cc-skill-mode + .cc-skill-mode { border-left: 1px solid var(--border); }
+.cc-skill-mode.on { background: color-mix(in srgb, var(--cc-skills) 22%, transparent); color: var(--foreground); font-weight: 600; }
+.cc-skill-mode:disabled { opacity: 0.5; cursor: default; }

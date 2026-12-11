@@ -21,6 +21,7 @@ pub mod protocol_drivers;
 pub mod provider_catalog;
 pub mod read_budget;
 pub mod runtime_config;
+pub mod skills;
 pub mod subagents;
 pub mod tokens;
 pub mod tool_rules;
@@ -1527,6 +1528,8 @@ impl NativeAgentHandle {
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string())
                 })
+                // `@skill:<name>` links a workspace SKILL.md (skills.rs).
+                .map(|p| skills::resolve_cron_prompt(&self.config.workspace_path, &p))
                 .unwrap_or_default(),
             max_turns: launch
                 .get("maxTurns")
@@ -2673,7 +2676,69 @@ pub(crate) fn memory_action(
             // state and tokens, the counts, and the policy/model log. The same
             // payload the engine pushes as a `context.tree` event after a request.
             let window = req.get("window").and_then(|v| v.as_u64()).unwrap_or(0);
-            context_tree::wiring::snapshot_on(conn, key, None, window, "")
+            let mut snap = context_tree::wiring::snapshot_on(conn, key, None, window, "");
+            // The Skills group: every SKILL.md in the workspace with its mode,
+            // source and scripts (skills.rs).
+            skills::annotate_with(&mut snap, &skills::discover(ws), &skills::load_prefs(conn));
+            snap
+        }
+        "ctx.skills" => {
+            // The Skills group alone (also the person's per-skill modes).
+            let mut out = serde_json::json!({});
+            skills::annotate_with(&mut out, &skills::discover(ws), &skills::load_prefs(conn));
+            out
+        }
+        "ctx.skillMode" => {
+            // The person's standing choice for one skill, every chat:
+            // `auto` (catalog; the model loads it), `on` (loaded in every chat),
+            // `off` (hidden, refused). This chat follows at once.
+            let set = skills::discover(ws);
+            let raw = req.get("skill").and_then(|v| v.as_str()).unwrap_or("");
+            let skill = set
+                .find(raw)
+                .ok_or_else(|| err(format!("No skill named '{raw}'.")))?;
+            let mode = req
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .and_then(skills::SkillMode::parse)
+                .ok_or_else(|| err("mode must be auto, on or off".into()))?;
+            skills::set_pref(conn, &skill.id, mode, now_millis()).map_err(|e| err(e.to_string()))?;
+            let mut applied = serde_json::Value::Null;
+            if !key.is_empty() {
+                context_tree::store::ensure_tables(conn).map_err(|e| err(e.to_string()))?;
+                let node = skill.node_id();
+                let exists = context_tree::store::load_nodes(conn, key)
+                    .map(|nodes| nodes.iter().any(|n| n.id.as_str() == node))
+                    .unwrap_or(false);
+                let action = match mode {
+                    skills::SkillMode::On => Some("include"),
+                    skills::SkillMode::Off => Some("exclude"),
+                    skills::SkillMode::Auto => None,
+                };
+                if let (true, Some(action)) = (exists, action) {
+                    let ops = context_tree::ops::parse_ops(
+                        &serde_json::json!([{ "id": node, "action": action }]),
+                    )
+                    .map_err(err)?;
+                    let env = context_tree::ops::BatchEnv {
+                        session_key: key,
+                        now_ms: now_millis(),
+                        now_turn: None,
+                        step: None,
+                        actor: "user",
+                        tool: "panel",
+                    };
+                    applied = context_tree::ops::apply_batch(conn, &env, &ops, None, false)
+                        .map_err(|e| err(e.to_string()))?
+                        .to_json();
+                }
+            }
+            serde_json::json!({
+                "skill": skill.name,
+                "id": skill.node_id(),
+                "mode": mode.as_str(),
+                "applied": applied,
+            })
         }
         "ctx.requests" => {
             // The request ledger alone: every model request per turn (how many,
@@ -7650,5 +7715,66 @@ mod session_continuity_e2e_tests {
             expected_history_plus("তৃতীয় প্রশ্ন")[..],
             "history unchanged"
         );
+    }
+}
+
+#[cfg(test)]
+mod skill_action_tests {
+    use super::*;
+
+    #[test]
+    fn checklist_skill_actions_are_routed() {
+        let ws = std::env::temp_dir().join(format!(
+            "native-agent-skill-actions-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let dir = ws.join("skills/report");
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: report\ndescription: Write the weekly report.\n---\nSteps.",
+        )
+        .unwrap();
+        std::fs::write(dir.join("scripts/build.py"), "print(1)").unwrap();
+        let ws = ws.to_str().unwrap().to_string();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+
+        let list = memory_action(&conn, &ws, "chat-s", "ctx.skills", &serde_json::json!({})).unwrap();
+        let skills = list["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0]["id"], "sys/skill.report");
+        assert_eq!(skills[0]["scriptKinds"], serde_json::json!(["python"]));
+        assert_eq!(skills[0]["mode"], "auto");
+
+        let set = memory_action(
+            &conn,
+            &ws,
+            "chat-s",
+            "ctx.skillMode",
+            &serde_json::json!({"skill": "report", "mode": "off"}),
+        )
+        .unwrap();
+        assert_eq!(set["mode"], "off");
+        let tree = memory_action(&conn, &ws, "chat-s", "ctx.tree", &serde_json::json!({})).unwrap();
+        assert_eq!(tree["skills"][0]["mode"], "off");
+
+        assert!(memory_action(
+            &conn,
+            &ws,
+            "chat-s",
+            "ctx.skillMode",
+            &serde_json::json!({"skill": "nope", "mode": "on"}),
+        )
+        .is_err());
+        assert!(memory_action(
+            &conn,
+            &ws,
+            "chat-s",
+            "ctx.skillMode",
+            &serde_json::json!({"skill": "report", "mode": "sometimes"}),
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

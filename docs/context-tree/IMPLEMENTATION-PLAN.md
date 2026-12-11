@@ -255,8 +255,8 @@ Rules:
 | `sys/folders`, `sys/large_files` | shared folders / large files prompts | Default | `files` |
 | `sys/tool_summaries` | `generate_tool_summaries(tools)` | Default | — |
 | `sys/tools.<group>` | **new** per-group usage notes | **OnDemand** | 12 groups from `40-permissions.js` |
-| `sys/skills` | **new** catalog (name + 1 line) | Default | `auto` |
-| `sys/skill.<name>` | **new** skill body | OnDemand | `auto` |
+| `sys/skills` | **done** catalog (name + 1 line), `skills.rs` `CATALOG_MARKER` | Default | `auto` |
+| `sys/skill.<name>` | **done** skill body, `skills::tree_items` / `skill_load` (see `SKILLS.bn.md`) | OnDemand | `auto` |
 | `sys/subagents`, `sys/team`, `sys/sessions` | `delegation_prompt`, `team_prompt`/`templates_prompt`, `session_prompt_section` | Default when their tools are offered | `agents` |
 
 **Group parity:** port `groupOf(name, mcpNames)` (`40-permissions.js:25–37`) to Rust and add a **drift test** that fails when the JS and Rust group tables disagree — exactly the pattern that caught the bridge allow-list drift in `ce361d0`. Unloading a part removes **text only**; tool schemas stay registered (approval/scheduler behaviour unchanged).

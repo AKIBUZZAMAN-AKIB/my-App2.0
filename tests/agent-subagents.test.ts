@@ -166,6 +166,18 @@ describe('NativeKit.agent.subagents', () => {
       await expect(NativeKit.agent.subagents({ action: 'ctx.requests' })).rejects.toThrow(/needs a sessionKey/);
       await expect(NativeKit.agent.subagents({ action: 'ctx.checklist', op: 'create' })).rejects.toThrow(/needs a sessionKey/);
     }
+    {
+      // The checklist's Skills group (skills.rs): the list and the per-skill mode reach
+      // the engine; the mode is kept for every chat, so a sessionKey is optional.
+      agent.subagents.mockClear();
+      await NativeKit.agent.subagents({ action: 'ctx.skills' });
+      await NativeKit.agent.subagents({ action: 'ctx.skillMode', sessionKey: 'chat-1', skill: 'pdf-processing', mode: 'on' });
+      await NativeKit.agent.subagents({ action: 'ctx.skillMode', skill: 'notes', mode: 'off' });
+      const sent = agent.subagents.mock.calls.map((c: any) => JSON.parse(c[0].requestJson));
+      expect(sent.map((r: any) => r.action)).toEqual(['ctx.skills', 'ctx.skillMode', 'ctx.skillMode']);
+      expect(sent[1]).toMatchObject({ sessionKey: 'chat-1', skill: 'pdf-processing', mode: 'on' });
+      expect(sent[2]).toMatchObject({ skill: 'notes', mode: 'off' });
+    }
   });
 
   it('routes the Context Policies actions (policy.*) to the engine', async () => {

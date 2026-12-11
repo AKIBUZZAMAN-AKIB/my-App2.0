@@ -2822,9 +2822,12 @@ async fn execute_cron_job(
         // a cheap one.
         model: job.model.clone(),
         provider: job.provider.clone(),
+        // A cron skill may link a workspace SKILL.md with a first line
+        // `@skill:<name>` (or `@skill:<path>.md`); a plain prompt is unchanged.
         system_prompt: job
             .system_prompt
-            .clone()
+            .as_deref()
+            .map(|p| crate::skills::resolve_cron_prompt(&config.workspace_path, p))
             .unwrap_or_else(|| "You are a helpful assistant running a scheduled task.".to_string()),
         // Likewise `max_turns` / `timeout_ms` from the skill row.
         max_turns: Some(

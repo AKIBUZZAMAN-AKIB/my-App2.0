@@ -281,7 +281,8 @@ const SUBAGENT_MEMORY_ACTIONS = [
  * were added to the engine without being added here, so the panel's ledger and
  * "My checklists" were rejected with 'subagents: unknown action'.
  */
-const SUBAGENT_CTX_ACTIONS = ['ctx.settings', 'ctx.tree', 'ctx.set', 'ctx.reset', 'ctx.requests', 'ctx.checklist'] as const;
+// ctx.skills / ctx.skillMode: the checklist's Skills group (skills.rs); the mode is kept for every chat, so no sessionKey is required.
+const SUBAGENT_CTX_ACTIONS = ['ctx.settings', 'ctx.tree', 'ctx.set', 'ctx.reset', 'ctx.requests', 'ctx.checklist', 'ctx.skills', 'ctx.skillMode'] as const;
 /** Agent-to-agent inbox and the social feed (lib.rs memory_action), routed by the same entry point. */
 const SUBAGENT_AGENTS_ACTIONS = [
   'agents.deliver', 'agents.expire', 'agents.inbox', 'agents.message', 'agents.parity',
