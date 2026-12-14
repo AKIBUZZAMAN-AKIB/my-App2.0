@@ -234,3 +234,60 @@ describe('MCP tool timeout exposure in runtime settings', () => {
     expect(source).toContain('mcpToolTimeoutMs: Math.round(timeoutSeconds * 1000)');
   });
 });
+
+describe('approval request-id inline UI (C1 review blocking 3)', () => {
+  const agentHtml = readFileSync(path.join(process.cwd(), 'www/agent.html'), 'utf8');
+
+  it('agent-workspace stores requestId and sends it back with the answer', () => {
+    expect(source).toContain('requestId: payload?.requestId ?? payload?.request_id');
+    expect(source).toContain(
+      "respondToApproval(request.id, granted, granted ? undefined : (denial ?? 'User denied this action in AI Workspace'), request.requestId)",
+    );
+  });
+
+  it('agent.html keys inline tool cards by requestId, not toolCallId alone', () => {
+    // _patchTool matches/creates by requestId when one is present, so two
+    // approvals sharing a provider toolCallId get separate cards.
+    expect(agentHtml).toContain('c.approval?.requestId === requestId');
+    expect(agentHtml).toContain('part.approval?.requestId || part.toolCallId');
+    expect(agentHtml).toContain('part.approval.requestId || part.approval.id');
+  });
+});
+
+describe('workspace approval queue (C1 re-review B4)', () => {
+  it('queues approvals by requestId instead of overwriting the pending one', () => {
+    const queueHelpers = new Function(
+      `${extract(['approvalQueueKey', 'enqueueApproval', 'nextApproval', 'removeApproval'])}\nreturn { approvalQueueKey, enqueueApproval, nextApproval, removeApproval };`,
+    )() as {
+      approvalQueueKey: (r: any) => string;
+      enqueueApproval: (q: Map<string, any>, r: any) => boolean;
+      nextApproval: (q: Map<string, any>) => any;
+      removeApproval: (q: Map<string, any>, r: any) => boolean;
+    };
+    const { enqueueApproval, nextApproval, removeApproval } = queueHelpers;
+    const queue = new Map<string, any>();
+    // Same provider toolCallId, different engine requestIds: both wait.
+    const first = { id: 'call_0', requestId: 'apr-1', toolName: 'write_file' };
+    const second = { id: 'call_0', requestId: 'apr-2', toolName: 'delete_file' };
+    expect(enqueueApproval(queue, first)).toBe(true);
+    expect(enqueueApproval(queue, second)).toBe(true);
+    // A re-emitted event for the same request must not overwrite it.
+    expect(enqueueApproval(queue, { ...first, toolName: 'tampered' })).toBe(false);
+    expect(nextApproval(queue)).toBe(first);
+    // Answering the head reveals the next queued approval.
+    expect(removeApproval(queue, first)).toBe(true);
+    expect(nextApproval(queue)).toBe(second);
+    expect(removeApproval(queue, second)).toBe(true);
+    expect(nextApproval(queue)).toBeNull();
+  });
+
+  it('wires the event handler and answer path through the queue', () => {
+    expect(source).toContain('pendingApprovals: new Map()');
+    expect(source).not.toContain('state.pendingApproval = {');
+    expect(source).not.toContain('state.pendingApproval = null');
+    expect(source).toContain('enqueueApproval(state.pendingApprovals, request)');
+    expect(source).toContain('removeApproval(state.pendingApprovals, request)');
+    // The head of the queue is what renders.
+    expect(source).toContain('const request = nextApproval(state.pendingApprovals);');
+  });
+});

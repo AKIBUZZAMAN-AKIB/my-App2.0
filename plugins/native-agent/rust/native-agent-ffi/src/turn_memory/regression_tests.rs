@@ -357,6 +357,9 @@ fn r28_clear_session_removes_every_session_scoped_copy() {
     crate::db::clear_session(&conn, "victim").unwrap();
 
     for t in &session_tables {
+        if t == "sessions" {
+            continue; // the B1 tombstone, asserted content-free below
+        }
         let n: i64 = conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM {t} WHERE session_key = 'victim'"),
@@ -366,6 +369,41 @@ fn r28_clear_session_removes_every_session_scoped_copy() {
             .unwrap();
         assert_eq!(n, 0, "{t} still holds rows for the cleared chat");
     }
+    // B1: exactly one content-free tombstone remains in `sessions` —
+    // no seeded SECRET anywhere, totals zeroed, revision bumped past
+    // the seeded 1 with transcript_revision at the same value, so a
+    // stale CAS save cannot resurrect the chat.
+    let (agent, provider, model, total, revision, transcript_revision, last_save, last_usage): (
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT agent_id, provider, model, total_tokens, revision, transcript_revision, last_save_key, last_usage_key FROM sessions WHERE session_key = 'victim'",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(agent, crate::db::CLEARED_SESSION_AGENT_ID);
+    assert_eq!((provider, model, last_save, last_usage), (None, None, None, None));
+    assert_eq!(total, 0);
+    assert_eq!((revision, transcript_revision), (2, 2));
     let hub: i64 = conn
         .query_row("SELECT COUNT(*) FROM hub_messages WHERE session='victim'", [], |r| r.get(0))
         .unwrap();

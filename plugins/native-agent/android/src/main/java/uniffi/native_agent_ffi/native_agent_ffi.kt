@@ -1023,6 +1023,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval(`ptr`: Pointer,`toolCallId`: RustBuffer.ByValue,`approved`: Byte,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): Unit
+    fun uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval_request(`ptr`: Pointer,`requestId`: RustBuffer.ByValue,`toolCallId`: RustBuffer.ByValue,`approved`: Byte,`reason`: RustBuffer.ByValue,`modifiedArgsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+    ): Byte
     fun uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval_with_args(`ptr`: Pointer,`toolCallId`: RustBuffer.ByValue,`approved`: Byte,`reason`: RustBuffer.ByValue,`modifiedArgsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): Byte
     fun uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_cron_approval(`ptr`: Pointer,`requestId`: RustBuffer.ByValue,`approved`: Byte,uniffi_out_err: UniffiRustCallStatus,
@@ -1265,6 +1267,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval(
     ): Short
+    fun uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_request(
+    ): Short
     fun uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_with_args(
     ): Short
     fun uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_cron_approval(
@@ -1452,6 +1456,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval() != 3194.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_request() != 7046.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_with_args() != 3047.toShort()) {
@@ -2079,6 +2086,15 @@ public interface NativeAgentHandleInterface {
      * Respond to a tool approval request.
      */
     fun `respondToApproval`(`toolCallId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?)
+
+    /**
+     * Respond to the exact approval card the user answered, named by the
+     * unique `request_id` from its `approval_request` event. With
+     * duplicate tool_call_ids in flight this resolves that card's waiter
+     * and no other; a stale request id resolves nobody. `None` keeps the
+     * old behaviour (oldest waiter on the tool_call_id) for older UIs.
+     */
+    fun `respondToApprovalRequest`(`requestId`: kotlin.String?, `toolCallId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?, `modifiedArgsJson`: kotlin.String?): kotlin.Boolean
 
     /**
      * Approve (or deny) a pending tool call, optionally with arguments the
@@ -2868,6 +2884,26 @@ open class NativeAgentHandle: Disposable, AutoCloseable, NativeAgentHandleInterf
 }
     }
 
+
+
+
+    /**
+     * Respond to the exact approval card the user answered, named by the
+     * unique `request_id` from its `approval_request` event. With
+     * duplicate tool_call_ids in flight this resolves that card's waiter
+     * and no other; a stale request id resolves nobody. `None` keeps the
+     * old behaviour (oldest waiter on the tool_call_id) for older UIs.
+     */
+    @Throws(NativeAgentException::class)override fun `respondToApprovalRequest`(`requestId`: kotlin.String?, `toolCallId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?, `modifiedArgsJson`: kotlin.String?): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(NativeAgentException) { _status ->
+    UniffiLib.INSTANCE.uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval_request(
+        it, FfiConverterOptionalString.lower(`requestId`),FfiConverterString.lower(`toolCallId`),FfiConverterBoolean.lower(`approved`),FfiConverterOptionalString.lower(`reason`),FfiConverterOptionalString.lower(`modifiedArgsJson`),_status)
+}
+    }
+    )
+    }
 
 
 

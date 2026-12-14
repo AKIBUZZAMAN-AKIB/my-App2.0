@@ -687,6 +687,15 @@ public protocol NativeAgentHandleProtocol: AnyObject {
     func respondToApproval(toolCallId: String, approved: Bool, reason: String?) throws
 
     /**
+     * Respond to the exact approval card the user answered, named by the
+     * unique `request_id` from its `approval_request` event. With
+     * duplicate tool_call_ids in flight this resolves that card's waiter
+     * and no other; a stale request id resolves nobody. `None` keeps the
+     * old behaviour (oldest waiter on the tool_call_id) for older UIs.
+     */
+    func respondToApprovalRequest(requestId: String?, toolCallId: String, approved: Bool, reason: String?, modifiedArgsJson: String?) throws -> Bool
+
+    /**
      * Approve (or deny) a pending tool call, optionally with arguments the
      * user edited. `modified_args_json` must be a JSON object; the tool then
      * runs with it, and the stored tool_use block is rewritten to match.
@@ -1253,6 +1262,25 @@ open class NativeAgentHandle:
                                                                                     FfiConverterOptionString.lower(reason), $0)
         }
     }
+
+    /**
+     * Respond to the exact approval card the user answered, named by the
+     * unique `request_id` from its `approval_request` event. With
+     * duplicate tool_call_ids in flight this resolves that card's waiter
+     * and no other; a stale request id resolves nobody. `None` keeps the
+     * old behaviour (oldest waiter on the tool_call_id) for older UIs.
+     */
+open func respondToApprovalRequest(requestId: String?, toolCallId: String, approved: Bool, reason: String?, modifiedArgsJson: String?) throws -> Bool {
+    return try FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+    uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval_request(self.uniffiClonePointer(),
+        FfiConverterOptionString.lower(requestId),
+        FfiConverterString.lower(toolCallId),
+        FfiConverterBool.lower(approved),
+        FfiConverterOptionString.lower(reason),
+        FfiConverterOptionString.lower(modifiedArgsJson),$0
+    )
+})
+}
 
     /**
      * Approve (or deny) a pending tool call, optionally with arguments the

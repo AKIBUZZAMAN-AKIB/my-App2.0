@@ -691,6 +691,9 @@ pub struct RunDone {
     pub model: String,
     pub provider: String,
     pub usage: Option<TokenUsage>,
+    /// Session revision captured when the turn started (R-30 CAS save).
+    /// None for synthetic saves (branch restore, partial-on-error, tests).
+    pub base_revision: Option<i64>,
 }
 
 pub type RunFuture = Pin<Box<dyn Future<Output = Result<RunDone, NativeAgentError>> + Send>>;
@@ -741,6 +744,10 @@ impl SubagentRunner for EngineRunner {
         let webllm_pending = self.webllm_pending.clone();
         Box::pin(async move {
             let callback: Arc<dyn NativeEventCallback> = req.callback.clone();
+            // R-30: revision at turn start for the CAS end-of-turn save.
+            let base_revision = crate::db::open_db(&config.db_path)
+                .and_then(|conn| crate::db::session_revision(&conn, &req.params.session_key))
+                .unwrap_or(0);
             let turn = crate::agent_loop::run_agent_turn(crate::agent_loop::AgentLoopContext {
                 config: &config,
                 params: &req.params,
@@ -764,12 +771,30 @@ impl SubagentRunner for EngineRunner {
                 subagents: Some(req.child.clone()),
                 steer_hub: None,
             })
-            .await?;
+            .await
+            .map_err(|failure| {
+                // Billed usage of the failed turn still counts.
+                if let Ok(conn) = crate::db::open_db(&config.db_path) {
+                    let _ = crate::db::add_session_usage(
+                        &conn,
+                        &req.params.session_key,
+                        SESSION_AGENT_ID,
+                        &failure.usage,
+                        &format!(
+                            "failed-turn:{}:{}",
+                            req.params.session_key,
+                            chrono::Utc::now().timestamp_millis()
+                        ),
+                    );
+                }
+                failure.error
+            })?;
             Ok(RunDone {
                 messages: turn.messages,
                 model: turn.model,
                 provider: turn.provider,
                 usage: Some(turn.usage),
+                base_revision: Some(base_revision),
             })
         })
     }
@@ -794,17 +819,33 @@ impl SubagentRunner for EngineRunner {
         let Ok(messages_json) = serde_json::to_string(&done.messages) else {
             return;
         };
-        let saved = crate::db::save_session(
-            &conn,
-            session_key,
-            SESSION_AGENT_ID,
-            &messages_json,
-            Some(&done.model),
-            Some(&done.provider),
-            started_at,
-            done.usage.as_ref(),
-        )
-        .is_ok();
+        let saved = match done.base_revision {
+            Some(revision) => matches!(
+                crate::db::save_session_cas_with_retry(
+                    &conn,
+                    session_key,
+                    SESSION_AGENT_ID,
+                    &messages_json,
+                    Some(&done.model),
+                    Some(&done.provider),
+                    started_at,
+                    done.usage.as_ref(),
+                    revision,
+                ),
+                Ok(crate::db::SessionSaveOutcome::Saved)
+            ),
+            None => crate::db::save_session(
+                &conn,
+                session_key,
+                SESSION_AGENT_ID,
+                &messages_json,
+                Some(&done.model),
+                Some(&done.provider),
+                started_at,
+                done.usage.as_ref(),
+            )
+            .is_ok(),
+        };
         // Same retention as the main chat after its turn is saved.
         if saved {
             crate::turn_memory::retention::after_turn_saved(
@@ -813,11 +854,14 @@ impl SubagentRunner for EngineRunner {
                 session_key,
             );
         }
-        if let Err(e) = crate::db::save_session_constraints(
+        // Only when this run's save committed: a refused stale save
+        // must not overwrite the newer session's constraints.
+        if let Err(e) = crate::db::save_session_constraints_after_turn(
             &conn,
             session_key,
             Some(max_steps),
             Some(tools_json),
+            saved,
         ) {
             eprintln!("failed to persist sub-agent tool constraints (resume may widen tools): {e}");
         }
@@ -890,17 +934,33 @@ impl SubagentRunner for EngineRunner {
         let Ok(messages_json) = serde_json::to_string(&done.messages) else {
             return;
         };
-        let saved = crate::db::save_session(
-            &conn,
-            session_key,
-            "main",
-            &messages_json,
-            Some(&done.model),
-            Some(&done.provider),
-            started_at,
-            done.usage.as_ref(),
-        )
-        .is_ok();
+        let saved = match done.base_revision {
+            Some(revision) => matches!(
+                crate::db::save_session_cas_with_retry(
+                    &conn,
+                    session_key,
+                    "main",
+                    &messages_json,
+                    Some(&done.model),
+                    Some(&done.provider),
+                    started_at,
+                    done.usage.as_ref(),
+                    revision,
+                ),
+                Ok(crate::db::SessionSaveOutcome::Saved)
+            ),
+            None => crate::db::save_session(
+                &conn,
+                session_key,
+                "main",
+                &messages_json,
+                Some(&done.model),
+                Some(&done.provider),
+                started_at,
+                done.usage.as_ref(),
+            )
+            .is_ok(),
+        };
         if saved {
             crate::turn_memory::retention::after_turn_saved(
                 &conn,
@@ -1174,6 +1234,10 @@ pub struct SubagentManager {
     settings: StdMutex<SubagentSettings>,
     records: StdMutex<Vec<SubagentRecord>>,
     live: StdMutex<HashMap<String, Live>>,
+    /// Slots reserved by a launch/pump decision whose live entry is not
+    /// inserted yet (R-16): counted as running so concurrent spawns
+    /// cannot all pass the parallel-limit check.
+    reserved: StdMutex<std::collections::HashSet<String>>,
     memory_lock: StdMutex<()>,
     pending: StdMutex<HashMap<String, Pending>>,
     seq: std::sync::atomic::AtomicU64,
@@ -1186,6 +1250,8 @@ pub struct SubagentManager {
     deferred_deletes: StdMutex<HashMap<String, (Vec<&'static str>, bool)>>,
     /// "Always allow" answers scoped to one chat: chat session key -> tools.
     session_allows: StdMutex<HashMap<String, Vec<String>>>,
+    /// LRU order of session_allows keys, oldest first (R-27).
+    session_allows_order: StdMutex<Vec<String>>,
     /// Attachments (JSON, as `SendMessageParams::attachments_json`) for the
     /// next run of a sub-agent: taken when the run starts.
     next_attachments: StdMutex<HashMap<String, String>>,
@@ -1348,6 +1414,7 @@ impl SubagentManager {
             settings: StdMutex::new(settings),
             records: StdMutex::new(records),
             live: StdMutex::new(HashMap::new()),
+            reserved: StdMutex::new(std::collections::HashSet::new()),
             memory_lock: StdMutex::new(()),
             pending: StdMutex::new(HashMap::new()),
             seq: std::sync::atomic::AtomicU64::new(0),
@@ -1358,6 +1425,10 @@ impl SubagentManager {
             workspace: StdMutex::new(None),
             deferred_deletes: StdMutex::new(HashMap::new()),
             session_allows: StdMutex::new(fs_read_json(&state_dir_allows).unwrap_or_default()),
+            session_allows_order: StdMutex::new(
+                fs_read_json(&state_dir_allows.with_file_name(allows::SESSION_ALLOWS_ORDER_FILE))
+                    .unwrap_or_default(),
+            ),
             next_attachments: StdMutex::new(HashMap::new()),
             followups: StdMutex::new(HashMap::new()),
             peer_sends: StdMutex::new(HashMap::new()),
@@ -1505,18 +1576,28 @@ impl SubagentManager {
             r.status = "queued".into();
             r.queued_at = Some(now_ms());
         });
-        self.pending.lock().unwrap().insert(
-            id.to_string(),
-            Pending {
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.len() >= settings.max_queue as usize {
+                return Err(format!(
+                    "{} sub-agents are running and the queue is full ({} waiting). Wait for one with list_subagents(wait=true), or stop one.",
+                    self.running_count(),
+                    pending.len()
+                ));
+            }
+            pending.insert(
+                id.to_string(),
+                Pending {
                 prompt,
                 prior,
                 env: env.clone(),
                 done_tx: Arc::new(done_tx),
                 done_rx,
-                steers: Vec::new(),
-                seq,
-            },
-        );
+                    steers: Vec::new(),
+                    seq,
+                },
+            );
+        }
         self.refresh_positions();
         self.persist();
         self.get(id)
@@ -1533,9 +1614,20 @@ impl SubagentManager {
     ) -> Result<SubagentRecord, String> {
         let settings = self.settings();
         let nested = self.borrows_parent_slot(&env.session_key);
-        if !nested
-            && (self.running_count() >= settings.max_parallel as usize || self.queued_count() > 0)
-        {
+        // R-17: only runnable queued runs block fairness — a paused
+        // queued agent must not stall new spawns behind it.
+        let must_queue = !nested && self.queue_order().len() > 0;
+        let reserved = !must_queue
+            && self.try_reserve_slot(id, settings.max_parallel as usize, nested);
+        // Re-check fairness after claiming: a run queued in the window
+        // above goes first.
+        if reserved && !nested && !self.queue_order().is_empty() {
+            self.release_slot(id);
+            let rec = self.enqueue(id, prompt, prior, env)?;
+            self.pump();
+            return Ok(self.get(id).unwrap_or(rec));
+        }
+        if !reserved {
             let rec = self.enqueue(id, prompt, prior, env)?;
             self.pump();
             return Ok(self.get(id).unwrap_or(rec));
@@ -1548,13 +1640,14 @@ impl SubagentManager {
                 .unwrap_or_default(),
             PendingPrior::Exact(m) => m,
         };
-        let rec = self
-            .update(id, |r| {
-                r.status = "running".into();
-                r.queue_position = None;
-                r.started_at = now_ms();
-            })
-            .ok_or("Sub-agent disappeared.")?;
+        let Some(rec) = self.update(id, |r| {
+            r.status = "running".into();
+            r.queue_position = None;
+            r.started_at = now_ms();
+        }) else {
+            self.release_slot(id);
+            return Err("Sub-agent disappeared.".to_string());
+        };
         self.persist();
         self.start_run(&rec, prompt, prior, env, None, Vec::new());
         Ok(rec)
@@ -1584,6 +1677,13 @@ impl SubagentManager {
             let Some(mut p) = self.pending.lock().unwrap().remove(&next) else {
                 break;
             };
+            // R-16: claim the slot atomically; if a concurrent launch
+            // took the last one, put the run back and stop.
+            let nested = self.borrows_parent_slot(&p.env.session_key);
+            if !self.try_reserve_slot(&next, max, nested) {
+                self.pending.lock().unwrap().insert(next, p);
+                break;
+            }
             // An agent it waited for did not finish: do not start on a broken input.
             if let Some(err) = self.failed_dependency(&next) {
                 let rec = self.update(&next, |r| {
@@ -1603,6 +1703,7 @@ impl SubagentManager {
                     );
                 }
                 let _ = p.done_tx.send(true);
+                self.release_slot(&next);
                 continue;
             }
             p.prompt.push_str(&self.dependency_reports(&next));
@@ -1620,6 +1721,7 @@ impl SubagentManager {
                 r.started_at = now_ms();
             }) else {
                 let _ = p.done_tx.send(true);
+                self.release_slot(&next);
                 continue;
             };
             self.persist();
@@ -1671,7 +1773,28 @@ impl SubagentManager {
     }
 
     pub fn running_count(&self) -> usize {
-        self.live.lock().unwrap().len()
+        let live = self.live.lock().unwrap();
+        let reserved = self.reserved.lock().unwrap();
+        live.len() + reserved.iter().filter(|id| !live.contains_key(*id)).count()
+    }
+
+    /// Atomically claim a parallel slot for `id` (R-16). `nested` runs
+    /// borrow the parent's slot and always claim. Returns false when the
+    /// limit is already reached.
+    fn try_reserve_slot(&self, id: &str, max: usize, nested: bool) -> bool {
+        let live = self.live.lock().unwrap();
+        let mut reserved = self.reserved.lock().unwrap();
+        let running =
+            live.len() + reserved.iter().filter(|r| !live.contains_key(*r)).count();
+        if !nested && running >= max {
+            return false;
+        }
+        reserved.insert(id.to_string());
+        true
+    }
+
+    fn release_slot(&self, id: &str) {
+        self.reserved.lock().unwrap().remove(id);
     }
 
     fn update<F: FnOnce(&mut SubagentRecord)>(&self, id: &str, f: F) -> Option<SubagentRecord> {
@@ -2289,6 +2412,27 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
             .map(sanitize_name)
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("agent-{}", &id[3..7]));
+        // R-25: private memory is keyed by name. The same name in the
+        // same chat shares it on purpose (reusable agents); the same
+        // name from a DIFFERENT chat must not read that memory, so it
+        // gets a unique suffix.
+        let name = {
+            let root = self.root_of(&env.session_key);
+            let parents: Vec<String> = self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.name == name)
+                .map(|r| r.parent_session_key.clone())
+                .collect();
+            let clash = parents.iter().any(|p| self.root_of(p) != root);
+            if clash {
+                format!("{}-{}", name, &id[3..7])
+            } else {
+                name
+            }
+        };
         let now = creation_ms();
         let (lifetime, standby_ttl_secs, render_in_chat) = self.lifetime_fields(&spec)?;
         let rec = SubagentRecord {
@@ -2449,16 +2593,20 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         }
         let stop_reason: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
         let watchdog_done = done_rx.clone();
-        self.live.lock().unwrap().insert(
-            rec.id.clone(),
-            Live {
+        {
+            let mut live = self.live.lock().unwrap();
+            live.insert(
+                rec.id.clone(),
+                Live {
                 abort: abort.clone(),
                 steer_tx,
                 stop_reason: stop_reason.clone(),
-                _done: done_tx.clone(),
-                done_rx,
-            },
-        );
+                    _done: done_tx.clone(),
+                    done_rx,
+                },
+            );
+            self.reserved.lock().unwrap().remove(&rec.id);
+        }
         let text_buf = Arc::new(StdMutex::new(String::new()));
         let events = Arc::new(SubagentEvents {
             manager: self.clone(),
@@ -2582,6 +2730,7 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
                             model: String::new(),
                             provider: String::new(),
                             usage: None,
+                            base_revision: None,
                         },
                         run_started,
                         max_steps,
@@ -3096,6 +3245,30 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
             .map(|r| (r, true))
     }
 
+    /// Today's rules for reusing a sub-agent: sub-agents enabled, its
+    /// depth within the limit, and at least one of its tools still
+    /// allowed for the parent. Returns the narrowed tool list.
+    /// `retry` runs this BEFORE archiving + clearing the chat, so a
+    /// refusal cannot delete the transcript it meant to replace.
+    fn rerun_preflight(
+        &self,
+        rec: &SubagentRecord,
+        env: &ParentEnv,
+    ) -> Result<Vec<String>, String> {
+        let settings = self.settings();
+        if !settings.enabled || rec.depth > settings.max_depth {
+            return Err("Sub-agents at this depth are turned off in settings.".into());
+        }
+        let tools = Self::narrow_to_parent(&rec.tools, env);
+        if tools.is_empty() {
+            return Err(format!(
+                "None of its tools ({}) are allowed for you now, so it can't continue. Spawn a new sub-agent instead.",
+                rec.tools.join(", ")
+            ));
+        }
+        Ok(tools)
+    }
+
     /// Reset a finished record and start (or queue) a new run on it.
     fn rerun_existing(
         self: &Arc<Self>,
@@ -3111,6 +3284,9 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         if rec.is_active() {
             return Err("It is still running or queued. Stop it first.".into());
         }
+        // Validate before any side effect (unpausing, draining the
+        // inbox): a refused rerun leaves the record as it was.
+        let tools = self.rerun_preflight(&rec, env)?;
         // Acting on an agent the user paused is the user resuming it.
         if rec.paused {
             self.update(id, |r| r.paused = false);
@@ -3121,19 +3297,6 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         } else {
             format!("{}\n\n{}", inbox.join("\n\n"), prompt)
         };
-        // A reused sub-agent follows today's rules: the depth limit and the
-        // tools its parent may use right now.
-        let settings = self.settings();
-        if !settings.enabled || rec.depth > settings.max_depth {
-            return Err("Sub-agents at this depth are turned off in settings.".into());
-        }
-        let tools = Self::narrow_to_parent(&rec.tools, env);
-        if tools.is_empty() {
-            return Err(format!(
-                "None of its tools ({}) are allowed for you now, so it can't continue. Spawn a new sub-agent instead.",
-                rec.tools.join(", ")
-            ));
-        }
         self.update(id, |r| {
             r.tools = tools.clone();
             r.chat_deleted = false;
@@ -3237,12 +3400,45 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         if rec.is_active() {
             return Err("It is still running. Stop it first.".into());
         }
+        // Preflight BEFORE archive + clear: a validation refusal
+        // (settings off, depth over the limit, every tool narrowed
+        // away) must leave the chat untouched, not deleted behind a
+        // tombstone.
+        self.rerun_preflight(&rec, env)?;
         let task = rec.task.clone();
         let old = self.runner.load_messages(&rec.session_key);
-        let r = self.rerun_existing(id, task, PendingPrior::Fresh, env, true)?;
-        self.archive_branch(id, 0, old, "retry");
+        // Archive + clear BEFORE the rerun starts: the runner captures
+        // its CAS base revision at run start, and clearing afterwards
+        // would bump the tombstone past that base — the retry's own
+        // save would be refused as stale and its transcript lost.
+        self.archive_branch(id, 0, old.clone(), "retry");
         self.runner.clear(&rec.session_key);
-        Ok(r)
+        self.rerun_existing(id, task, PendingPrior::Fresh, env, true)
+            .inspect_err(|_e| {
+                // The rerun still could not start (e.g. launch refused
+                // by a full queue, or the rules changed after the
+                // preflight): put the archived messages back as the
+                // current transcript instead of leaving the tombstone.
+                if old.is_empty() {
+                    return;
+                }
+                let done = RunDone {
+                    messages: old.clone(),
+                    model: rec.model.clone().unwrap_or_default(),
+                    provider: rec.provider.clone().unwrap_or_default(),
+                    usage: None,
+                    base_revision: None,
+                };
+                let tools_json =
+                    serde_json::to_string(&rec.tools).unwrap_or_else(|_| "[]".into());
+                self.runner.save(
+                    &rec.session_key,
+                    &done,
+                    rec.started_at,
+                    rec.max_steps,
+                    &tools_json,
+                );
+            })
     }
 
     /// Find the n-th real user message (typed text, not tool results).
@@ -3458,6 +3654,9 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         if rec.is_active() {
             return Err("It is still running. Stop it first.".into());
         }
+        // G2: stamp visibility onto its board/topic content before the
+        // record goes, or a hidden author's entries become public.
+        self.stamp_author_tombstone(&rec);
         self.runner.clear(&rec.session_key);
         self.forget_session_sidecars(&rec.session_key);
         self.remove_log(id);
@@ -4787,10 +4986,33 @@ mod tests {
         attachments: StdMutex<Vec<Option<String>>>,
         /// (session, kept turns) of each memory rewind, in order.
         forgotten: StdMutex<Vec<(String, u32)>>,
+        /// Opt-in CAS store modelling the production runner + db:
+        /// session -> (revision, transcript_revision). When enabled,
+        /// `run` captures the base revision at call time (as a runner
+        /// that starts before a clear would), `save` refuses when the
+        /// transcript moved past that base, and `clear` leaves a
+        /// tombstone at revision+1.
+        cas_enabled: std::sync::atomic::AtomicBool,
+        cas_revisions: StdMutex<HashMap<String, (i64, i64)>>,
     }
 
     impl SubagentRunner for Arc<Script> {
         fn run(&self, req: RunRequest) -> RunFuture {
+            // Captured synchronously at call time, before the future
+            // is polled: a clear landing after `run` was called but
+            // before the turn finishes must still beat this base.
+            let base_revision = if self.cas_enabled.load(Ordering::SeqCst) {
+                Some(
+                    self.cas_revisions
+                        .lock()
+                        .unwrap()
+                        .get(&req.params.session_key)
+                        .map(|(revision, _)| *revision)
+                        .unwrap_or(0),
+                )
+            } else {
+                None
+            };
             let me = self.clone();
             Box::pin(async move {
                 me.requests.lock().unwrap().push((
@@ -4955,6 +5177,7 @@ mod tests {
                     model: "m".into(),
                     provider: "p".into(),
                     usage: None,
+                    base_revision,
                 })
             })
         }
@@ -4967,6 +5190,23 @@ mod tests {
                 .unwrap_or_default()
         }
         fn save(&self, key: &str, done: &RunDone, _s: i64, _m: u32, _t: &str) {
+            if self.cas_enabled.load(Ordering::SeqCst) {
+                let mut revisions = self.cas_revisions.lock().unwrap();
+                let (revision, transcript_revision) =
+                    revisions.get(key).copied().unwrap_or((0, 0));
+                if let Some(base) = done.base_revision {
+                    // CAS-with-retry rule: commit on the captured base,
+                    // or when every bump since was usage-only
+                    // (transcript_revision has not passed the base).
+                    let commits =
+                        revision == base || (transcript_revision <= base && revision > base);
+                    if !commits {
+                        return; // RefusedStale: transcript kept as-is
+                    }
+                }
+                let next = revision + 1;
+                revisions.insert(key.into(), (next, next));
+            }
             self.saved
                 .lock()
                 .unwrap()
@@ -4974,6 +5214,12 @@ mod tests {
         }
         fn clear(&self, key: &str) {
             self.saved.lock().unwrap().remove(key);
+            if self.cas_enabled.load(Ordering::SeqCst) {
+                let mut revisions = self.cas_revisions.lock().unwrap();
+                let (revision, _) = revisions.get(key).copied().unwrap_or((0, 0));
+                // Tombstone: transcript_revision at the new revision.
+                revisions.insert(key.into(), (revision + 1, revision + 1));
+            }
         }
         fn forget_turns_after(&self, key: &str, keep_turns: u32) {
             self.forgotten
@@ -6367,6 +6613,110 @@ mod tests {
         assert!(err && out.contains("Cancelled"), "{out}");
         assert_eq!(mgr.get(&late.id).unwrap().status, "cancelled");
         mgr.stop_where(|_| true);
+    }
+
+    /// C1 final blocking 1: retry must archive + clear BEFORE the
+    /// rerun starts. The runner captures its CAS base revision when
+    /// the run starts; clearing afterwards bumps the tombstone past
+    /// that base, so the retry's own save is refused as stale and
+    /// its transcript is lost (the chat comes back empty).
+    #[tokio::test]
+    async fn retry_clears_before_rerun_so_the_retry_save_commits() {
+        let (mgr, script, _app, env, _) = setup();
+        script.cas_enabled.store(true, Ordering::SeqCst);
+        let rec = mgr.spawn(0, spec("first"), &env).unwrap();
+        mgr.wait_for(std::slice::from_ref(&rec.id), None, Duration::from_secs(2))
+            .await;
+        assert_eq!(script.load_messages(&rec.session_key).len(), 2);
+
+        mgr.retry(&rec.id, &env).unwrap();
+        mgr.wait_for(std::slice::from_ref(&rec.id), None, Duration::from_secs(2))
+            .await;
+        let msgs = script.load_messages(&rec.session_key);
+        assert_eq!(
+            msgs.len(),
+            2,
+            "retry transcript must commit, not be refused against its own clear"
+        );
+        assert!(matches!(&msgs[1].content, MessageContent::Text(t) if t == "done: first"));
+        // The replaced run is still kept as a branch version.
+        let detail = mgr
+            .handle_app_request(
+                &json!({"action": "get", "id": rec.id, "withBranches": true}),
+                &env,
+                None,
+            )
+            .unwrap();
+        assert!(
+            detail["branches"].as_array().is_some_and(|b| !b.is_empty()),
+            "old run archived as a branch: {detail}"
+        );
+    }
+
+    /// C1 final blocking 2: retry archives + clears before rerun, so a
+    /// rerun validation refusal (tools narrowed away, settings off, depth
+    /// over the limit) must be caught BEFORE the clear — otherwise the
+    /// chat is deleted and only a tombstone remains.
+    #[tokio::test]
+    async fn retry_refused_by_validation_keeps_the_chat() {
+        let (mgr, script, _app, env, _) = setup();
+        let rec = mgr.spawn(0, spec("first"), &env).unwrap();
+        mgr.wait_for(std::slice::from_ref(&rec.id), None, Duration::from_secs(2))
+            .await;
+        assert_eq!(script.load_messages(&rec.session_key).len(), 2);
+
+        // None of its tools are allowed for the parent now.
+        let narrowed = ParentEnv {
+            tool_names: vec!["shell".into()],
+            ..env.clone()
+        };
+        let err = mgr.retry(&rec.id, &narrowed).unwrap_err();
+        assert!(err.contains("None of its tools"), "{err}");
+        // Sub-agents turned off, then depth over today's limit.
+        mgr.set_settings(&json!({"enabled": false}));
+        let err = mgr.retry(&rec.id, &env).unwrap_err();
+        assert!(err.contains("turned off"), "{err}");
+        mgr.set_settings(&json!({"enabled": true, "maxDepth": 0}));
+        let err = mgr.retry(&rec.id, &env).unwrap_err();
+        assert!(err.contains("turned off"), "{err}");
+        mgr.set_settings(&json!({"maxDepth": 2}));
+
+        let msgs = script.load_messages(&rec.session_key);
+        assert_eq!(msgs.len(), 2, "refused retry must not clear the chat");
+        assert!(matches!(&msgs[1].content, MessageContent::Text(t) if t == "done: first"));
+        assert!(
+            mgr.branches(&rec.id).is_empty(),
+            "refused retry must not archive either"
+        );
+        let after = mgr.get(&rec.id).unwrap();
+        assert_eq!(after.status, "finished");
+        assert_eq!(after.tools, rec.tools);
+        assert_eq!(after.runs, rec.runs);
+    }
+
+    /// C1 final blocking 2 (launch path): when the rerun itself cannot
+    /// start (queue full), the archived messages go back as the current
+    /// transcript instead of leaving the cleared tombstone.
+    #[tokio::test]
+    async fn retry_launch_failure_restores_the_chat() {
+        let (mgr, script, _app, env, _) = setup();
+        let rec = mgr.spawn(0, spec("first"), &env).unwrap();
+        mgr.wait_for(std::slice::from_ref(&rec.id), None, Duration::from_secs(2))
+            .await;
+        assert_eq!(script.load_messages(&rec.session_key).len(), 2);
+
+        // One slot, no queue: the blocker holds the slot, so the retry's
+        // launch is refused by the full queue.
+        mgr.set_settings(&json!({"maxParallel": 1, "maxQueue": 0}));
+        let blocker = mgr.spawn(0, spec("sleep:3000"), &env).unwrap();
+        let err = mgr.retry(&rec.id, &env).unwrap_err();
+        assert!(err.contains("queue is full"), "{err}");
+        mgr.stop(&blocker.id, "cancelled");
+
+        let msgs = script.load_messages(&rec.session_key);
+        assert_eq!(msgs.len(), 2, "failed launch must restore the chat");
+        assert!(matches!(&msgs[1].content, MessageContent::Text(t) if t == "done: first"));
+        assert_eq!(mgr.get(&rec.id).unwrap().status, "finished");
     }
 
     /// An edit or a retry rewinds the sub-agent's turn memory like the main

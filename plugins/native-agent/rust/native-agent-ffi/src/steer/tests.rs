@@ -99,7 +99,7 @@ fn a_late_patch_becomes_a_patch_note_and_is_applied_once() {
 }
 
 #[test]
-fn new_task_and_question_do_not_enter_the_running_turn() {
+fn new_task_waits_but_question_text_reaches_the_model() {
     let hub = SteerHub::new();
     hub.set_grace_ms(60_000);
     let a = SteerEnvelope::new("also book me a flight to Dhaka tomorrow morning");
@@ -108,8 +108,18 @@ fn new_task_and_question_do_not_enter_the_running_turn() {
     hub.store_patch(parse_patch(r#"{"intent":"NewTask"}"#, &[a.id.clone()], &PatchBase::default()).unwrap(), hub.generation());
     hub.store_patch(parse_patch(r#"{"intent":"Question","answer":"step 3 of 5"}"#, &[b.id.clone()], &PatchBase::default()).unwrap(), hub.generation());
     let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
-    assert!(d.messages.is_empty());
+    // R-15: the question's verbatim text enters the turn; the new task
+    // is handed back unapplied at a non-forced point.
+    assert_eq!(d.messages.len(), 1);
+    assert_eq!(steer_of(&d.messages[0]).unwrap().1, b.text);
     assert!(!hub.has_pending());
+    // A forced point delivers a NewTask verbatim too.
+    let c = SteerEnvelope::new("also book me a flight to Dhaka tomorrow morning");
+    hub.enqueue(vec![c.clone()]);
+    hub.store_patch(parse_patch(r#"{"intent":"NewTask"}"#, &[c.id.clone()], &PatchBase::default()).unwrap(), hub.generation());
+    let d = hub.take_deliverable(&SafePoint::BeforeBreak, true);
+    assert_eq!(d.messages.len(), 1);
+    assert_eq!(steer_of(&d.messages[0]).unwrap().1, c.text);
 }
 
 /// A follow-up: a steer handed back unapplied carries its OWN session key,

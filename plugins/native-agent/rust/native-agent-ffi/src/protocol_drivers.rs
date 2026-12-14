@@ -22,8 +22,9 @@ use tokio::sync::mpsc;
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(15))
+        // R-04: idle timeout, not a total deadline (see llm_driver).
+        .read_timeout(Duration::from_secs(180))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -135,18 +136,17 @@ fn json_args(raw: &Value, provider: &str, tool_name: &str) -> Result<Value, LlmE
 }
 
 fn response_usage(value: &Value) -> TokenUsage {
-    let input = value
-        .get("input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
-    let output = value
-        .get("output_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+    let input = crate::llm_driver::clamp_u32(
+        value.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+    );
+    let output = crate::llm_driver::clamp_u32(
+        value.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+    );
     let total = value
         .get("total_tokens")
         .and_then(Value::as_u64)
-        .unwrap_or((input + output) as u64) as u32;
+        .map(crate::llm_driver::clamp_u32)
+        .unwrap_or_else(|| input.saturating_add(output));
     TokenUsage {
         input_tokens: input,
         output_tokens: output,
@@ -400,7 +400,8 @@ fn parse_responses_payload(value: &Value) -> Result<CompletionResponse, LlmError
     if status == "incomplete" && !calls.is_empty() {
         return Err(LlmError::Parse(
             "Responses API ended an incomplete function call".into(),
-        ));
+        )
+        .with_usage(response_usage(value.get("usage").unwrap_or(&Value::Null))));
     }
     let stop = if !calls.is_empty() {
         StopReason::ToolUse
@@ -468,6 +469,13 @@ struct ResponsesStreamAccum {
 }
 
 impl ResponsesStreamAccum {
+    fn usage(&self) -> TokenUsage {
+        self.final_response
+            .as_ref()
+            .map(|v| response_usage(v.get("usage").unwrap_or(&Value::Null)))
+            .unwrap_or_default()
+    }
+
     fn on_json(
         &mut self,
         event: Value,
@@ -478,6 +486,14 @@ impl ResponsesStreamAccum {
             "response.output_text.delta" => {
                 let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
                 if !delta.is_empty() {
+                    if self.text.len() + delta.len()
+                        > crate::llm_driver::MAX_ACCUMULATED_CHARS
+                    {
+                        return Err(LlmError::Http(
+                            "provider stream exceeded the accumulated-text safety limit"
+                                .into(),
+                        ));
+                    }
                     self.text.push_str(delta);
                     on_event(StreamEvent::TextDelta(delta.to_string()));
                 }
@@ -570,10 +586,15 @@ impl ResponsesStreamAccum {
                     .or_else(|| event.pointer("/error/message"))
                     .and_then(Value::as_str)
                     .unwrap_or("Responses stream failed");
+                let usage = event
+                    .pointer("/response/usage")
+                    .map(response_usage)
+                    .unwrap_or_default();
                 return Err(LlmError::Api {
                     status: 500,
                     message: message.to_string(),
-                });
+                }
+                .with_usage(usage));
             }
             _ => {}
         }
@@ -581,6 +602,15 @@ impl ResponsesStreamAccum {
     }
 
     fn finish(
+        self,
+        on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+    ) -> Result<CompletionResponse, LlmError> {
+        let usage = self.usage();
+        self.finish_inner(on_event)
+            .map_err(|e| e.with_usage(usage))
+    }
+
+    fn finish_inner(
         mut self,
         on_event: &(dyn Fn(StreamEvent) + Send + Sync),
     ) -> Result<CompletionResponse, LlmError> {
@@ -681,7 +711,7 @@ impl LlmDriver for OpenAiResponsesDriver {
             .map_err(map_transport_error)?;
         let status = response.status().as_u16();
         let retry_after = parse_retry_after_ms(response.headers());
-        let body = response.text().await.map_err(map_transport_error)?;
+        let body = crate::llm_driver::read_body_capped(response).await?;
         if status != 200 {
             return Err(api_error(status, &body, retry_after));
         }
@@ -712,11 +742,13 @@ impl LlmDriver for OpenAiResponsesDriver {
         let status = response.status().as_u16();
         if status != 200 {
             let retry_after = parse_retry_after_ms(response.headers());
-            let body = response.text().await.map_err(map_transport_error)?;
+            let body = crate::llm_driver::read_body_capped(response).await?;
             return Err(api_error(status, &body, retry_after));
         }
         let mut accum = ResponsesStreamAccum::default();
-        for_each_sse_json(response, |event| accum.on_json(event, on_event)).await?;
+        if let Err(e) = for_each_sse_json(response, |event| accum.on_json(event, on_event)).await {
+            return Err(e.with_usage(accum.usage()));
+        }
         accum.finish(on_event)
     }
 }
@@ -994,18 +1026,27 @@ struct GeminiCallAccum {
 }
 
 fn gemini_usage(value: &Value) -> TokenUsage {
-    let input = value
-        .get("promptTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
-    let output = value
-        .get("candidatesTokenCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+    let input = crate::llm_driver::clamp_u32(
+        value.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0),
+    );
+    // R-10: reasoning ("thoughts") tokens are billed output too.
+    let output = crate::llm_driver::clamp_u32(
+        value
+            .get("candidatesTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .saturating_add(
+                value
+                    .get("thoughtsTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            ),
+    );
     let total = value
         .get("totalTokenCount")
         .and_then(Value::as_u64)
-        .unwrap_or((input + output) as u64) as u32;
+        .map(crate::llm_driver::clamp_u32)
+        .unwrap_or_else(|| input.saturating_add(output));
     TokenUsage {
         input_tokens: input,
         output_tokens: output,
@@ -1119,7 +1160,8 @@ fn build_gemini_completion(
         if call.id.is_empty() || call.name.is_empty() || !call.args.is_object() {
             return Err(LlmError::Parse(
                 "Gemini stream ended with an incomplete functionCall".into(),
-            ));
+            )
+            .with_usage(usage.clone()));
         }
         let mut metadata = Map::new();
         if let Some(id) = call.provider_id {
@@ -1147,7 +1189,8 @@ fn build_gemini_completion(
     if matches!(finish, Some("MAX_TOKENS")) && !tool_calls.is_empty() {
         return Err(LlmError::Parse(
             "Gemini ended with MAX_TOKENS while emitting a functionCall".into(),
-        ));
+        )
+        .with_usage(usage.clone()));
     }
     let stop_reason = gemini_finish_reason(finish, !tool_calls.is_empty());
     Ok(CompletionResponse {
@@ -1169,7 +1212,7 @@ impl LlmDriver for GeminiDriver {
             .map_err(map_transport_error)?;
         let status = response.status().as_u16();
         let retry_after = parse_retry_after_ms(response.headers());
-        let body = response.text().await.map_err(map_transport_error)?;
+        let body = crate::llm_driver::read_body_capped(response).await?;
         if status != 200 {
             return Err(api_error(status, &body, retry_after));
         }
@@ -1190,16 +1233,13 @@ impl LlmDriver for GeminiDriver {
         }
         let mut text = String::new();
         let mut calls = BTreeMap::new();
-        add_gemini_parts(&value, &mut text, &mut calls, None)?;
+        let usage = gemini_usage(value.get("usageMetadata").unwrap_or(&Value::Null));
+        add_gemini_parts(&value, &mut text, &mut calls, None)
+            .map_err(|e| e.with_usage(usage.clone()))?;
         let finish = value
             .pointer("/candidates/0/finishReason")
             .and_then(Value::as_str);
-        build_gemini_completion(
-            text,
-            calls,
-            finish,
-            gemini_usage(value.get("usageMetadata").unwrap_or(&Value::Null)),
-        )
+        build_gemini_completion(text, calls, finish, usage)
     }
 
     async fn stream(
@@ -1220,14 +1260,17 @@ impl LlmDriver for GeminiDriver {
         let status = response.status().as_u16();
         if status != 200 {
             let retry_after = parse_retry_after_ms(response.headers());
-            let body = response.text().await.map_err(map_transport_error)?;
+            let body = crate::llm_driver::read_body_capped(response).await?;
             return Err(api_error(status, &body, retry_after));
         }
         let mut text = String::new();
         let mut calls = BTreeMap::new();
         let mut finish: Option<String> = None;
         let mut usage = TokenUsage::default();
-        for_each_sse_json(response, |value| {
+        let stream_result = for_each_sse_json(response, |value| {
+            if let Some(metadata) = value.get("usageMetadata") {
+                usage = gemini_usage(metadata);
+            }
             if let Some(block_reason) = value
                 .pointer("/promptFeedback/blockReason")
                 .and_then(Value::as_str)
@@ -1244,12 +1287,12 @@ impl LlmDriver for GeminiDriver {
             {
                 finish = Some(reason.to_string());
             }
-            if let Some(metadata) = value.get("usageMetadata") {
-                usage = gemini_usage(metadata);
-            }
             Ok(())
         })
-        .await?;
+        .await;
+        if let Err(e) = stream_result {
+            return Err(e.with_usage(usage));
+        }
         let response = build_gemini_completion(text, calls, finish.as_deref(), usage)?;
         for call in &response.tool_calls {
             on_event(StreamEvent::ToolUseEnd {
@@ -1676,6 +1719,9 @@ mod protocol_tests {
         let (accum, _) = feed_responses(events);
         let err = accum.finish(&|_| {}).unwrap_err();
         assert!(err.to_string().contains("incomplete"), "{err}");
+        // Mandated C1: the incomplete turn's billed usage is not lost.
+        let usage = err.usage().expect("incomplete error carries usage");
+        assert_eq!((usage.input_tokens, usage.output_tokens), (10, 5));
     }
 
     /// R-01: EOF with no terminal event and a complete call is truncated,

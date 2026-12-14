@@ -90,13 +90,32 @@ struct ResolvedContextPlan {
 
 #[derive(Debug)]
 enum CallFailure {
-    Cancelled,
+    /// Cancelled; carries usage billed by attempts that already failed
+    /// (or by the cancelled attempt itself, when reported).
+    Cancelled { usage: TokenUsage },
     /// `streamed_text`: reasoning/prose (but no tool call) reached the UI.
+    /// `usage`: tokens billed by every failed attempt of this call.
     Provider {
         error: LlmError,
         partial_output: bool,
         streamed_text: bool,
+        usage: TokenUsage,
     },
+}
+
+/// A turn that failed, with the usage it had already spent. Callers
+/// persist `usage` (db::add_session_usage) so an error/incomplete turn
+/// is not free in the totals.
+#[derive(Debug)]
+pub struct TurnFailure {
+    pub error: NativeAgentError,
+    pub usage: TokenUsage,
+}
+
+impl std::fmt::Display for TurnFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
 }
 
 /// One registered waiter for an approval / MCP result (R-42).
@@ -136,6 +155,42 @@ pub(crate) async fn register_pending<T>(
             tx,
         });
     (generation, rx)
+}
+
+/// The unique request id shown to the UI for one approval waiter.
+/// `tool_call_id` alone is not unique (duplicate ids across runs), so
+/// the UI echoes this back and the response resolves exactly the
+/// waiter whose card was answered.
+pub(crate) fn approval_request_id(generation: u64) -> String {
+    format!("apr-{generation}")
+}
+
+/// Take the waiter named by a unique approval `request_id`, but only if
+/// it is still waiting on `tool_call_id`. A stale/mismatched request id
+/// resolves nobody — never fall back to the oldest waiter, which could
+/// be a different tool's card.
+pub(crate) async fn take_pending_by_request<T>(
+    map: &PendingMap<T>,
+    tool_call_id: &str,
+    request_id: &str,
+) -> Option<oneshot::Sender<T>> {
+    let generation: u64 = request_id.strip_prefix("apr-")?.parse().ok()?;
+    let mut pending = map.lock().await;
+    let queue = pending.get_mut(tool_call_id)?;
+    queue.retain(|waiter| !waiter.tx.is_closed() || waiter.generation == generation);
+    let position = queue.iter().position(|w| w.generation == generation)?;
+    if queue[position].tx.is_closed() {
+        queue.remove(position);
+        if queue.is_empty() {
+            pending.remove(tool_call_id);
+        }
+        return None;
+    }
+    let taken = queue.remove(position)?;
+    if queue.is_empty() {
+        pending.remove(tool_call_id);
+    }
+    Some(taken.tx)
 }
 
 /// Take the oldest live waiter's sender for `tool_call_id` (a response
@@ -518,14 +573,15 @@ pub(crate) fn sync_own_memory(
 
 pub async fn run_agent_turn(
     ctx: AgentLoopContext<'_>,
-) -> Result<AgentTurnResult, NativeAgentError> {
+) -> Result<AgentTurnResult, TurnFailure> {
     let db_path = ctx.config.db_path.clone();
     let session_key = ctx.session_key.clone();
     let abort = ctx.abort_flag.clone();
     let timeout_ms = ctx.wall_clock_timeout_ms;
     let started = std::time::Instant::now();
     crate::context_policy::lifecycle::begin_turn(&db_path, &session_key, policy_now_ms());
-    let result = run_agent_turn_inner(ctx).await;
+    let mut cumulative_usage = TokenUsage::default();
+    let result = run_agent_turn_inner(ctx, &mut cumulative_usage).await;
     use crate::context_policy::types::TaskStatus;
     let status = match &result {
         Ok(_) if timeout_ms.is_some_and(|t| started.elapsed().as_millis() as u64 >= t) => {
@@ -539,11 +595,15 @@ pub async fn run_agent_turn(
         Err(_) => TaskStatus::Failed,
     };
     crate::context_policy::lifecycle::end_turn(&db_path, &session_key, status, policy_now_ms());
-    result
+    result.map_err(|error| TurnFailure {
+        error,
+        usage: cumulative_usage.clone(),
+    })
 }
 
 async fn run_agent_turn_inner(
     ctx: AgentLoopContext<'_>,
+    cumulative_usage: &mut TokenUsage,
 ) -> Result<AgentTurnResult, NativeAgentError> {
     let callback = ctx.callback.as_deref();
     let started_at = std::time::Instant::now();
@@ -575,7 +635,6 @@ async fn run_agent_turn_inner(
         .max_turns
         .unwrap_or(runtime_config.default_max_turns);
     let mut messages = ctx.prior_messages.clone().unwrap_or_default();
-    let mut cumulative_usage = TokenUsage::default();
 
     // Attachments were validated before the turn was spawned; a parse error
     // here would only mean a caller bypassed that, so fail the turn loudly.
@@ -1025,7 +1084,7 @@ async fn run_agent_turn_inner(
                 context_budget,
                 effective_max_tokens,
                 started_at,
-                &mut cumulative_usage,
+                cumulative_usage,
             )
             .await?;
         }
@@ -1302,7 +1361,7 @@ async fn run_agent_turn_inner(
                     &runtime_config,
                     &mut messages,
                     &meter,
-                    &mut cumulative_usage,
+                    cumulative_usage,
                 )
                 .await;
                 if shortened > 0 {
@@ -1364,9 +1423,7 @@ async fn run_agent_turn_inner(
                     std::iter::once(session_summary_message(&summary_text))
                         .chain(pinned_memory.into_iter()),
                 );
-                cumulative_usage.input_tokens += summary_usage.input_tokens;
-                cumulative_usage.output_tokens += summary_usage.output_tokens;
-                cumulative_usage.total_tokens += summary_usage.total_tokens;
+                cumulative_usage.add(&summary_usage);
 
                 // A capped summary input or a single oversized newest message
                 // can still leave the transcript above budget. Preserve the
@@ -1817,8 +1874,15 @@ async fn run_agent_turn_inner(
             );
         }
         let (response, route) = match response {
-            Ok(ok) => ok,
-            Err(error) => {
+            Ok((response, route, failed_usage)) => {
+                // Attempts that failed before this one succeeded were
+                // still billed; they count toward the turn's cost.
+                cumulative_usage.add(&failed_usage);
+                (response, route)
+            }
+            Err(failure) => {
+                cumulative_usage.add(&failure.usage);
+                let error = failure.error;
                 let text = error.to_string();
                 if !assembly::is_context_overflow(&text) {
                     return Err(error);
@@ -1971,9 +2035,7 @@ async fn run_agent_turn_inner(
         }
         resolved_free_route = pinned_route;
 
-        cumulative_usage.input_tokens += response.usage.input_tokens;
-        cumulative_usage.output_tokens += response.usage.output_tokens;
-        cumulative_usage.total_tokens += response.usage.total_tokens;
+        cumulative_usage.add(&response.usage);
         // One user turn is many requests: file this one in the ledger.
         record_request(
             &ctx,
@@ -2150,15 +2212,21 @@ async fn run_agent_turn_inner(
         // an approval run together up front (bounded, under shared locks). The
         // sequential loop below then uses their results in order, so events,
         // the transcript and every gate stay exactly as before.
-        let mut prefetched: HashMap<String, (String, bool, Option<String>)> = HashMap::new();
+        let mut prefetched: HashMap<usize, (String, bool, Option<String>)> = HashMap::new();
         let capture = memory_loop::original_capture_bytes(&ctx);
         if crate::tool_scheduler::parallel_reads() && !wall_clock_timeout_reached(&ctx, started_at)
         {
-            let eligible: Vec<&crate::types::ToolCall> = response
+            // R-44: only the contiguous read-only prefix may run ahead —
+            // a read after a write in the same step must see the write.
+            let eligible: Vec<(usize, &crate::types::ToolCall)> = response
                 .tool_calls
                 .iter()
-                .filter(|tc| {
-                    crate::tool_scheduler::is_read_only(&tc.name)
+                .enumerate()
+                .take_while(|(_, tc)| {
+                    crate::tool_scheduler::classify(&tc.name, &tc.input).read_only
+                })
+                .filter(|(_, tc)| {
+                    crate::tool_scheduler::classify(&tc.name, &tc.input).read_only
                         && allowed_tools
                             .as_ref()
                             .map(|a| a.contains(&tc.name))
@@ -2170,7 +2238,7 @@ async fn run_agent_turn_inner(
                                 .as_ref()
                                 .is_some_and(|h| h.direction_changed().is_some()))
                         && {
-                            let d = crate::tool_rules::decide(&tool_rules, &tc.name, &tc.input);
+                            let d = crate::tool_rules::decide_in_workspace(&tool_rules, &tc.name, &tc.input, Some(&ctx.config.workspace_path));
                             match d {
                                 crate::tool_rules::RuleDecision::Deny(_) => false,
                                 crate::tool_rules::RuleDecision::Allow(_) => !db_permissions
@@ -2191,12 +2259,12 @@ async fn run_agent_turn_inner(
                     std::pin::Pin<
                         Box<
                             dyn std::future::Future<
-                                    Output = (String, (String, bool, Option<String>)),
+                                    Output = (usize, (String, bool, Option<String>)),
                                 > + Send,
                         >,
                     >,
                 > = Vec::new();
-                for tc in eligible {
+                for (call_index, tc) in eligible {
                     let sched = sched.clone();
                     let gate = gate.clone();
                     let owner = ctx.session_key.clone();
@@ -2206,7 +2274,7 @@ async fn run_agent_turn_inner(
                     let abort = ctx.abort_flag.clone();
                     let name = tc.name.clone();
                     let input = tc.input.clone();
-                    let id = tc.id.clone();
+                    let id = call_index;
                     jobs.push(Box::pin(async move {
                         let _permit = gate.acquire_owned().await;
                         let needs = crate::tool_scheduler::classify(&name, &input);
@@ -2249,13 +2317,19 @@ async fn run_agent_turn_inner(
                         (id, out)
                     }));
                 }
-                let results: Vec<(String, (String, bool, Option<String>))> =
-                    futures::future::join_all(jobs).await;
+                // R-44: aborting the turn abandons the prefetch instead
+                // of waiting for every read to finish.
+                let results: Vec<(usize, (String, bool, Option<String>))> =
+                    tokio::select! {
+                        biased;
+                        _ = wait_until_cancelled(&ctx.abort_flag) => Vec::new(),
+                        r = futures::future::join_all(jobs) => r,
+                    };
                 event_bus::emit(
                     callback,
                     "tools_parallel",
                     &serde_json::json!({
-                        "toolCallIds": results.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+                        "toolCallIds": results.iter().map(|(i, _)| response.tool_calls[*i].id.clone()).collect::<Vec<_>>(),
                         "sessionKey": ctx.session_key,
                     }),
                 );
@@ -2467,7 +2541,7 @@ async fn run_agent_turn_inner(
                             context_budget,
                             used,
                             effective_max_tokens,
-                            &mut cumulative_usage,
+                            cumulative_usage,
                         )
                         .await
                     } else {
@@ -2513,7 +2587,7 @@ async fn run_agent_turn_inner(
                     context_budget,
                     used,
                     effective_max_tokens,
-                    &mut cumulative_usage,
+                    cumulative_usage,
                 )
                 .await;
                 event_bus::emit_tool_result(
@@ -2660,8 +2734,12 @@ async fn run_agent_turn_inner(
                 continue;
             }
 
-            // Check if tool is disabled in permissions DB
-            if let Some((_, false)) = db_permissions.get(&tool_call.name) {
+            // R-46: re-read permissions live — disabling a tool mid-turn
+            // must block its next call, not only the next turn.
+            let live_permissions = crate::db::open_db(&ctx.config.db_path)
+                .and_then(|conn| crate::db::load_tool_permissions_map(&conn))
+                .unwrap_or_else(|_| db_permissions.clone());
+            if let Some((_, false)) = live_permissions.get(&tool_call.name) {
                 let content = format!("Tool \"{}\" is disabled in tool settings.", tool_call.name);
                 event_bus::emit_tool_result(
                     callback,
@@ -2679,7 +2757,7 @@ async fn run_agent_turn_inner(
             }
 
             let rule_decision =
-                crate::tool_rules::decide(&tool_rules, &tool_call.name, &tool_call.input);
+                crate::tool_rules::decide_in_workspace(&tool_rules, &tool_call.name, &tool_call.input, Some(&ctx.config.workspace_path));
             if let crate::tool_rules::RuleDecision::Deny(pattern) = &rule_decision {
                 let content = format!(
                     "Tool \"{}\" was blocked by the user's rule \"{}\" in tool settings. It was not executed.",
@@ -2700,13 +2778,6 @@ async fn run_agent_turn_inner(
                 continue;
             }
 
-            // Re-read the permissions for every approval decision: an
-            // "Always allow" the user chose a moment ago (on this agent's or a
-            // sub-agent's card) must apply to the very next call, not only to
-            // the next turn.
-            let live_permissions = crate::db::open_db(&ctx.config.db_path)
-                .and_then(|conn| crate::db::load_tool_permissions_map(&conn))
-                .unwrap_or_else(|_| db_permissions.clone());
             let mcp_approval_policy = mcp_tool_definition
                 .as_ref()
                 .and_then(|tool| tool.approval_policy.as_deref());
@@ -2915,7 +2986,7 @@ async fn run_agent_turn_inner(
 
             // Per-resource locks shared with every other running agent loop.
             let needs = crate::tool_scheduler::classify(&tool_call.name, &tool_call.input);
-            let prefetched_result = prefetched.remove(&tool_call.id);
+            let prefetched_result = prefetched.remove(&call_index);
             let lock = if prefetched_result.is_some() {
                 Ok(None)
             } else {
@@ -3041,19 +3112,38 @@ async fn run_agent_turn_inner(
                     .await;
                 (c, e, None)
             } else if tool_runner::is_builtin_tool(&tool_call.name) {
-                match tool_runner::ORIGINAL_CAPTURE_BYTES
-                    .scope(
-                        capture,
-                        tool_runner::execute_tool(
-                            &tool_call.name,
-                            &tool_call.input,
-                            &ctx.config.workspace_path,
-                            &ctx.config.db_path,
-                            ctx.memory_provider.as_ref(),
-                        ),
-                    )
-                    .await
-                {
+                // R-45: a hung tool must not hang the turn forever, and
+                // Stop must abandon it (dropping the future cancels HTTP
+                // and, via the process-group guard, shell descendants).
+                let exec = tool_runner::ORIGINAL_CAPTURE_BYTES.scope(
+                    capture,
+                    tool_runner::execute_tool(
+                        &tool_call.name,
+                        &tool_call.input,
+                        &ctx.config.workspace_path,
+                        &ctx.config.db_path,
+                        ctx.memory_provider.as_ref(),
+                    ),
+                );
+                let outcome = tokio::select! {
+                    biased;
+                    _ = wait_until_cancelled(&ctx.abort_flag) => Err(format!(
+                        "Tool \"{}\" was cancelled while running; it may have partially taken effect.",
+                        tool_call.name
+                    )),
+                    r = tokio::time::timeout(
+                        std::time::Duration::from_secs(15 * 60),
+                        exec,
+                    ) => match r {
+                        Ok(Ok(val)) => Ok(val),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err(format!(
+                            "Tool \"{}\" timed out after 15 minutes and was abandoned; it may have partially taken effect.",
+                            tool_call.name
+                        )),
+                    },
+                };
+                match outcome {
                     Ok(val) => {
                         let is_error = val.get("error").is_some();
                         let (val, original) = memory_loop::take_original(val);
@@ -3063,7 +3153,7 @@ async fn run_agent_turn_inner(
                             original,
                         )
                     }
-                    Err(e) => (e.to_string(), true, None),
+                    Err(e) => (e, true, None),
                 }
             } else {
                 let result = wait_for_mcp_tool_result(
@@ -3242,7 +3332,7 @@ async fn run_agent_turn_inner(
     let messages_json = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string());
 
     Ok(AgentTurnResult {
-        usage: cumulative_usage,
+        usage: cumulative_usage.clone(),
         messages_json,
         messages,
         model: actual_model,
@@ -4246,6 +4336,7 @@ pub(crate) async fn wait_for_approval(
         callback,
         tool_name,
         tool_call_id,
+        &approval_request_id(generation),
         args,
         require_biometric,
         session_key,
@@ -5036,7 +5127,10 @@ async fn call_with_routing(
     session_key: &str,
     runtime_config: &AgentRuntimeConfig,
     webllm_pending: WebLlmPending,
-) -> Result<(crate::llm_driver::CompletionResponse, ProviderRoute), NativeAgentError> {
+) -> Result<
+    (crate::llm_driver::CompletionResponse, ProviderRoute, TokenUsage),
+    TurnFailure,
+> {
     let max_attempts = if route_plan.automatic && runtime_config.auto_routing.failover_on_transient
     {
         route_plan
@@ -5047,9 +5141,12 @@ async fn call_with_routing(
         1.min(route_plan.candidates.len())
     };
     let sk = session_key.to_string();
+    let mut failed_usage = TokenUsage::default();
 
     for (index, route) in route_plan.candidates.iter().take(max_attempts).enumerate() {
-        ensure_not_aborted(abort_flag).await?;
+        if let Err(error) = ensure_not_aborted(abort_flag).await {
+            return Err(TurnFailure { error, usage: failed_usage });
+        }
         event_bus::emit(
             callback.as_deref(),
             "provider.route",
@@ -5063,7 +5160,10 @@ async fn call_with_routing(
                 "sessionKey": sk,
             }),
         );
-        let driver = create_driver(route, callback.clone(), webllm_pending.clone(), &sk)?;
+        let driver = match create_driver(route, callback.clone(), webllm_pending.clone(), &sk) {
+            Ok(driver) => driver,
+            Err(error) => return Err(TurnFailure { error, usage: failed_usage }),
+        };
         let mut req = request.clone();
         req.model = route.model.clone();
 
@@ -5077,7 +5177,8 @@ async fn call_with_routing(
         )
         .await
         {
-            Ok(response) => {
+            Ok((response, attempt_failed_usage)) => {
+                failed_usage.add(&attempt_failed_usage);
                 let resolved_model = response
                     .model
                     .as_deref()
@@ -5095,25 +5196,36 @@ async fn call_with_routing(
                         "sessionKey": sk,
                     }),
                 );
-                return Ok((response, route.clone()));
+                return Ok((response, route.clone(), failed_usage));
             }
-            Err(CallFailure::Cancelled) => return Err(NativeAgentError::Cancelled),
+            Err(CallFailure::Cancelled { usage }) => {
+                failed_usage.add(&usage);
+                return Err(TurnFailure {
+                    error: NativeAgentError::Cancelled,
+                    usage: failed_usage,
+                });
+            }
             Err(CallFailure::Provider {
                 error,
                 partial_output,
                 streamed_text,
+                usage,
             }) => {
+                failed_usage.add(&usage);
                 let can_failover = route_plan.automatic
                     && runtime_config.auto_routing.failover_on_transient
                     && error.is_retryable()
                     && !partial_output
                     && index + 1 < max_attempts;
                 if !can_failover {
-                    return Err(NativeAgentError::Llm {
-                        msg: format!(
-                            "{} (provider '{}', model '{}')",
-                            error, route.provider, route.model
-                        ),
+                    return Err(TurnFailure {
+                        error: NativeAgentError::Llm {
+                            msg: format!(
+                                "{} (provider '{}', model '{}')",
+                                error, route.provider, route.model
+                            ),
+                        },
+                        usage: failed_usage,
                     });
                 }
                 if streamed_text {
@@ -5137,8 +5249,11 @@ async fn call_with_routing(
         }
     }
 
-    Err(NativeAgentError::Agent {
-        msg: "Automatic routing exhausted its configured provider attempts.".into(),
+    Err(TurnFailure {
+        error: NativeAgentError::Agent {
+            msg: "Automatic routing exhausted its configured provider attempts.".into(),
+        },
+        usage: failed_usage,
     })
 }
 
@@ -5156,8 +5271,9 @@ async fn call_with_retry(
     abort_flag: &Arc<Mutex<bool>>,
     session_key: &str,
     runtime_config: &AgentRuntimeConfig,
-) -> Result<crate::llm_driver::CompletionResponse, CallFailure> {
+) -> Result<(crate::llm_driver::CompletionResponse, TokenUsage), CallFailure> {
     let sk = session_key.to_string();
+    let mut failed_usage = TokenUsage::default();
     // `partial_output`: a tool call or web search streamed (never replayed).
     // `streamed_text`: only reasoning/prose streamed (safe to discard + retry).
     let partial_output = Arc::new(AtomicBool::new(false));
@@ -5165,7 +5281,7 @@ async fn call_with_retry(
 
     for attempt in 0..=runtime_config.max_retries {
         if ensure_not_aborted(abort_flag).await.is_err() {
-            return Err(CallFailure::Cancelled);
+            return Err(CallFailure::Cancelled { usage: failed_usage });
         }
 
         let partial = partial_output.clone();
@@ -5212,12 +5328,17 @@ async fn call_with_retry(
 
         let result = tokio::select! {
             biased;
-            _ = wait_until_cancelled(abort_flag) => return Err(CallFailure::Cancelled),
+            _ = wait_until_cancelled(abort_flag) => {
+                return Err(CallFailure::Cancelled { usage: failed_usage });
+            }
             result = driver.stream(req, &on_event) => result,
         };
         match result {
-            Ok(response) => return Ok(response),
+            Ok(response) => return Ok((response, failed_usage)),
             Err(error) => {
+                if let Some(usage) = error.usage() {
+                    failed_usage.add(&usage);
+                }
                 let emitted_partial = partial_output.load(Ordering::SeqCst);
                 if attempt == runtime_config.max_retries || !error.is_retryable() || emitted_partial
                 {
@@ -5225,6 +5346,7 @@ async fn call_with_retry(
                         error,
                         partial_output: emitted_partial,
                         streamed_text: streamed_text.load(Ordering::SeqCst),
+                        usage: failed_usage,
                     });
                 }
                 if streamed_text.swap(false, Ordering::SeqCst) {
@@ -5233,7 +5355,7 @@ async fn call_with_retry(
 
                 // Respect Retry-After for 429/overload responses; exponential
                 // backoff is only the fallback for providers that omit it.
-                let server_delay = match &error {
+                let server_delay = match error.root() {
                     LlmError::RateLimited { retry_after_ms }
                     | LlmError::Overloaded { retry_after_ms } => Some(*retry_after_ms),
                     _ => None,
@@ -5244,13 +5366,19 @@ async fn call_with_retry(
                     .saturating_mul(multiplier)
                     .min(runtime_config.max_retry_delay_ms);
                 let jitter = match server_delay {
-                    Some(wait) => wait.saturating_add(rand_u64() % 1_000),
+                    // R-50: cap a server-supplied Retry-After; an absurd
+                    // value must not park the turn for hours.
+                    Some(wait) => wait
+                        .min(runtime_config.max_retry_delay_ms.max(60_000))
+                        .saturating_add(rand_u64() % 1_000),
                     None => backoff / 2 + (rand_u64() % (backoff / 2 + 1)),
                 };
                 event_bus::emit_retry(callback, attempt + 1, jitter, &sk);
                 tokio::select! {
                     biased;
-                    _ = wait_until_cancelled(abort_flag) => return Err(CallFailure::Cancelled),
+                    _ = wait_until_cancelled(abort_flag) => {
+                        return Err(CallFailure::Cancelled { usage: failed_usage });
+                    }
                     _ = tokio::time::sleep(tokio::time::Duration::from_millis(jitter)) => {}
                 }
             }
@@ -5261,6 +5389,7 @@ async fn call_with_retry(
         error: LlmError::Http("retry loop exited without a response".into()),
         partial_output: partial_output.load(Ordering::SeqCst),
         streamed_text: streamed_text.load(Ordering::SeqCst),
+        usage: failed_usage,
     })
 }
 
@@ -6039,6 +6168,49 @@ mod tests {
         .unwrap();
         let result_b = task_b.await.unwrap().unwrap();
         assert!(result_b.approved);
+    }
+
+    /// Mandated C1: duplicate tool_call_id approvals are resolved by the
+    /// unique request id of the card answered, not by arrival order; a
+    /// stale request id resolves nobody.
+    #[tokio::test]
+    async fn approval_request_id_resolves_the_exact_waiter() {
+        let pending: PendingMap<ApprovalResponse> = Arc::new(Mutex::new(HashMap::new()));
+        let (gen_a, mut rx_a) = register_pending(&pending, "call_0", "session-a").await;
+        let (gen_b, mut rx_b) = register_pending(&pending, "call_0", "session-b").await;
+        assert_ne!(approval_request_id(gen_a), approval_request_id(gen_b));
+
+        // Answer B's card first: A must keep waiting.
+        let tx = take_pending_by_request(&pending, "call_0", &approval_request_id(gen_b))
+            .await
+            .expect("B's waiter");
+        tx.send(ApprovalResponse {
+            tool_call_id: "call_0".into(),
+            approved: false,
+            reason: Some("no".into()),
+            modified_args: None,
+        })
+        .unwrap();
+        assert!(!rx_b.try_recv().unwrap().approved);
+        assert!(rx_a.try_recv().is_err(), "A must not receive B's answer");
+
+        // A stale/unknown request id resolves nobody (no oldest fallback).
+        assert!(
+            take_pending_by_request(&pending, "call_0", "apr-999999")
+                .await
+                .is_none()
+        );
+        assert!(rx_a.try_recv().is_err());
+        // The old UI path (tool_call_id only) still resolves A.
+        let tx = take_pending(&pending, "call_0").await.expect("A's waiter");
+        tx.send(ApprovalResponse {
+            tool_call_id: "call_0".into(),
+            approved: true,
+            reason: None,
+            modified_args: None,
+        })
+        .unwrap();
+        assert!(rx_a.try_recv().unwrap().approved);
     }
 
     /// R-42, MCP side: same duplicate-id protection as approvals.

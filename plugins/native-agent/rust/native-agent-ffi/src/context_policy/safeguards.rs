@@ -13,18 +13,24 @@ pub fn same_msg(a: &Message, b: &Message) -> bool {
         && serde_json::to_value(&a.content).ok() == serde_json::to_value(&b.content).ok()
 }
 
-fn call_ids(msgs: &[Message]) -> (HashSet<String>, HashSet<String>) {
-    let mut uses = HashSet::new();
-    let mut results = HashSet::new();
+fn call_ids(
+    msgs: &[Message],
+) -> (
+    std::collections::HashMap<String, usize>,
+    std::collections::HashMap<String, usize>,
+) {
+    // R-23: multisets — two calls sharing one id need two results.
+    let mut uses = std::collections::HashMap::new();
+    let mut results = std::collections::HashMap::new();
     for m in msgs {
         if let MessageContent::Blocks(bs) = &m.content {
             for b in bs {
                 match b {
                     ContentBlock::ToolUse { id, .. } => {
-                        uses.insert(id.clone());
+                        *uses.entry(id.clone()).or_insert(0) += 1;
                     }
                     ContentBlock::ToolResult { tool_use_id, .. } => {
-                        results.insert(tool_use_id.clone());
+                        *results.entry(tool_use_id.clone()).or_insert(0) += 1;
                     }
                     _ => {}
                 }
@@ -46,7 +52,9 @@ pub fn check(
         return Ok(());
     };
     let prompt = &full[newest.start];
-    let Some(at) = view.iter().position(|m| same_msg(m, prompt)) else {
+    // R-23: the newest prompt is its LAST occurrence — an identical
+    // prompt from an earlier turn must not anchor the check.
+    let Some(at) = view.iter().rposition(|m| same_msg(m, prompt)) else {
         return Err("the newest user prompt is missing".into());
     };
     // Every message of the running task is there, in order (duplicate calls the

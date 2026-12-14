@@ -231,14 +231,20 @@ fn openclaw_root(workspace_path: &str) -> Result<PathBuf, NativeAgentError> {
 }
 
 fn write_if_missing(path: &Path, contents: &str) -> Result<(), NativeAgentError> {
-    if path.exists() {
-        return Ok(());
-    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, contents)?;
-    Ok(())
+    // R-51: atomic create-new — a concurrent writer's file is never
+    // truncated by the exists-then-write race.
+    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(contents.as_bytes())?;
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn ensure_workspace_dirs(config: &InitConfig) -> Result<(), NativeAgentError> {

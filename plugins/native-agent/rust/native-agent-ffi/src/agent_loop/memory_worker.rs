@@ -136,10 +136,24 @@ pub(crate) fn queue_and_kick(
 }
 
 /// Start the chat's worker, or wake it when it already runs.
+fn worker_key(env: &WorkerEnv) -> String {
+    // R-47: keyed by database + session, so two handles/databases with
+    // the same session key cannot share a worker slot.
+    format!("{}\u{1f}{}", env.db_path, env.session_key)
+}
+
 pub(crate) fn kick(env: Arc<WorkerEnv>, handle: &tokio::runtime::Handle) {
-    let key = env.session_key.clone();
+    let key = worker_key(&env);
     if let Ok(mut e) = ENVS.lock() {
-        e.insert(key.clone(), env.clone());
+        e.insert(env.session_key.clone(), env.clone());
+        // Bounded: routes for old chats are dropped (retry then waits
+        // for the next turn, as documented).
+        while e.len() > 64 {
+            let Some(old) = e.keys().find(|k| *k != &env.session_key).cloned() else {
+                break;
+            };
+            e.remove(&old);
+        }
     }
     let Ok(mut w) = WORKERS.lock() else { return };
     if let Some(slot) = w.get(&key) {
@@ -179,7 +193,19 @@ pub(crate) fn kick_known(session_key: &str, handle: &tokio::runtime::Handle) -> 
 /// cancelled the job in the database, so nothing it made is saved; a later
 /// turn starts a fresh worker.
 pub(crate) fn cancel(session_key: &str) {
-    if let Some(slot) = WORKERS.lock().ok().and_then(|mut w| w.remove(session_key)) {
+    let suffix = format!("\u{1f}{session_key}");
+    let slots: Vec<Slot> = WORKERS
+        .lock()
+        .map(|mut w| {
+            let keys: Vec<String> = w
+                .keys()
+                .filter(|k| k.ends_with(&suffix))
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| w.remove(&k)).collect()
+        })
+        .unwrap_or_default();
+    for slot in slots {
         slot.abort.store(true, Ordering::SeqCst);
         slot.wake.notify_one();
     }
@@ -187,9 +213,10 @@ pub(crate) fn cancel(session_key: &str) {
 
 /// Does this process run a worker for the chat?
 pub(crate) fn is_running(session_key: &str) -> bool {
+    let suffix = format!("\u{1f}{session_key}");
     WORKERS
         .lock()
-        .map(|w| w.contains_key(session_key))
+        .map(|w| w.keys().any(|k| k.ends_with(&suffix)))
         .unwrap_or(false)
 }
 
@@ -206,7 +233,16 @@ fn leave(key: &str, generation: u64) {
 const MAX_IDLE_WAIT_MS: i64 = jobs::BACKOFF_CAP_MS + jobs::LEASE_MS;
 
 async fn run(env: Arc<WorkerEnv>, generation: u64, abort: Arc<AtomicBool>, wake: Arc<Notify>) {
+    // R-47: the slot is released even if the worker panics.
+    struct LeaveGuard(String, u64);
+    impl Drop for LeaveGuard {
+        fn drop(&mut self) {
+            leave(&self.0, self.1);
+        }
+    }
+    let _leave = LeaveGuard(worker_key(&env), generation);
     let key = env.session_key.clone();
+    let wkey = worker_key(&env);
     let owner = format!("{}#{}", *INSTANCE, generation);
     loop {
         if abort.load(Ordering::SeqCst) {
@@ -230,7 +266,7 @@ async fn run(env: Arc<WorkerEnv>, generation: u64, abort: Arc<AtomicBool>, wake:
         // starts one.
         let wait_until = {
             let Ok(mut w) = WORKERS.lock() else { break };
-            if w.get(&key).map(|s| s.generation) != Some(generation) {
+            if w.get(&wkey).map(|s| s.generation) != Some(generation) {
                 break;
             }
             let now = now_ms();
@@ -238,10 +274,11 @@ async fn run(env: Arc<WorkerEnv>, generation: u64, abort: Arc<AtomicBool>, wake:
                 .ok()
                 .and_then(|c| jobs::next_due(&c, &key, now))
             {
-                Some(0) => None,
+                // R-47: due-but-unclaimable must back off, not spin.
+                Some(0) => Some(now + 250),
                 Some(t) if t - now <= MAX_IDLE_WAIT_MS => Some(t),
                 _ => {
-                    w.remove(&key);
+                    w.remove(&wkey);
                     return;
                 }
             }
@@ -254,7 +291,6 @@ async fn run(env: Arc<WorkerEnv>, generation: u64, abort: Arc<AtomicBool>, wake:
             }
         }
     }
-    leave(&key, generation);
 }
 
 /// Run one claimed job. True when it ended well (done or not needed) and the

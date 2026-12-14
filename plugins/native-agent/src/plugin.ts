@@ -24,7 +24,7 @@ class NativeAgentWeb extends WebPlugin implements NativeAgentPlugin {
   async followUpWithAttachments(): Promise<void> { throw this.unavailable(ERR) }
   async abort(): Promise<void> { throw this.unavailable(ERR) }
   async steer(): Promise<void> { throw this.unavailable(ERR) }
-  async respondToApproval(): Promise<void> { throw this.unavailable(ERR) }
+  async respondToApproval(): Promise<any> { throw this.unavailable(ERR) }
   async respondToApprovalWithArgs(): Promise<any> { throw this.unavailable(ERR) }
   async respondToMcpTool(): Promise<void> { throw this.unavailable(ERR) }
   async respondToProviderRequest(): Promise<void> { throw this.unavailable(ERR) }

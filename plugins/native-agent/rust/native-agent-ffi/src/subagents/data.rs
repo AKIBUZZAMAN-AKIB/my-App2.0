@@ -467,6 +467,8 @@ impl SubagentManager {
             }
         }
         if everything {
+            // G2 tombstone before the record goes (see channels.rs).
+            self.stamp_author_tombstone(&rec);
             self.records.lock().unwrap().retain(|r| r.id != id);
             out["record"] = json!(true);
         }

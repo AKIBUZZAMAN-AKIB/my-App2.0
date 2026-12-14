@@ -1171,7 +1171,10 @@ impl SteerHub {
             }
             s.delivered.insert(env.id.clone());
             match patch.as_ref().map(|p| p.intent) {
-                Some(SteerIntent::NewTask) => {
+                // R-15: a forced safe point delivers every pending envelope
+                // verbatim (the documented contract); only a non-forced
+                // point hands a NewTask back unapplied.
+                Some(SteerIntent::NewTask) if !force => {
                     s.applied_patches.insert(patch.as_ref().unwrap().uid.clone());
                     events.push((
                         "steer.unapplied",
@@ -1180,13 +1183,14 @@ impl SteerHub {
                     continue;
                 }
                 Some(SteerIntent::Question) if patch.as_ref().and_then(|p| p.answer.as_ref()).is_some() => {
-                    let p = patch.unwrap();
-                    s.applied_patches.insert(p.uid.clone());
+                    // R-15: the answer event goes to the UI AND the user's
+                    // verbatim words reach the model below — a question
+                    // about the work is still user input to the turn.
+                    let p = patch.as_ref().unwrap();
                     events.push((
                         "steer.answer",
                         json!({"id": env.id, "text": p.answer}),
                     ));
-                    continue;
                 }
                 _ => {}
             }

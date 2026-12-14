@@ -1422,9 +1422,9 @@ const NativeKit: any = {
     },
 
     // ── Approval gate (human-in-the-loop tool calls) ──
-    respondToApproval: async (toolCallId: string, approved: boolean, reason?: string) => {
+    respondToApproval: async (toolCallId: string, approved: boolean, reason?: string, requestId?: string) => {
       feature('agent'); requireNative();
-      return NativeAgent.respondToApproval({ toolCallId, approved, reason });
+      return NativeAgent.respondToApproval({ toolCallId, approved, reason, requestId });
     },
     // Approve with arguments the user edited (or deny). Resolves { delivered }.
     respondToApprovalWithArgs: async (
@@ -1432,6 +1432,7 @@ const NativeKit: any = {
       approved: boolean,
       reason?: string,
       modifiedArgs?: Record<string, unknown> | string,
+      requestId?: string,
     ): Promise<{ delivered: boolean }> => {
       feature('agent'); requireNative();
       await requireEngineFeature('approvalWithArgs', 'respondToApprovalWithArgs');
@@ -1441,7 +1442,7 @@ const NativeKit: any = {
         const parsed = JSON.parse(modifiedArgsJson);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('respondToApprovalWithArgs: modifiedArgs must be a JSON object');
       }
-      return NativeAgent.respondToApprovalWithArgs({ toolCallId, approved, reason, modifiedArgsJson });
+      return NativeAgent.respondToApprovalWithArgs({ toolCallId, approved, reason, modifiedArgsJson, requestId });
     },
     respondToMcpTool: async (toolCallId: string, resultJson: string, isError = false) => {
       feature('agent'); requireNative();

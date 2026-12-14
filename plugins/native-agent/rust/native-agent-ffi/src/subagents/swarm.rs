@@ -614,6 +614,19 @@ impl SubagentManager {
         if target.paused || target.status == "error" && target.is_active() {
             return (format!("{} can't take work now.", target.name), true);
         }
+        // R-26: a target already carrying someone else's handoff must
+        // not have its chain silently overwritten.
+        if let Some(from) = &target.handed_from {
+            if from != &me.id && target.is_active() {
+                return (
+                    format!(
+                        "{} already received a handoff and is working on it. Pick another agent or finish it yourself.",
+                        target.name
+                    ),
+                    true,
+                );
+            }
+        }
         let hop = match self.guard_send(&me, Some(&target), false) {
             Ok(h) => h,
             Err(e) => return (e, true),
@@ -766,12 +779,12 @@ impl SubagentManager {
                 false,
             );
         }
-        let sh = match self.guard_send(me, None, false) {
+        shuffle(&mut pool);
+        pool.truncate(eff.gossip_fanout.max(1) as usize);
+        let sh = match self.guard_send_n(me, None, false, pool.len()) {
             Ok(h) => h,
             Err(e) => return (e, true),
         };
-        shuffle(&mut pool);
-        pool.truncate(eff.gossip_fanout.max(1) as usize);
         let max_hops = eff.max_rounds.max(1) + 2;
         let note = format!(
             "[Gossip {} from sub-agent \"{}\" (id {}), hop {}/{}; first said by {}]\n{}\nIf others should know too, pass it on with gossip(rumor_id=\"{}\").",
@@ -1492,10 +1505,15 @@ impl SubagentManager {
                 return (e, true);
             }
         }
+        // R-21: re-check open/voter inside the same locked step that
+        // records the ballot, so a vote closed in between gets no ballot.
         let all_in = self.with_chat(&root, |c| {
             let Some(v) = c.swarm.votes.iter_mut().find(|v| v.id == id) else {
-                return false;
+                return None;
             };
+            if v.status != "open" || !v.voters.contains(&me.id) {
+                return None;
+            }
             v.ballots.retain(|b| b.voter_id != me.id);
             v.ballots.push(Ballot {
                 voter_id: me.id.clone(),
@@ -1504,11 +1522,16 @@ impl SubagentManager {
                 reason: truncate_chars(&reason, 1_000),
                 at: now_ms(),
             });
-            !v.waiting
-                && v.voters
-                    .iter()
-                    .all(|x| v.ballots.iter().any(|b| &b.voter_id == x))
+            Some(
+                !v.waiting
+                    && v.voters
+                        .iter()
+                        .all(|x| v.ballots.iter().any(|b| &b.voter_id == x)),
+            )
         });
+        let Some(all_in) = all_in else {
+            return (format!("Vote {} is closed.", id), true);
+        };
         self.swarm_event(
             env,
             me,

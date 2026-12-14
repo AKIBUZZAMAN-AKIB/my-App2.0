@@ -598,7 +598,17 @@ export interface NativeAgentPlugin {
 
   // ── Approval gate ──
 
-  respondToApproval(options: { toolCallId: string; approved: boolean; reason?: string }): Promise<void>
+  /**
+   * Answer a pending approval. `delivered` is false when no waiter
+   * received it (already answered, cancelled, or a stale card).
+   */
+  respondToApproval(options: {
+    toolCallId: string
+    approved: boolean
+    reason?: string
+    /** Unique id from the approval_request event; resolves that exact card when toolCallIds repeat. */
+    requestId?: string
+  }): Promise<{ delivered: boolean }>
   /**
    * Answer a pending approval with arguments the user edited. When approved
    * and `modifiedArgsJson` is a JSON object, the tool runs with those
@@ -611,6 +621,8 @@ export interface NativeAgentPlugin {
     approved: boolean
     reason?: string
     modifiedArgsJson?: string
+    /** Unique id from the approval_request event; resolves that exact card when toolCallIds repeat. */
+    requestId?: string
   }): Promise<{ delivered: boolean }>
   /**
    * Answer a pending `mcp_tool_call`.

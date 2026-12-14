@@ -397,13 +397,23 @@ pub fn events(
     task_id: Option<&str>,
     limit: i64,
 ) -> Result<Vec<Value>> {
+    events_page(conn, session_key, task_id, limit, 0)
+}
+
+pub fn events_page(
+    conn: &Connection,
+    session_key: &str,
+    task_id: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(
         "SELECT seq, task_id, at, step, kind, policy_id, included_ids, excluded_ids, reason, input_tokens, t7_tokens,
                 latency_ms, first_token_ms
          FROM ctx_policy_events WHERE session_key = ?1 AND (?2 IS NULL OR task_id = ?2)
-         ORDER BY seq DESC LIMIT ?3",
+         ORDER BY seq DESC LIMIT ?3 OFFSET ?4",
     )?;
-    let rows = stmt.query_map(params![session_key, task_id, limit.max(0)], |r| {
+    let rows = stmt.query_map(params![session_key, task_id, limit.max(0), offset.max(0)], |r| {
         let inc: String = r.get(6)?;
         let exc: String = r.get(7)?;
         Ok(json!({

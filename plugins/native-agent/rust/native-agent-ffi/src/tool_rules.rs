@@ -8,8 +8,11 @@
 //! that is turned off, and never match a shell command that chains or
 //! redirects (`;`, `&`, `|`, backticks, `$(`, `>`, `<`, newlines).
 //!
-//! Patterns: `*` matches anything; everything else is literal. Paths are
-//! compared without a leading `./` or `/`.
+//! Patterns: `*` matches anything; everything else is literal. Path
+//! patterns and subjects are both canonicalized against the workspace:
+//! inside it they compare workspace-relative, outside it as absolute
+//! paths — so a relative allow never matches an outside file and an
+//! absolute deny (`/private/*`) catches the outside path it names.
 //!
 //! Stored beside the runtime config as `native-agent-tool-rules.json`.
 
@@ -66,11 +69,176 @@ fn subject(tool: &str, input: &serde_json::Value) -> Option<String> {
 }
 
 fn normalize_path(p: &str) -> String {
-    let mut s = p.trim();
-    while let Some(rest) = s.strip_prefix("./") {
-        s = rest;
+    // Lexically resolve `.`/`..` so `notes/../.agent/x` is judged as
+    // `.agent/x` (R-07), instead of merely refusing to match an allow.
+    let s = p.trim().replace('\\', "/");
+    let absolute = s.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in s.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().map_or(false, |last| *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
     }
-    s.trim_start_matches('/').to_string()
+    parts.join("/")
+}
+
+/// Canonicalize a path subject against the workspace so a symlink inside
+/// an allowed directory cannot smuggle a write outside it (R-07).
+fn canonical_subject(path: &str, workspace: Option<&str>) -> String {
+    let Some(ws) = workspace.filter(|w| !w.trim().is_empty()) else {
+        // No workspace to resolve against: keep the absolute/relative
+        // distinction instead of stripping the leading slash, so a
+        // relative allow cannot match an absolute subject (or the
+        // reverse) by tail coincidence.
+        let normalized = normalize_path(path);
+        return if path.trim().starts_with('/') {
+            format!("/{normalized}")
+        } else {
+            normalized
+        };
+    };
+    let ws_path = Path::new(ws);
+    let joined = if Path::new(path.trim()).is_absolute() {
+        PathBuf::from(path.trim())
+    } else {
+        ws_path.join(path.trim())
+    };
+    let mut existing = joined.as_path();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let canonical = loop {
+        if let Ok(c) = existing.canonicalize() {
+            let mut out = c;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            break out;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => break joined.clone(),
+        }
+    };
+    let ws_canonical = ws_path.canonicalize().unwrap_or_else(|_| ws_path.to_path_buf());
+    match canonical.strip_prefix(&ws_canonical) {
+        Ok(rel) => normalize_path(&rel.to_string_lossy()),
+        // Keep the leading slash so relative allow patterns cannot match
+        // a path outside the workspace.
+        Err(_) => format!("/{}", normalize_path(&canonical.to_string_lossy())),
+    }
+}
+
+fn has_dangerous_flag(pattern: &str, subject: &str) -> bool {
+    const DANGEROUS: &[&str] = &[
+        "--output", "--exec", "--upload-pack", "--receive-pack", "--config",
+        "--open-files-in-pager", "--ext-cmd", "--pager", "-c", "--git-dir",
+        "--work-tree", "-exec", "-execdir", "-delete", "-i", "--in-place",
+        "--file", "-o", "--force", "--write", "--edit", "--system",
+    ];
+    subject.split_whitespace().any(|token| {
+        let flag = token.split('=').next().unwrap_or(token);
+        DANGEROUS.contains(&flag)
+            && !pattern
+                .split_whitespace()
+                .any(|p| p == flag || p.starts_with(&format!("{flag}=")))
+    })
+}
+
+fn url_allow_match(pattern: &str, subject: &str) -> Option<bool> {
+    let (p_scheme, p_rest) = pattern.split_once("://")?;
+    let (s_scheme, s_rest) = subject.split_once("://")?;
+    if !p_scheme.eq_ignore_ascii_case(s_scheme) {
+        return Some(false);
+    }
+    let split_authority = |rest: &str| -> (String, String) {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        (host.to_ascii_lowercase(), rest[end..].to_string())
+    };
+    let p_rest_trim = p_rest.strip_suffix('*').unwrap_or(p_rest);
+    let (p_host, p_path) = split_authority(p_rest_trim);
+    let (s_host, s_path) = split_authority(s_rest);
+    if p_host.contains('*') {
+        let Some(suffix) = p_host.strip_prefix("*.") else {
+            return Some(false);
+        };
+        if !s_host.ends_with(&format!(".{suffix}")) && s_host != suffix {
+            return Some(false);
+        }
+    } else if p_host != s_host {
+        return Some(false);
+    }
+    if pattern.ends_with('*') && p_path.is_empty() {
+        return Some(true);
+    }
+    Some(
+        wildcard(&p_path, &s_path)
+            || (pattern.ends_with('*') && s_path.starts_with(p_path.trim_end_matches('*'))),
+    )
+}
+
+fn deny_variants(subject: &str) -> Vec<String> {
+    let cleaned: String = subject.chars().filter(|c| *c != '"' && *c != '\'').collect();
+    let mut tokens: Vec<String> = cleaned.split_whitespace().map(str::to_string).collect();
+    while tokens.len() > 1
+        && (tokens[0] == "sudo"
+            || (tokens[0].contains('=')
+                && tokens[0]
+                    .split('=')
+                    .next()
+                    .map_or(false, |k| {
+                        k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })))
+    {
+        tokens.remove(0);
+    }
+    if let Some(first) = tokens.first_mut() {
+        if let Some(base) = first.rsplit('/').next().map(str::to_string) {
+            *first = base;
+        }
+    }
+    let plain = tokens.join(" ");
+    let mut flags: Vec<char> = Vec::new();
+    let mut rest: Vec<String> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if i > 0
+            && token.starts_with('-')
+            && !token.starts_with("--")
+            && token.len() > 1
+            && token[1..].chars().all(|c| c.is_ascii_alphabetic())
+        {
+            flags.extend(token[1..].chars());
+        } else {
+            rest.push(token.clone());
+        }
+    }
+    let mut variants = vec![plain];
+    if !flags.is_empty() && !rest.is_empty() {
+        let mut sorted = flags.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let combined: String = sorted.into_iter().collect();
+        let mut merged = vec![rest[0].clone(), format!("-{combined}")];
+        merged.extend(rest[1..].iter().cloned());
+        variants.push(merged.join(" "));
+        if combined.contains('r') && combined.contains('f') {
+            let mut rf = vec![rest[0].clone(), "-rf".to_string()];
+            rf.extend(rest[1..].iter().cloned());
+            variants.push(rf.join(" "));
+        }
+    }
+    variants
 }
 
 fn chains_shell(command: &str) -> bool {
@@ -107,21 +275,58 @@ pub fn wildcard(pattern: &str, text: &str) -> bool {
 }
 
 pub fn decide(rules: &ToolRules, tool: &str, input: &serde_json::Value) -> RuleDecision {
+    decide_in_workspace(rules, tool, input, None)
+}
+
+pub fn decide_in_workspace(
+    rules: &ToolRules,
+    tool: &str,
+    input: &serde_json::Value,
+    workspace: Option<&str>,
+) -> RuleDecision {
     let Some(rule) = rules.get(tool) else {
         return RuleDecision::None;
     };
-    let Some(subject) = subject(tool, input) else {
+    let Some(raw_subject) = subject(tool, input) else {
         return RuleDecision::None;
     };
     let is_path = subject_key(tool) == Some("path");
+    let subject = if is_path {
+        // Re-derive from the raw input so canonicalization sees the
+        // original path, not the lexically normalized one.
+        let raw = input.get("path").and_then(|v| v.as_str()).unwrap_or(&raw_subject);
+        canonical_subject(raw, workspace)
+    } else {
+        raw_subject
+    };
+    // Path patterns canonicalize exactly like the subject (against
+    // the workspace), so both sides live in the same space:
+    // workspace-relative inside, absolute outside.
     let norm = |p: &str| {
         if is_path {
-            normalize_path(p)
+            canonical_subject(p, workspace)
         } else {
             p.trim().to_string()
         }
     };
-    if let Some(p) = rule.deny.iter().find(|p| wildcard(&norm(p), &subject)) {
+    let denied = rule.deny.iter().find(|p| {
+        let pattern = norm(p);
+        if tool == "execute_command" {
+            wildcard(&pattern, &subject)
+                || deny_variants(&subject)
+                    .iter()
+                    .any(|variant| wildcard(&pattern, variant))
+        } else if is_path && workspace.is_none() && !pattern.starts_with('/') {
+            // Legacy no-workspace callers: a relative deny also catches
+            // the same tail named absolutely (deny over-matching is
+            // the safe direction; allow below never does this).
+            wildcard(&pattern, &subject)
+                || wildcard(&pattern, subject.trim_start_matches('/'))
+        } else {
+            wildcard(&pattern, &subject)
+        }
+    });
+    if let Some(p) = denied {
         return RuleDecision::Deny(p.clone());
     }
     if tool == "execute_command" && chains_shell(&subject) {
@@ -130,7 +335,17 @@ pub fn decide(rules: &ToolRules, tool: &str, input: &serde_json::Value) -> RuleD
     if is_path && subject.split('/').any(|seg| seg == "..") {
         return RuleDecision::None;
     }
-    match rule.allow.iter().find(|p| wildcard(&norm(p), &subject)) {
+    let allowed = rule.allow.iter().find(|p| {
+        let pattern = norm(p);
+        if tool == "execute_command" && has_dangerous_flag(&pattern, &subject) {
+            return false;
+        }
+        if subject.contains("://") || pattern.contains("://") {
+            return url_allow_match(&pattern, &subject) == Some(true);
+        }
+        wildcard(&pattern, &subject)
+    });
+    match allowed {
         Some(p) => RuleDecision::Allow(p.clone()),
         None => RuleDecision::None,
     }
@@ -285,10 +500,113 @@ mod tests {
             decide(&r, "execute_command", &json!({"command": "ls a > b"})),
             RuleDecision::None
         );
+        // R-07: lexically resolved, so the .agent deny now catches it.
         assert_eq!(
             decide(&r, "write_file", &json!({"path": "notes/../.agent/x"})),
+            RuleDecision::Deny(".agent/*".into())
+        );
+    }
+
+    #[test]
+    fn r07_bypasses_are_closed() {
+        let mut r = BTreeMap::new();
+        r.insert(
+            "web_fetch".to_string(),
+            ToolRule {
+                allow: vec!["https://example.com*".into()],
+                deny: vec![],
+            },
+        );
+        r.insert(
+            "execute_command".to_string(),
+            ToolRule {
+                allow: vec!["git log*".into()],
+                deny: vec!["rm -rf *".into()],
+            },
+        );
+        assert_eq!(
+            decide(&r, "web_fetch", &json!({"url": "https://example.com/docs"})),
+            RuleDecision::Allow("https://example.com*".into())
+        );
+        for evil in [
+            "https://example.com.evil.com/",
+            "https://example.com@evil.com/",
+            "https://evil.com/?x=example.com",
+        ] {
+            assert_eq!(
+                decide(&r, "web_fetch", &json!({"url": evil})),
+                RuleDecision::None,
+                "{evil}"
+            );
+        }
+        assert_eq!(
+            decide(
+                &r,
+                "execute_command",
+                &json!({"command": "git log --output=/tmp/x"})
+            ),
             RuleDecision::None
         );
+        for variant in ["/bin/rm -rf /tmp/x", "rm  -r  -f /tmp/x", "sudo rm -rf /tmp/x", "rm '-rf' /tmp/x"] {
+            assert_eq!(
+                decide(&r, "execute_command", &json!({"command": variant})),
+                RuleDecision::Deny("rm -rf *".into()),
+                "{variant}"
+            );
+        }
+    }
+
+    /// C1 review blocking 5: patterns are canonicalized against the
+    /// workspace like subjects. An absolute deny catches a path
+    /// outside the workspace; a relative allow never matches an
+    /// outside path, and an absolute allow inside the workspace
+    /// matches the same file named relatively.
+    #[test]
+    fn absolute_path_patterns_canonicalize_against_workspace() {
+        let dir = std::env::temp_dir().join(format!("tool-rules-abs-{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("workspace");
+        fs::create_dir_all(ws.join("notes")).unwrap();
+        let ws_str = ws.to_str().unwrap().to_string();
+        let mut r = ToolRules::new();
+        r.insert(
+            "write_file".into(),
+            ToolRule {
+                allow: vec!["notes/*".into(), format!("{ws_str}/docs/*")],
+                deny: vec!["/private/*".into()],
+            },
+        );
+        // Absolute deny catches the outside path it names.
+        assert_eq!(
+            decide_in_workspace(&r, "write_file", &json!({"path": "/private/secret.txt"}), Some(&ws_str)),
+            RuleDecision::Deny("/private/*".into())
+        );
+        // Relative allow matches inside, never the same tail outside.
+        assert_eq!(
+            decide_in_workspace(&r, "write_file", &json!({"path": "notes/a.md"}), Some(&ws_str)),
+            RuleDecision::Allow("notes/*".into())
+        );
+        assert_eq!(
+            decide_in_workspace(&r, "write_file", &json!({"path": "/notes/a.md"}), Some(&ws_str)),
+            RuleDecision::None,
+            "relative allow must not over-allow an outside path"
+        );
+        // Absolute allow inside the workspace matches the relative name.
+        assert_eq!(
+            decide_in_workspace(&r, "write_file", &json!({"path": "docs/a.md"}), Some(&ws_str)),
+            RuleDecision::Allow(format!("{ws_str}/docs/*"))
+        );
+        // An absolute allow elsewhere does not leak into the workspace:
+        // pattern /tmp/* must not allow workspace-relative tmp/x.
+        let mut r2 = ToolRules::new();
+        r2.insert(
+            "write_file".into(),
+            ToolRule { allow: vec!["/tmp/*".into()], deny: vec![] },
+        );
+        assert_eq!(
+            decide_in_workspace(&r2, "write_file", &json!({"path": "tmp/x.txt"}), Some(&ws_str)),
+            RuleDecision::None
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

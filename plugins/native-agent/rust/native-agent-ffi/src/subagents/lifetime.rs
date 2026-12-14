@@ -78,7 +78,9 @@ pub fn parse_lifetime(raw: Option<&str>) -> Result<Option<String>, String> {
 
 /// Why a record should be deleted now, if it should. Pure: no clock, no I/O.
 pub fn expiry(r: &SubagentRecord, p: &LifetimePolicy, now: i64) -> Option<&'static str> {
-    if r.is_active() || r.status == "waiting_approval" {
+    // R-17: a paused agent is deliberately kept by the user; the sweep
+    // must not delete it while paused.
+    if r.is_active() || r.status == "waiting_approval" || r.paused {
         return None;
     }
     let last = r

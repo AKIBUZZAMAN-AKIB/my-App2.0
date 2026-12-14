@@ -5,6 +5,7 @@
 use super::*;
 
 pub(crate) const SESSION_ALLOWS_FILE: &str = "session_allows.json";
+pub(crate) const SESSION_ALLOWS_ORDER_FILE: &str = "session_allows_order.json";
 /// Chats remembered; the oldest entries go first.
 const MAX_CHATS: usize = 200;
 
@@ -21,13 +22,21 @@ impl SubagentManager {
             list.push(tool.to_string());
         }
         let out = list.clone();
-        if map.len() > MAX_CHATS {
-            let extra: Vec<String> = map.keys().take(map.len() - MAX_CHATS).cloned().collect();
-            for k in extra {
-                if k != chat_key {
-                    map.remove(&k);
+        // R-27: evict least-recently-used chats, not arbitrary HashMap
+        // iteration order.
+        {
+            let mut order = self.session_allows_order.lock().unwrap();
+            order.retain(|k| k != chat_key && map.contains_key(k));
+            order.push(chat_key.to_string());
+            while map.len() > MAX_CHATS {
+                let Some(oldest) = order.first().cloned() else { break };
+                if oldest == chat_key {
+                    break;
                 }
+                order.remove(0);
+                map.remove(&oldest);
             }
+            fs_write_json(&self.state_dir.join(SESSION_ALLOWS_ORDER_FILE), &*order);
         }
         fs_write_json(&self.state_dir.join(SESSION_ALLOWS_FILE), &*map);
         out

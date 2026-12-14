@@ -419,14 +419,15 @@ impl TextModel for RouteTextModel {
                     _ = tokio::time::sleep(Duration::from_secs(180)) => Err(None),
                     r = driver.complete(&request) => r.map_err(Some),
                 };
+                if let Err(Some(e)) = &result {
+                    // A failed attempt may still have been billed.
+                    if let Some(u) = e.usage() {
+                        self.usage.lock().unwrap().add(&u);
+                    }
+                }
                 match result {
                     Ok(response) => {
-                        {
-                            let mut u = self.usage.lock().unwrap();
-                            u.input_tokens += response.usage.input_tokens;
-                            u.output_tokens += response.usage.output_tokens;
-                            u.total_tokens += response.usage.total_tokens;
-                        }
+                        self.usage.lock().unwrap().add(&response.usage);
                         self.file_request(
                             &route.model,
                             &response.usage,
@@ -504,7 +505,7 @@ pub(crate) fn summarizer_retry_budget(current: u32) -> u32 {
 /// A 400/422 that names the reasoning field: the endpoint does not take it
 /// (or the model cannot turn reasoning off). Retried once without it.
 pub(crate) fn rejects_reasoning_hint(error: &crate::llm_driver::LlmError) -> bool {
-    match error {
+    match error.root() {
         crate::llm_driver::LlmError::Api { status, message } => {
             matches!(*status, 400 | 422) && {
                 let m = message.to_ascii_lowercase();
@@ -516,9 +517,7 @@ pub(crate) fn rejects_reasoning_hint(error: &crate::llm_driver::LlmError) -> boo
 }
 
 fn add_usage(total: &mut TokenUsage, u: TokenUsage) {
-    total.input_tokens += u.input_tokens;
-    total.output_tokens += u.output_tokens;
-    total.total_tokens += u.total_tokens;
+    total.add(&u);
 }
 
 /// Tool results at least this large are stored by result ID when they

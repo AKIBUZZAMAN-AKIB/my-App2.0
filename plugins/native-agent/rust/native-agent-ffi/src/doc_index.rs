@@ -38,7 +38,9 @@ const MAX_FILE_CONTENT_CHARS: usize = 1_000_000;
 const MAX_TITLE_CHARS: usize = 300;
 const MAX_SOURCE_CHARS: usize = 1_000;
 const MAX_DOC_ID_CHARS: usize = 120;
-const MAX_CHUNKS_PER_DOC: usize = 400;
+// R-35: enough chunks to cover the full 1M-char limit (~834 at target
+// size); 400 silently indexed only the first ~480k chars.
+const MAX_CHUNKS_PER_DOC: usize = 1_000;
 const MAX_TOTAL_CHUNKS: i64 = 50_000;
 const CHUNK_TARGET_CHARS: usize = 1_200;
 const CHUNK_OVERLAP_CHARS: usize = 150;
@@ -411,8 +413,24 @@ pub(crate) fn tool_index_document(
         )));
     }
 
-    conn.execute("BEGIN", []).map_err(sql_err)?;
+    // R-35: cap check and insert in one BEGIN IMMEDIATE transaction.
+    conn.execute("BEGIN IMMEDIATE", []).map_err(sql_err)?;
     let result = (|| -> Result<(), rusqlite::Error> {
+        let old: i64 = conn
+            .query_row(
+                "SELECT chunk_count FROM documents WHERE doc_id = ?1",
+                [&doc_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let total: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(chunk_count),0) FROM documents",
+            [],
+            |row| row.get(0),
+        )?;
+        if total - old + chunks.len() as i64 > MAX_TOTAL_CHUNKS {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         conn.execute("DELETE FROM document_chunks WHERE doc_id = ?1", [&doc_id])?;
         conn.execute("DELETE FROM documents WHERE doc_id = ?1", [&doc_id])?;
         conn.execute(
@@ -434,6 +452,12 @@ pub(crate) fn tool_index_document(
         }
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);
+            if matches!(e, rusqlite::Error::InvalidQuery) {
+                return Ok(tool_err(format!(
+                    "Indexing this document would exceed the {}-chunk index limit. Use forget_document to remove old material first.",
+                    MAX_TOTAL_CHUNKS
+                )));
+            }
             return Ok(tool_err(format!("Indexing failed: {}", e)));
         }
     }
@@ -445,6 +469,7 @@ pub(crate) fn tool_index_document(
         "chunks": chunks.len(),
         "chars": content_chars,
         "replaced": old_chunks > 0,
+        "truncated": chunks.len() >= MAX_CHUNKS_PER_DOC,
         "totalDocs": total_docs,
         "totalChunks": total_chunks,
         "message": format!(

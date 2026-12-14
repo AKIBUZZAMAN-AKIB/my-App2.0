@@ -2187,3 +2187,150 @@ async fn blackboard_and_topics_respect_hidden_and_deny() {
     assert!(out.contains("PAL-OPEN"), "{out}");
     settle(&mgr).await;
 }
+
+/// G2 tombstone: deleting a hidden author must not un-hide their board
+/// entries / topic posts, including when they were hidden only after
+/// writing. A deleted visible author's entries stay readable.
+#[tokio::test]
+async fn deleted_hidden_author_stays_hidden_on_board_and_topics() {
+    let (mgr, _s, _a, env) = setup();
+    let spawn = |name: &str, hidden_from: Option<Vec<String>>| {
+        mgr.spawn(
+            0,
+            SpawnSpec {
+                name: Some(name.into()),
+                hidden_from,
+                ..spec("ok")
+            },
+            &env,
+        )
+        .unwrap()
+    };
+    let alpha = spawn("alpha", None);
+    let ghost = spawn("ghost", Some(vec!["alpha".into()]));
+    let late = spawn("late", None);
+    let pal = spawn("pal", None);
+    mgr.wait_for(
+        &[alpha.id.clone(), ghost.id.clone(), late.id.clone(), pal.id.clone()],
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    let (alpha, ghost, late, pal) = (
+        mgr.get(&alpha.id).unwrap(),
+        mgr.get(&ghost.id).unwrap(),
+        mgr.get(&late.id).unwrap(),
+        mgr.get(&pal.id).unwrap(),
+    );
+    let root = mgr.root_of(&alpha.session_key);
+    mgr.set_comms_config(&root, &json!({"topology": "bus"}));
+    tool(&mgr, &env, &ghost, channels::TOOL_BB_WRITE,
+        json!({"key": "ghost-plan", "value": "GHOST-SECRET"})).await;
+    tool(&mgr, &env, &ghost, channels::TOOL_PUBLISH,
+        json!({"topic": "findings", "message": "GHOST-POST"})).await;
+    tool(&mgr, &env, &late, channels::TOOL_BB_WRITE,
+        json!({"key": "late-plan", "value": "LATE-SECRET"})).await;
+    tool(&mgr, &env, &pal, channels::TOOL_BB_WRITE,
+        json!({"key": "open-plan", "value": "PAL-OPEN"})).await;
+    // Late becomes hidden from alpha only after writing.
+    mgr.update(&late.id, |r| r.hidden_from = vec!["alpha".into()]);
+
+    mgr.delete(&ghost.id).unwrap();
+    mgr.delete(&late.id).unwrap();
+    mgr.delete(&pal.id).unwrap();
+
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(!out.contains("GHOST-SECRET"), "deleted hidden author leaked: {out}");
+    assert!(!out.contains("LATE-SECRET"), "late-hidden deleted author leaked: {out}");
+    assert!(out.contains("PAL-OPEN"), "deleted visible author must stay readable: {out}");
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_LIST_TOPICS, json!({})).await;
+    assert!(!out.contains("GHOST-POST"), "deleted hidden post leaked: {out}");
+    settle(&mgr).await;
+}
+
+/// C1 review blocking 4: while the author record lives, LIVE
+/// visibility decides (un-hiding reveals, hiding conceals); the
+/// snapshot is only the tombstone for a deleted author. Reinforcing
+/// someone else's mark must not change its author/snapshot, and a
+/// deleted hidden author's folded digest lines stay filtered.
+#[tokio::test]
+async fn g2_live_visibility_reinforce_and_digest_tombstone() {
+    let (mgr, _s, _a, env) = setup();
+    let spawn = |name: &str, hidden_from: Option<Vec<String>>| {
+        mgr.spawn(
+            0,
+            SpawnSpec {
+                name: Some(name.into()),
+                hidden_from,
+                ..spec("ok")
+            },
+            &env,
+        )
+        .unwrap()
+    };
+    let alpha = spawn("alpha", None);
+    let ghost = spawn("ghost", Some(vec!["alpha".into()]));
+    let pal = spawn("pal", None);
+    mgr.wait_for(
+        &[alpha.id.clone(), ghost.id.clone(), pal.id.clone()],
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    let (alpha, ghost, pal) = (
+        mgr.get(&alpha.id).unwrap(),
+        mgr.get(&ghost.id).unwrap(),
+        mgr.get(&pal.id).unwrap(),
+    );
+    let root = mgr.root_of(&alpha.session_key);
+    mgr.set_comms_config(
+        &root,
+        &json!({"topology": "bus", "compactKeep": 2, "compactAt": 4}),
+    );
+
+    // Hidden author writes; alpha cannot see it. Un-hide the author
+    // (record still live): live visibility wins over the snapshot.
+    tool(&mgr, &env, &ghost, channels::TOOL_BB_WRITE,
+        json!({"key": "ghost-plan", "value": "GHOST-SECRET"})).await;
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(!out.contains("GHOST-SECRET"), "{out}");
+    mgr.update(&ghost.id, |r| r.hidden_from = vec![]);
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(out.contains("GHOST-SECRET"), "live un-hide must reveal: {out}");
+    // Hide again: live rule conceals again.
+    mgr.update(&ghost.id, |r| r.hidden_from = vec!["alpha".into()]);
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(!out.contains("GHOST-SECRET"), "live hide must conceal: {out}");
+
+    // Reinforce by a visible peer must not launder the hidden
+    // author's entry into visibility (author/snapshot unchanged).
+    tool(&mgr, &env, &pal, channels::TOOL_BB_WRITE,
+        json!({"key": "ghost-plan", "reinforce": true})).await;
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(!out.contains("GHOST-SECRET"), "reinforce laundered author: {out}");
+    // Reinforce by the hidden author must not hide a visible entry.
+    tool(&mgr, &env, &pal, channels::TOOL_BB_WRITE,
+        json!({"key": "open-plan", "value": "PAL-OPEN"})).await;
+    tool(&mgr, &env, &ghost, channels::TOOL_BB_WRITE,
+        json!({"key": "open-plan", "reinforce": true})).await;
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(out.contains("PAL-OPEN"), "reinforce hid a visible entry: {out}");
+
+    // Digest tombstone: ghost posts fold into the topic digest, then
+    // the author is deleted; alpha's subscribe history must not
+    // carry ghost's name or gist.
+    for i in 0..6 {
+        tool(&mgr, &env, &ghost, channels::TOOL_PUBLISH,
+            json!({"topic": "findings", "message": format!("GHOST-DIGEST-{i}")})).await;
+    }
+    for i in 0..3 {
+        tool(&mgr, &env, &pal, channels::TOOL_PUBLISH,
+            json!({"topic": "findings", "message": format!("PAL-DIGEST-{i}")})).await;
+    }
+    mgr.delete(&ghost.id).unwrap();
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_SUBSCRIBE,
+        json!({"topic": "findings"})).await;
+    assert!(!out.contains("GHOST-DIGEST"), "digest gist leaked: {out}");
+    assert!(!out.contains("ghost"), "digest author name leaked: {out}");
+    settle(&mgr).await;
+}

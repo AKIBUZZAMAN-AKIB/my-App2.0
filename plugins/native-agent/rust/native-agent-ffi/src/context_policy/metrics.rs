@@ -36,10 +36,12 @@ fn avg(v: &[i64]) -> Option<f64> {
 }
 
 impl PolicyStats {
-    /// Share of tokens saved against T7, 0..=100, when anything was measured.
+    /// Share of tokens saved against T7 when anything was measured.
+    /// Negative when the policy cost MORE than T7 (R-24): clamping at 0
+    /// hid exactly the regressions this metric exists to show.
     pub fn saved_pct(&self) -> Option<f64> {
         (self.t7_tokens > 0)
-            .then(|| (1.0 - self.input_tokens as f64 / self.t7_tokens as f64).max(0.0) * 100.0)
+            .then(|| (1.0 - self.input_tokens as f64 / self.t7_tokens as f64) * 100.0)
     }
     pub fn to_json(&self) -> Value {
         json!({
@@ -89,7 +91,23 @@ pub fn compute(conn: &Connection, session_key: &str, limit: i64) -> rusqlite::Re
     let tasks = store::recent_tasks(conn, session_key, limit)?;
     let mut m = Metrics::default();
     for t in &tasks {
-        let events = store::events(conn, session_key, Some(&t.task_id), 5000)?;
+        // R-24: page past the old 5000-event cap instead of silently
+        // undercounting long tasks.
+        let mut events = Vec::new();
+        loop {
+            let page = store::events_page(
+                conn,
+                session_key,
+                Some(&t.task_id),
+                5000,
+                events.len() as i64,
+            )?;
+            let done = page.len() < 5000;
+            events.extend(page);
+            if done {
+                break;
+            }
+        }
         let mut s = PolicyStats {
             tasks: 1,
             retries: t.retries,

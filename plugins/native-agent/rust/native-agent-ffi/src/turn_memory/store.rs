@@ -48,6 +48,24 @@ fn stored_schema_version(conn: &Connection) -> Option<i64> {
 /// read); the upgrade runs once, under the write lock, and is idempotent.
 pub fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
     if stored_schema_version(conn).is_some_and(|v| v >= MEMORY_SCHEMA_VERSION) {
+        // R-32: a failed FTS setup must be retried, not permanent just
+        // because the schema version already advanced.
+        let trigger_ok = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='turn_archive_fts_delete'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some();
+        if !super::fts::available(conn) || !trigger_ok {
+            return write_tx(conn, |c| {
+                super::fts::create_and_backfill(c);
+                Ok(())
+            });
+        }
         return Ok(());
     }
     write_tx(conn, |c| {

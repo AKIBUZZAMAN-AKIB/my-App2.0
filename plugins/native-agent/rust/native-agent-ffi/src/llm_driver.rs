@@ -29,10 +29,71 @@ pub enum LlmError {
     Parse(String),
     #[error("Missing API key: {0}")]
     MissingApiKey(String),
+    /// The same failure, carrying the usage the provider had already
+    /// reported (and billed) before the turn failed or was cut short.
+    /// Without this the error path silently undercounts cost: an
+    /// incomplete/error turn still consumed input + output tokens.
+    #[error("{source}")]
+    WithUsage {
+        usage: TokenUsage,
+        #[source]
+        source: Box<LlmError>,
+    },
 }
 
 impl LlmError {
+    /// Attach provider-reported usage to a failure. Idempotent: zero
+    /// usage and an already-wrapped error pass through unchanged.
+    /// Inner stream layers wrap first and callers wrap the same
+    /// accumulator usage again — that must count once, never add.
+    /// A genuinely separate attempt's usage goes through `add_usage`.
+    pub fn with_usage(self, usage: TokenUsage) -> LlmError {
+        if usage.is_zero() || matches!(self, LlmError::WithUsage { .. }) {
+            self
+        } else {
+            LlmError::WithUsage {
+                usage,
+                source: Box::new(self),
+            }
+        }
+    }
+
+    /// Add a SEPARATE attempt's billed usage to this failure (explicit
+    /// opt-in; `with_usage` never adds). Zero usage is a no-op.
+    pub fn add_usage(self, usage: TokenUsage) -> LlmError {
+        if usage.is_zero() {
+            self
+        } else if let LlmError::WithUsage { usage: mut existing, source } = self {
+            existing.add(&usage);
+            LlmError::WithUsage { usage: existing, source }
+        } else {
+            LlmError::WithUsage {
+                usage,
+                source: Box::new(self),
+            }
+        }
+    }
+
+    /// Usage billed before this failure, when the provider reported it.
+    pub fn usage(&self) -> Option<TokenUsage> {
+        match self {
+            LlmError::WithUsage { usage, .. } => Some(usage.clone()),
+            _ => None,
+        }
+    }
+
+    /// The underlying failure, unwrapping any usage carrier.
+    pub fn root(&self) -> &LlmError {
+        match self {
+            LlmError::WithUsage { source, .. } => source.root(),
+            other => other,
+        }
+    }
+
     pub fn is_retryable(&self) -> bool {
+        if let LlmError::WithUsage { source, .. } = self {
+            return source.is_retryable();
+        }
         match self {
             LlmError::RateLimited { .. }
             | LlmError::Overloaded { .. }
@@ -52,6 +113,9 @@ impl LlmError {
     }
 
     pub fn status_code(&self) -> Option<u16> {
+        if let LlmError::WithUsage { source, .. } = self {
+            return source.status_code();
+        }
         match self {
             LlmError::Api { status, .. } => Some(*status),
             LlmError::RateLimited { .. } => Some(429),
@@ -174,6 +238,42 @@ pub(crate) fn emit_buffered_response(
 /// Take at most `max_bytes` from `s` without splitting a UTF-8 character.
 /// `&s[..n]` panics when the cut lands mid-character, which any non-ASCII
 /// error body can trigger.
+/// Hard cap for a non-streaming provider body (R-03).
+pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Hard cap for accumulated streamed text/arguments (R-03).
+pub(crate) const MAX_ACCUMULATED_CHARS: usize = 8_000_000;
+
+/// Read a response body with a hard byte cap: Content-Length pre-check,
+/// then streaming accumulation that stops at the cap instead of buffering
+/// an unbounded (buggy/malicious gateway) body into phone memory.
+pub(crate) async fn read_body_capped(resp: reqwest::Response) -> Result<String, LlmError> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_RESPONSE_BODY_BYTES as u64 {
+            return Err(LlmError::Http(format!(
+                "provider response is {len} bytes, over the {MAX_RESPONSE_BODY_BYTES}-byte safety limit"
+            )));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(map_transport_error)?;
+        if buf.len() + chunk.len() > MAX_RESPONSE_BODY_BYTES {
+            return Err(LlmError::Http(format!(
+                "provider response exceeded the {MAX_RESPONSE_BODY_BYTES}-byte safety limit"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf)
+        .map_err(|e| LlmError::Parse(format!("provider response is not valid UTF-8: {e}")))
+}
+
+/// Saturating u64 -> u32 for provider-reported usage (R-10).
+pub(crate) fn clamp_u32(v: u64) -> u32 {
+    v.min(u32::MAX as u64) as u32
+}
+
 pub(crate) fn safe_excerpt(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -222,8 +322,11 @@ pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Opti
 fn llm_client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(120))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        // R-04: idle (per-read) timeout, not a total deadline — a healthy
+        // long generation that keeps streaming must not be killed at 120s
+        // and retried (and billed) from scratch.
+        .read_timeout(std::time::Duration::from_secs(180))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -421,7 +524,7 @@ impl AnthropicDriver {
         let message = serde_json::from_str::<serde_json::Value>(body)
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(String::from))
-            .unwrap_or_else(|| body.to_string());
+            .unwrap_or_else(|| safe_excerpt(body, 1_000).to_string());
         LlmError::Api { status, message }
     }
 }
@@ -437,7 +540,7 @@ impl LlmDriver for AnthropicDriver {
 
         let status = resp.status().as_u16();
         let retry_after = parse_retry_after_ms(resp.headers());
-        let body = resp.text().await.map_err(map_transport_error)?;
+        let body = read_body_capped(resp).await?;
 
         if status != 200 {
             return Err(self.handle_error_response_with_retry_after(status, &body, retry_after));
@@ -468,7 +571,7 @@ impl LlmDriver for AnthropicDriver {
         let status = resp.status().as_u16();
         if status != 200 {
             let retry_after = parse_retry_after_ms(resp.headers());
-            let body = resp.text().await.map_err(map_transport_error)?;
+            let body = read_body_capped(resp).await?;
             return Err(self.handle_error_response_with_retry_after(status, &body, retry_after));
         }
 
@@ -479,7 +582,9 @@ impl LlmDriver for AnthropicDriver {
         let mut accum = StreamAccumulator::new();
 
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(map_transport_error)?;
+            let bytes = chunk
+                .map_err(map_transport_error)
+                .map_err(|e| e.with_usage(accum.usage()))?;
             buf.extend_from_slice(&bytes);
 
             // Process complete SSE frames.
@@ -491,25 +596,24 @@ impl LlmDriver for AnthropicDriver {
             // `buf` grew without bound until the process ran out of memory.
             // Handle both terminators and cap the buffer.
             while let Some((pos, sep_len)) = find_frame_end_bytes(&buf) {
-                // A complete frame always ends on a character boundary, so the
-                // conversion here cannot split a character.
-                let frame = String::from_utf8_lossy(&buf[..pos]).into_owned();
-                buf.drain(..pos + sep_len);
-
-                for line in frame.lines() {
-                    // Tolerate "data:foo" as well as "data: foo" (the space is
-                    // optional in the spec) and strip a trailing CR.
-                    let line = line.strip_suffix('\r').unwrap_or(line);
-                    let Some(rest) = line.strip_prefix("data:") else {
-                        continue;
-                    };
-                    let data = rest.strip_prefix(' ').unwrap_or(rest);
-                    if data == "[DONE]" {
-                        continue;
-                    }
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                        accum.process_sse(&json, on_event)?;
-                    }
+                // R-02: same strict SSE parsing as the OpenAI path — strict
+                // UTF-8, multi-line `data:` joined, invalid JSON is an
+                // error, never a silently dropped delta.
+                let frame_bytes: Vec<u8> = buf.drain(..pos + sep_len).collect();
+                let frame = std::str::from_utf8(&frame_bytes[..pos])
+                    .map_err(|error| {
+                        LlmError::Parse(format!(
+                            "provider SSE frame is not valid UTF-8: {error}"
+                        ))
+                        .with_usage(accum.usage())
+                    })?
+                    .to_string();
+                if let Some(json) = parse_sse_data_frame(&frame)
+                    .map_err(|e| e.with_usage(accum.usage()))?
+                {
+                    accum
+                        .process_sse(&json, on_event)
+                        .map_err(|e| e.with_usage(accum.usage()))?;
                 }
             }
 
@@ -519,10 +623,28 @@ impl LlmDriver for AnthropicDriver {
                 return Err(LlmError::Http(format!(
                     "SSE buffer exceeded {} bytes without a complete frame — malformed stream",
                     MAX_SSE_BUFFER_BYTES
-                )));
+                ))
+                .with_usage(accum.usage()));
             }
         }
 
+        // R-02: dispatch a final frame that arrived without its blank-line
+        // separator instead of discarding it.
+        if buf.iter().any(|byte| !byte.is_ascii_whitespace()) {
+            let frame = std::str::from_utf8(&buf)
+                .map_err(|error| {
+                    LlmError::Parse(format!("provider SSE tail is not valid UTF-8: {error}"))
+                        .with_usage(accum.usage())
+                })?
+                .to_string();
+            if let Some(json) =
+                parse_sse_data_frame(&frame).map_err(|e| e.with_usage(accum.usage()))?
+            {
+                accum
+                    .process_sse(&json, on_event)
+                    .map_err(|e| e.with_usage(accum.usage()))?;
+            }
+        }
         let response = accum.finish()?;
         on_event(StreamEvent::MessageDone(response.clone()));
         Ok(response)
@@ -546,20 +668,22 @@ pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 /// Returns the byte offset of the separator plus its length, handling both
 /// "\n\n" (LF) and "\r\n\r\n" (CRLF) terminators.
 pub(crate) fn find_frame_end_bytes(buf: &[u8]) -> Option<(usize, usize)> {
-    let lf = buf.windows(2).position(|w| w == b"\n\n");
-    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n");
-    match (lf, crlf) {
-        (Some(l), Some(c)) => {
-            if c < l {
-                Some((c, 4))
-            } else {
-                Some((l, 2))
+    // LF, CRLF, and mixed terminators (a proxy rewriting only some line
+    // endings must not stall the stream until the buffer cap).
+    let mut best: Option<(usize, usize)> = None;
+    for (sep, len) in [
+        (&b"\r\n\r\n"[..], 4usize),
+        (&b"\n\r\n"[..], 3),
+        (&b"\r\n\n"[..], 3),
+        (&b"\n\n"[..], 2),
+    ] {
+        if let Some(pos) = buf.windows(len).position(|w| w == sep) {
+            if best.map_or(true, |(b, _)| pos < b) {
+                best = Some((pos, len));
             }
         }
-        (Some(l), None) => Some((l, 2)),
-        (None, Some(c)) => Some((c, 4)),
-        (None, None) => None,
     }
+    best
 }
 
 // ── OpenAI Driver ───────────────────────────────────────────────────────────
@@ -937,7 +1061,7 @@ impl OpenAiDriver {
         let message = serde_json::from_str::<serde_json::Value>(body)
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(String::from))
-            .unwrap_or_else(|| body.to_string());
+            .unwrap_or_else(|| safe_excerpt(body, 1_000).to_string());
         LlmError::Api { status, message }
     }
 
@@ -989,15 +1113,15 @@ impl OpenAiDriver {
     }
 
     fn usage_from(value: &serde_json::Value) -> TokenUsage {
-        let input = value["prompt_tokens"].as_u64().unwrap_or(0) as u32;
-        let output = value["completion_tokens"].as_u64().unwrap_or(0) as u32;
+        let input = clamp_u32(value["prompt_tokens"].as_u64().unwrap_or(0));
+        let output = clamp_u32(value["completion_tokens"].as_u64().unwrap_or(0));
         TokenUsage {
             input_tokens: input,
             output_tokens: output,
             total_tokens: value["total_tokens"]
                 .as_u64()
-                .map(|v| v as u32)
-                .unwrap_or(input + output),
+                .map(clamp_u32)
+                .unwrap_or_else(|| input.saturating_add(output)),
         }
     }
 }
@@ -1122,7 +1246,7 @@ impl LlmDriver for OpenAiDriver {
 
         let status = resp.status().as_u16();
         let retry_after = parse_retry_after_ms(resp.headers());
-        let body = resp.text().await.map_err(map_transport_error)?;
+        let body = read_body_capped(resp).await?;
 
         if status != 200 {
             return Err(Self::error_from(status, &body, retry_after));
@@ -1169,7 +1293,7 @@ impl LlmDriver for OpenAiDriver {
         let status = resp.status().as_u16();
         if status != 200 {
             let retry_after = parse_retry_after_ms(resp.headers());
-            let body = resp.text().await.map_err(map_transport_error)?;
+            let body = read_body_capped(resp).await?;
             return Err(Self::error_from(status, &body, retry_after));
         }
 
@@ -1179,7 +1303,7 @@ impl LlmDriver for OpenAiDriver {
         let mut state = OpenAiStreamState::default();
 
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(map_transport_error)?;
+            let bytes = chunk.map_err(map_transport_error).map_err(|e| e.with_usage(state.usage.clone()))?;
             buf.extend_from_slice(&bytes);
 
             while let Some((pos, sep_len)) = find_frame_end_bytes(&buf) {
@@ -1188,9 +1312,10 @@ impl LlmDriver for OpenAiDriver {
                 // silently turn a broken character into U+FFFD in the answer.
                 let frame = std::str::from_utf8(&frame_bytes[..pos]).map_err(|error| {
                     LlmError::Parse(format!("provider SSE frame is not valid UTF-8: {error}"))
+                        .with_usage(state.usage.clone())
                 })?;
-                if let Some(json) = parse_sse_data_frame(frame)? {
-                    state.apply_chunk(&json, on_event)?;
+                if let Some(json) = parse_sse_data_frame(frame).map_err(|e| e.with_usage(state.usage.clone()))? {
+                    state.apply_chunk(&json, on_event).map_err(|e| e.with_usage(state.usage.clone()))?;
                 }
             }
 
@@ -1198,7 +1323,8 @@ impl LlmDriver for OpenAiDriver {
                 return Err(LlmError::Http(format!(
                     "SSE buffer exceeded {} bytes without a complete frame — malformed stream",
                     MAX_SSE_BUFFER_BYTES
-                )));
+                ))
+                .with_usage(state.usage.clone()));
             }
         }
 
@@ -1208,9 +1334,10 @@ impl LlmDriver for OpenAiDriver {
         if buf.iter().any(|byte| !byte.is_ascii_whitespace()) {
             let frame = std::str::from_utf8(&buf).map_err(|error| {
                 LlmError::Parse(format!("provider SSE tail is not valid UTF-8: {error}"))
+                    .with_usage(state.usage.clone())
             })?;
-            if let Some(json) = parse_sse_data_frame(frame)? {
-                state.apply_chunk(&json, on_event)?;
+            if let Some(json) = parse_sse_data_frame(frame).map_err(|e| e.with_usage(state.usage.clone()))? {
+                state.apply_chunk(&json, on_event).map_err(|e| e.with_usage(state.usage.clone()))?;
             }
         }
 
@@ -1235,12 +1362,25 @@ impl LlmDriver for OpenAiDriver {
             // once more without streaming so the real error (or answer)
             // surfaces instead of an empty turn. A response that did finish
             // (finish_reason present) is never treated as empty here.
-            return self.complete_after_empty_stream(req, on_event).await;
+            // The empty stream may still have reported (billed) usage; fold
+            // it into whichever outcome the retry produces.
+            let empty_usage = usage.clone();
+            return match self.complete_after_empty_stream(req, on_event).await {
+                Ok(mut response) => {
+                    response.usage.add(&empty_usage);
+                    Ok(response)
+                }
+                // The retry is a separate billed attempt: add_usage,
+                // not with_usage (which is idempotent and would drop
+                // the empty stream's usage when the retry error
+                // already carries its own).
+                Err(e) => Err(e.add_usage(empty_usage)),
+            };
         }
         let mut tool_calls = Vec::new();
         for (_, partial) in partial_calls {
             if partial.id.is_empty() || partial.name.is_empty() || !partial.has_arguments {
-                return Err(LlmError::Parse("OpenAI-compatible stream ended with an incomplete tool call (missing id, name, or arguments)".into()));
+                return Err(LlmError::Parse("OpenAI-compatible stream ended with an incomplete tool call (missing id, name, or arguments)".into()).with_usage(usage.clone()));
             }
             let input: serde_json::Value =
                 serde_json::from_str(&partial.arguments).map_err(|e| {
@@ -1248,12 +1388,14 @@ impl LlmDriver for OpenAiDriver {
                         "Invalid streamed JSON arguments for tool '{}': {e}",
                         partial.name
                     ))
+                    .with_usage(usage.clone())
                 })?;
             if !input.is_object() {
                 return Err(LlmError::Parse(format!(
                     "Streamed arguments for tool '{}' must be a JSON object",
                     partial.name
-                )));
+                ))
+                .with_usage(usage.clone()));
             }
             on_event(StreamEvent::ToolUseEnd {
                 id: partial.id.clone(),
@@ -1272,7 +1414,8 @@ impl LlmDriver for OpenAiDriver {
             return Err(LlmError::Parse(format!(
                 "Provider ended with {:?} while emitting incomplete tool calls",
                 finish_reason
-            )));
+            ))
+            .with_usage(usage.clone()));
         }
 
         let response = Self::build_response(
@@ -1314,7 +1457,11 @@ impl OpenAiDriver {
         let response = self.complete(req).await?;
         let text = response.text();
         if response.content.is_empty() && response.tool_calls.is_empty() {
-            return Err(LlmError::Parse(EMPTY_STREAM_ERROR.into()));
+            // The empty retry may still have reported billed usage;
+            // carry it so the caller can add the empty stream's.
+            return Err(
+                LlmError::Parse(EMPTY_STREAM_ERROR.into()).with_usage(response.usage.clone())
+            );
         }
         if !text.is_empty() {
             on_event(StreamEvent::TextDelta(text));
@@ -1428,6 +1575,9 @@ impl OpenAiStreamState {
     ) -> Result<(), LlmError> {
         // An in-band error object (HTTP 200 followed by `{"error": ...}`) means
         // the answer is incomplete. Treat it as a failed turn, never as text.
+        if let Some(u) = json.get("usage").filter(|u| !u.is_null()) {
+            self.usage = OpenAiDriver::usage_from(u);
+        }
         if let Some(error) = json.get("error").filter(|error| !error.is_null()) {
             let status = error["code"]
                 .as_u64()
@@ -1449,13 +1599,11 @@ impl OpenAiStreamState {
                     status: other,
                     message,
                 },
-            });
+            }
+            .with_usage(self.usage.clone()));
         }
 
-        if let Some(u) = json.get("usage").filter(|u| !u.is_null()) {
-            self.usage = OpenAiDriver::usage_from(u);
-        }
-        if self.model.is_none() {
+                if self.model.is_none() {
             self.model = json
                 .get("model")
                 .and_then(serde_json::Value::as_str)
@@ -1481,6 +1629,14 @@ impl OpenAiStreamState {
 
         if let Some(piece) = openai_content_text(&delta["content"]) {
             if !piece.is_empty() {
+                if self.text.len() + self.reasoning.len() + piece.len()
+                    > MAX_ACCUMULATED_CHARS
+                {
+                    return Err(LlmError::Http(
+                        "provider stream exceeded the accumulated-text safety limit".into(),
+                    )
+                    .with_usage(self.usage.clone()));
+                }
                 self.text.push_str(&piece);
                 on_event(StreamEvent::TextDelta(piece));
             }
@@ -1576,6 +1732,7 @@ struct StreamAccumulator {
     input_tokens: u32,
     output_tokens: u32,
     model: Option<String>,
+    accumulated_chars: usize,
 }
 
 impl StreamAccumulator {
@@ -1589,6 +1746,15 @@ impl StreamAccumulator {
             input_tokens: 0,
             output_tokens: 0,
             model: None,
+            accumulated_chars: 0,
+        }
+    }
+
+    fn usage(&self) -> TokenUsage {
+        TokenUsage {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            total_tokens: self.input_tokens.saturating_add(self.output_tokens),
         }
     }
 
@@ -1607,16 +1773,16 @@ impl StreamAccumulator {
                     .map(str::trim)
                     .filter(|value| !value.is_empty() && value.len() <= 512)
                     .map(str::to_string);
-                self.input_tokens = json["message"]["usage"]["input_tokens"]
-                    .as_u64()
-                    .unwrap_or(0) as u32;
+                self.input_tokens = clamp_u32(
+                    json["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0),
+                );
                 // message_start carries a small seed for output_tokens. Take it
                 // as a starting point so a stream that somehow ends without a
                 // message_delta still reports something sane; the cumulative
                 // message_delta value supersedes it via `max` above.
-                self.output_tokens = json["message"]["usage"]["output_tokens"]
-                    .as_u64()
-                    .unwrap_or(0) as u32;
+                self.output_tokens = clamp_u32(
+                    json["message"]["usage"]["output_tokens"].as_u64().unwrap_or(0),
+                );
             }
 
             "content_block_start" => {
@@ -1682,6 +1848,15 @@ impl StreamAccumulator {
 
             "content_block_delta" => {
                 let delta = &json["delta"];
+                self.accumulated_chars += delta["text"].as_str().map_or(0, str::len)
+                    + delta["partial_json"].as_str().map_or(0, str::len)
+                    + delta["thinking"].as_str().map_or(0, str::len);
+                if self.accumulated_chars > MAX_ACCUMULATED_CHARS {
+                    return Err(LlmError::Http(
+                        "provider stream exceeded the accumulated-text safety limit".into(),
+                    )
+                    .with_usage(self.usage()));
+                }
                 let delta_type = delta["type"].as_str().unwrap_or("");
                 match (&mut self.current_block, delta_type) {
                     (Some(BlockAccum::Text(ref mut text)), "text_delta") => {
@@ -1792,7 +1967,7 @@ impl StreamAccumulator {
                 // message_delta arrived (and even a single one double-counted
                 // the seed from message_start). Adopt the value instead.
                 if let Some(tokens) = json["usage"]["output_tokens"].as_u64() {
-                    self.output_tokens = self.output_tokens.max(tokens as u32);
+                    self.output_tokens = self.output_tokens.max(clamp_u32(tokens));
                 }
             }
 
@@ -1820,7 +1995,8 @@ impl StreamAccumulator {
                         status: 500,
                         message,
                     },
-                });
+                }
+                .with_usage(self.usage()));
             }
 
             _ => {} // ignore ping etc.
@@ -1828,7 +2004,12 @@ impl StreamAccumulator {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<CompletionResponse, LlmError> {
+    fn finish(self) -> Result<CompletionResponse, LlmError> {
+        let usage = self.usage();
+        self.finish_inner().map_err(|e| e.with_usage(usage))
+    }
+
+    fn finish_inner(mut self) -> Result<CompletionResponse, LlmError> {
         if self.current_block.is_some() {
             return Err(LlmError::Parse(
                 "Anthropic stream ended before content_block_stop".into(),
@@ -2197,7 +2378,7 @@ fn parse_api_response(resp: ApiResponse) -> Result<CompletionResponse, LlmError>
         usage: TokenUsage {
             input_tokens: resp.usage.input_tokens,
             output_tokens: resp.usage.output_tokens,
-            total_tokens: resp.usage.input_tokens + resp.usage.output_tokens,
+            total_tokens: resp.usage.input_tokens.saturating_add(resp.usage.output_tokens),
         },
         model: resp
             .model
@@ -2286,7 +2467,46 @@ mod anthropic_stream_tests {
         .unwrap();
         let err = accum.process_sse(&json, &noop()).unwrap_err();
         assert!(err.is_retryable(), "overloaded stays retryable: {err}");
+        // Mandated C1: usage billed before the error rides along.
+        let usage = err.usage().expect("error carries usage");
+        assert_eq!((usage.input_tokens, usage.output_tokens), (10, 9));
         assert!(err.to_string().to_lowercase().contains("overloaded"), "{err}");
+    }
+
+    /// C1 review blocking 1: the stream caller wraps the accumulator's
+    /// error with the same usage again (`map_err(|e| e.with_usage(...))`
+    /// in `stream()`), so `with_usage` must be idempotent — the billed
+    /// usage counts once, not twice. Only the explicit `add_usage`
+    /// (a genuinely separate attempt) adds.
+    #[test]
+    fn with_usage_is_idempotent_and_add_usage_is_explicit() {
+        let mut accum = StreamAccumulator::new();
+        tool_block(&mut accum);
+        feed(&mut accum, r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#);
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        )
+        .unwrap();
+        // Caller path: process_sse already wrapped the usage; stream()
+        // wraps the same accumulator usage a second time.
+        let err = accum
+            .process_sse(&json, &noop())
+            .unwrap_err()
+            .with_usage(accum.usage());
+        let usage = err.usage().expect("error carries usage");
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens),
+            (10, 9),
+            "in-band error usage must count once through the caller path"
+        );
+        // A separate attempt's usage adds only via add_usage.
+        let err = err.add_usage(TokenUsage {
+            input_tokens: 3,
+            output_tokens: 2,
+            total_tokens: 5,
+        });
+        let usage = err.usage().unwrap();
+        assert_eq!((usage.input_tokens, usage.output_tokens), (13, 11));
     }
 
     /// R-01: EOF with a complete tool block but no terminal signal
@@ -2872,7 +3092,7 @@ mod openai_sse_audit_tests {
     }
 
     /// Serves one streaming response with the given raw SSE body, then closes.
-    async fn serve_sse(body: &'static str) -> String {
+    async fn serve_sse_bytes(body: Vec<u8>) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -2903,17 +3123,22 @@ mod openai_sse_audit_tests {
                     }
                 }
             }
-            let wire = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-            );
-            socket.write_all(wire.as_bytes()).await.unwrap();
+            let mut wire =
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                    .to_vec();
+            wire.extend_from_slice(&body);
+            socket.write_all(&wire).await.unwrap();
             socket.shutdown().await.ok();
         });
         format!("http://{address}/v1")
     }
 
     async fn run(body: &'static str) -> (Result<CompletionResponse, LlmError>, Vec<StreamEvent>) {
-        let base = serve_sse(body).await;
+        run_bytes(body.as_bytes().to_vec()).await
+    }
+
+    async fn run_bytes(body: Vec<u8>) -> (Result<CompletionResponse, LlmError>, Vec<StreamEvent>) {
+        let base = serve_sse_bytes(body).await;
         let driver =
             OpenAiDriver::with_compat_options("0000000000".into(), Some(base), false, false)
                 .with_streaming_support(true);
@@ -2960,6 +3185,20 @@ mod openai_sse_audit_tests {
              data: {\"choices\":[{\"delta\":{\"content\":\"broken\n\n")
         .await;
         assert!(matches!(result, Err(LlmError::Parse(_))), "got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_frame_error_carries_reported_usage() {
+        // Usage was already reported (and billed) before the broken
+        // frame: the parse error must carry it, like every other
+        // mid-stream failure on this path.
+        let mut body = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":41,\"completion_tokens\":17,\"total_tokens\":58}}\n\n".to_vec();
+        body.extend_from_slice(b"data: \xff\xfe\n\n");
+        let (result, _) = run_bytes(body).await;
+        let err = result.expect_err("invalid UTF-8 frame must fail");
+        assert!(matches!(err.root(), LlmError::Parse(_)), "got {err:?}");
+        let usage = err.usage().expect("error carries the billed usage");
+        assert_eq!((usage.input_tokens, usage.output_tokens), (41, 17));
     }
 
     #[tokio::test]

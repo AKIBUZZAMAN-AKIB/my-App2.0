@@ -128,7 +128,9 @@ pub fn classify(name: &str, input: &Value) -> ToolNeeds {
             r.insert("git".into(), LockMode::Shared);
         }
         "git_init" | "git_add" | "git_commit" => {
-            r.insert("workspace".into(), LockMode::Shared);
+            // R-06: commit/add read the working tree; a parallel write_file
+            // (workspace Shared) must not change files mid-commit.
+            r.insert("workspace".into(), LockMode::Exclusive);
             r.insert("git".into(), LockMode::Exclusive);
         }
         "memory_recall" | "memory_search" | "memory_list" => {
@@ -141,14 +143,27 @@ pub fn classify(name: &str, input: &Value) -> ToolNeeds {
         "manage_cron" => {
             r.insert("cron".into(), LockMode::Exclusive);
         }
-        "index_document" => {
+        "index_document" | "forget_document" => {
             r.insert("documents".into(), LockMode::Exclusive);
         }
         "search_documents" | "list_documents" => {
             read_only = true;
             r.insert("documents".into(), LockMode::Shared);
         }
-        "web_fetch" => read_only = true,
+        "web_fetch" => {
+            // R-06: only GET/HEAD are read-only; POST/PUT/PATCH/DELETE
+            // mutate the remote side and must not join a parallel batch.
+            let method = input
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .trim()
+                .to_ascii_uppercase();
+            read_only = matches!(method.as_str(), "GET" | "HEAD");
+            if !read_only {
+                r.insert("web".into(), LockMode::Exclusive);
+            }
+        }
         _ => {
             let lower = name.to_ascii_lowercase();
             if lower.starts_with("device__") || lower.starts_with("device_") {
@@ -431,6 +446,29 @@ impl Scheduler {
             on_wait(holders, pos);
             ticket
         };
+        // R-06: if this future is dropped while waiting (caller timeout /
+        // select!), the waiter must leave the queue — a zombie waiter
+        // blocks every later conflicting request until lock timeout.
+        struct WaiterGuard<'a> {
+            sched: &'a Scheduler,
+            ticket: u64,
+            armed: bool,
+        }
+        impl Drop for WaiterGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut t = self.sched.table.lock().unwrap();
+                    t.waiting.retain(|w| w.ticket != self.ticket);
+                    drop(t);
+                    self.sched.notify.notify_waiters();
+                }
+            }
+        }
+        let mut waiter_guard = WaiterGuard {
+            sched: self,
+            ticket,
+            armed: true,
+        };
         let remove_waiter = |s: &Scheduler| {
             let mut t = s.table.lock().unwrap();
             t.waiting.retain(|w| w.ticket != ticket);
@@ -445,6 +483,7 @@ impl Scheduler {
                     t.waiting.retain(|w| w.ticket != ticket);
                     t.take(owner, resources);
                     drop(t);
+                    waiter_guard.armed = false;
                     return Ok(LockGuard {
                         sched: self.clone(),
                         owner: owner.into(),
@@ -516,6 +555,16 @@ mod tests {
         );
         assert!(classify("some_mcp_tool", &json!({})).resources.is_empty());
         assert!(classify("web_fetch", &json!({})).read_only);
+        assert!(classify("web_fetch", &json!({"method": "head"})).read_only);
+        assert!(!classify("web_fetch", &json!({"method": "DELETE"})).read_only);
+        assert_eq!(
+            classify("forget_document", &json!({})).resources.get("documents"),
+            Some(&LockMode::Exclusive)
+        );
+        assert_eq!(
+            classify("git_commit", &json!({})).resources.get("workspace"),
+            Some(&LockMode::Exclusive)
+        );
     }
 
     #[tokio::test]
@@ -637,5 +686,39 @@ mod tests {
         *abort.lock().await = true;
         assert_eq!(h.await.unwrap(), Some(AcquireError::Cancelled));
         assert!(s.snapshot()["waiting"].as_array().unwrap().is_empty());
+    }
+    /// R-06: dropping a waiting acquire future removes its waiter, so a
+    /// later conflicting request is not blocked by a zombie.
+    #[tokio::test]
+    async fn dropped_acquire_future_leaves_no_zombie_waiter() {
+        let s = Arc::new(Scheduler::new());
+        let holder = s
+            .try_acquire("holder", &res(&[("file:x", LockMode::Exclusive)]))
+            .unwrap();
+        let s2 = s.clone();
+        let waiter = tokio::spawn(async move {
+            s2.acquire(
+                "w",
+                &res(&[("file:x", LockMode::Exclusive)]),
+                None,
+                Duration::from_secs(30),
+                |_, _| {},
+            )
+            .await
+            .map(|_| ())
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(s.snapshot()["waiting"].as_array().unwrap().len(), 1);
+        waiter.abort();
+        let _ = waiter.await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            s.snapshot()["waiting"].as_array().unwrap().is_empty(),
+            "zombie waiter remained"
+        );
+        drop(holder);
+        assert!(s
+            .try_acquire("next", &res(&[("file:x", LockMode::Exclusive)]))
+            .is_some());
     }
 }

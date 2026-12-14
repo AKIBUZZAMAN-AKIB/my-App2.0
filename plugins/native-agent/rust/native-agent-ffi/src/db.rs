@@ -23,6 +23,26 @@ pub fn open_db(path: &str) -> Result<Connection, NativeAgentError> {
 }
 
 pub fn ensure_schema(conn: &Connection) -> Result<(), NativeAgentError> {
+    // R-38: migrations under BEGIN IMMEDIATE so concurrent connections
+    // cannot race the check-then-ALTER; CREATE IF NOT EXISTS also
+    // self-heals a missing table on every call.
+    if !conn.is_autocommit() {
+        return ensure_schema_inner(conn);
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match ensure_schema_inner(conn) {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+fn ensure_schema_inner(conn: &Connection) -> Result<(), NativeAgentError> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS sessions (
@@ -198,7 +218,33 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), NativeAgentError> {
     // R-30: optimistic-concurrency revision + idempotency key of the last
     // committed save, so a retried save cannot double-count usage.
     add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0")?;
+    // C1 review blocking 2: the revision at which the TRANSCRIPT last
+    // changed. A CAS prefix-retry is only safe when every revision
+    // bump since the caller's base was usage-only, i.e. this value
+    // has not passed the base; a truncation also leaves a prefix.
+    add_column_if_missing(conn, "sessions", "transcript_revision", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(conn, "sessions", "last_save_key", "TEXT")?;
+    add_column_if_missing(conn, "sessions", "last_usage_key", "TEXT")?;
+    // Every usage idempotency key ever applied (A,B,A counts A once);
+    // last_usage_key alone forgets all but the newest.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_usage_keys (
+            session_key TEXT NOT NULL,
+            usage_key TEXT NOT NULL,
+            PRIMARY KEY (session_key, usage_key)
+        );",
+    )?;
+    // Legacy rows remember only the last save/usage key in the
+    // session row itself; backfill both into session_usage_keys so
+    // an interleaved retry of either is recognised as counted.
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO session_usage_keys (session_key, usage_key)
+            SELECT session_key, last_save_key FROM sessions
+            WHERE last_save_key IS NOT NULL;
+         INSERT OR IGNORE INTO session_usage_keys (session_key, usage_key)
+            SELECT session_key, last_usage_key FROM sessions
+            WHERE last_usage_key IS NOT NULL;",
+    )?;
     add_column_if_missing(conn, "messages", "content_kind", "TEXT")?;
     add_column_if_missing(conn, "messages", "usage_total", "INTEGER")?;
 
@@ -218,10 +264,15 @@ fn add_column_if_missing(
         .filter_map(|r| r.ok())
         .any(|name| name == column);
     if !exists {
-        conn.execute_batch(&format!(
+        // Duplicate-column from a concurrent migration is success.
+        if let Err(e) = conn.execute_batch(&format!(
             "ALTER TABLE {} ADD COLUMN {} {};",
             table, column, decl
-        ))?;
+        )) {
+            if !e.to_string().contains("duplicate column") {
+                return Err(e.into());
+            }
+        }
     }
     Ok(())
 }
@@ -250,6 +301,50 @@ pub fn save_session_constraints(
         });
     }
     Ok(())
+}
+
+/// Persist a finished turn's constraints. `saved` is whether the
+/// turn's transcript save actually committed
+/// (`SessionSaveOutcome::Saved`); a refused stale save kept a newer
+/// transcript, so this turn's constraints must not overwrite the
+/// newer session's — that would fail open (or closed) on resume.
+/// Returns whether the constraints were written.
+pub fn save_session_constraints_after_turn(
+    conn: &Connection,
+    session_key: &str,
+    max_turns: Option<u32>,
+    allowed_tools_json: Option<&str>,
+    saved: bool,
+) -> Result<bool, NativeAgentError> {
+    if !saved {
+        return Ok(false);
+    }
+    save_session_constraints(conn, session_key, max_turns, allowed_tools_json)?;
+    Ok(true)
+}
+
+/// A failed turn still leaves a session row so the chat appears in
+/// `listSessions` — but the empty snapshot is written only when no
+/// session row exists at all. A cleared chat's tombstone also has
+/// no messages, and writing "[]" over it would revive the deleted
+/// chat; a live row needs no rewrite either (it would only bump
+/// the revision under a concurrent turn). Returns whether the row
+/// was written.
+pub fn ensure_failed_turn_session_row(
+    conn: &Connection,
+    session_key: &str,
+    agent_id: &str,
+    provider: Option<&str>,
+    start_time: i64,
+) -> Result<bool, NativeAgentError> {
+    if session_is_cleared(conn, session_key)?
+        || session_exists(conn, session_key)?
+        || !load_session_messages_raw(conn, session_key)?.is_empty()
+    {
+        return Ok(false);
+    }
+    save_session(conn, session_key, agent_id, "[]", None, provider, start_time, None)?;
+    Ok(true)
 }
 
 /// Read back what `save_session_constraints` stored.
@@ -307,6 +402,13 @@ pub fn save_session_cas(
     save_session_inner(conn, session_key, agent_id, messages_json, model, provider, start_time, usage, Some(expected_revision))
 }
 
+/// Agent id of a cleared chat's tombstone row (see `clear_session`).
+/// The row carries no content — only the revision a stale CAS save
+/// must lose against — so it is hidden from session lists and does
+/// not count as a live session. A later explicit save into the same
+/// key restores the caller's agent id.
+pub const CLEARED_SESSION_AGENT_ID: &str = "__cleared__";
+
 /// Current save revision of a session (0 when it does not exist yet).
 pub fn session_revision(conn: &Connection, session_key: &str) -> Result<i64, NativeAgentError> {
     let _ = add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
@@ -318,6 +420,271 @@ pub fn session_revision(conn: &Connection, session_key: &str) -> Result<i64, Nat
         )
         .optional()?;
     Ok(revision.flatten().unwrap_or(0))
+}
+
+/// Revision at which the stored transcript last changed (0 when the
+/// session does not exist or only usage was ever added). Usage-only
+/// bumps raise `revision` without touching this.
+pub fn session_transcript_revision(
+    conn: &Connection,
+    session_key: &str,
+) -> Result<i64, NativeAgentError> {
+    let _ = add_column_if_missing(conn, "sessions", "transcript_revision", "INTEGER NOT NULL DEFAULT 0");
+    let revision: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT transcript_revision FROM sessions WHERE session_key = ?1",
+            params![session_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(revision.flatten().unwrap_or(0))
+}
+
+/// `(revision, transcript_revision)` of the session row, or `None`
+/// when no row exists. The CAS retry guard needs row existence
+/// itself: a missing row reads as revision 0, which must never look
+/// like a fresh base a stale snapshot may retry against.
+fn session_revision_row(
+    conn: &Connection,
+    session_key: &str,
+) -> Result<Option<(i64, i64)>, NativeAgentError> {
+    let _ = add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
+    let _ = add_column_if_missing(
+        conn,
+        "sessions",
+        "transcript_revision",
+        "INTEGER NOT NULL DEFAULT 0",
+    );
+    let row: Option<(Option<i64>, Option<i64>)> = conn
+        .query_row(
+            "SELECT revision, transcript_revision FROM sessions WHERE session_key = ?1",
+            params![session_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(revision, transcript)| {
+        (revision.unwrap_or(0), transcript.unwrap_or(0))
+    }))
+}
+
+/// Fingerprint of one turn's snapshot + usage (the save idempotency key).
+fn save_key_for(messages_json: &str, usage: Option<&crate::types::TokenUsage>) -> String {
+    use std::hash::{Hash, Hasher};
+    let messages: Vec<Message> = serde_json::from_str(messages_json).unwrap_or_default();
+    let canonical = serde_json::to_string(&messages).unwrap_or_default();
+    let mut h1 = std::collections::hash_map::DefaultHasher::new();
+    canonical.hash(&mut h1);
+    usage.map(|u| (u.input_tokens, u.output_tokens, u.total_tokens)).hash(&mut h1);
+    let mut h2: u64 = 0xcbf29ce484222325;
+    for b in canonical.bytes() {
+        h2 ^= b as u64;
+        h2 = h2.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}-{:016x}", h1.finish(), h2)
+}
+
+/// Add a failed/incomplete turn's billed usage to the session totals
+/// WITHOUT touching its messages (an error turn must not overwrite the
+/// transcript, but its tokens were still spent). Creates the session row
+/// when absent. `usage_key` makes the add idempotent: the same failed
+/// turn reported twice counts once (every key is remembered, so
+/// A,B,A still counts A once). Bumps the revision — but not
+/// transcript_revision — so a CAS save afterwards can tell this
+/// bump was usage-only.
+pub fn add_session_usage(
+    conn: &Connection,
+    session_key: &str,
+    agent_id: &str,
+    usage: &crate::types::TokenUsage,
+    usage_key: &str,
+) -> Result<(), NativeAgentError> {
+    if usage.is_zero() {
+        return Ok(());
+    }
+    let _ = add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
+    let _ = add_column_if_missing(conn, "sessions", "transcript_revision", "INTEGER NOT NULL DEFAULT 0");
+    let _ = add_column_if_missing(conn, "sessions", "last_usage_key", "TEXT");
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_usage_keys (
+            session_key TEXT NOT NULL,
+            usage_key TEXT NOT NULL,
+            PRIMARY KEY (session_key, usage_key)
+        );",
+    );
+    // Key check + totals update in one write transaction, so two
+    // connections reporting the same failed turn cannot both count it.
+    let own_tx = conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    }
+    let result = (|| -> Result<(), NativeAgentError> {
+        // Legacy rows remember only the last key; honour it too.
+        let legacy: Option<Option<String>> = conn
+            .query_row(
+                "SELECT last_usage_key FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if legacy.flatten().as_deref() == Some(usage_key) {
+            conn.execute(
+                "INSERT OR IGNORE INTO session_usage_keys (session_key, usage_key) VALUES (?1, ?2)",
+                params![session_key, usage_key],
+            )?;
+            return Ok(());
+        }
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO session_usage_keys (session_key, usage_key) VALUES (?1, ?2)",
+            params![session_key, usage_key],
+        )?;
+        if inserted == 0 {
+            return Ok(()); // this key was already counted
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT INTO sessions (session_key, agent_id, created_at, updated_at, total_tokens, input_tokens, output_tokens, revision, transcript_revision, last_usage_key)
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, 1, 0, ?7)
+             ON CONFLICT(session_key) DO UPDATE SET
+               updated_at = excluded.updated_at,
+               total_tokens = COALESCE(sessions.total_tokens, 0) + excluded.total_tokens,
+               input_tokens = COALESCE(sessions.input_tokens, 0) + excluded.input_tokens,
+               output_tokens = COALESCE(sessions.output_tokens, 0) + excluded.output_tokens,
+               revision = COALESCE(sessions.revision, 0) + 1,
+               last_usage_key = excluded.last_usage_key",
+            params![
+                session_key,
+                agent_id,
+                now,
+                usage.total_tokens as i64,
+                usage.input_tokens as i64,
+                usage.output_tokens as i64,
+                usage_key,
+            ],
+        )?;
+        Ok(())
+    })();
+    if own_tx {
+        match result {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+    }
+    result
+}
+
+/// Outcome of a turn-end CAS save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSaveOutcome {
+    /// Snapshot committed (possibly after a safe prefix retry).
+    Saved,
+    /// A newer/divergent save landed first; the stored transcript was
+    /// kept and only this turn's usage was added to the totals.
+    RefusedStale,
+}
+
+/// R-30 caller wiring: save a finished turn against the revision captured
+/// when the turn started. On a revision conflict, retry only when it is
+/// provably safe — the stored transcript is a prefix of ours AND every
+/// bump since the base was usage-only (transcript_revision has not
+/// passed the base; a truncation also leaves a prefix) — otherwise
+/// refuse the overwrite and add just the
+/// usage, so neither the newer transcript nor the cost is lost.
+#[allow(clippy::too_many_arguments)]
+pub fn save_session_cas_with_retry(
+    conn: &Connection,
+    session_key: &str,
+    agent_id: &str,
+    messages_json: &str,
+    model: Option<&str>,
+    provider: Option<&str>,
+    start_time: i64,
+    usage: Option<&crate::types::TokenUsage>,
+    expected_revision: i64,
+) -> Result<SessionSaveOutcome, NativeAgentError> {
+    save_session_cas_with_retry_hook(
+        conn, session_key, agent_id, messages_json, model, provider, start_time, usage,
+        expected_revision, &mut || {},
+    )
+}
+
+/// `before_retry` runs after a safe-retry evaluation, just before the
+/// retry CAS attempt; tests use it to land a competing write in that
+/// exact window. Production passes a no-op.
+#[allow(clippy::too_many_arguments)]
+fn save_session_cas_with_retry_hook(
+    conn: &Connection,
+    session_key: &str,
+    agent_id: &str,
+    messages_json: &str,
+    model: Option<&str>,
+    provider: Option<&str>,
+    start_time: i64,
+    usage: Option<&crate::types::TokenUsage>,
+    expected_revision: i64,
+    before_retry: &mut dyn FnMut(),
+) -> Result<SessionSaveOutcome, NativeAgentError> {
+    // Bounded re-evaluation loop (B3): a competing bump can land
+    // between the safe-retry evaluation and the retry CAS itself.
+    // That second conflict is not an error to propagate — it is
+    // re-evaluated like the first, and when the loop gives up the
+    // outcome is RefusedStale with the usage added, never a bare
+    // error that loses the billed tokens.
+    const MAX_CAS_ATTEMPTS: usize = 4;
+    let mut attempt_revision = expected_revision;
+    for attempt in 0..MAX_CAS_ATTEMPTS {
+        match save_session_cas(
+            conn, session_key, agent_id, messages_json, model, provider, start_time, usage,
+            attempt_revision,
+        ) {
+            Ok(()) => return Ok(SessionSaveOutcome::Saved),
+            Err(e) => {
+                // Only a revision conflict is recoverable here; anything
+                // else (bad JSON, DB failure) must surface.
+                if !e.to_string().contains("changed since it was read") {
+                    return Err(e);
+                }
+                if attempt + 1 == MAX_CAS_ATTEMPTS {
+                    break;
+                }
+                let stored = load_session_messages_raw(conn, session_key).unwrap_or_default();
+                let ours: Vec<Message> =
+                    serde_json::from_str(messages_json).unwrap_or_default();
+                let stored_is_prefix = stored.len() <= ours.len()
+                    && serde_json::to_value(&stored).ok()
+                        == serde_json::to_value(&ours[..stored.len()]).ok();
+                // A prefix alone proves nothing: the other writer may
+                // have TRUNCATED the transcript, and retrying our longer
+                // stale snapshot would resurrect deleted messages.
+                // Retry only when every bump since our base was
+                // usage-only, proven by transcript_revision not having
+                // passed the base. The row must also still exist at a
+                // revision past our base (B1): a cleared/deleted chat
+                // reads as an empty prefix at revision 0, and retrying
+                // against that would resurrect it.
+                let row = session_revision_row(conn, session_key)?;
+                let retry_revision = match row {
+                    Some((fresh, transcript_revision))
+                        if stored_is_prefix
+                            && transcript_revision <= expected_revision
+                            && fresh > expected_revision =>
+                    {
+                        fresh
+                    }
+                    _ => break,
+                };
+                before_retry();
+                attempt_revision = retry_revision;
+            }
+        }
+    }
+    if let Some(usage) = usage {
+        let key = save_key_for(messages_json, Some(usage));
+        add_session_usage(conn, session_key, agent_id, usage, &key)?;
+    }
+    Ok(SessionSaveOutcome::RefusedStale)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -349,25 +716,30 @@ fn save_session_inner(
     // Tolerate a concurrent connection adding them first; the INSERT
     // below still errors honestly if the columns truly are absent.
     let _ = add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
+    let _ = add_column_if_missing(conn, "sessions", "transcript_revision", "INTEGER NOT NULL DEFAULT 0");
     let _ = add_column_if_missing(conn, "sessions", "last_save_key", "TEXT");
-    let save_key = {
-        use std::hash::{Hash, Hasher};
-        let canonical = serde_json::to_string(&messages).unwrap_or_default();
-        let mut h1 = std::collections::hash_map::DefaultHasher::new();
-        canonical.hash(&mut h1);
-        usage.map(|u| (u.input_tokens, u.output_tokens, u.total_tokens)).hash(&mut h1);
-        let mut h2: u64 = 0xcbf29ce484222325;
-        for b in canonical.bytes() {
-            h2 ^= b as u64;
-            h2 = h2.wrapping_mul(0x100000001b3);
-        }
-        format!("{:016x}-{:016x}", h1.finish(), h2)
-    };
+    let _ = add_column_if_missing(conn, "sessions", "last_usage_key", "TEXT");
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_usage_keys (
+            session_key TEXT NOT NULL,
+            usage_key TEXT NOT NULL,
+            PRIMARY KEY (session_key, usage_key)
+        );",
+    );
+    let save_key = save_key_for(messages_json, usage);
 
     // A save updates both the session row and its exact message snapshot. Keep
     // the two operations atomic: a process death halfway through must not leave
-    // new session metadata pointing at a half-old transcript.
-    conn.execute_batch("SAVEPOINT native_agent_save_session;")?;
+    // new session metadata pointing at a half-old transcript. BEGIN IMMEDIATE
+    // (when we own the transaction) takes the write lock BEFORE the CAS
+    // revision check, so check+update cannot race another connection; the
+    // upsert below also re-checks the revision in its WHERE clause.
+    let own_tx = conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    } else {
+        conn.execute_batch("SAVEPOINT native_agent_save_session;")?;
+    }
     let save_result = (|| -> Result<(), NativeAgentError> {
         // Idempotent retry of the last committed save: nothing to do.
         let already: Option<Option<String>> = conn
@@ -397,10 +769,43 @@ fn save_session_inner(
                 });
             }
         }
-        conn.execute(
-            "INSERT INTO sessions (session_key, agent_id, created_at, updated_at, provider, model, total_tokens, input_tokens, output_tokens, revision, last_save_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)
+        // B2: remember EVERY save key in session_usage_keys, not only
+        // the last one — save A, save B, save A again must count A's
+        // usage once. The transcript still updates; only the token
+        // delta is dropped when this key was already counted (by an
+        // earlier save, or by a refused-CAS usage add with the same
+        // key). Insert/check inside this transaction, after the CAS
+        // check, so a refused save never burns the key.
+        let mut usage_counted = false;
+        if usage.is_some_and(|u| !u.is_zero()) {
+            // Legacy rows remember only the last usage key; honour it.
+            let legacy: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT last_usage_key FROM sessions WHERE session_key = ?1",
+                    params![session_key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let inserted = conn.execute(
+                "INSERT OR IGNORE INTO session_usage_keys (session_key, usage_key) VALUES (?1, ?2)",
+                params![session_key, save_key],
+            )?;
+            usage_counted =
+                inserted == 0 || legacy.flatten().as_deref() == Some(save_key.as_str());
+        }
+        let (total_tokens, input_tokens, output_tokens) = if usage_counted {
+            (0, 0, 0)
+        } else {
+            (total_tokens, input_tokens, output_tokens)
+        };
+        let usage_key_param = usage.filter(|u| !u.is_zero()).map(|_| save_key.clone());
+        let changed = conn.execute(
+            "INSERT INTO sessions (session_key, agent_id, created_at, updated_at, provider, model, total_tokens, input_tokens, output_tokens, revision, transcript_revision, last_save_key, last_usage_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 1, ?10, ?12)
              ON CONFLICT(session_key) DO UPDATE SET
+               -- An explicit save into a cleared chat's key revives it
+               -- under the caller's agent; a live session keeps its own.
+               agent_id = CASE WHEN sessions.agent_id = '__cleared__' THEN excluded.agent_id ELSE sessions.agent_id END,
                updated_at = excluded.updated_at,
                provider = COALESCE(excluded.provider, sessions.provider),
                model = COALESCE(excluded.model, sessions.model),
@@ -408,9 +813,23 @@ fn save_session_inner(
                input_tokens = COALESCE(sessions.input_tokens, 0) + excluded.input_tokens,
                output_tokens = COALESCE(sessions.output_tokens, 0) + excluded.output_tokens,
                revision = COALESCE(sessions.revision, 0) + 1,
-               last_save_key = excluded.last_save_key",
-            params![session_key, agent_id, start_time, now, provider, model, total_tokens, input_tokens, output_tokens, save_key],
+               transcript_revision = COALESCE(sessions.revision, 0) + 1,
+               last_save_key = excluded.last_save_key,
+               last_usage_key = COALESCE(excluded.last_usage_key, sessions.last_usage_key)
+             WHERE ?11 IS NULL OR COALESCE(sessions.revision, 0) = ?11",
+            params![session_key, agent_id, start_time, now, provider, model, total_tokens, input_tokens, output_tokens, save_key, expected_revision, usage_key_param],
         )?;
+        if changed == 0 {
+            // The WHERE re-check lost the race: a newer save landed
+            // between our revision read and this update.
+            let current = session_revision(conn, session_key).unwrap_or(-1);
+            return Err(NativeAgentError::Database {
+                msg: format!(
+                    "session '{session_key}' changed since it was read (revision {current}, expected {}); refusing to overwrite the newer save",
+                    expected_revision.unwrap_or(-1)
+                ),
+            });
+        }
 
         let last_assistant_index = messages
             .iter()
@@ -469,23 +888,33 @@ fn save_session_inner(
     })();
 
     if let Err(error) = save_result {
-        if let Err(rollback_error) = conn.execute_batch(
-            "ROLLBACK TO SAVEPOINT native_agent_save_session; RELEASE SAVEPOINT native_agent_save_session;",
-        ) {
+        let rollback = if own_tx {
+            conn.execute_batch("ROLLBACK")
+        } else {
+            conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT native_agent_save_session; RELEASE SAVEPOINT native_agent_save_session;",
+            )
+        };
+        if let Err(rollback_error) = rollback {
             return Err(NativeAgentError::Database {
                 msg: format!("{} (also failed to roll back session save: {})", error, rollback_error),
             });
         }
         return Err(error);
     }
-    conn.execute_batch("RELEASE SAVEPOINT native_agent_save_session;")?;
+    if own_tx {
+        conn.execute_batch("COMMIT")?;
+    } else {
+        conn.execute_batch("RELEASE SAVEPOINT native_agent_save_session;")?;
+    }
     Ok(())
 }
 
 pub fn list_sessions(conn: &Connection, agent_id: &str) -> Result<String, NativeAgentError> {
     let mut stmt = conn.prepare(
         "SELECT session_key, created_at, updated_at, provider, model, total_tokens
-         FROM sessions WHERE agent_id = ? ORDER BY updated_at DESC",
+         FROM sessions WHERE agent_id = ? AND agent_id <> '__cleared__'
+         ORDER BY updated_at DESC",
     )?;
     let sessions: Vec<serde_json::Value> = stmt
         .query_map(params![agent_id], |row| {
@@ -587,6 +1016,8 @@ pub fn load_session_agent_id(
         params![session_key],
         |row| row.get::<_, String>(0),
     ) {
+        // A cleared chat's tombstone is not a live session.
+        Ok(agent_id) if agent_id == CLEARED_SESSION_AGENT_ID => Ok(None),
         Ok(agent_id) => Ok(Some(agent_id)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.into()),
@@ -595,6 +1026,22 @@ pub fn load_session_agent_id(
 
 pub fn session_exists(conn: &Connection, session_key: &str) -> Result<bool, NativeAgentError> {
     Ok(load_session_agent_id(conn, session_key)?.is_some())
+}
+
+/// Whether the session row is a cleared chat's tombstone (see
+/// `clear_session`): the chat was deleted and only the revision a
+/// stale save must lose against remains. Distinct from "no row"
+/// (never existed) and from a live session with no messages yet.
+pub fn session_is_cleared(conn: &Connection, session_key: &str) -> Result<bool, NativeAgentError> {
+    match conn.query_row(
+        "SELECT agent_id FROM sessions WHERE session_key = ?",
+        params![session_key],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(agent_id) => Ok(agent_id == CLEARED_SESSION_AGENT_ID),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn load_session_route(
@@ -673,6 +1120,14 @@ pub fn load_session_messages(
 /// prefix), the document index (no session column; documents are the user's
 /// library, removed through its own forget path), and file-store rows other
 /// sessions still reference.
+///
+/// One content-free row deliberately remains when the session existed:
+/// a tombstone in `sessions` at revision+1 with `transcript_revision`
+/// at that revision (B1). Without it, a turn that started before the
+/// clear would finish, see an empty stored transcript (a prefix of its
+/// stale snapshot) at revision 0, and its CAS retry would resurrect
+/// the deleted chat. The tombstone is hidden from session lists and
+/// does not count as a live session.
 pub fn clear_session(conn: &Connection, session_key: &str) -> Result<(), NativeAgentError> {
     ensure_schema(conn)?;
     crate::turn_memory::ensure_tables(conn)?;
@@ -685,6 +1140,14 @@ pub fn clear_session(conn: &Connection, session_key: &str) -> Result<(), NativeA
     crate::steer::ensure_schema(conn)?;
     crate::agent_hub::ensure_tables(conn)?;
     crate::turn_memory::write_tx(conn, |tx| {
+        // Revision the tombstone must beat, captured before the row goes.
+        let prior_revision: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT revision FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| row.get(0),
+            )
+            .optional()?;
         // File-store content only this session referenced (before its
         // ctx_mem_files rows go); shared content stays for the others.
         tx.execute(
@@ -754,6 +1217,20 @@ pub fn clear_session(conn: &Connection, session_key: &str) -> Result<(), NativeA
             "DELETE FROM ctx_mem_longterm WHERE substr(key, 1, length(?1) + 1) = ?1 || char(31)",
             params![session_key],
         )?;
+        // B1 tombstone: content-free, at revision+1 with
+        // transcript_revision at that revision, so a stale in-flight
+        // CAS save loses instead of resurrecting the chat. Only when
+        // the session existed — clearing a key that never existed
+        // must not block its first legitimate save.
+        if let Some(prior) = prior_revision {
+            let tombstone_revision = prior.unwrap_or(0) + 1;
+            let now = chrono::Utc::now().timestamp_millis();
+            tx.execute(
+                "INSERT INTO sessions (session_key, agent_id, created_at, updated_at, provider, model, total_tokens, input_tokens, output_tokens, max_turns, allowed_tools_json, revision, transcript_revision, last_save_key, last_usage_key)
+                 VALUES (?1, '__cleared__', ?2, ?2, NULL, NULL, 0, 0, 0, NULL, NULL, ?3, ?3, NULL, NULL)",
+                params![session_key, now, tombstone_revision],
+            )?;
+        }
         Ok::<(), NativeAgentError>(())
     })
 }
@@ -786,12 +1263,14 @@ pub fn queue_pending_event(
     Ok(())
 }
 
-pub fn drain_pending_events(conn: &Connection) -> Result<Vec<PendingEvent>, NativeAgentError> {
+/// Pending events without deleting them (R-48): the caller deletes
+/// after successful delivery, so a crash mid-replay loses nothing.
+pub fn peek_pending_events(conn: &Connection) -> Result<Vec<PendingEvent>, NativeAgentError> {
     let mut stmt = conn.prepare(
         "SELECT id, event_type, payload_json, created_at
          FROM pending_events ORDER BY created_at ASC, id ASC",
     )?;
-    let events = stmt
+    let rows = stmt
         .query_map([], |row| {
             Ok(PendingEvent {
                 id: row.get(0)?,
@@ -800,19 +1279,67 @@ pub fn drain_pending_events(conn: &Connection) -> Result<Vec<PendingEvent>, Nati
                 created_at: row.get(3)?,
             })
         })?
-        .filter_map(|row| row.ok())
-        .collect::<Vec<_>>();
-    drop(stmt);
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|e| serde_json::from_str::<serde_json::Value>(&e.payload_json).is_ok())
+        .collect())
+}
 
-    // Delete ONLY the rows we just read. A blanket `DELETE FROM
-    // pending_events` also discarded any event a background wake inserted
-    // between the SELECT and the DELETE — those were never delivered to the
-    // callback and were gone for good. Bounding the delete by the highest id
-    // we actually returned closes that window.
-    if let Some(max_id) = events.iter().map(|e| e.id).max() {
-        conn.execute("DELETE FROM pending_events WHERE id <= ?1", params![max_id])?;
+pub fn delete_pending_events(conn: &Connection, ids: &[i64]) -> Result<(), NativeAgentError> {
+    for id in ids {
+        conn.execute("DELETE FROM pending_events WHERE id = ?1", params![id])?;
     }
-    Ok(events)
+    Ok(())
+}
+
+pub fn drain_pending_events(conn: &Connection) -> Result<Vec<PendingEvent>, NativeAgentError> {
+    // R-37: select+delete in one BEGIN IMMEDIATE transaction so two
+    // concurrent drains cannot deliver the same event twice. A row whose
+    // payload is not valid JSON is kept (and logged), never silently
+    // deleted with its neighbours.
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| -> Result<Vec<PendingEvent>, NativeAgentError> {
+        let mut stmt = conn.prepare(
+            "SELECT id, event_type, payload_json, created_at
+             FROM pending_events ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(PendingEvent {
+                    id: row.get(0)?,
+                    event_type: row.get(1)?,
+                    payload_json: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut events = Vec::new();
+        for event in rows {
+            if serde_json::from_str::<serde_json::Value>(&event.payload_json).is_err() {
+                tracing::error!(
+                    id = event.id,
+                    event_type = %event.event_type,
+                    "pending event payload is corrupt; keeping the row"
+                );
+                continue;
+            }
+            conn.execute("DELETE FROM pending_events WHERE id = ?1", params![event.id])?;
+            events.push(event);
+        }
+        Ok(events)
+    })();
+    match result {
+        Ok(events) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(events)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 // ── Scheduler config ────────────────────────────────────────────────────────
@@ -3035,6 +3562,8 @@ async fn execute_cron_job(
 
     let start_time = chrono::Utc::now().timestamp_millis();
     let start = std::time::Instant::now();
+    // R-30: revision at turn start; the end-of-turn save is CAS-checked.
+    let base_revision = session_revision(conn, &params.session_key).unwrap_or(0);
     let result = crate::agent_loop::run_agent_turn(crate::agent_loop::AgentLoopContext {
         config,
         params: &params,
@@ -3062,7 +3591,7 @@ async fn execute_cron_job(
 
     match result {
         Ok(turn_result) => {
-            let _ = save_session(
+            let _ = save_session_cas_with_retry(
                 conn,
                 &params.session_key,
                 &format!("cron:{}", job.id),
@@ -3071,6 +3600,7 @@ async fn execute_cron_job(
                 Some(&turn_result.provider),
                 start_time,
                 Some(&turn_result.usage),
+                base_revision,
             );
             let response_text = last_response_text(&turn_result.messages);
             let outcome = deliver_job_result(
@@ -3131,7 +3661,16 @@ async fn execute_cron_job(
                 }),
             );
         }
-        Err(e) => {
+        Err(failure) => {
+            let e = &failure.error;
+            // Billed usage of the failed turn still counts.
+            let _ = add_session_usage(
+                conn,
+                &params.session_key,
+                &format!("cron:{}", job.id),
+                &failure.usage,
+                &format!("failed-turn:{}:{}", params.session_key, start_time),
+            );
             let err_msg = e.to_string();
             // NOTE: deliberately NOT calling save_session with "[]" here. The
             // old error path overwrote the session row with an empty message
@@ -3322,6 +3861,7 @@ async fn run_heartbeat(
         .ok()
         .filter(|messages| !messages.is_empty());
 
+    let base_revision = session_revision(conn, &params.session_key).unwrap_or(0);
     let result = crate::agent_loop::run_agent_turn(crate::agent_loop::AgentLoopContext {
         config,
         params: &params,
@@ -3364,7 +3904,7 @@ async fn run_heartbeat(
 
     match result {
         Ok(turn_result) => {
-            let _ = save_session(
+            let _ = save_session_cas_with_retry(
                 conn,
                 &params.session_key,
                 "heartbeat",
@@ -3373,6 +3913,7 @@ async fn run_heartbeat(
                 Some(&turn_result.provider),
                 start_time,
                 Some(&turn_result.usage),
+                base_revision,
             );
             let response_text = last_response_text(&turn_result.messages).unwrap_or_default();
             let hash = response_hash(&response_text);
@@ -3418,8 +3959,15 @@ async fn run_heartbeat(
                 }),
             );
         }
-        Err(e) => {
-            let err_msg = e.to_string();
+        Err(failure) => {
+            let _ = add_session_usage(
+                conn,
+                &params.session_key,
+                "heartbeat",
+                &failure.usage,
+                &format!("failed-turn:{}:{}", params.session_key, start_time),
+            );
+            let err_msg = failure.error.to_string();
             finalize_cron_run(
                 conn,
                 run_id,
@@ -3969,6 +4517,355 @@ mod session_persistence_tests {
         std::fs::remove_file(path).ok();
     }
 
+    /// Mandated C1 (R-30 wiring): a CAS save against the turn-start
+    /// revision succeeds; a conflict retries only when the stored
+    /// transcript is a prefix of ours, otherwise the newer transcript is
+    /// kept and just the usage is added — once.
+    #[test]
+    fn cas_save_retry_prefix_and_divergent() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let turn1 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &turn1, None, None, 100, Some(&usage)).unwrap();
+        let base = session_revision(&conn, "s").unwrap();
+
+        // Another writer only adds usage (revision bumps, transcript same):
+        // our longer snapshot retries safely on the fresh revision.
+        add_session_usage(&conn, "s", "main", &usage, "other-writer").unwrap();
+        add_session_usage(&conn, "s", "main", &usage, "other-writer").unwrap();
+        let turn2 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+            Message::user("second"),
+            Message::assistant_text("answer two"),
+        ])
+        .unwrap();
+        let outcome = save_session_cas_with_retry(
+            &conn, "s", "main", &turn2, None, None, 200, Some(&usage), base,
+        )
+        .unwrap();
+        assert_eq!(outcome, SessionSaveOutcome::Saved);
+        assert_eq!(load_session_messages_raw(&conn, "s").unwrap().len(), 4);
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 45, "15 + 15 (once) + 15");
+
+        // Divergent newer save: refuse overwrite. This turn2 snapshot's
+        // usage was already counted by the Saved retry above, and B2
+        // remembers its save key, so the refused re-save adds nothing.
+        let base = session_revision(&conn, "s").unwrap();
+        let divergent = serde_json::to_string(&vec![
+            Message::user("someone else"),
+            Message::assistant_text("their answer"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &divergent, None, None, 300, None).unwrap();
+        for _ in 0..2 {
+            let outcome = save_session_cas_with_retry(
+                &conn, "s", "main", &turn2, None, None, 400, Some(&usage), base,
+            )
+            .unwrap();
+            assert_eq!(outcome, SessionSaveOutcome::RefusedStale);
+        }
+        let stored = load_session_messages_raw(&conn, "s").unwrap();
+        assert_eq!(stored.len(), 2, "newer transcript kept");
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 45, "turn2 usage counted once across save + refused re-save");
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 review blocking 2a: a prefix is NOT proof the other writer
+    /// only added usage — they may have truncated/deleted the tail.
+    /// Retrying our longer stale snapshot would resurrect deleted
+    /// messages, so it must be RefusedStale.
+    #[test]
+    fn cas_prefix_retry_refuses_after_transcript_truncation() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let full = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+            Message::user("second"),
+            Message::assistant_text("answer two"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &full, None, None, 100, Some(&usage)).unwrap();
+        let base = session_revision(&conn, "s").unwrap();
+        // Another writer truncates the transcript to a prefix of ours.
+        let truncated = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &truncated, None, None, 200, None).unwrap();
+        let outcome = save_session_cas_with_retry(
+            &conn, "s", "main", &full, None, None, 300, Some(&usage), base,
+        )
+        .unwrap();
+        assert_eq!(outcome, SessionSaveOutcome::RefusedStale);
+        assert_eq!(
+            load_session_messages_raw(&conn, "s").unwrap().len(),
+            2,
+            "deleted messages must not be resurrected"
+        );
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 re-review B1: clear must not let a stale CAS save resurrect
+    /// the chat. The empty stored transcript is a prefix of the stale
+    /// snapshot and (with the row deleted) transcript_revision read as
+    /// 0, so the old retry happily re-saved the deleted messages.
+    /// Clear leaves a tombstone at revision+1 with transcript_revision
+    /// at that revision; the stale save is RefusedStale, the transcript
+    /// stays empty, the chat stays out of the session list, and only
+    /// the refused turn's usage is accounted (once).
+    #[test]
+    fn cas_save_after_clear_does_not_resurrect_chat() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let turn1 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &turn1, None, None, 100, Some(&usage)).unwrap();
+        let base = session_revision(&conn, "s").unwrap();
+
+        clear_session(&conn, "s").unwrap();
+        assert!(load_session_messages_raw(&conn, "s").unwrap().is_empty());
+        assert_eq!(
+            session_revision(&conn, "s").unwrap(),
+            base + 1,
+            "clear leaves a tombstone at revision+1"
+        );
+        assert_eq!(
+            session_transcript_revision(&conn, "s").unwrap(),
+            base + 1,
+            "tombstone transcript_revision is the tombstone revision"
+        );
+        assert!(
+            !list_sessions(&conn, "main").unwrap().contains("\"s\""),
+            "cleared chat must not reappear in the session list"
+        );
+        assert!(!session_exists(&conn, "s").unwrap(), "tombstone is not a live session");
+
+        // The in-flight turn that started at `base` finishes after the
+        // clear and tries to save its longer snapshot.
+        let turn2 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+            Message::user("second"),
+            Message::assistant_text("answer two"),
+        ])
+        .unwrap();
+        for _ in 0..2 {
+            let outcome = save_session_cas_with_retry(
+                &conn, "s", "main", &turn2, None, None, 200, Some(&usage), base,
+            )
+            .unwrap();
+            assert_eq!(outcome, SessionSaveOutcome::RefusedStale);
+        }
+        assert!(
+            load_session_messages_raw(&conn, "s").unwrap().is_empty(),
+            "deleted messages must not be resurrected"
+        );
+        assert!(
+            !list_sessions(&conn, "main").unwrap().contains("\"s\""),
+            "refused save must not resurrect the chat in the list"
+        );
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 15, "refused turn usage accounted exactly once on the tombstone");
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 re-review B2: the save path itself must remember every
+    /// save key, not only the last one — save A, save B, save A again
+    /// counts A's usage once (the transcript still returns to A).
+    #[test]
+    fn save_path_interleaved_snapshots_do_not_double_count_usage() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let snap_a = serde_json::to_string(&vec![
+            Message::user("alpha"),
+            Message::assistant_text("answer alpha"),
+        ])
+        .unwrap();
+        let snap_b = serde_json::to_string(&vec![
+            Message::user("beta"),
+            Message::assistant_text("answer beta"),
+        ])
+        .unwrap();
+        for snap in [&snap_a, &snap_b, &snap_a, &snap_b, &snap_a] {
+            save_session(&conn, "s", "main", snap, None, None, 100, Some(&usage)).unwrap();
+        }
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 30, "snapshots A and B each count their usage once");
+        let stored = load_session_messages_raw(&conn, "s").unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(
+            matches!(&stored[0].content, MessageContent::Text(t) if t == "alpha"),
+            "the last save's transcript still wins"
+        );
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 re-review B3: a competing usage-only bump landing between
+    /// the safe-retry evaluation and the retry CAS must not lose this
+    /// turn's usage (the old code propagated the second conflict as an
+    /// error and counted nothing). The retry re-evaluates in a bounded
+    /// loop: one extra bump still saves; a bump on every attempt ends
+    /// in RefusedStale with the usage added exactly once.
+    #[test]
+    fn cas_retry_race_re_evaluates_and_never_loses_usage() {
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let turn1 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        let turn2 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+            Message::user("second"),
+            Message::assistant_text("answer two"),
+        ])
+        .unwrap();
+        let total_of = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // One competing bump in the retry window: re-evaluate and save.
+        let (path, conn) = open_test_db();
+        save_session(&conn, "s", "main", &turn1, None, None, 100, Some(&usage)).unwrap();
+        let base = session_revision(&conn, "s").unwrap();
+        add_session_usage(&conn, "s", "main", &usage, "other-writer").unwrap();
+        let bumps = std::cell::Cell::new(0);
+        let outcome = save_session_cas_with_retry_hook(
+            &conn, "s", "main", &turn2, None, None, 200, Some(&usage), base,
+            &mut || {
+                if bumps.get() == 0 {
+                    bumps.set(1);
+                    let other = open_db(&path).unwrap();
+                    add_session_usage(&other, "s", "main", &usage, "racer").unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SessionSaveOutcome::Saved);
+        assert_eq!(load_session_messages_raw(&conn, "s").unwrap().len(), 4);
+        assert_eq!(total_of(&conn), 60, "seed + other + racer + ours, each once");
+        drop(conn);
+        std::fs::remove_file(&path).ok();
+
+        // A competing bump on EVERY attempt: bounded loop gives up as
+        // RefusedStale, keeps the stored transcript, and still counts
+        // this turn's usage exactly once.
+        let (path, conn) = open_test_db();
+        save_session(&conn, "s", "main", &turn1, None, None, 100, Some(&usage)).unwrap();
+        let base = session_revision(&conn, "s").unwrap();
+        add_session_usage(&conn, "s", "main", &usage, "other-writer").unwrap();
+        let bumps = std::cell::Cell::new(0i64);
+        let outcome = save_session_cas_with_retry_hook(
+            &conn, "s", "main", &turn2, None, None, 200, Some(&usage), base,
+            &mut || {
+                let n = bumps.get() + 1;
+                bumps.set(n);
+                let other = open_db(&path).unwrap();
+                add_session_usage(&other, "s", "main", &usage, &format!("racer-{n}")).unwrap();
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, SessionSaveOutcome::RefusedStale);
+        assert!(
+            (2..=8).contains(&bumps.get()),
+            "loop re-evaluated but stayed bounded: {} bumps",
+            bumps.get()
+        );
+        assert_eq!(
+            load_session_messages_raw(&conn, "s").unwrap().len(),
+            2,
+            "stored transcript kept when the loop gives up"
+        );
+        assert_eq!(
+            total_of(&conn),
+            15 * (2 + bumps.get() + 1),
+            "seed + other + every racer bump + our refused usage, each once"
+        );
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 review blocking 2b: usage idempotency must remember more
+    /// than the last key — A, B, A counts A once.
+    #[test]
+    fn add_session_usage_idempotent_across_interleaved_keys() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        for key in ["a", "b", "a", "b", "a"] {
+            add_session_usage(&conn, "s", "main", &usage, key).unwrap();
+        }
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 30, "keys a and b each count once");
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 review blocking 2c: the CAS check+update is atomic across
+    /// connections — two writers against the same expected revision,
+    /// exactly one commits.
+    #[test]
+    fn cas_save_is_atomic_across_two_connections() {
+        let (path, conn) = open_test_db();
+        let seed = serde_json::to_string(&vec![Message::user("seed")]).unwrap();
+        save_session(&conn, "s", "main", &seed, None, None, 100, None).unwrap();
+        drop(conn);
+        for round in 0..10 {
+            let base = {
+                let c = open_db(&path).unwrap();
+                session_revision(&c, "s").unwrap()
+            };
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = (0..2)
+                .map(|i| {
+                    let path = path.clone();
+                    let barrier = barrier.clone();
+                    std::thread::spawn(move || {
+                        let conn = open_db(&path).unwrap();
+                        let snap = serde_json::to_string(&vec![
+                            Message::user("seed"),
+                            Message::assistant_text(&format!("writer {i} round {round}")),
+                        ])
+                        .unwrap();
+                        barrier.wait();
+                        save_session_cas(&conn, "s", "main", &snap, None, None, 200, None, base)
+                            .is_ok()
+                    })
+                })
+                .collect();
+            let wins = handles.into_iter().map(|h| h.join().unwrap()).filter(|w| *w).count();
+            assert_eq!(wins, 1, "round {round}: exactly one CAS writer commits");
+        }
+        std::fs::remove_file(path).ok();
+    }
+
     /// R-31: constraints for a missing session error instead of silently
     /// succeeding; a broken constraints query errors instead of reading as
     /// "unrestricted"; a genuinely absent row still reads as (None, None).
@@ -3989,6 +4886,159 @@ mod session_persistence_tests {
         // Break the query (column gone): load must error, not fail open.
         conn.execute_batch("ALTER TABLE sessions DROP COLUMN allowed_tools_json").unwrap();
         assert!(load_session_constraints(&conn, "s").is_err());
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 final blocking 2: a refused CAS save kept the newer
+    /// transcript, so the stale turn's constraints must not overwrite
+    /// the newer session's (fail-open on resume). Only a committed
+    /// (`Saved`) turn writes its constraints.
+    #[test]
+    fn refused_cas_save_does_not_overwrite_constraints() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let turn1 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &turn1, None, None, 100, Some(&usage)).unwrap();
+        save_session_constraints(&conn, "s", Some(7), Some("[\"read_file\"]")).unwrap();
+        let base = session_revision(&conn, "s").unwrap();
+
+        // A newer divergent save lands first; our stale turn is refused.
+        let divergent = serde_json::to_string(&vec![
+            Message::user("someone else"),
+            Message::assistant_text("their answer"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &divergent, None, None, 200, None).unwrap();
+        let outcome =
+            save_session_cas_with_retry(&conn, "s", "main", &turn1, None, None, 300, Some(&usage), base)
+                .unwrap();
+        assert_eq!(outcome, SessionSaveOutcome::RefusedStale);
+
+        // The caller gate every turn path (main/skill/sub-agent) uses:
+        // constraints only when the outcome was Saved. The stale turn
+        // was unrestricted (None/None) — writing that would fail open.
+        let saved = matches!(outcome, SessionSaveOutcome::Saved);
+        let wrote = save_session_constraints_after_turn(&conn, "s", None, None, saved).unwrap();
+        assert!(!wrote, "refused save must not write constraints");
+        assert_eq!(
+            load_session_constraints(&conn, "s").unwrap(),
+            (Some(7), Some("[\"read_file\"]".to_string())),
+            "newer session's constraints survive a refused stale turn"
+        );
+
+        // A committed turn does write its constraints.
+        let wrote =
+            save_session_constraints_after_turn(&conn, "s", Some(3), Some("[\"list_files\"]"), true)
+                .unwrap();
+        assert!(wrote);
+        assert_eq!(
+            load_session_constraints(&conn, "s").unwrap(),
+            (Some(3), Some("[\"list_files\"]".to_string()))
+        );
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// C1 final blocking 3: a failed turn's empty-snapshot row must
+    /// not revive a cleared chat. The tombstone has no messages, so
+    /// the old "no history" check wrote "[]" over it and the deleted
+    /// chat reappeared. A brand-new key still gets its row, and a
+    /// live history is still untouched.
+    #[test]
+    fn failed_turn_row_does_not_revive_cleared_chat() {
+        let (path, conn) = open_test_db();
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let turn1 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        save_session(&conn, "s", "main", &turn1, None, None, 100, Some(&usage)).unwrap();
+        clear_session(&conn, "s").unwrap();
+        assert!(session_is_cleared(&conn, "s").unwrap(), "tombstone present");
+        assert!(!session_is_cleared(&conn, "never").unwrap(), "no row is not cleared");
+
+        // The failed-turn sequence (main + skill): billed usage first,
+        // then the empty-snapshot row.
+        add_session_usage(&conn, "s", "main", &usage, "failed-turn:s:200").unwrap();
+        let wrote = ensure_failed_turn_session_row(&conn, "s", "main", Some("p"), 200).unwrap();
+        assert!(!wrote, "cleared chat must not get a live row back");
+        assert!(session_is_cleared(&conn, "s").unwrap(), "still a tombstone");
+        assert!(!session_exists(&conn, "s").unwrap());
+        assert!(
+            !list_sessions(&conn, "main").unwrap().contains("\"s\""),
+            "cleared chat must not reappear in the session list"
+        );
+
+        // Zero-usage failure on a cleared chat: no usage row is made,
+        // and the empty snapshot still must not revive it.
+        let wrote = ensure_failed_turn_session_row(&conn, "s", "skill-1", None, 300).unwrap();
+        assert!(!wrote);
+        assert!(session_is_cleared(&conn, "s").unwrap());
+
+        // A brand-new key still gets its row so the chat is listed.
+        let wrote = ensure_failed_turn_session_row(&conn, "fresh", "main", Some("p"), 400).unwrap();
+        assert!(wrote);
+        assert!(session_exists(&conn, "fresh").unwrap());
+        assert!(!session_is_cleared(&conn, "fresh").unwrap());
+
+        // A live history is untouched.
+        save_session(&conn, "live", "main", &turn1, None, None, 500, None).unwrap();
+        let wrote = ensure_failed_turn_session_row(&conn, "live", "main", Some("p"), 600).unwrap();
+        assert!(!wrote);
+        assert_eq!(load_session_messages_raw(&conn, "live").unwrap().len(), 2);
+
+        // A live but empty row (e.g. created by the failed turn's
+        // usage add) is not rewritten: no revision bump under a
+        // concurrent turn.
+        add_session_usage(&conn, "usage-only", "main", &usage, "failed-turn:usage-only:700")
+            .unwrap();
+        let revision = session_revision(&conn, "usage-only").unwrap();
+        let wrote =
+            ensure_failed_turn_session_row(&conn, "usage-only", "main", Some("p"), 700).unwrap();
+        assert!(!wrote);
+        assert!(session_exists(&conn, "usage-only").unwrap());
+        assert_eq!(session_revision(&conn, "usage-only").unwrap(), revision);
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Cheap note: legacy rows remember only `last_save_key` /
+    /// `last_usage_key`; `ensure_schema` backfills both into
+    /// `session_usage_keys` so an interleaved retry of either key is
+    /// recognised as already counted.
+    #[test]
+    fn ensure_schema_backfills_legacy_usage_keys() {
+        let (path, conn) = open_test_db();
+        save_session(&conn, "s", "main", "[]", None, None, 100, None).unwrap();
+        conn.execute(
+            "UPDATE sessions SET last_save_key = 'legacy-save', last_usage_key = 'legacy-usage'
+             WHERE session_key = 's'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM session_usage_keys WHERE session_key = 's'", [])
+            .unwrap();
+        ensure_schema(&conn).unwrap();
+        let keys: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT usage_key FROM session_usage_keys WHERE session_key = 's' ORDER BY usage_key",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(keys, vec!["legacy-save".to_string(), "legacy-usage".to_string()]);
+        // Idempotent: a second migration adds nothing and does not error.
+        ensure_schema(&conn).unwrap();
         drop(conn);
         std::fs::remove_file(path).ok();
     }

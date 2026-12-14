@@ -1737,6 +1737,39 @@ async fn tool_execute_command(
     // still needs to be signalled.
     #[cfg(unix)]
     let process_group_id = child.id();
+    // R-09: cancelling/dropping this future must kill the whole process
+    // group, not just the shell — kill_on_drop alone leaves descendants
+    // (and the detached pipe collectors) running.
+    struct ProcessGroupGuard {
+        #[cfg(unix)]
+        pgid: Option<u32>,
+        collectors: Vec<tokio::task::AbortHandle>,
+        armed: bool,
+    }
+    impl Drop for ProcessGroupGuard {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            for handle in &self.collectors {
+                handle.abort();
+            }
+            #[cfg(unix)]
+            if let Some(pid) = self.pgid {
+                // SAFETY: group created by process_group(0) above; the
+                // guard is disarmed once the command completes normally.
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let mut group_guard = ProcessGroupGuard {
+        #[cfg(unix)]
+        pgid: process_group_id,
+        collectors: vec![stdout_task.abort_handle(), stderr_task.abort_handle()],
+        armed: true,
+    };
 
     // Bound both child.wait() and draining the pipes. A shell can exit while a
     // background descendant still owns stdout/stderr; waiting for EOF alone
@@ -1757,6 +1790,7 @@ async fn tool_execute_command(
     };
     match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), completion).await {
         Ok(Ok((status, stdout, stderr))) => {
+            group_guard.armed = false;
             let mut out = serde_json::json!({
                 "exitCode": status.code().unwrap_or(-1),
                 "stdout": stdout.shown,

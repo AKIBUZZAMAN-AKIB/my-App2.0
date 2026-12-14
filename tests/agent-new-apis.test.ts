@@ -177,6 +177,25 @@ describe('www/agent.html', () => {
       expect(html, `feature check for ${f}`).toContain(`engine.has('${f}')`);
     }
     // The old calls stay in place for older app builds.
-    expect(html).toContain('bridge.respondToApproval(approvalId, ok, ok ? undefined : reason)');
+    expect(html).toContain('bridge.respondToApproval(part.approval.id, ok, ok ? undefined : reason, part.approval.requestId)');
+  });
+});
+
+describe('respondToApproval delivered result (C1 re-review note)', () => {
+  it('returns { delivered } from Android, iOS and the TS definitions', () => {
+    const defs = read('plugins/native-agent/src/definitions.ts');
+    const kt = read('plugins/native-agent/android/src/main/java/com/t6x/plugins/nativeagent/NativeAgentPlugin.kt');
+    const swift = read('plugins/native-agent/ios/Sources/NativeAgentPlugin/NativeAgentPlugin.swift');
+    // The plain (non-WithArgs) approval answer reports whether a waiter
+    // actually received it, like respondToApprovalWithArgs already does;
+    // agent.html already branches on res.delivered === false.
+    const plain = defs.slice(defs.indexOf('respondToApproval(options:'), defs.indexOf('respondToApprovalWithArgs(options:'));
+    expect(plain).toContain('Promise<{ delivered: boolean }>');
+    const ktFn = kt.slice(kt.indexOf('fun respondToApproval(call:'), kt.indexOf('fun respondToApprovalWithArgs(call:'));
+    expect(ktFn).toContain('val delivered =');
+    expect(ktFn).toContain('ret.put("delivered", delivered)');
+    const swiftFn = swift.slice(swift.indexOf('func respondToApproval(_ call:'), swift.indexOf('func respondToApprovalWithArgs(_ call:'));
+    expect(swiftFn).toContain('let delivered: Bool');
+    expect(swiftFn).toContain('call.resolve(["delivered": delivered])');
   });
 });

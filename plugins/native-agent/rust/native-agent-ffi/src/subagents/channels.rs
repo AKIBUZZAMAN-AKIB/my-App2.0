@@ -584,6 +584,11 @@ pub struct Post {
     pub from_name: String,
     pub text: String,
     pub at: i64,
+    /// G2 tombstone: viewers this author was hidden from / denied with,
+    /// snapshotted at write time and refreshed when the author record is
+    /// deleted, so deleting a hidden author cannot un-hide their posts.
+    pub blocked_viewers: Vec<String>,
+    pub author_hidden_all: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -610,6 +615,9 @@ pub struct BoardEntry {
     pub reinforced_at: i64,
     pub tags: Vec<String>,
     pub writes: u64,
+    /// G2 tombstone: see Post::blocked_viewers.
+    pub blocked_viewers: Vec<String>,
+    pub author_hidden_all: bool,
 }
 
 impl BoardEntry {
@@ -646,12 +654,21 @@ impl ChatComms {
         }
         let mut n = 0;
         for t in self.topics.values_mut() {
-            n += compact::fold_queue(
+            n += compact::fold_queue_authored(
                 &mut t.posts,
                 &mut t.digest,
                 p,
                 |_| true,
-                |x| (x.from_name.clone(), x.text.clone(), x.at),
+                |x| {
+                    (
+                        x.from_name.clone(),
+                        x.from_id.clone(),
+                        x.text.clone(),
+                        x.at,
+                        x.blocked_viewers.clone(),
+                        x.author_hidden_all,
+                    )
+                },
             );
         }
         n += self.swarm.compact(p);
@@ -672,10 +689,13 @@ impl ChatComms {
             gone.truncate(self.blackboard.len() - p.keep.min(self.blackboard.len()));
             for (k, _) in &gone {
                 if let Some(e) = self.blackboard.remove(k) {
-                    self.board_digest.add(
+                    self.board_digest.add_authored(
                         &e.author_name,
+                        e.author_id.as_deref(),
                         &format!("{} = {}", k, e.value),
                         e.updated_at,
+                        &e.blocked_viewers,
+                        e.author_hidden_all,
                     );
                     n += 1;
                 }
@@ -1181,6 +1201,129 @@ impl SubagentManager {
             && self.edge_rule(me, &author) != Some(false)
     }
 
+    /// Visibility snapshot for content authored by `author`: the peers
+    /// (same chat) the author is hidden from or deny-edged with, plus
+    /// whether the author is hidden from everyone. Stored on the entry
+    /// itself so it survives the author record being deleted.
+    pub(super) fn author_visibility_snapshot(
+        &self,
+        author: &SubagentRecord,
+    ) -> (Vec<String>, bool) {
+        let root = self.root_of(&author.session_key);
+        let blocked = self
+            .list()
+            .into_iter()
+            .filter(|r| {
+                r.id != author.id
+                    && self.root_of(&r.session_key) == root
+                    && (Self::hidden_from(author, r)
+                        || self.edge_rule(author, r) == Some(false)
+                        || self.edge_rule(r, author) == Some(false))
+            })
+            .map(|r| r.id)
+            .collect();
+        (blocked, author.hidden)
+    }
+
+    /// G2 tombstone: before an author record is deleted, stamp its
+    /// current visibility onto every board entry / topic post it wrote,
+    /// in every chat. Without this, `author_visible_to` found no record
+    /// and treated a deleted hidden author's content as public.
+    pub(super) fn stamp_author_tombstone(&self, author: &SubagentRecord) {
+        // The author's FINAL live visibility becomes the tombstone
+        // exactly (not a union with older snapshots): un-hiding
+        // before deletion reveals, hiding before deletion conceals.
+        let (blocked, hidden_all) = self.author_visibility_snapshot(author);
+        let mut store = self.comms_store.lock().unwrap();
+        let mut changed = false;
+        for chat in store.chats.values_mut() {
+            for entry in chat.blackboard.values_mut() {
+                if entry.author_id.as_deref() == Some(author.id.as_str())
+                    && (entry.blocked_viewers != blocked || entry.author_hidden_all != hidden_all)
+                {
+                    entry.blocked_viewers = blocked.clone();
+                    entry.author_hidden_all = hidden_all;
+                    changed = true;
+                }
+            }
+            for topic in chat.topics.values_mut() {
+                for post in topic.posts.iter_mut() {
+                    if post.from_id.as_deref() == Some(author.id.as_str())
+                        && (post.blocked_viewers != blocked || post.author_hidden_all != hidden_all)
+                    {
+                        post.blocked_viewers = blocked.clone();
+                        post.author_hidden_all = hidden_all;
+                        changed = true;
+                    }
+                }
+            }
+            // Folded digests carry the tombstone too, keyed by author
+            // id (name kept for gist filtering).
+            let mut digests: Vec<&mut compact::Digest> = chat
+                .topics
+                .values_mut()
+                .map(|t| &mut t.digest)
+                .collect();
+            digests.push(&mut chat.board_digest);
+            for digest in digests {
+                if digest.authors.contains_key(&author.id)
+                    || digest.by.contains_key(&author.name)
+                {
+                    let entry = digest.authors.entry(author.id.clone()).or_default();
+                    if entry.name != author.name
+                        || entry.blocked_viewers != blocked
+                        || entry.hidden_all != hidden_all
+                    {
+                        entry.name = author.name.clone();
+                        entry.blocked_viewers = blocked.clone();
+                        entry.hidden_all = hidden_all;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            store.save();
+        }
+    }
+
+    fn snapshot_visible_to(
+        &self,
+        me: &SubagentRecord,
+        author_id: Option<&str>,
+        blocked_viewers: &[String],
+        author_hidden_all: bool,
+    ) -> bool {
+        let Some(author_id) = author_id else {
+            return true;
+        };
+        if author_id == me.id {
+            return true;
+        }
+        // Author record still live: LIVE visibility decides — a stale
+        // snapshot must neither keep hiding an un-hidden author nor
+        // reveal a newly hidden one. The snapshot is only the
+        // tombstone for when the record is gone.
+        let author_live = self
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == author_id);
+        if author_live {
+            return self.author_visible_to(me, Some(author_id));
+        }
+        !author_hidden_all && !blocked_viewers.iter().any(|id| id == &me.id)
+    }
+
+    pub(super) fn board_entry_visible_to(&self, me: &SubagentRecord, e: &BoardEntry) -> bool {
+        self.snapshot_visible_to(me, e.author_id.as_deref(), &e.blocked_viewers, e.author_hidden_all)
+    }
+
+    pub(super) fn post_visible_to(&self, me: &SubagentRecord, p: &Post) -> bool {
+        self.snapshot_visible_to(me, p.from_id.as_deref(), &p.blocked_viewers, p.author_hidden_all)
+    }
+
     /// Names of agents whose content `me` must not see, for filtering
     /// compacted digests (which keep author names in gist lines).
     fn blocked_author_names(&self, me: &SubagentRecord) -> Vec<String> {
@@ -1202,7 +1345,31 @@ impl SubagentManager {
         me: &SubagentRecord,
         digest: &compact::Digest,
     ) -> compact::Digest {
-        let blocked = self.blocked_author_names(me);
+        // Live blocked authors by current name, plus folded authors
+        // by their tombstone: live record -> live visibility, deleted
+        // record -> snapshot. Filter by fold-time name AND author id,
+        // so a renamed or deleted hidden author cannot leak gist.
+        let mut blocked = self.blocked_author_names(me);
+        let live_ids: std::collections::HashSet<String> =
+            self.list().into_iter().map(|r| r.id).collect();
+        for (id, author) in &digest.authors {
+            if id == &me.id {
+                continue;
+            }
+            let is_blocked = if live_ids.contains(id) {
+                !self.author_visible_to(me, Some(id))
+            } else {
+                author.hidden_all || author.blocked_viewers.iter().any(|v| v == &me.id)
+            };
+            if is_blocked {
+                if !blocked.contains(&author.name) {
+                    blocked.push(author.name.clone());
+                }
+                if !blocked.contains(id) {
+                    blocked.push(id.clone());
+                }
+            }
+        }
         if blocked.is_empty() {
             return digest.clone();
         }
@@ -1216,6 +1383,9 @@ impl SubagentManager {
             !blocked
                 .iter()
                 .any(|name| line.starts_with(&format!("{name}: ")))
+        });
+        out.authors.retain(|id, author| {
+            id == &me.id || (!blocked.contains(id) && !blocked.contains(&author.name))
         });
         out
     }
@@ -1281,6 +1451,18 @@ impl SubagentManager {
         to: Option<&SubagentRecord>,
         reply: bool,
     ) -> Result<u32, String> {
+        self.guard_send_n(from, to, reply, 1)
+    }
+
+    /// `recipients`: how many agents this send reaches — a broadcast
+    /// counts per recipient against the chat cap (R-20), not as one.
+    pub(super) fn guard_send_n(
+        &self,
+        from: &SubagentRecord,
+        to: Option<&SubagentRecord>,
+        reply: bool,
+        recipients: usize,
+    ) -> Result<u32, String> {
         let root = self.root_of(&from.session_key);
         let eff = self.effective_comms(&root);
         if eff.paused {
@@ -1302,12 +1484,10 @@ impl SubagentManager {
                 hop, eff.max_hops
             ));
         }
-        if eff.max_messages > 0
-            && self.read_chat(&root, |c| c.message_count) >= eff.max_messages as u64
-        {
-            return Err(format!("This chat's agents have sent {} messages, the most the user allows. Finish your task without messaging.", eff.max_messages));
-        }
         if !reply {
+            // Rules first: a send the rules reject must not consume the
+            // per-pair quota (R-20).
+            self.check_send_rules(from)?;
             if let Some(to) = to {
                 if eff.max_pair_messages > 0 {
                     let mut rt = self.swarm_rt.lock().unwrap();
@@ -1325,11 +1505,21 @@ impl SubagentManager {
                     q.push_back(now);
                 }
             }
-            self.check_send_rules(from)?;
         } else if self.settings().comms_paused {
             return Err("The user has paused messages between agents. Carry on with your own task and report to your parent.".into());
         }
-        self.with_chat(&root, |c| c.message_count += 1);
+        // Cap check and increment in one locked step (R-20).
+        let n = recipients.max(1) as u64;
+        let allowed = self.with_chat(&root, |c| {
+            if eff.max_messages > 0 && c.message_count + n > eff.max_messages as u64 {
+                return false;
+            }
+            c.message_count += n;
+            true
+        });
+        if !allowed {
+            return Err(format!("This chat's agents have sent {} messages, the most the user allows. Finish your task without messaging.", eff.max_messages));
+        }
         Ok(hop.min(eff.max_hops.max(1)))
     }
 
@@ -1503,14 +1693,14 @@ impl SubagentManager {
                 if !self.may_broadcast(&me) {
                     return ("You may not broadcast in this chat.".into(), true);
                 }
-                let hop = match self.guard_send(&me, None, false) {
-                    Ok(h) => h,
-                    Err(e) => return (e, true),
-                };
                 // Inside the topology groups that allow broadcast (or one named group), else the team.
                 let group = s("group");
                 let targets = match self.scope_members(&me, "broadcast", &group) {
                     Ok(t) => t,
+                    Err(e) => return (e, true),
+                };
+                let hop = match self.guard_send_n(&me, None, false, targets.len()) {
+                    Ok(h) => h,
                     Err(e) => return (e, true),
                 };
                 if targets.is_empty() {
@@ -1590,7 +1780,7 @@ impl SubagentManager {
                         // history a new subscriber is shown.
                         let visible: Vec<&Post> = posts
                             .iter()
-                            .filter(|p| self.author_visible_to(&me, p.from_id.as_deref()))
+                            .filter(|p| self.post_visible_to(&me, p))
                             .collect();
                         let mut recent: Vec<String> = Vec::new();
                         let digest = self.digest_visible_to(&me, &digest);
@@ -1647,7 +1837,7 @@ impl SubagentManager {
                     Ok(m) => m,
                     Err(e) => return (e, true),
                 };
-                let hop = match self.guard_send(&me, None, false) {
+                let hop = match self.guard_send_n(&me, None, false, members.len()) {
                     Ok(h) => h,
                     Err(e) => return (e, true),
                 };
@@ -1708,7 +1898,7 @@ impl SubagentManager {
                         let visible: Vec<&Post> = t
                             .posts
                             .iter()
-                            .filter(|p| self.author_visible_to(&me, p.from_id.as_deref()))
+                            .filter(|p| self.post_visible_to(&me, p))
                             .collect();
                         let last: Vec<String> = visible
                             .iter()
@@ -1776,7 +1966,7 @@ impl SubagentManager {
                             .collect::<Vec<_>>()
                     });
                     // G2: hidden/deny authors' entries are not listed.
-                    rows.retain(|(_, e)| self.author_visible_to(&me, e.author_id.as_deref()));
+                    rows.retain(|(_, e)| self.board_entry_visible_to(&me, e));
                     if rows.is_empty() {
                         return ("The blackboard is empty.".into(), false);
                     }
@@ -1810,7 +2000,7 @@ impl SubagentManager {
                     );
                 }
                 match self.read_chat(&root, |c| c.blackboard.get(&key).cloned()) {
-                    Some(e) if self.author_visible_to(&me, e.author_id.as_deref()) => (
+                    Some(e) if self.board_entry_visible_to(&me, &e) => (
                         format!(
                             "{} (version {}, by {}, weight {:.1}):\n{}",
                             key,
@@ -1845,7 +2035,7 @@ impl SubagentManager {
                 if let Some(existing) =
                     self.read_chat(&root, |c| c.blackboard.get(&key).cloned())
                 {
-                    if !self.author_visible_to(&me, existing.author_id.as_deref()) {
+                    if !self.board_entry_visible_to(&me, &existing) {
                         return (
                             format!("Blackboard key {key} is in use; pick another key."),
                             true,
@@ -1931,7 +2121,7 @@ impl SubagentManager {
                 // G2: search must not surface hidden/deny authors either.
                 let hits: Vec<String> = rows
                     .iter()
-                    .filter(|(_, e)| self.author_visible_to(&me, e.author_id.as_deref()))
+                    .filter(|(_, e)| self.board_entry_visible_to(&me, e))
                     .take(10)
                     .map(|(k, e)| {
                         format!(
@@ -1978,6 +2168,7 @@ impl SubagentManager {
         from: Option<&SubagentRecord>,
         text: &str,
     ) -> Vec<String> {
+        let snapshot = from.map(|author| self.author_visibility_snapshot(author));
         self.with_chat(root, |c| {
             let t = c.topics.entry(topic.to_string()).or_insert_with(|| Topic {
                 created_by: from.map(|f| f.id.clone()),
@@ -1992,6 +2183,11 @@ impl SubagentManager {
                 from_name: from.map(|f| f.name.clone()).unwrap_or_else(|| "You".into()),
                 text: truncate_chars(text, 8_000),
                 at: now_ms(),
+                blocked_viewers: snapshot
+                    .as_ref()
+                    .map(|(blocked, _)| blocked.clone())
+                    .unwrap_or_default(),
+                author_hidden_all: snapshot.map(|(_, hidden_all)| hidden_all).unwrap_or(false),
             });
             while t.posts.len() > TOPIC_POSTS {
                 t.posts.pop_front();
@@ -2014,6 +2210,7 @@ impl SubagentManager {
         by: Option<&SubagentRecord>,
         half_life_min: u32,
     ) -> Result<(&'static str, u64), String> {
+        let snapshot = by.map(|author| self.author_visibility_snapshot(author));
         self.with_chat(root, |c| {
             let cur = c.blackboard.get(key).cloned();
             if let (Some(exp), Some(cur)) = (expected, &cur) {
@@ -2044,9 +2241,15 @@ impl SubagentManager {
             if value.is_none() && !reinforce {
                 return Err("Give a `value`, or reinforce=true to strengthen the mark.".into());
             }
+            if value.is_none() && cur.is_none() {
+                // R-26: reinforcing a missing key must not create an
+                // empty entry.
+                return Err(format!("No blackboard key {key} to reinforce."));
+            }
             let now = now_ms();
             let e = c.blackboard.entry(key.to_string()).or_insert_with(|| BoardEntry { weight: 0.0, reinforced_at: now, ..Default::default() });
             let w = e.weight_now(half_life_min, now);
+            let is_write = value.is_some();
             let op = if let Some(v) = value {
                 e.value = truncate_chars(&v, BOARD_VALUE_CHARS);
                 e.version += 1;
@@ -2061,8 +2264,21 @@ impl SubagentManager {
             e.reinforced_at = now;
             e.updated_at = now;
             e.writes += 1;
-            e.author_id = by.map(|b| b.id.clone());
-            e.author_name = by.map(|b| b.name.clone()).unwrap_or_else(|| "You".into());
+            // Only an actual write (re)authors the entry. Reinforcing
+            // must leave author + visibility snapshot untouched, or a
+            // visible peer could launder a hidden author's mark into
+            // view (and a hidden reinforcer could hide a visible one).
+            if is_write {
+                e.author_id = by.map(|b| b.id.clone());
+                e.author_name = by.map(|b| b.name.clone()).unwrap_or_else(|| "You".into());
+                if let Some((blocked, hidden_all)) = &snapshot {
+                    e.blocked_viewers = blocked.clone();
+                    e.author_hidden_all = *hidden_all;
+                } else {
+                    e.blocked_viewers = Vec::new();
+                    e.author_hidden_all = false;
+                }
+            }
             if let Some(t) = tags {
                 e.tags = t;
             }
@@ -2121,18 +2337,36 @@ impl SubagentManager {
         };
         let id = short_id("rq");
         let waiting = wait && deadlock.is_none();
-        self.swarm_rt.lock().unwrap().requests.insert(
-            id.clone(),
-            OpenRequest {
-                id: id.clone(),
-                from_id: me.id.clone(),
-                to_id: target.id.clone(),
-                question: q.clone(),
-                answer: None,
-                waiting,
-                at: now_ms(),
-            },
-        );
+        {
+            // R-26: open requests expire and are capped; the stored
+            // question is truncated like the delivered note.
+            let mut rt = self.swarm_rt.lock().unwrap();
+            let now = now_ms();
+            rt.requests.retain(|_, r| now - r.at < 2 * 60 * 60 * 1000);
+            while rt.requests.len() >= 256 {
+                let Some(oldest) = rt
+                    .requests
+                    .values()
+                    .min_by_key(|r| r.at)
+                    .map(|r| r.id.clone())
+                else {
+                    break;
+                };
+                rt.requests.remove(&oldest);
+            }
+            rt.requests.insert(
+                id.clone(),
+                OpenRequest {
+                    id: id.clone(),
+                    from_id: me.id.clone(),
+                    to_id: target.id.clone(),
+                    question: truncate_chars(&q, 8_000),
+                    answer: None,
+                    waiting,
+                    at: now_ms(),
+                },
+            );
+        }
         let note = format!(
             "[Request {} from sub-agent \"{}\" (id {}){}]\n{}\nAnswer with reply_peer(request_id=\"{}\", answer=...).",
             id,
@@ -2233,15 +2467,20 @@ impl SubagentManager {
         if let Err(e) = self.guard_send(me, asker.as_ref(), true) {
             return (e, true);
         }
+        // R-21: claim the answer atomically — a concurrent duplicate
+        // reply must not overwrite the first.
         let waiting = {
             let mut rt = self.swarm_rt.lock().unwrap();
             match rt.requests.get_mut(&rid) {
-                Some(r) => {
+                Some(r) if r.answer.is_none() => {
                     r.answer = Some(truncate_chars(&answer, 8_000));
-                    r.waiting
+                    Some(r.waiting)
                 }
-                None => false,
+                _ => None,
             }
+        };
+        let Some(waiting) = waiting else {
+            return (format!("You already answered {}.", rid), true);
         };
         if !waiting {
             self.swarm_rt.lock().unwrap().requests.remove(&rid);

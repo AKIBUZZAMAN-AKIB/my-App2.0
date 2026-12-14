@@ -161,27 +161,35 @@ impl SubagentManager {
             let keep_turns = crate::turn_memory::whole_turns_before(&current, same).min(
                 crate::turn_memory::whole_turns_before(&chosen.messages, same),
             );
-            self.runner.forget_turns_after(&rec.session_key, keep_turns);
-            self.write_branches(id, &list);
+            // R-18: crash-safe order — archive the current transcript,
+            // save the chosen one as current, and only then drop it
+            // from the kept versions. A crash anywhere leaves both
+            // transcripts recoverable.
             if !current.is_empty() {
                 self.archive_branch(id, turn, current, "restore");
             }
+            let done = RunDone {
+                messages: chosen.messages.clone(),
+                model: rec.model.clone().unwrap_or_default(),
+                provider: rec.provider.clone().unwrap_or_default(),
+                usage: None,
+                base_revision: None,
+            };
+            let tools_json = serde_json::to_string(&rec.tools).unwrap_or_else(|_| "[]".into());
+            self.runner.save(
+                &rec.session_key,
+                &done,
+                rec.started_at,
+                rec.max_steps,
+                &tools_json,
+            );
+            self.runner.forget_turns_after(&rec.session_key, keep_turns);
+            // Re-read: archive_branch above rewrote the list.
+            let mut list = self.branches(id);
+            list.retain(|b| b.id != branch_id);
+            self.write_branches(id, &list);
             Ok::<_, String>((chosen, turn))
         })?;
-        let done = RunDone {
-            messages: chosen.messages,
-            model: rec.model.clone().unwrap_or_default(),
-            provider: rec.provider.clone().unwrap_or_default(),
-            usage: None,
-        };
-        let tools_json = serde_json::to_string(&rec.tools).unwrap_or_else(|_| "[]".into());
-        self.runner.save(
-            &rec.session_key,
-            &done,
-            rec.started_at,
-            rec.max_steps,
-            &tools_json,
-        );
         self.append_log(
             id,
             "subagent.branch_restored",

@@ -445,16 +445,24 @@ impl NativeAgentHandle {
         callback: Box<dyn NativeEventCallback>,
     ) -> Result<(), NativeAgentError> {
         let callback: Arc<dyn NativeEventCallback> = Arc::from(callback);
-        let pending = {
-            let conn = db::open_db(&self.config.db_path)?;
-            db::drain_pending_events(&conn)?
-        };
+        // R-48: install first, so live events are not lost in the gap;
+        // replay pending, then delete only what was delivered.
         self.runtime.block_on(async {
             let mut cb = self.event_callback.lock().await;
             *cb = Some(callback.clone());
         });
+        let pending = {
+            let conn = db::open_db(&self.config.db_path)?;
+            db::peek_pending_events(&conn)?
+        };
+        let mut delivered = Vec::new();
         for event in pending {
             callback.on_event(event.event_type, event.payload_json);
+            delivered.push(event.id);
+        }
+        if !delivered.is_empty() {
+            let conn = db::open_db(&self.config.db_path)?;
+            db::delete_pending_events(&conn, &delivered)?;
         }
         // A damaged state file was quarantined during startup (R-13): tell
         // the user instead of silently starting that part fresh.
@@ -700,31 +708,22 @@ impl NativeAgentHandle {
 
     // ── Approval gate ──────────────────────────────────────────────────────
 
-    /// Respond to a tool approval request.
+    /// Respond to a tool approval request. Kept for older UIs that only
+    /// know the tool_call_id: resolves the oldest waiter on that id.
     pub fn respond_to_approval(
         &self,
         tool_call_id: String,
         approved: bool,
         reason: Option<String>,
     ) -> Result<(), NativeAgentError> {
-        self.runtime.block_on(async {
-            // Honour `tool_call_id` instead of blindly resolving whatever
-            // request happened to be in flight. An unknown id is a no-op rather
-            // than a mis-routed approval.
-            if let Some(tx) = agent_loop::take_pending(&self.approval_senders, &tool_call_id).await {
-                let _ = tx.send(types::ApprovalResponse {
-                    tool_call_id,
-                    approved,
-                    reason,
-                    modified_args: None,
-                });
-            } else {
-                tracing::warn!(
-                    tool_call_id = %tool_call_id,
-                    "respond_to_approval: no pending approval with this id (already answered, cancelled, or stale)"
-                );
-            }
-        });
+        let delivered =
+            self.respond_to_approval_request(None, tool_call_id.clone(), approved, reason, None)?;
+        if !delivered {
+            tracing::warn!(
+                tool_call_id = %tool_call_id,
+                "respond_to_approval: no pending approval with this id (already answered, cancelled, or stale)"
+            );
+        }
         Ok(())
     }
 
@@ -734,6 +733,22 @@ impl NativeAgentHandle {
     /// Returns false when no approval with this id is pending.
     pub fn respond_to_approval_with_args(
         &self,
+        tool_call_id: String,
+        approved: bool,
+        reason: Option<String>,
+        modified_args_json: Option<String>,
+    ) -> Result<bool, NativeAgentError> {
+        self.respond_to_approval_request(None, tool_call_id, approved, reason, modified_args_json)
+    }
+
+    /// Respond to the exact approval card the user answered, named by the
+    /// unique `request_id` from its `approval_request` event. With
+    /// duplicate tool_call_ids in flight this resolves that card's waiter
+    /// and no other; a stale request id resolves nobody. `None` keeps the
+    /// old behaviour (oldest waiter on the tool_call_id) for older UIs.
+    pub fn respond_to_approval_request(
+        &self,
+        request_id: Option<String>,
         tool_call_id: String,
         approved: bool,
         reason: Option<String>,
@@ -752,7 +767,18 @@ impl NativeAgentHandle {
             }
         };
         Ok(self.runtime.block_on(async {
-            match agent_loop::take_pending(&self.approval_senders, &tool_call_id).await {
+            let tx = match request_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                Some(request_id) => {
+                    agent_loop::take_pending_by_request(
+                        &self.approval_senders,
+                        &tool_call_id,
+                        request_id,
+                    )
+                    .await
+                }
+                None => agent_loop::take_pending(&self.approval_senders, &tool_call_id).await,
+            };
+            match tx {
                 Some(tx) => tx
                     .send(types::ApprovalResponse {
                         tool_call_id,
@@ -1205,6 +1231,7 @@ impl NativeAgentHandle {
                 "attachments",
                 "imageInput",
                 "approvalWithArgs",
+                "approvalRequestId",
                 "rewindSession",
                 "forkSession",
                 "uiTools",
@@ -1853,6 +1880,10 @@ impl NativeAgentHandle {
         let current_session = self.current_session.clone();
         let skill_id_for_task = skill_id.clone();
         let params_for_task = params.clone();
+        // R-30: revision at turn start for the CAS end-of-turn save.
+        let base_revision = db::open_db(&self.config.db_path)
+            .and_then(|conn| db::session_revision(&conn, &params.session_key))
+            .unwrap_or(0);
 
         self.runtime.spawn(async move {
             let start_time = chrono::Utc::now().timestamp_millis();
@@ -1895,24 +1926,31 @@ impl NativeAgentHandle {
                         )
                     };
                     if let Ok(conn) = db::open_db(&config.db_path) {
-                        let _ = db::save_session(
-                            &conn,
-                            &params_for_task.session_key,
-                            &skill_id_for_task,
-                            &turn_result.messages_json,
-                            session_model.as_deref(),
-                            session_provider.as_deref(),
-                            start_time,
-                            Some(&turn_result.usage),
+                        let saved = matches!(
+                            db::save_session_cas_with_retry(
+                                &conn,
+                                &params_for_task.session_key,
+                                &skill_id_for_task,
+                                &turn_result.messages_json,
+                                session_model.as_deref(),
+                                session_provider.as_deref(),
+                                start_time,
+                                Some(&turn_result.usage),
+                                base_revision,
+                            ),
+                            Ok(db::SessionSaveOutcome::Saved)
                         );
                         // Skills are the main source of tool-restricted
                         // sessions; persist the restriction so a resume cannot
-                        // widen it.
-                        if let Err(e) = db::save_session_constraints(
+                        // widen it — only when this turn's save committed:
+                        // a refused stale save must not overwrite the newer
+                        // session's constraints.
+                        if let Err(e) = db::save_session_constraints_after_turn(
                             &conn,
                             &params_for_task.session_key,
                             params_for_task.max_turns,
                             params_for_task.allowed_tools_json.as_deref(),
+                            saved,
                         ) {
                             eprintln!("failed to persist session tool constraints (resume may widen tools): {e}");
                         }
@@ -1972,27 +2010,30 @@ impl NativeAgentHandle {
                         cb.on_event("agent.completed".into(), payload.to_string());
                     }
                 }
-                Err(e) => {
+                Err(failure) => {
+                    let e = &failure.error;
                     // Only create the row when there is nothing to lose — see
                     // the matching note in spawn_main_turn. Writing "[]" over an
-                    // existing session destroyed its history.
+                    // existing session destroyed its history. The failed
+                    // turn's billed usage still counts toward the totals.
                     if let Ok(conn) = db::open_db(&config.db_path) {
-                        let already_has_history =
-                            db::load_session_messages_raw(&conn, &params_for_task.session_key)
-                                .map(|messages| !messages.is_empty())
-                                .unwrap_or(false);
-                        if !already_has_history {
-                            let _ = db::save_session(
-                                &conn,
-                                &params_for_task.session_key,
-                                &skill_id_for_task,
-                                "[]",
-                                None,
-                                params_for_task.provider.as_deref(),
-                                start_time,
-                                None,
-                            );
-                        }
+                        let _ = db::add_session_usage(
+                            &conn,
+                            &params_for_task.session_key,
+                            &skill_id_for_task,
+                            &failure.usage,
+                            &format!(
+                                "failed-turn:{}:{}",
+                                params_for_task.session_key, start_time
+                            ),
+                        );
+                        let _ = db::ensure_failed_turn_session_row(
+                            &conn,
+                            &params_for_task.session_key,
+                            &skill_id_for_task,
+                            params_for_task.provider.as_deref(),
+                            start_time,
+                        );
                     }
 
                     if let Some(cb) = &callback {
@@ -2004,6 +2045,7 @@ impl NativeAgentHandle {
                             "error": report.message,
                             "errorCategory": report.category.code(),
                             "errorMessage": report.message,
+                            "usage": failure.usage,
                         });
                         cb.on_event("agent.error".into(), payload.to_string());
                     }
@@ -2163,14 +2205,39 @@ impl NativeAgentHandle {
         }
 
         self.runtime.block_on(async {
-            let result = tool_runner::execute_tool(
-                &tool_name,
-                &args,
-                &workspace,
-                &db_path,
-                memory_provider.as_ref(),
+            // R-45: direct invocation takes the same per-resource locks
+            // and deadline as the agent loop.
+            let needs = tool_scheduler::classify(&tool_name, &args);
+            let abort_flag = Arc::new(Mutex::new(false));
+            let _guard = tool_scheduler::global()
+                .acquire(
+                    "direct-tool",
+                    &needs.resources,
+                    Some(&abort_flag),
+                    tool_scheduler::lock_timeout(),
+                    |_, _| {},
+                )
+                .await
+                .map_err(|e| NativeAgentError::Tool {
+                    msg: e.message(&tool_name),
+                })?;
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(15 * 60),
+                tool_runner::execute_tool(
+                    &tool_name,
+                    &args,
+                    &workspace,
+                    &db_path,
+                    memory_provider.as_ref(),
+                ),
             )
-            .await?;
+            .await
+            .map_err(|_| NativeAgentError::Tool {
+                msg: format!(
+                    "Tool '{}' timed out after 15 minutes and was abandoned",
+                    tool_name
+                ),
+            })??;
             Ok(serde_json::to_string(&result)?)
         })
     }
@@ -2470,6 +2537,10 @@ impl NativeAgentHandle {
         let subagent_manager = self.subagents.clone();
         let steer_hub = self.steer_hub.clone();
         let steer_rx_end = self.steer_rx.clone();
+        // R-30: revision at turn start for the CAS end-of-turn save.
+        let base_revision = db::open_db(&self.config.db_path)
+            .and_then(|conn| db::session_revision(&conn, &params.session_key))
+            .unwrap_or(0);
         steer_hub.begin_turn(&params.session_key);
         steer_hub.set_callback(callback.clone());
 
@@ -2556,17 +2627,20 @@ impl NativeAgentHandle {
                         )
                     };
                     if let Ok(conn) = db::open_db(&config.db_path) {
-                        let saved = db::save_session(
-                            &conn,
-                            &params_for_task.session_key,
-                            "main",
-                            &turn_result.messages_json,
-                            session_model.as_deref(),
-                            session_provider.as_deref(),
-                            start_time,
-                            Some(&turn_result.usage),
-                        )
-                        .is_ok();
+                        let saved = matches!(
+                            db::save_session_cas_with_retry(
+                                &conn,
+                                &params_for_task.session_key,
+                                "main",
+                                &turn_result.messages_json,
+                                session_model.as_deref(),
+                                session_provider.as_deref(),
+                                start_time,
+                                Some(&turn_result.usage),
+                                base_revision,
+                            ),
+                            Ok(db::SessionSaveOutcome::Saved)
+                        );
                         // Retention (Phase 6), throttled per chat. Only after
                         // the transcript that references this turn's results
                         // is saved; sub-agent sessions run the same helper.
@@ -2578,12 +2652,15 @@ impl NativeAgentHandle {
                             );
                         }
                         // Remember the constraints so resumeSession() restores
-                        // them instead of defaulting to "unrestricted".
-                        if let Err(e) = db::save_session_constraints(
+                        // them instead of defaulting to "unrestricted" — only
+                        // when this turn's save committed (a refused stale
+                        // save must not overwrite the newer constraints).
+                        if let Err(e) = db::save_session_constraints_after_turn(
                             &conn,
                             &params_for_task.session_key,
                             params_for_task.max_turns,
                             params_for_task.allowed_tools_json.as_deref(),
+                            saved,
                         ) {
                             eprintln!("failed to persist session tool constraints (resume may widen tools): {e}");
                         }
@@ -2629,7 +2706,8 @@ impl NativeAgentHandle {
                         cb.on_event("agent.completed".into(), payload.to_string());
                     }
                 }
-                Err(e) => {
+                Err(failure) => {
+                    let e = &failure.error;
                     // Persist the session row even on error so it appears in
                     // listSessions — but NEVER with an empty message array.
                     //
@@ -2640,23 +2718,24 @@ impl NativeAgentHandle {
                     // the row when the session does not exist yet; if it does,
                     // leave the stored messages untouched.
                     if let Ok(conn) = db::open_db(&config.db_path) {
-                        let already_has_history =
-                            db::load_session_messages_raw(&conn, &params_for_task.session_key)
-                                .map(|messages| !messages.is_empty())
-                                .unwrap_or(false);
-
-                        if !already_has_history {
-                            let _ = db::save_session(
-                                &conn,
-                                &params_for_task.session_key,
-                                "main",
-                                "[]",
-                                None,
-                                params_for_task.provider.as_deref(),
-                                start_time,
-                                None,
-                            );
-                        }
+                        // The failed turn's billed usage still counts.
+                        let _ = db::add_session_usage(
+                            &conn,
+                            &params_for_task.session_key,
+                            "main",
+                            &failure.usage,
+                            &format!(
+                                "failed-turn:{}:{}",
+                                params_for_task.session_key, start_time
+                            ),
+                        );
+                        let _ = db::ensure_failed_turn_session_row(
+                            &conn,
+                            &params_for_task.session_key,
+                            "main",
+                            params_for_task.provider.as_deref(),
+                            start_time,
+                        );
                     }
 
                     if let Some(cb) = &callback {
@@ -2667,6 +2746,7 @@ impl NativeAgentHandle {
                             "error": report.message,
                             "errorCategory": report.category.code(),
                             "errorMessage": report.message,
+                            "usage": failure.usage,
                         });
                         cb.on_event("agent.error".into(), payload.to_string());
                     }
@@ -2986,7 +3066,9 @@ pub(crate) fn memory_action(
             let agent = req.get("agent").and_then(|v| v.as_str()).unwrap_or("");
             agent_hub::ensure_tables(conn).map_err(|e| err(e.to_string()))?;
             let now = now_millis();
-            let list = agent_hub::inbox(conn, agent, now).map_err(|e| err(e.to_string()))?;
+            let session = req.get("session").and_then(|v| v.as_str());
+            let list = agent_hub::inbox_in_session(conn, agent, now, session)
+                .map_err(|e| err(e.to_string()))?;
             serde_json::json!({ "messages": list.iter().map(|m| m.to_json(now)).collect::<Vec<_>>() })
         }
         "agents.deliver" => {

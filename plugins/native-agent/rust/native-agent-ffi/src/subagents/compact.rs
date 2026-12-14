@@ -72,6 +72,17 @@ impl Policy {
 
 /// What a compaction folded away: enough to know it happened, when, who took
 /// part and roughly what was said.
+/// G2 tombstone for one folded author: who they were hidden from /
+/// deny-edged with, so their digest lines can still be filtered
+/// after the author record is deleted.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DigestAuthor {
+    pub name: String,
+    pub blocked_viewers: Vec<String>,
+    pub hidden_all: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Digest {
@@ -84,6 +95,8 @@ pub struct Digest {
     pub gist: Vec<String>,
     /// How many compactions fed this digest.
     pub runs: u64,
+    /// Folded authors by id, with their visibility tombstone.
+    pub authors: BTreeMap<String, DigestAuthor>,
 }
 
 impl Digest {
@@ -114,6 +127,30 @@ impl Digest {
         if self.gist.len() > GIST_LINES {
             let extra = self.gist.len() - GIST_LINES;
             self.gist.drain(..extra);
+        }
+    }
+
+    /// Fold one authored item, remembering the author's visibility
+    /// snapshot (unioned across folds; deletion re-stamps it exactly).
+    pub fn add_authored(
+        &mut self,
+        who: &str,
+        author_id: Option<&str>,
+        text: &str,
+        at: i64,
+        blocked_viewers: &[String],
+        hidden_all: bool,
+    ) {
+        self.add(who, text, at);
+        if let Some(id) = author_id {
+            let entry = self.authors.entry(id.to_string()).or_default();
+            entry.name = who.to_string();
+            for viewer in blocked_viewers {
+                if !entry.blocked_viewers.contains(viewer) {
+                    entry.blocked_viewers.push(viewer.clone());
+                }
+            }
+            entry.hidden_all |= hidden_all;
         }
     }
 
@@ -170,6 +207,21 @@ pub fn fold_queue<T>(
     can_fold: impl Fn(&T) -> bool,
     gist: impl Fn(&T) -> (String, String, i64),
 ) -> usize {
+    fold_queue_authored(q, digest, policy, can_fold, |item| {
+        let (who, text, at) = gist(item);
+        (who, None, text, at, Vec::new(), false)
+    })
+}
+
+/// Like `fold_queue`, but each item also carries its author id and
+/// visibility snapshot into the digest tombstone.
+pub fn fold_queue_authored<T>(
+    q: &mut VecDeque<T>,
+    digest: &mut Digest,
+    policy: &Policy,
+    can_fold: impl Fn(&T) -> bool,
+    gist: impl Fn(&T) -> (String, Option<String>, String, i64, Vec<String>, bool),
+) -> usize {
     if !policy.enabled || q.len() <= policy.at {
         return 0;
     }
@@ -182,8 +234,8 @@ pub fn fold_queue<T>(
         let old = i < foldable_zone;
         i += 1;
         if old && can_fold(&item) {
-            let (who, text, at) = gist(&item);
-            digest.add(&who, &text, at);
+            let (who, author_id, text, at, blocked, hidden_all) = gist(&item);
+            digest.add_authored(&who, author_id.as_deref(), &text, at, &blocked, hidden_all);
             folded += 1;
         } else {
             kept.push_back(item);

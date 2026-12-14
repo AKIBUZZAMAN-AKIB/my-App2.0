@@ -63,6 +63,20 @@ pub struct TokenUsage {
     pub total_tokens: u32,
 }
 
+impl TokenUsage {
+    pub fn is_zero(&self) -> bool {
+        self.input_tokens == 0 && self.output_tokens == 0 && self.total_tokens == 0
+    }
+
+    /// Saturating accumulate (R-10: a gateway reporting absurd usage must
+    /// not wrap the counters or panic in debug builds).
+    pub fn add(&mut self, other: &TokenUsage) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+    }
+}
+
 /// Buffered event emitted while no foreground callback is attached.
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct PendingEvent {

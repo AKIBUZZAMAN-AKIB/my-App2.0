@@ -180,7 +180,9 @@ fn without_the_index_search_is_empty_and_archiving_still_works() {
         "c",
         &[Message::user("plain text"), Message::assistant_text("ok")],
     );
-    assert!(fts::search_turns(&conn, "c", "plain", 10, 5).is_empty());
+    // R-32: the next ensure_tables retries the failed setup and
+    // backfills, so search works again instead of staying empty forever.
+    assert_eq!(fts::search_turns(&conn, "c", "plain", 10, 5), vec![1]);
     assert_eq!(load_turns(&conn, "c", 1, 1).len(), 1);
 }
 

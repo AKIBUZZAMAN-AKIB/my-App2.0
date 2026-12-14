@@ -389,7 +389,7 @@ describe('B5 "Always allow" is saved only after a delivered approval', () => {
     const start = html.indexOf('async respondToToolApproval');
     expect(start).toBeGreaterThan(-1);
     const seg = html.slice(start, start + 4000);
-    const respondAt = seg.indexOf('await bridge.respondToApproval(approvalId');
+    const respondAt = seg.indexOf('await bridge.respondToApproval(part.approval.id');
     const saveAt = seg.indexOf('PendingApprovals.allowAlways');
     expect(respondAt).toBeGreaterThan(-1);
     expect(saveAt).toBeGreaterThan(respondAt);

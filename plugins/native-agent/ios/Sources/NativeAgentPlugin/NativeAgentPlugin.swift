@@ -531,12 +531,29 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
                 return call.reject("toolCallId is required")
             }
             do {
-                try h.respondToApproval(
-                    toolCallId: toolCallId,
-                    approved: call.getBool("approved") ?? true,
-                    reason: call.getString("reason")
-                )
-                call.resolve()
+                // Report whether a waiter actually received the answer,
+                // like respondToApprovalWithArgs: the UI branches on
+                // delivered=false. The no-requestId path goes through
+                // the WithArgs FFI with nil args — same oldest-waiter
+                // resolution, and it returns the flag.
+                let delivered: Bool
+                if let requestId = call.getString("requestId"), !requestId.isEmpty {
+                    delivered = try h.respondToApprovalRequest(
+                        requestId: requestId,
+                        toolCallId: toolCallId,
+                        approved: call.getBool("approved") ?? true,
+                        reason: call.getString("reason"),
+                        modifiedArgsJson: nil
+                    )
+                } else {
+                    delivered = try h.respondToApprovalWithArgs(
+                        toolCallId: toolCallId,
+                        approved: call.getBool("approved") ?? true,
+                        reason: call.getString("reason"),
+                        modifiedArgsJson: nil
+                    )
+                }
+                call.resolve(["delivered": delivered])
             } catch {
                 call.reject("respondToApproval failed: \(error.localizedDescription)")
             }
@@ -549,12 +566,23 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
                 return call.reject("toolCallId is required")
             }
             do {
-                let delivered = try h.respondToApprovalWithArgs(
-                    toolCallId: toolCallId,
-                    approved: call.getBool("approved") ?? true,
-                    reason: call.getString("reason"),
-                    modifiedArgsJson: call.getString("modifiedArgsJson")
-                )
+                let delivered: Bool
+                if let requestId = call.getString("requestId"), !requestId.isEmpty {
+                    delivered = try h.respondToApprovalRequest(
+                        requestId: requestId,
+                        toolCallId: toolCallId,
+                        approved: call.getBool("approved") ?? true,
+                        reason: call.getString("reason"),
+                        modifiedArgsJson: call.getString("modifiedArgsJson")
+                    )
+                } else {
+                    delivered = try h.respondToApprovalWithArgs(
+                        toolCallId: toolCallId,
+                        approved: call.getBool("approved") ?? true,
+                        reason: call.getString("reason"),
+                        modifiedArgsJson: call.getString("modifiedArgsJson")
+                    )
+                }
                 call.resolve(["delivered": delivered])
             } catch {
                 call.reject("respondToApprovalWithArgs failed: \(error.localizedDescription)")

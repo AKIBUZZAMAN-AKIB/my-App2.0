@@ -315,22 +315,43 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
 
     @PluginMethod
     fun respondToApproval(call: PluginCall) = withHandle(call) { h ->
-        h.respondToApproval(
-            call.getString("toolCallId") ?: return@withHandle call.reject("toolCallId is required"),
-            call.getBoolean("approved") ?: true,
-            call.getString("reason"),
-        )
-        call.resolve()
+        val toolCallId = call.getString("toolCallId") ?: return@withHandle call.reject("toolCallId is required")
+        val requestId = call.getString("requestId")
+        // Report whether a waiter actually received the answer, like
+        // respondToApprovalWithArgs: the UI branches on delivered=false
+        // (already answered / cancelled / stale card). The no-requestId
+        // path goes through the WithArgs FFI with null args, which is
+        // the same oldest-waiter resolution and returns the flag.
+        val delivered = if (requestId.isNullOrEmpty()) {
+            h.respondToApprovalWithArgs(toolCallId, call.getBoolean("approved") ?: true, call.getString("reason"), null)
+        } else {
+            h.respondToApprovalRequest(requestId, toolCallId, call.getBoolean("approved") ?: true, call.getString("reason"), null)
+        }
+        val ret = JSObject()
+        ret.put("delivered", delivered)
+        call.resolve(ret)
     }
 
     @PluginMethod
     fun respondToApprovalWithArgs(call: PluginCall) = withHandle(call) { h ->
-        val delivered = h.respondToApprovalWithArgs(
-            call.getString("toolCallId") ?: return@withHandle call.reject("toolCallId is required"),
-            call.getBoolean("approved") ?: true,
-            call.getString("reason"),
-            call.getString("modifiedArgsJson"),
-        )
+        val toolCallId = call.getString("toolCallId") ?: return@withHandle call.reject("toolCallId is required")
+        val requestId = call.getString("requestId")
+        val delivered = if (requestId.isNullOrEmpty()) {
+            h.respondToApprovalWithArgs(
+                toolCallId,
+                call.getBoolean("approved") ?: true,
+                call.getString("reason"),
+                call.getString("modifiedArgsJson"),
+            )
+        } else {
+            h.respondToApprovalRequest(
+                requestId,
+                toolCallId,
+                call.getBoolean("approved") ?: true,
+                call.getString("reason"),
+                call.getString("modifiedArgsJson"),
+            )
+        }
         val ret = JSObject()
         ret.put("delivered", delivered)
         call.resolve(ret)

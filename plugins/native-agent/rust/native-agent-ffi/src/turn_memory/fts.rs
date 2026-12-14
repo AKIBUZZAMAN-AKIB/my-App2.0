@@ -51,6 +51,43 @@ pub fn available(conn: &Connection) -> bool {
 /// rolled back, the reason is recorded, and the upgrade itself goes on.
 pub fn create_and_backfill(conn: &Connection) {
     if available(conn) {
+        // R-32 repair: restore a missing delete trigger, drop orphan
+        // index rows, and backfill archive rows the index missed.
+        let _ = conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS turn_archive_fts_delete AFTER DELETE ON turn_archive BEGIN
+                DELETE FROM turn_fts WHERE rowid = old.rowid;
+             END;",
+        );
+        let _ = conn.execute(
+            "DELETE FROM turn_fts WHERE rowid NOT IN (SELECT rowid FROM turn_archive)",
+            [],
+        );
+        if let Ok(rows) = conn
+            .prepare(
+                "SELECT a.rowid, a.session_key, a.turn_no, a.messages_json
+                 FROM turn_archive a LEFT JOIN turn_fts f ON f.rowid = a.rowid
+                 WHERE f.rowid IS NULL LIMIT 500",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u32>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            })
+        {
+            for (rowid, key, no, json) in rows {
+                let msgs: Vec<Message> = serde_json::from_str(&json).unwrap_or_default();
+                let _ = conn.execute(
+                    "INSERT INTO turn_fts (rowid, session_key, turn_no, body) VALUES (?1, ?2, ?3, ?4)",
+                    params![rowid, key, no, turn_text(&msgs)],
+                );
+            }
+        }
         return;
     }
     let _ = conn.execute_batch("SAVEPOINT turn_fts_setup");

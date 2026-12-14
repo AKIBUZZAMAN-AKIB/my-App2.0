@@ -7889,7 +7889,7 @@ const bridge = {
     eventLog.add('call', `cancelToolCall(${toolCallId})`);
     return !!a.cancelToolCall(String(toolCallId));
   },
-  respondToApproval(toolCallId, approved, reason) { return this.call('respondToApproval', toolCallId, approved, reason); },
+  respondToApproval(toolCallId, approved, reason, requestId) { return this.call('respondToApproval', toolCallId, approved, reason, requestId); },
   /** agent.invokeTool(name, args) -> { resultJson }; a result with `error` throws, like agent.html. */
   async invokeTool(name, args) {
     const r = await this.call('invokeTool', name, args);
@@ -8306,9 +8306,17 @@ class ThreadRuntime extends Emitter {
       return { ...m, content };
     });
   }
-  _patchTool(toolCallId, patch, create) {
+  _patchTool(toolCallId, patch, create, requestId) {
     this._update((m) => {
-      const at = m.content.findIndex((c) => c.type === 'tool-call' && c.toolCallId === toolCallId);
+      // Approval cards key by the engine's unique requestId when one
+      // is present: provider toolCallIds repeat across agents/turns,
+      // so keying by toolCallId alone merged distinct approvals into
+      // one card. A requestId patch adopts the still-unapproved card
+      // for its toolCallId, or creates a separate card when that
+      // toolCallId already carries another approval.
+      const at = m.content.findIndex((c) => c.type === 'tool-call' && (requestId
+        ? c.approval?.requestId === requestId || (c.toolCallId === toolCallId && !c.approval)
+        : c.toolCallId === toolCallId));
       const content = [...m.content];
       if (at >= 0) content[at] = { ...content[at], ...patch };
       else if (create) content.push({ type: 'tool-call', toolCallId, toolName: 'tool', args: {}, argsText: '{}', ...patch });
@@ -8365,12 +8373,12 @@ class ThreadRuntime extends Emitter {
     const isError = explicitError === true || !!(value && typeof value === 'object' && value.error && Object.keys(value).length <= 3);
     this._patchTool(String(toolCallId), { result: value, isError }, true);
   }
-  onApproval({ toolCallId, toolName, args, requireBiometric, subagent, askedSession, subagentSessionKey }) {
+  onApproval({ toolCallId, requestId, toolName, args, requireBiometric, subagent, askedSession, subagentSessionKey }) {
     const a = parseMaybeJSON(args, {}) || {};
     const by = subagent && typeof subagent === 'object' && subagent.id ? { id: String(subagent.id), name: String(subagent.name || subagent.id) } : null;
     // A tool call made by another chat answering an ask_session question.
     const via = askedSession && typeof askedSession === 'object' && askedSession.sessionKey ? { sessionKey: String(askedSession.sessionKey), title: String(askedSession.title || '') } : null;
-    this._patchTool(String(toolCallId), { toolName: String(toolName || 'tool'), args: a, argsText: JSON.stringify(a), approval: { id: String(toolCallId), requireBiometric: !!requireBiometric, ...(by ? { subagent: by } : {}), ...(by && subagentSessionKey ? { subagentSessionKey: String(subagentSessionKey) } : {}), ...(via ? { askedSession: via } : {}) } }, true);
+    this._patchTool(String(toolCallId), { toolName: String(toolName || 'tool'), args: a, argsText: JSON.stringify(a), approval: { id: String(toolCallId), ...(requestId ? { requestId: String(requestId) } : {}), requireBiometric: !!requireBiometric, ...(by ? { subagent: by } : {}), ...(by && subagentSessionKey ? { subagentSessionKey: String(subagentSessionKey) } : {}), ...(via ? { askedSession: via } : {}) } }, true, requestId ? String(requestId) : undefined);
     this.emit('approval', { toolCallId, toolName });
   }
   onModel(label) {
@@ -8393,9 +8401,9 @@ class ThreadRuntime extends Emitter {
     for (const c of orphans) {
       if (!Array.isArray(engineMessages) || !engineMessages.length) {
         const m = this.repository.getMessage(run.messageId)?.message;
-        if (m) this._commit(run.parentId, { ...m, content: m.content.map((x) => (x === c || x.toolCallId === c.toolCallId ? { ...x, approval: { ...x.approval, resolution: 'moved' } } : x)) });
+        if (m) this._commit(run.parentId, { ...m, content: m.content.map((x) => (x === c || (c.approval?.requestId ? x.approval?.requestId === c.approval.requestId : x.toolCallId === c.toolCallId) ? { ...x, approval: { ...x.approval, resolution: 'moved' } } : x)) });
       }
-      PendingApprovals.add({ toolCallId: c.approval.id, toolName: c.toolName, args: c.args, requireBiometric: c.approval.requireBiometric, subagent: c.approval.subagent, subagentSessionKey: c.approval.subagentSessionKey, sessionKey: this.id });
+      PendingApprovals.add({ toolCallId: c.approval.id, requestId: c.approval.requestId, toolName: c.toolName, args: c.args, requireBiometric: c.approval.requireBiometric, subagent: c.approval.subagent, subagentSessionKey: c.approval.subagentSessionKey, sessionKey: this.id });
     }
     const last = this.messages[this.messages.length - 1];
     this.emit('runEnd', { messageId: last?.role === 'assistant' ? last.id : null });
@@ -8407,7 +8415,7 @@ class ThreadRuntime extends Emitter {
     const m = this.repository.getMessage(this._run.messageId)?.message;
     const part = m?.content.find((c) => c.type === 'tool-call' && c.toolCallId === String(toolCallId) && c.approval?.subagent);
     if (!part || part.result !== undefined) return;
-    this._patchTool(String(toolCallId), { result: preview || (isError ? 'Failed' : 'Done'), isError: !!isError }, false);
+    this._patchTool(String(toolCallId), { result: preview || (isError ? 'Failed' : 'Done'), isError: !!isError }, false, part.approval?.requestId);
   }
   fail(error) {
     if (!this._run) {
@@ -8513,7 +8521,7 @@ class ThreadRuntime extends Emitter {
   /** Approve or deny through respondToApproval; a biometric-gated tool asks for the fingerprint first. */
   async respondToToolApproval({ approvalId, approved, optionId, reason: customReason, modifiedArgs }) {
     const message = this._run && this.repository.getMessage(this._run.messageId)?.message;
-    const part = message?.content.find((c) => c.type === 'tool-call' && c.approval?.id === approvalId);
+    const part = message?.content.find((c) => c.type === 'tool-call' && (c.approval?.requestId === approvalId || c.approval?.id === approvalId));
     if (!part) {
       // The run that showed this card has ended (a sub-agent can still be waiting):
       // answer through the tray, which talks to the engine directly.
@@ -8534,11 +8542,11 @@ class ThreadRuntime extends Emitter {
       this._verifying.delete(approvalId);
       if (!check.ok) { this.host.notify(check.message, check.cancelled ? 'info' : 'error'); return; }
     }
-    this._patchTool(approvalId, { approval: { ...part.approval, approved: ok } }, false);
+    this._patchTool(part.approval.id, { approval: { ...part.approval, approved: ok } }, false, part.approval.requestId);
     try {
       if (ok && modifiedArgs && engine.has('approvalWithArgs')) {
-        this._patchTool(approvalId, { args: modifiedArgs, argsText: JSON.stringify(modifiedArgs), editedArgs: true }, false);
-        const res = await bridge.respondToApprovalWithArgs(approvalId, true, customReason, modifiedArgs);
+        this._patchTool(part.approval.id, { args: modifiedArgs, argsText: JSON.stringify(modifiedArgs), editedArgs: true }, false, part.approval.requestId);
+        const res = await bridge.respondToApprovalWithArgs(part.approval.id, true, customReason, modifiedArgs, part.approval.requestId);
         if (res && res.delivered === false) this.host.notify('The agent stopped waiting for this approval.', 'error');
         else this.host.notify('Running with your changes.', 'success');
         return;
@@ -8549,7 +8557,7 @@ class ThreadRuntime extends Emitter {
       // choice silently widened to global when the tray module was absent.
       // (A next call racing the save may ask once more — the safe direction.)
       const always = ok && optionId === 'allow-always' && !part.approval.requireBiometric;
-      const res = await bridge.respondToApproval(approvalId, ok, ok ? undefined : reason);
+      const res = await bridge.respondToApproval(part.approval.id, ok, ok ? undefined : reason, part.approval.requestId);
       let scope = '';
       if (always && !(res && res.delivered === false)) {
         scope = typeof PendingApprovals !== 'undefined' ? await PendingApprovals.allowAlways(part.toolName, part.approval.subagentSessionKey || this.id) : 'none';
@@ -8562,8 +8570,8 @@ class ThreadRuntime extends Emitter {
         const live = this._run && this.repository.getMessage(this._run.messageId)?.message;
         for (const other of live?.content || []) {
           if (other !== part && other.type === 'tool-call' && other.toolName === part.toolName && other.approval && other.approval.approved === undefined && !other.approval.requireBiometric) {
-            this._patchTool(other.approval.id, { approval: { ...other.approval, approved: true } }, false);
-            bridge.respondToApproval(other.approval.id, true).catch(() => {});
+            this._patchTool(other.approval.id, { approval: { ...other.approval, approved: true } }, false, other.approval.requestId);
+            bridge.respondToApproval(other.approval.id, true, undefined, other.approval.requestId).catch(() => {});
           }
         }
       }
@@ -8715,7 +8723,7 @@ class ChatRuntime extends Emitter {
     if (mine && (type === 'agent.completed' || type === 'agent.error' || type === 'agent.cancelled')) main._engineBusy = false;
     if (type === 'approval_request') {
       const req = {
-        toolCallId: n.toolCallId ?? n.tool_call_id, toolName: n.toolName ?? n.tool_name,
+        toolCallId: n.toolCallId ?? n.tool_call_id, requestId: n.requestId ?? n.request_id, toolName: n.toolName ?? n.tool_name,
         args: n.args ?? n.input, requireBiometric: n.requireBiometric ?? n.require_biometric, subagent: n.subagent, askedSession: n.askedSession,
         sessionKey: n.sessionKey || main.id, subagentSessionKey: n.subagentSessionKey,
       };
@@ -8761,9 +8769,9 @@ class ChatRuntime extends Emitter {
         // The model began a UI tool call; its arguments stream next (tool_call_delta).
         main.onToolCallStart({ toolCallId: n.toolCallId ?? n.tool_call_id, toolName: n.toolName ?? n.tool_name }); break;
       case 'tool_call_delta':
-        main.onToolCallDelta({ toolCallId: n.toolCallId ?? n.tool_call_id, toolName: n.toolName ?? n.tool_name, delta: n.delta ?? '' }); break;
+        main.onToolCallDelta({ toolCallId: n.toolCallId ?? n.tool_call_id, requestId: n.requestId ?? n.request_id, toolName: n.toolName ?? n.tool_name, delta: n.delta ?? '' }); break;
       case 'tool_use': case 'mcp_tool_call':
-        main.onToolUse({ toolCallId: n.toolCallId ?? n.tool_call_id, toolName: n.toolName ?? n.tool_name, args: n.args ?? n.input }); break;
+        main.onToolUse({ toolCallId: n.toolCallId ?? n.tool_call_id, requestId: n.requestId ?? n.request_id, toolName: n.toolName ?? n.tool_name, args: n.args ?? n.input }); break;
       case 'tool_result': {
         const raw = n.result ?? n.output;
         // The engine sends { content: "<result text>", isError }; an older bridge sent
@@ -10254,9 +10262,10 @@ class ToolGroupView {
   update(d) {
     const next = new Map();
     for (const { part, status } of d.parts) {
-      const row = this.rows.get(part.toolCallId) || new ToolFallbackView();
+      const key = part.approval?.requestId || part.toolCallId;
+      const row = this.rows.get(key) || new ToolFallbackView();
       row.update(part, status);
-      next.set(part.toolCallId, row);
+      next.set(key, row);
     }
     this.rows = next;
     const order = [...next.keys()].join('\u0000');
@@ -10393,7 +10402,7 @@ class ToolUIView {
     if (signature === this.signature) return;
     this.signature = signature;
     const ui = [];
-    if (gated) ui.push(renderApprovalCard(part, status, (approved, optionId, reason, modifiedArgs) => this.respond(part.approval.id, approved, optionId, reason, modifiedArgs)));
+    if (gated) ui.push(renderApprovalCard(part, status, (approved, optionId, reason, modifiedArgs) => this.respond(part.approval.requestId || part.approval.id, approved, optionId, reason, modifiedArgs)));
     const allowed = !(part.approval?.approved === false && part.result === undefined);
     if (tool?.ui && allowed) {
       try { ui.push(tool.ui(part, status)); } catch (err) { console.warn('tool card', part.toolName, err); this.row.el.hidden = false; }
@@ -10891,7 +10900,7 @@ class AssistantMessageView {
         nodes.push({ kind: 'reasoning', key: `r${start}`, parts, running: running && i === content.length });
       } else if (part.type === 'tool-call') {
         if (standalone(part)) {
-          nodes.push({ kind: 'tool-ui', key: `t${part.toolCallId}`, part, status: partStatus(message, i) });
+          nodes.push({ kind: 'tool-ui', key: `t${part.approval?.requestId || part.toolCallId}`, part, status: partStatus(message, i) });
           i++;
         } else {
           const parts = [];
@@ -10899,7 +10908,7 @@ class AssistantMessageView {
             parts.push({ part: content[i], status: partStatus(message, i) });
             i++;
           }
-          nodes.push({ kind: 'tools', key: `g${parts[0].part.toolCallId}`, parts });
+          nodes.push({ kind: 'tools', key: `g${parts[0].part.approval?.requestId || parts[0].part.toolCallId}`, parts });
         }
       } else if (part.type === 'text') {
         const last = i === content.length - 1;
@@ -13616,7 +13625,7 @@ for (const name of ['write_file', 'edit_file']) {
 /* Approval card: edit the arguments or add a note, then send it back through respondToApproval(id, false, reason). */
 const ApprovalEdits = new Map();
 function approvalEditor(part, respond) {
-  const key = part.approval?.id || part.toolCallId;
+  const key = part.approval?.requestId || part.approval?.id || part.toolCallId;
   let st = ApprovalEdits.get(key);
   if (!st) { st = { open: false, args: { ...(part.args || {}) }, note: '' }; ApprovalEdits.set(key, st); }
   const box = h('div', { class: 'aui-approval-edit', hidden: !st.open, 'data-slot': 'approval-card-editor' });
@@ -13719,8 +13728,8 @@ Object.assign(bridge, {
     return this.call('rewindSession', sessionKey, keepUserTurns, expectedPrompt ? { expectedPrompt } : {});
   },
   forkSession(sourceSessionKey, options) { return this.call('forkSession', sourceSessionKey, options); },
-  respondToApprovalWithArgs(toolCallId, approved, reason, modifiedArgs) {
-    return this.call('respondToApprovalWithArgs', toolCallId, approved, reason, modifiedArgs);
+  respondToApprovalWithArgs(toolCallId, approved, reason, modifiedArgs, requestId) {
+    return this.call('respondToApprovalWithArgs', toolCallId, approved, reason, modifiedArgs, requestId);
   },
   registerUiTool(tool) { return this.call('registerUiTool', tool); },
 });
@@ -23255,17 +23264,20 @@ const PendingApprovals = (() => {
 
   function add(req) {
     const id = String(req?.toolCallId || '');
-    if (!id || items.has(id)) return;
+    // Duplicate toolCallIds must not collide in the tray either: the
+    // engine's unique requestId keys the item when present.
+    const key = req?.requestId ? String(req.requestId) : id;
+    if (!id || items.has(key)) return;
     const a = parseMaybeJSON(req.args, {}) || {};
     const sub = req.subagent && typeof req.subagent === 'object' && req.subagent.id ? { id: String(req.subagent.id), name: String(req.subagent.name || req.subagent.id) } : null;
-    items.set(id, {
-      id, toolName: String(req.toolName || 'tool'), args: a, requireBiometric: !!req.requireBiometric, subagent: sub,
+    items.set(key, {
+      id, key, requestId: req?.requestId ? String(req.requestId) : undefined, toolName: String(req.toolName || 'tool'), args: a, requireBiometric: !!req.requireBiometric, subagent: sub,
       sessionKey: String(req.sessionKey || currentKey()), subagentSessionKey: req.subagentSessionKey ? String(req.subagentSessionKey) : '', at: Date.now(), busy: false,
     });
-    if (items.get(id).sessionKey !== currentKey()) toast(`${titleOf(items.get(id).sessionKey)} needs your approval for ${items.get(id).toolName}.`, { type: 'default' });
+    if (items.get(key).sessionKey !== currentKey()) toast(`${titleOf(items.get(key).sessionKey)} needs your approval for ${items.get(key).toolName}.`, { type: 'default' });
     notify();
   }
-  const has = (id) => items.has(String(id));
+  const has = (id) => items.has(String(id)) || [...items.values()].some((r) => r.id === String(id));
   const list = (sessionKey) => [...items.values()].filter((r) => sessionKey === undefined || r.sessionKey === sessionKey);
   /** A sub-agent ended: the engine no longer waits for its requests. */
   function dropFor(subagentId) {
@@ -23312,7 +23324,7 @@ const PendingApprovals = (() => {
   }
 
   async function answer(id, { approved, optionId, reason, modifiedArgs } = {}) {
-    const req = items.get(String(id));
+    const req = items.get(String(id)) || [...items.values()].find((r) => r.id === String(id));
     if (!req || req.busy) return false;
     req.busy = true;
     render();
@@ -23328,14 +23340,14 @@ const PendingApprovals = (() => {
       let res;
       let scope = '';
       const always = ok && optionId === 'allow-always' && !req.requireBiometric && !modifiedArgs;
-      if (ok && modifiedArgs && engine.has('approvalWithArgs')) res = await bridge.respondToApprovalWithArgs(req.id, true, reason, modifiedArgs);
-      else res = await bridge.respondToApproval(req.id, ok, ok ? undefined : why);
+      if (ok && modifiedArgs && engine.has('approvalWithArgs')) res = await bridge.respondToApprovalWithArgs(req.id, true, reason, modifiedArgs, req.requestId);
+      else res = await bridge.respondToApproval(req.id, ok, ok ? undefined : why, req.requestId);
       // The standing permission is saved only once the approval itself was
       // delivered. Saving first meant a failed/undelivered answer still left
       // "always allow" switched on behind the user's back.
       const delivered = !(res && res.delivered === false);
       if (always && delivered) scope = await allowAlways(req.toolName, req.subagentSessionKey || req.sessionKey);
-      items.delete(req.id);
+      items.delete(req.key || req.id);
       if (!delivered) toast('The agent stopped waiting for this approval.', { type: 'error' });
       else if (scope === 'chat') toast(`${req.toolName} will run without asking in this chat and its sub-agents.`, { type: 'success' });
       else if (scope === 'global') toast(`${req.toolName} will run without asking from now on.`, { type: 'success' });
@@ -23343,7 +23355,7 @@ const PendingApprovals = (() => {
       else toast(ok ? 'Allowed.' : 'Denied.', { type: ok ? 'success' : 'default' });
       if (scope === 'chat' || scope === 'global') {
         // Other requests for the same tool that this answer now covers.
-        for (const other of [...items.values()]) if (other.toolName === req.toolName && !other.requireBiometric && (scope === 'global' || other.sessionKey === req.sessionKey)) answer(other.id, { approved: true });
+        for (const other of [...items.values()]) if (other.toolName === req.toolName && !other.requireBiometric && (scope === 'global' || other.sessionKey === req.sessionKey)) answer(other.key || other.id, { approved: true });
       }
       notify();
       return true;
@@ -23356,7 +23368,7 @@ const PendingApprovals = (() => {
   }
 
   function partFor(r) {
-    return { type: 'tool-call', toolCallId: r.id, toolName: r.toolName, args: r.args, argsText: JSON.stringify(r.args), approval: { id: r.id, requireBiometric: r.requireBiometric, ...(r.subagent ? { subagent: r.subagent } : {}) } };
+    return { type: 'tool-call', toolCallId: r.id, toolName: r.toolName, args: r.args, argsText: JSON.stringify(r.args), approval: { id: r.id, ...(r.requestId ? { requestId: r.requestId } : {}), requireBiometric: r.requireBiometric, ...(r.subagent ? { subagent: r.subagent } : {}) } };
   }
   function render() {
     if (!tray) return;
@@ -23364,7 +23376,7 @@ const PendingApprovals = (() => {
     const mine = list(key).sort((a, b) => a.at - b.at);
     const others = list().filter((r) => r.sessionKey !== key);
     const rows = mine.map((r) => h('div', { class: 'ap-item', 'data-approval-id': r.id, 'data-busy': r.busy ? 'true' : 'false' },
-      renderApprovalCard(partFor(r), { type: 'requires-action' }, (approved, optionId, reason, modifiedArgs) => answer(r.id, { approved, optionId, reason, modifiedArgs }))));
+      renderApprovalCard(partFor(r), { type: 'requires-action' }, (approved, optionId, reason, modifiedArgs) => answer(r.key || r.id, { approved, optionId, reason, modifiedArgs }))));
     const firstOther = others[0];
     const otherRow = others.length ? h('div', { class: 'ap-other', role: 'status', 'data-slot': 'approvals-other-chats' }, icon('messages-square'),
       h('span', { class: 'truncate' }, others.length === 1 ? `${titleOf(firstOther.sessionKey)} needs your approval` : `${others.length} approvals waiting in other chats`),
@@ -23751,7 +23763,7 @@ const SubagentChat = (() => {
           const n = parseMaybeJSON(event?.payloadJson ?? event?.payload, {}) || {};
           if (String(n.subagent?.id || '') === main.subagentId || (n.subagentSessionKey && n.subagentSessionKey === main.id)) {
             if (!main._run) main._startAssistant(main.headId);
-            main.onApproval({ toolCallId: n.toolCallId ?? n.tool_call_id, toolName: n.toolName ?? n.tool_name, args: n.args ?? n.input, requireBiometric: n.requireBiometric ?? n.require_biometric, subagent: n.subagent, subagentSessionKey: n.subagentSessionKey });
+            main.onApproval({ toolCallId: n.toolCallId ?? n.tool_call_id, requestId: n.requestId ?? n.request_id, toolName: n.toolName ?? n.tool_name, args: n.args ?? n.input, requireBiometric: n.requireBiometric ?? n.require_biometric, subagent: n.subagent, subagentSessionKey: n.subagentSessionKey });
             return undefined;
           }
         }

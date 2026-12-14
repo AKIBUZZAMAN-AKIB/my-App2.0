@@ -82,7 +82,12 @@ const state = {
   sessionReady: false,
   sessionKey: `chat-${Date.now()}`,
   runtimeConfig: null,
-  pendingApproval: null,
+  // Approval requests waiting for an answer, keyed by the engine's
+  // unique requestId (falling back to the toolCallId). A second
+  // approval_request must queue behind the first, never overwrite it:
+  // the overwritten waiter would hang until its engine timeout.
+  pendingApprovals: new Map(),
+  answeringApprovals: new Set(),
   currentAssistant: null,
   sessions: [],
   skills: [],
@@ -660,12 +665,31 @@ function redactArgs(value) {
   return Object.entries(value).map(([key, raw]) => `${key}: ${secret.test(key) ? 'গোপন রাখা হয়েছে' : safeText(typeof raw === 'string' ? raw : JSON.stringify(raw), 160)}`).join('\n');
 }
 
+function approvalQueueKey(request) {
+  return String(request?.requestId ?? request?.id ?? '');
+}
+
+function enqueueApproval(queue, request) {
+  const key = approvalQueueKey(request);
+  if (!key || queue.has(key)) return false;
+  queue.set(key, request);
+  return true;
+}
+
+function nextApproval(queue) {
+  return queue.values().next().value ?? null;
+}
+
+function removeApproval(queue, request) {
+  return queue.delete(approvalQueueKey(request));
+}
+
 function renderApproval() {
   const roots = [...document.querySelectorAll('[data-aw-approval-queue]')];
   const chatRoot = $('aw-approval-queue');
   if (chatRoot && !roots.includes(chatRoot)) roots.push(chatRoot);
   if (!roots.length) return;
-  const request = state.pendingApproval;
+  const request = nextApproval(state.pendingApprovals);
   for (const root of roots) {
     root.replaceChildren();
     if (!request) continue;
@@ -675,21 +699,28 @@ function renderApproval() {
     const title = document.createElement('strong');
     title.textContent = `${request.requireBiometric ? '🔒 ' : ''}অনুমতি প্রয়োজন: ${request.toolName}`;
     const detail = document.createElement('span');
-    detail.textContent = redactArgs(request.args) || 'Agent এই tool চালাতে চায়।';
+    const queued = state.pendingApprovals.size - 1;
+    detail.textContent = `${redactArgs(request.args) || 'Agent এই tool চালাতে চায়।'}${queued > 0 ? `\nআরও ${queued}টি অনুমতি অপেক্ষমান।` : ''}`;
     copy.append(title, detail);
     const actions = document.createElement('div');
     actions.className = 'aw-actions';
     const deny = document.createElement('button'); deny.type = 'button'; deny.className = 'ghost'; deny.textContent = 'না, বাতিল';
-    deny.addEventListener('click', () => void answerApproval(false));
+    deny.addEventListener('click', () => void answerApproval(false, request));
     const approve = document.createElement('button'); approve.type = 'button'; approve.textContent = 'অনুমতি দিন';
-    approve.addEventListener('click', () => void answerApproval(true));
+    approve.addEventListener('click', () => void answerApproval(true, request));
     actions.append(deny, approve); card.append(copy, actions); root.append(card);
   }
 }
 
-async function answerApproval(approved) {
-  const request = state.pendingApproval;
+async function answerApproval(approved, queuedRequest) {
+  const request = queuedRequest ?? nextApproval(state.pendingApprovals);
   if (!request) return;
+  const key = approvalQueueKey(request);
+  // Only the exact queued request may be answered, and only once at a
+  // time: a double tap (or a stale card) must not answer the next
+  // approval in line.
+  if (state.pendingApprovals.get(key) !== request || state.answeringApprovals.has(key)) return;
+  state.answeringApprovals.add(key);
   try {
     // "Biometric" tool policies must not be satisfiable by a plain tap from
     // whoever holds the phone: verify the owner first, and fail CLOSED (deny)
@@ -706,14 +737,27 @@ async function answerApproval(approved) {
         denial = `Biometric verification is unavailable (${String(error?.message ?? error)}), so the action was not approved.`;
       }
     }
-    await nativeAgent().respondToApproval(request.id, granted, granted ? undefined : (denial ?? 'User denied this action in AI Workspace'));
+    const res = await nativeAgent().respondToApproval(request.id, granted, granted ? undefined : (denial ?? 'User denied this action in AI Workspace'), request.requestId);
+    if (res?.delivered === false) {
+      // The engine stopped waiting (timeout/cancel): drop this card
+      // and show the next queued approval instead of a dead one.
+      recordEventLog('approval.not_delivered', { toolName: request.toolName, sessionKey: state.sessionKey }, 'warn');
+      toast('Agent এই অনুমতির জন্য আর অপেক্ষা করছে না।', 'warn');
+      removeApproval(state.pendingApprovals, request);
+      renderApproval();
+      return;
+    }
     recordEventLog('approval.responded', { toolName: request.toolName, approved: granted, biometric: request.requireBiometric === true, sessionKey: state.sessionKey }, granted ? '' : 'warn');
     appendActivity(`${granted ? 'অনুমোদিত' : 'বাতিল'} · ${request.toolName}`, granted ? '' : 'warn');
-    state.pendingApproval = null;
+    // Remove only the answered request; approvals that arrived while
+    // answering stay queued and the next one renders now.
+    removeApproval(state.pendingApprovals, request);
     renderApproval();
   } catch (error) {
     recordEventLog('approval.response_failed', { toolName: request.toolName, error: String(error?.message ?? error) }, 'err');
     toast(`অনুমতি পাঠানো যায়নি: ${error.message ?? error}`, 'err');
+  } finally {
+    state.answeringApprovals.delete(key);
   }
 }
 
@@ -804,14 +848,20 @@ async function wireEvents() {
       return;
     }
     if (type === 'approval_request') {
-      state.pendingApproval = {
+      const request = {
         id: payload?.toolCallId ?? payload?.tool_call_id,
+        // The engine's unique approval request id: toolCallIds repeat
+        // across agents/turns, so the answer must carry this back.
+        requestId: payload?.requestId ?? payload?.request_id,
         toolName: payload?.toolName ?? payload?.tool_name ?? 'unknown tool',
         args: payload?.args ?? payload?.input ?? {},
         requireBiometric: payload?.requireBiometric === true || payload?.require_biometric === true,
       };
-      renderApproval(); appendActivity(`অনুমতি অপেক্ষমান · ${state.pendingApproval.toolName}`, 'warn');
-      status(`অনুমতি অপেক্ষমান: ${state.pendingApproval.toolName}`, 'warn'); return;
+      // Queue by requestId: a second approval waits behind the first
+      // instead of overwriting (and orphaning) it.
+      enqueueApproval(state.pendingApprovals, request);
+      renderApproval(); appendActivity(`অনুমতি অপেক্ষমান · ${request.toolName}`, 'warn');
+      status(`অনুমতি অপেক্ষমান: ${request.toolName}`, 'warn'); return;
     }
     if (type === 'tool_use') {
       appendActivity(`Tool চলছে · ${payload?.toolName ?? payload?.tool_name ?? 'unknown'}`); return;

@@ -76,7 +76,11 @@ fn load_profiles(path: &str) -> AuthProfiles {
                     error = %err,
                     "auth profile store is corrupt; preserving a .corrupt backup"
                 );
-                let backup = format!("{}.corrupt.{}", path, chrono::Utc::now().timestamp());
+                // R-08: one backup, not a new secret-bearing copy on every load.
+                let backup = format!("{path}.corrupt.bak");
+                if std::path::Path::new(&backup).exists() {
+                    return AuthProfiles::default();
+                }
                 match std::fs::copy(path, &backup) {
                     Ok(_) => {
                         // The backup holds the same secrets as the store:
@@ -173,6 +177,19 @@ pub fn set_auth_key(
     provider: &str,
     auth_type: &str,
 ) -> Result<(), NativeAgentError> {
+    // R-08: load-modify-save under the path lock, so concurrent writers
+    // cannot clobber each other's profiles.
+    crate::json_store::with_path_lock(Path::new(path), || {
+        set_auth_key_locked(path, key, provider, auth_type)
+    })
+}
+
+fn set_auth_key_locked(
+    path: &str,
+    key: &str,
+    provider: &str,
+    auth_type: &str,
+) -> Result<(), NativeAgentError> {
     let mut profiles = load_profiles(path);
     let profile_id = format!("{}-{}", provider, auth_type);
     // `refresh` was hardcoded to None, so an OAuth profile written through
@@ -204,10 +221,12 @@ pub fn set_auth_key(
 }
 
 pub fn delete_auth(path: &str, provider: &str) -> Result<(), NativeAgentError> {
-    let mut profiles = load_profiles(path);
-    profiles.profiles.retain(|_, p| p.provider != provider);
-    profiles.last_good.remove(provider);
-    save_profiles(path, &profiles)
+    crate::json_store::with_path_lock(Path::new(path), || {
+        let mut profiles = load_profiles(path);
+        profiles.profiles.retain(|_, p| p.provider != provider);
+        profiles.last_good.remove(provider);
+        save_profiles(path, &profiles)
+    })
 }
 
 pub fn get_auth_status(path: &str, provider: &str) -> Result<AuthStatusResult, NativeAgentError> {
@@ -266,6 +285,18 @@ pub fn persist_oauth_tokens(
         .and_then(|v| v.as_str())
         .or_else(|| data.get("refreshToken").and_then(|v| v.as_str()));
 
+    crate::json_store::with_path_lock(Path::new(path), || {
+        persist_oauth_tokens_locked(path, provider, access, refresh, data)
+    })
+}
+
+fn persist_oauth_tokens_locked(
+    path: &str,
+    provider: &str,
+    access: &str,
+    refresh: Option<&str>,
+    data: &serde_json::Value,
+) -> Result<(), NativeAgentError> {
     let mut profiles = load_profiles(path);
     let profile_id = format!("{}-oauth", provider);
     let mut extra = profiles
@@ -488,12 +519,26 @@ pub async fn refresh_oauth_token(
             msg: "OAuth refresh response did not include access_token".to_string(),
         })?;
 
-    profile.access = Some(access_token.clone());
-    if let Some(new_refresh) = payload.get("refresh_token").and_then(|v| v.as_str()) {
-        profile.refresh = Some(new_refresh.to_string());
-    }
-    profiles.last_good.insert(provider.to_string(), profile_id);
-    save_profiles(path, &profiles)?;
+    // R-08: merge into a fresh load under the lock — the snapshot from
+    // before the network call must not clobber concurrent profile writes.
+    let new_refresh = payload
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    crate::json_store::with_path_lock(Path::new(path), || {
+        let mut fresh = load_profiles(path);
+        if let Some(entry) = fresh.profiles.get_mut(&profile_id) {
+            entry.access = Some(access_token.clone());
+            if let Some(new_refresh) = &new_refresh {
+                entry.refresh = Some(new_refresh.clone());
+            }
+        } else {
+            // Profile deleted mid-refresh: do not resurrect it.
+            return Ok::<(), NativeAgentError>(());
+        }
+        fresh.last_good.insert(provider.to_string(), profile_id.clone());
+        save_profiles(path, &fresh)
+    })?;
 
     Ok(AuthTokenResult {
         api_key: Some(access_token),
@@ -635,7 +680,7 @@ mod mask_tests {
             .filter_map(|e| e.ok())
             .any(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
-                n.starts_with(&stem) && n.contains(".corrupt.")
+                n.starts_with(&stem) && n.contains(".corrupt")
             });
         assert!(backup, "the damaged file must be copied aside");
 

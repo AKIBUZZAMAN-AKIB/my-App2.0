@@ -108,6 +108,7 @@ pub fn emit_approval_request(
     callback: Option<&dyn NativeEventCallback>,
     tool_name: &str,
     tool_call_id: &str,
+    request_id: &str,
     args: &serde_json::Value,
     require_biometric: bool,
     session_key: &str,
@@ -118,6 +119,7 @@ pub fn emit_approval_request(
         &serde_json::json!({
             "toolName": tool_name,
             "toolCallId": tool_call_id,
+            "requestId": request_id,
             "args": args,
             "requireBiometric": require_biometric,
             "sessionKey": session_key,

@@ -578,7 +578,30 @@ fn catalog_free_price(provider: &str, entry: &Value) -> Option<bool> {
                     .or_else(|| value.as_f64())
                     .map(|number| number == 0.0)
             };
+            // R-12: free means EVERY priced dimension is zero — a model
+            // with zero prompt/completion but a per-request, image or
+            // search charge is not free.
+            let mut any_nonzero = false;
+            let mut any_unknown = false;
+            if let Some(obj) = pricing.as_object() {
+                for (key, value) in obj {
+                    if key == "prompt" || key == "completion" {
+                        continue;
+                    }
+                    match value
+                        .as_str()
+                        .and_then(|raw| raw.trim().parse::<f64>().ok())
+                        .or_else(|| value.as_f64())
+                    {
+                        Some(number) if number != 0.0 => any_nonzero = true,
+                        Some(_) => {}
+                        None => any_unknown = true,
+                    }
+                }
+            }
             match (is_zero("prompt"), is_zero("completion")) {
+                (Some(true), Some(true)) if any_nonzero => Some(false),
+                (Some(true), Some(true)) if any_unknown => None,
                 (Some(true), Some(true)) => Some(true),
                 (Some(_), Some(_)) => Some(false),
                 _ => None,
@@ -899,20 +922,21 @@ fn protocol_source(
 }
 
 fn model_context_length(entry: &Value) -> Option<u64> {
-    entry
-        .get("context_length")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            entry
-                .pointer("/context_window/tokens")
-                .and_then(Value::as_u64)
-        })
-        .or_else(|| {
-            entry
-                .pointer("/top_provider/context_length")
-                .and_then(Value::as_u64)
-        })
-        .or_else(|| entry.get("inputTokenLimit").and_then(Value::as_u64))
+    // R-12: the routed provider may cap below the model's headline
+    // context; budgeting against the larger number overflows. Take the
+    // smallest positive limit the catalog states.
+    [
+        entry.get("context_length").and_then(Value::as_u64),
+        entry.pointer("/context_window/tokens").and_then(Value::as_u64),
+        entry
+            .pointer("/top_provider/context_length")
+            .and_then(Value::as_u64),
+        entry.get("inputTokenLimit").and_then(Value::as_u64),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| *value > 0)
+    .min()
 }
 
 fn model_max_output_tokens(entry: &Value) -> Option<u64> {
@@ -1241,7 +1265,9 @@ pub async fn list_models(
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body = response.text().await.unwrap_or_default();
+        let body = crate::llm_driver::read_body_capped(response)
+            .await
+            .unwrap_or_default();
         let detail = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| {
@@ -1263,18 +1289,17 @@ pub async fn list_models(
             ),
         });
     }
-    let bytes = response.bytes().await.map_err(|_| NativeAgentError::Llm {
-        msg: format!("{} model catalog response could not be read", spec.name),
-    })?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(NativeAgentError::Llm {
+    // R-03: capped streaming read; the limit is enforced while reading,
+    // not after the whole body is already in memory.
+    let text = crate::llm_driver::read_body_capped(response)
+        .await
+        .map_err(|_| NativeAgentError::Llm {
             msg: format!(
-                "{} model catalog exceeded the 16 MiB safety limit",
+                "{} model catalog response could not be read (or exceeded the 16 MiB safety limit)",
                 spec.name
             ),
-        });
-    }
-    let body: Value = serde_json::from_slice(&bytes).map_err(|e| NativeAgentError::Llm {
+        })?;
+    let body: Value = serde_json::from_str(&text).map_err(|e| NativeAgentError::Llm {
         msg: format!("{} model catalog JSON is invalid: {e}", spec.name),
     })?;
     let mut models = parse_model_catalog(provider, &body, runtime);
@@ -1325,7 +1350,15 @@ pub async fn model_context_info(
             msg: format!("No HTTP endpoint is configured for {provider}"),
         }
     })?;
-    let cache_key = format!("{provider}|{base}|{}", model.trim());
+    // Account-scoped: a different key may see a different catalog. Only a
+    // fingerprint enters the key, never the key itself.
+    let account = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        api_key.hash(&mut h);
+        h.finish()
+    };
+    let cache_key = format!("{provider}|{base}|{account:x}|{}", model.trim());
     let cache = MODEL_CONTEXT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(entries) = cache.lock() {
         if let Some((checked_at, info)) = entries.get(&cache_key) {
@@ -1339,6 +1372,18 @@ pub async fn model_context_info(
     let checked_at = Instant::now();
     let mut resolved = None;
     if let Ok(mut entries) = cache.lock() {
+        // Bounded cache: drop expired entries, then oldest beyond the cap.
+        entries.retain(|_, (checked_at, _)| checked_at.elapsed() < MODEL_CONTEXT_CACHE_TTL);
+        if entries.len() > 512 {
+            let mut by_age: Vec<(std::time::Instant, String)> = entries
+                .iter()
+                .map(|(k, (checked_at, _))| (*checked_at, k.clone()))
+                .collect();
+            by_age.sort();
+            for (_, key) in by_age.iter().take(entries.len() - 512) {
+                entries.remove(key);
+            }
+        }
         // One catalog response contains limits for both the virtual router and
         // any concrete model it may resolve to. Cache every model from the same
         // provider/base URL, so the post-response lookup needs no second GET.
@@ -1353,7 +1398,7 @@ pub async fn model_context_info(
                 || info.is_free.is_some()
             {
                 entries.insert(
-                    format!("{provider}|{base}|{}", entry.id.trim()),
+                    format!("{provider}|{base}|{account:x}|{}", entry.id.trim()),
                     (checked_at, info),
                 );
             }

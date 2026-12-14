@@ -113,9 +113,12 @@ fn refuse(why: &str) -> Result<serde_json::Value> {
     Ok(json!({ "ok": false, "error": why }))
 }
 
-fn next_id(conn: &Connection, prefix: &str) -> Result<String> {
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM hub_messages", [], |r| r.get(0))?;
-    Ok(format!("{prefix}{}", n + 1))
+fn next_id(_conn: &Connection, prefix: &str) -> Result<String> {
+    // R-49: count-based ids are reused after expiry deletes rows.
+    Ok(format!(
+        "{prefix}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    ))
 }
 
 /// Store a message. Returns `{"ok": true, "message": …}` or `{"ok": false, "error": …}`.
@@ -176,6 +179,9 @@ pub fn send(conn: &Connection, input: &Value, now_ms: i64) -> Result<Value> {
         .map(|s| s.to_string());
     let id = text_of("id").if_empty_then(|| next_id(conn, "msg").unwrap_or_else(|_| "msg0".into()));
 
+    if load(conn, &id)?.is_some() {
+        return refuse(&format!("a message with id {id} already exists"));
+    }
     conn.execute(
         "INSERT INTO hub_messages (id, session, sender, recipient, kind, text, at_ms, ttl_ms, topology, reply_to, delivered)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
@@ -192,7 +198,9 @@ pub fn send(conn: &Connection, input: &Value, now_ms: i64) -> Result<Value> {
             &reply_to
         ],
     )?;
-    let msg = load(conn, &id)?.expect("just inserted");
+    let Some(msg) = load(conn, &id)? else {
+        return refuse("the message could not be stored");
+    };
     Ok(json!({ "ok": true, "message": msg.to_json(now_ms) }))
 }
 
@@ -241,11 +249,22 @@ pub fn load(conn: &Connection, id: &str) -> Result<Option<Message>> {
 /// The live mail for one agent, oldest first. Expired mail is left out — it is
 /// still in the table, so nothing is lost, but it is not handed to a reader.
 pub fn inbox(conn: &Connection, agent: &str, now_ms: i64) -> Result<Vec<Message>> {
+    inbox_in_session(conn, agent, now_ms, None)
+}
+
+/// R-49: when a session is named, only that session's mail (plus
+/// session-less mail) is returned.
+pub fn inbox_in_session(
+    conn: &Connection,
+    agent: &str,
+    now_ms: i64,
+    session: Option<&str>,
+) -> Result<Vec<Message>> {
     ensure_tables(conn)?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLS} FROM hub_messages WHERE recipient = ?1 AND kind <> 'receipt' AND at_ms + ttl_ms > ?2 ORDER BY at_ms ASC, id ASC"
+        "SELECT {COLS} FROM hub_messages WHERE recipient = ?1 AND kind <> 'receipt' AND at_ms + ttl_ms > ?2 AND (?3 IS NULL OR session = '' OR session = ?3) ORDER BY at_ms ASC, id ASC"
     ))?;
-    let rows = stmt.query_map(params![agent, now_ms], row_to_message)?;
+    let rows = stmt.query_map(params![agent, now_ms, session], row_to_message)?;
     rows.collect()
 }
 
@@ -269,10 +288,15 @@ pub fn deliver(conn: &Connection, id: &str, now_ms: i64) -> Result<Value> {
     if msg.delivered {
         return Ok(json!({ "ok": true, "already": true, "message": msg.to_json(now_ms) }));
     }
-    conn.execute(
-        "UPDATE hub_messages SET delivered = 1 WHERE id = ?1",
+    // R-49: CAS — only the caller that flips delivered writes a receipt.
+    let changed = conn.execute(
+        "UPDATE hub_messages SET delivered = 1 WHERE id = ?1 AND delivered = 0",
         params![id],
     )?;
+    if changed == 0 {
+        let message = load(conn, id)?;
+        return Ok(json!({ "ok": true, "already": true, "message": message.map(|m| m.to_json(now_ms)) }));
+    }
     let receipt_id = next_id(conn, "rcpt")?;
     conn.execute(
         "INSERT INTO hub_messages (id, session, sender, recipient, kind, text, at_ms, ttl_ms, topology, reply_to, delivered)
@@ -287,8 +311,11 @@ pub fn deliver(conn: &Connection, id: &str, now_ms: i64) -> Result<Value> {
             &msg.id
         ],
     )?;
-    let receipt = load(conn, &receipt_id)?.expect("just inserted");
-    let message = load(conn, id)?.expect("exists");
+    let receipt = load(conn, &receipt_id)?;
+    let message = load(conn, id)?;
+    let (Some(receipt), Some(message)) = (receipt, message) else {
+        return refuse("the receipt could not be stored");
+    };
     Ok(
         json!({ "ok": true, "message": message.to_json(now_ms), "receipt": receipt.to_json(now_ms) }),
     )
