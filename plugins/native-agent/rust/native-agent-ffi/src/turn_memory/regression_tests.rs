@@ -237,3 +237,165 @@ fn w11_corrupt_memory_json_falls_back_to_the_last_good_version() {
     assert_eq!(got.through_turn, 7, "corrupt row loaded as an empty memory");
     assert!(serde_json::to_string(&got).unwrap().contains("FACT-KEEP"));
 }
+
+/// R-28: clearing a chat removes EVERY session-scoped copy — all tables with
+/// a `session_key` column (discovered, so a new table cannot silently escape),
+/// the FTS index, the per-session `ctx_meta` row, the session's long-term
+/// mirror entries and file-store rows only it referenced. Other chats and
+/// global rows stay.
+#[test]
+fn r28_clear_session_removes_every_session_scoped_copy() {
+    let conn = Connection::open_in_memory().unwrap();
+    crate::db::ensure_schema(&conn).unwrap();
+    ensure_tables(&conn).unwrap();
+    crate::context_tree::store::ensure_tables(&conn).unwrap();
+    crate::context_tree::memory_checklist::ensure_tables(&conn).unwrap();
+    crate::context_policy::store::ensure_tables(&conn).unwrap();
+    crate::context_tree::request_log::ensure_table(&conn).unwrap();
+    super::raw_select::ensure_schema(&conn).unwrap();
+    crate::steer::ensure_schema(&conn).unwrap();
+    crate::agent_hub::ensure_tables(&conn).unwrap();
+
+    fn seed(conn: &Connection, table: &str, key: &str) {
+        let cols: Vec<(String, String)> = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
+        let values: Vec<String> = cols
+            .iter()
+            .map(|(n, t)| {
+                if n == "session_key" || n == "session" {
+                    format!("'{key}'")
+                } else if t.to_uppercase().contains("INT") {
+                    "1".into()
+                } else if t.to_uppercase().contains("REAL") || t.to_uppercase().contains("FLOA") {
+                    "1.0".into()
+                } else {
+                    "'SECRET'".into()
+                }
+            })
+            .collect();
+        conn.execute(
+            &format!(
+                "INSERT OR IGNORE INTO {table} ({}) VALUES ({})",
+                names.join(","),
+                values.join(",")
+            ),
+            [],
+        )
+        .unwrap_or_else(|e| panic!("seed {table}: {e}"));
+    }
+
+    // messages has a FK to sessions: seed the parents first.
+    seed(&conn, "sessions", "victim");
+    seed(&conn, "sessions", "keep");
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut session_tables: Vec<String> = Vec::new();
+    for t in &tables {
+        let has_key: bool = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{t}') WHERE name='session_key'"
+                ),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            > 0;
+        if has_key {
+            session_tables.push(t.clone());
+            seed(&conn, t, "victim");
+        }
+    }
+    assert!(
+        session_tables.len() >= 35,
+        "census sanity: only {} session tables found: {session_tables:?}",
+        session_tables.len()
+    );
+    seed(&conn, "hub_messages", "victim");
+    seed(&conn, "messages", "keep");
+    seed(&conn, "ctx_notes", "keep");
+    conn.execute(
+        "INSERT INTO ctx_meta (key, value) VALUES ('turn_base:victim', '7'), ('turn_base:keep', '3')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO ctx_mem_longterm (key, text) VALUES (?1, 'SECRET'), ('mainkey', 'keep me')",
+        [format!("victim\u{1f}fact1")],
+    )
+    .unwrap();
+    // The generic ctx_mem_files seed used path/hash 'SECRET'.
+    conn.execute(
+        "INSERT INTO ctx_mem_file_store (path, hash, content) VALUES ('SECRET', 'SECRET', 'SECRET')",
+        [],
+    )
+    .unwrap();
+
+    for t in &session_tables {
+        let n: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {t} WHERE session_key = 'victim'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(n >= 1, "seed missing for {t}");
+    }
+    crate::db::clear_session(&conn, "victim").unwrap();
+
+    for t in &session_tables {
+        let n: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {t} WHERE session_key = 'victim'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "{t} still holds rows for the cleared chat");
+    }
+    let hub: i64 = conn
+        .query_row("SELECT COUNT(*) FROM hub_messages WHERE session='victim'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(hub, 0, "hub_messages copy survived");
+    let meta: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ctx_meta WHERE key='turn_base:victim'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(meta, 0, "turn_base row survived");
+    let lt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ctx_mem_longterm WHERE key LIKE 'victim%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lt, 0, "long-term mirror copy survived");
+    let fs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ctx_mem_file_store WHERE content='SECRET'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fs, 0, "file-store copy survived");
+    // Other chats and global rows are untouched.
+    for (t, col, key) in [
+        ("messages", "session_key", "keep"),
+        ("ctx_notes", "session_key", "keep"),
+        ("ctx_meta", "key", "turn_base:keep"),
+        ("ctx_mem_longterm", "key", "mainkey"),
+    ] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {t} WHERE {col} = ?1"), [key], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "{t} row for {key} was wrongly deleted");
+    }
+}

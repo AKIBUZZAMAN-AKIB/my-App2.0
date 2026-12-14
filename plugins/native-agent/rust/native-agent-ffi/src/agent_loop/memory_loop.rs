@@ -345,6 +345,10 @@ pub(super) fn steer_model(
     let wl = ctx.webllm_pending.clone();
     let key = ctx.session_key.clone();
     let db = ctx.config.db_path.clone();
+    // The turn's own abort flag (R-40): Stop ends the interpreter reading
+    // too, instead of a fresh never-set flag. `end_turn` also drops the
+    // reading future in the hub.
+    let abort = ctx.abort_flag.clone();
     std::sync::Arc::new(move |system: String, user: String, max: u32| {
         let model = RouteTextModel::owned(
             rp.clone(),
@@ -352,7 +356,7 @@ pub(super) fn steer_model(
             cb.clone(),
             wl.clone(),
             key.clone(),
-            Abort::Flag(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            Abort::Turn(abort.clone()),
         )
         .with_ledger(&db);
         Box::pin(async move { model.complete(&system, user, max).await })

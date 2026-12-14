@@ -16,6 +16,7 @@ pub mod db;
 pub mod doc_index;
 pub mod error_taxonomy;
 pub mod event_bus;
+pub mod json_store;
 pub mod llm_driver;
 pub mod protocol_drivers;
 pub mod provider_catalog;
@@ -294,7 +295,12 @@ pub struct NativeAgentHandle {
     event_callback: Arc<Mutex<Option<Arc<dyn NativeEventCallback>>>>,
     notifier: Arc<Mutex<Option<Arc<dyn NativeNotifier>>>>,
     memory_provider: Arc<Mutex<Option<Arc<dyn MemoryProvider>>>>,
-    abort_flag: Arc<Mutex<bool>>,
+    /// Abort token of the CURRENT main turn. Each accepted turn installs a
+    /// fresh token (in `spawn_main_turn`, under this lock, together with the
+    /// turn-in-flight CAS); `abort()` sets the installed one. A rejected
+    /// send therefore cannot clear a running turn's Stop, and a stale Stop
+    /// cannot kill the next turn (R-41). Cron wakes get their own token.
+    abort_flag: Arc<std::sync::Mutex<Arc<Mutex<bool>>>>,
     current_session: Arc<Mutex<Option<types::SessionState>>>,
     /// Pending tool approvals keyed by `tool_call_id` (see agent_loop).
     approval_senders: Arc<Mutex<HashMap<String, oneshot::Sender<types::ApprovalResponse>>>>,
@@ -355,6 +361,14 @@ impl NativeAgentHandle {
         for event in pending {
             callback.on_event(event.event_type, event.payload_json);
         }
+        // A damaged state file was quarantined during startup (R-13): tell
+        // the user instead of silently starting that part fresh.
+        for notice in json_store::take_notices() {
+            callback.on_event(
+                "state.corrupt_quarantined".into(),
+                serde_json::json!({ "message": notice }).to_string(),
+            );
+        }
         Ok(())
     }
 
@@ -390,7 +404,9 @@ impl NativeAgentHandle {
         &self,
         params: types::SendMessageParams,
     ) -> Result<String, NativeAgentError> {
-        self.reset_abort_flag(&self.abort_flag);
+        // No abort reset here (R-41): validation may reject this send, and a
+        // rejected send must not un-abort the running turn. The fresh abort
+        // token is installed only when the turn is accepted.
         // An explicit transcript (skill follow-ups) is authoritative. Without one,
         // a session key that already has stored turns must CONTINUE that
         // transcript: the turn's snapshot is written back over the same key, so
@@ -421,7 +437,6 @@ impl NativeAgentHandle {
         if attachments.is_empty() {
             return self.follow_up(prompt);
         }
-        self.reset_abort_flag(&self.abort_flag);
         let session = self
             .runtime
             .block_on(async { self.current_session.lock().await.clone() });
@@ -440,7 +455,6 @@ impl NativeAgentHandle {
 
     /// Follow up on the current conversation.
     pub fn follow_up(&self, prompt: String) -> Result<(), NativeAgentError> {
-        self.reset_abort_flag(&self.abort_flag);
         // An empty follow-up would run a model turn with no new user message,
         // so the model simply repeats its previous answer. Reject it up front.
         if prompt.trim().is_empty() {
@@ -466,9 +480,9 @@ impl NativeAgentHandle {
 
     /// Abort the current agent turn.
     pub fn abort(&self) -> Result<(), NativeAgentError> {
+        let flag = self.abort_flag.lock().unwrap().clone();
         self.runtime.block_on(async {
-            let mut flag = self.abort_flag.lock().await;
-            *flag = true;
+            *flag.lock().await = true;
         });
         // Stop also ends the sub-agents the chat started, including ones it
         // left running in the background. Sub-agents started from the app's
@@ -495,12 +509,17 @@ impl NativeAgentHandle {
     // running it is handed back at once as `steer.unapplied` (reason "idle"),
     // so it never slips into a later, unrelated turn.
     pub fn steer(&self, text: String) -> Result<(), NativeAgentError> {
-        let env = steer::SteerEnvelope::decode(&text);
+        let mut env = steer::SteerEnvelope::decode(&text);
         if env.text.trim().is_empty() && env.attachments.is_empty() {
             return Ok(());
         }
         let callback = self.callback_clone();
-        let session_key = self.steer_hub.snapshot().session_key;
+        // Stamp the turn this steer is accepted for, atomically, before
+        // anything else (residual B4): if this call is preempted after
+        // the running check and the envelope is only drained in a later
+        // turn/session, the hub recognises the stale stamp and hands it
+        // back unapplied instead of delivering the old words there.
+        let (session_key, turn_open) = self.steer_hub.stamp(&mut env);
         let running = self
             .turn_in_flight
             .load(std::sync::atomic::Ordering::SeqCst);
@@ -545,7 +564,7 @@ impl NativeAgentHandle {
                 return Ok(());
             }
         }
-        if !running {
+        if !running || !turn_open {
             if let Ok(conn) = db::open_db(&self.config.db_path) {
                 let _ = steer::inbox_set_status(&conn, &env.id, "unapplied");
             }
@@ -1154,7 +1173,59 @@ impl NativeAgentHandle {
     pub fn purge_attachment(&self, spec_json: String) -> Result<String, NativeAgentError> {
         let spec: attachment_purge::PurgeSpec = serde_json::from_str(&spec_json)?;
         let conn = db::open_db(&self.config.db_path)?;
-        Ok(attachment_purge::purge(&conn, &spec)?.to_string())
+        let mut out = attachment_purge::purge(&conn, &spec)?;
+        // A session-scoped purge stays inside those sessions (B2): the
+        // sub-agent files and the document index are global copies that
+        // cannot be attributed to one chat, so they are only purged by an
+        // unscoped purge, and the live snapshot only when it is in scope.
+        let scoped = spec.session_keys.is_some();
+        // The live session snapshot: the next save must not write the
+        // deleted file back (R-29).
+        let snapshot_changed = self.runtime.block_on(async {
+            let mut current = self.current_session.lock().await;
+            match current.as_mut() {
+                Some(session)
+                    if spec
+                        .session_keys
+                        .as_ref()
+                        .map(|keys| keys.iter().any(|k| k == &session.session_key))
+                        .unwrap_or(true) =>
+                {
+                    attachment_purge::purge_messages(&mut session.messages, &spec)
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            }
+        });
+        // Sub-agent copies outside the database (records, branches, logs,
+        // memory files), the document index, and the .context mirrors of
+        // the affected sessions (rebuilt from the purged database).
+        let files_changed = if scoped {
+            0
+        } else {
+            self.subagents.purge_attachment(&spec)
+        };
+        let documents_removed = if scoped {
+            0
+        } else {
+            spec.name
+                .as_deref()
+                .map(|name| doc_index::purge_documents_named(&self.config.db_path, name))
+                .unwrap_or(0)
+        };
+        if let Some(sessions) = out.get("sessions").and_then(|v| v.as_array()) {
+            for key in sessions.iter().filter_map(|v| v.as_str()) {
+                let _ = context_tree::mirror::sync_session(
+                    &conn,
+                    &self.config.workspace_path,
+                    key,
+                );
+            }
+        }
+        out["snapshotMessages"] = serde_json::json!(snapshot_changed);
+        out["files"] = serde_json::json!(files_changed);
+        out["documents"] = serde_json::json!(documents_removed);
+        Ok(out.to_string())
     }
 
     /// Sub-agents, one entry point for the app. `request_json` is
@@ -1352,7 +1423,7 @@ impl NativeAgentHandle {
         let callback = self.callback_clone();
         let notifier = self.notifier_clone();
         let memory_provider = self.memory_provider_clone();
-        let abort_flag = self.abort_flag.clone();
+        let abort_flag = self.cron_abort_flag();
         let approval_senders = self.approval_senders.clone();
         // Background wakes must NOT drain the foreground steer channel — see
         // the note on `steer()`. Hand them a private receiver that nobody feeds.
@@ -1954,7 +2025,7 @@ impl NativeAgentHandle {
             event_callback: Arc::new(Mutex::new(None)),
             notifier: Arc::new(Mutex::new(None)),
             memory_provider: Arc::new(Mutex::new(None)),
-            abort_flag: Arc::new(Mutex::new(false)),
+            abort_flag: Arc::new(std::sync::Mutex::new(Arc::new(Mutex::new(false)))),
             current_session,
             approval_senders,
             cron_approval_sender: Arc::new(Mutex::new(None)),
@@ -1985,11 +2056,19 @@ impl NativeAgentHandle {
             .block_on(async { self.memory_provider.lock().await.clone() })
     }
 
-    fn reset_abort_flag(&self, abort_flag: &Arc<Mutex<bool>>) {
-        self.runtime.block_on(async {
-            let mut flag = abort_flag.lock().await;
-            *flag = false;
-        });
+    /// Whether Stop was pressed for the current main turn. Test-only:
+    /// production reads the flag through the turn's own handle.
+    #[cfg(test)]
+    fn abort_requested(&self) -> bool {
+        let flag = self.abort_flag.lock().unwrap().clone();
+        self.runtime.block_on(async { *flag.lock().await })
+    }
+
+    /// The abort flag a cron wake runs with: a fresh token per wake, never
+    /// the main turn's (R-41). A stale main Stop cannot kill a scheduled job,
+    /// and a main send/Stop cannot cancel (or un-cancel) cron work.
+    fn cron_abort_flag(&self) -> Arc<Mutex<bool>> {
+        Arc::new(Mutex::new(false))
     }
 
     /// Build the currently usable tool list (builtin + MCP, deduplicated) for
@@ -2075,27 +2154,36 @@ impl NativeAgentHandle {
         // Reject a second concurrent turn rather than letting it race.
         // `compare_exchange` is the atomic test-and-set: only the first caller
         // sees `false` and proceeds.
-        if self
-            .turn_in_flight
-            .compare_exchange(
-                false,
-                true,
-                std::sync::atomic::Ordering::SeqCst,
-                std::sync::atomic::Ordering::SeqCst,
-            )
-            .is_err()
-        {
-            return Err(NativeAgentError::Agent {
-                msg: "A turn is already running — call abort() first, or wait for \
-                      agent.completed before sending another message."
-                    .to_string(),
-            });
-        }
+        // The fresh abort token is installed under the same lock `abort()`
+        // takes, together with the CAS: Stop either lands on the old turn's
+        // token (before acceptance) or the new one — never in between, and a
+        // rejected send leaves the running turn's Stop untouched (R-41).
+        let abort_flag = {
+            let mut slot = self.abort_flag.lock().unwrap();
+            if self
+                .turn_in_flight
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                return Err(NativeAgentError::Agent {
+                    msg: "A turn is already running — call abort() first, or wait for \
+                          agent.completed before sending another message."
+                        .to_string(),
+                });
+            }
+            let fresh = Arc::new(Mutex::new(false));
+            *slot = fresh.clone();
+            fresh
+        };
 
         let run_id = uuid::Uuid::new_v4().to_string();
         let config = self.config.clone();
         let callback = self.callback_clone();
-        let abort_flag = self.abort_flag.clone();
         let approval_senders = self.approval_senders.clone();
         let steer_rx = self.steer_rx.clone();
         let mcp_tools = self.mcp_tools.clone();
@@ -7650,5 +7738,46 @@ mod session_continuity_e2e_tests {
             expected_history_plus("তৃতীয় প্রশ্ন")[..],
             "history unchanged"
         );
+    }
+
+    /// R-41: Stop, then a send the engine rejects (a turn is still winding
+    /// down — the queue's "Send now"), must not un-abort the running turn.
+    /// And a stale Stop must not kill a later cron wake.
+    #[test]
+    fn a_rejected_send_does_not_cancel_stop_and_cron_has_its_own_flag() {
+        let config = sandbox("r41-abort");
+        let handle = NativeAgentHandle::new(config).unwrap();
+        // A turn is running; the user pressed Stop.
+        handle
+            .turn_in_flight
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.abort().unwrap();
+        assert!(handle.abort_requested());
+        // Rejected sends of every shape leave the Stop in place.
+        assert!(handle.follow_up(String::new()).is_err());
+        assert!(handle.abort_requested(), "empty follow-up cleared Stop");
+        assert!(handle.follow_up("next".into()).is_err());
+        assert!(handle.abort_requested(), "rejected follow-up cleared Stop");
+        let rejected = handle.send_message(types::SendMessageParams {
+            prompt: "next".into(),
+            session_key: "chat-r41".into(),
+            model: None,
+            provider: None,
+            system_prompt: String::new(),
+            max_turns: None,
+            allowed_tools_json: None,
+            prior_messages_json: None,
+            attachments_json: None,
+        });
+        assert!(rejected.is_err(), "second turn must be rejected: {rejected:?}");
+        assert!(handle.abort_requested(), "rejected send_message cleared Stop");
+        handle
+            .turn_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        // Cron runs on its own flag: the stale main Stop does not kill it,
+        // and a fresh wake starts un-aborted.
+        let cron = handle.cron_abort_flag();
+        let cron_set = handle.runtime.block_on(async { *cron.lock().await });
+        assert!(!cron_set, "stale main Stop would kill the cron wake");
     }
 }

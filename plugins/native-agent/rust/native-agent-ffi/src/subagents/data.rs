@@ -116,8 +116,16 @@ impl SubagentManager {
 
     /// One line per sub-agent event (queue, start, steps, tools, finish).
     pub(crate) fn append_log(&self, id: &str, event: &str, rec: &SubagentRecord, extra: &Value) {
-        use std::io::Write;
         let path = self.log_path(id);
+        // Same per-path lock the attachment purge walk holds (B1).
+        crate::json_store::with_path_lock(&path, || {
+            self.append_log_locked(&path, event, rec, extra)
+        });
+    }
+
+    fn append_log_locked(&self, path: &Path, event: &str, rec: &SubagentRecord, extra: &Value) {
+        use std::io::Write;
+        let path = path.to_path_buf();
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(&self.state_dir));
         if std::fs::metadata(&path)
             .map(|m| m.len() > LOG_CAP_BYTES)
@@ -200,7 +208,13 @@ impl SubagentManager {
     }
 
     pub(crate) fn remove_log(&self, id: &str) {
-        let _ = std::fs::remove_file(self.log_path(id));
+        // Under the per-path writer lock (residual B1), like append_log:
+        // unlocked, a purge rewrite holding the lock could write the
+        // deleted log back.
+        let path = self.log_path(id);
+        crate::json_store::with_path_lock(&path, || {
+            let _ = std::fs::remove_file(&path);
+        });
     }
 
     /// Which records a delete request targets.
@@ -396,6 +410,7 @@ impl SubagentManager {
                     // Guard: only ever a sub-agent session.
                     if rec.session_key.starts_with("subagent:") {
                         self.runner.clear(&rec.session_key);
+                        self.forget_session_sidecars(&rec.session_key);
                         self.remove_branches(id);
                     }
                     self.update(id, |r| {

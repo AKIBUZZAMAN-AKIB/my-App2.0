@@ -684,6 +684,57 @@ pub(crate) fn tool_forget_document(
     }))
 }
 
+/// Remove indexed documents that came from a deleted file (R-29): the
+/// document's source is the file (the name itself, or a path ending with
+/// it). A document that merely shares the file's title is a library
+/// document and stays (B2). Returns how many documents went. No index
+/// file yet = nothing to do (do not create one).
+pub(crate) fn purge_documents_named(db_path: &str, name: &str) -> usize {
+    let name = name.trim();
+    if name.is_empty() || !index_path(db_path).exists() {
+        return 0;
+    }
+    let Ok(conn) = open_index(db_path) else {
+        return 0;
+    };
+    let ids: Vec<String> = {
+        let Ok(mut stmt) = conn.prepare("SELECT doc_id, title, source FROM documents") else {
+            return 0;
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        });
+        match rows {
+            Ok(rows) => rows
+                .filter_map(|r| r.ok())
+                .filter(|(_, _title, source)| {
+                    source == name
+                        || source.ends_with(&format!("/{name}"))
+                        || source.ends_with(&format!("\\{name}"))
+                })
+                .map(|(id, _, _)| id)
+                .collect(),
+            Err(_) => return 0,
+        }
+    };
+    let mut removed = 0;
+    for id in &ids {
+        let _ = conn.execute("DELETE FROM document_chunks WHERE doc_id = ?1", [id]);
+        if conn
+            .execute("DELETE FROM documents WHERE doc_id = ?1", [id])
+            .unwrap_or(0)
+            > 0
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -856,6 +907,27 @@ mod tests {
         )
         .unwrap();
         assert!(bad_id["error"].is_string());
+    }
+
+    /// B2: deleting a file must not remove a library document that merely
+    /// shares its title; only a document whose source is that file goes.
+    #[test]
+    fn purge_documents_matches_source_path_not_title() {
+        let db_path = temp_db_path("purge-source");
+        for args in [
+            serde_json::json!({"title": "notes.txt", "source": "https://example.com/other", "content": "library copy"}),
+            serde_json::json!({"title": "My notes", "source": "/home/user/files/notes.txt", "content": "from the file"}),
+            serde_json::json!({"title": "notes.txt", "content": "inline, no source"}),
+        ] {
+            let out = tool_index_document(&args, ".", &db_path).unwrap();
+            assert!(out.get("error").is_none(), "{out}");
+        }
+        assert_eq!(purge_documents_named(&db_path, "notes.txt"), 1);
+        let listed = tool_list_documents(&serde_json::json!({}), &db_path).unwrap();
+        assert_eq!(listed["totalDocs"], 2, "{listed}");
+        for doc in listed["documents"].as_array().unwrap() {
+            assert_ne!(doc["source"], "/home/user/files/notes.txt");
+        }
     }
 
     #[test]

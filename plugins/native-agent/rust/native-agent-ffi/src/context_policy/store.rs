@@ -699,11 +699,9 @@ pub fn save_rules(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    let tmp = path.with_extension("json.tmp");
     let bytes =
         serde_json::to_vec_pretty(doc).map_err(|e| vec![DslError::new("$", e.to_string())])?;
-    std::fs::write(&tmp, bytes).map_err(io)?;
-    std::fs::rename(&tmp, &path).map_err(io)?;
+    crate::json_store::write_atomic(&path, &bytes).map_err(io)?;
     Ok(set)
 }
 

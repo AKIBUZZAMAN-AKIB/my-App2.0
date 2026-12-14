@@ -82,6 +82,22 @@ pub struct SteerEnvelope {
     /// interpreter; `None` reads as "steer".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Turn stamp (residual B4): the hub generation and session this steer
+    /// was accepted for, stamped atomically by [`SteerHub::stamp`] at
+    /// `steer()` entry and carried on the wire. The verbatim channel is
+    /// only drained at safe points, so without the stamp a steer accepted
+    /// in one turn but drained in the next was delivered into the wrong
+    /// turn/session. `0`/`""` is the implicit first turn (before any
+    /// `begin_turn`); a stamp that is not the hub's current turn is never
+    /// delivered — it becomes a leftover handed back as unapplied.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_key: String,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl SteerEnvelope {
@@ -93,6 +109,8 @@ impl SteerEnvelope {
             at: now_ms(),
             target: None,
             mode: None,
+            generation: 0,
+            session_key: String::new(),
         }
     }
 
@@ -136,6 +154,15 @@ impl SteerEnvelope {
                         .and_then(|v| v.as_str())
                         .filter(|m| matches!(*m, "steer" | "update"))
                         .map(str::to_string);
+                    let generation = o
+                        .get("generation")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let session_key = o
+                        .get("session_key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     return Self {
                         id,
                         text: text.to_string(),
@@ -143,6 +170,8 @@ impl SteerEnvelope {
                         at,
                         target,
                         mode,
+                        generation,
+                        session_key,
                     };
                 }
             }
@@ -348,6 +377,16 @@ pub struct SteerPatch {
     pub base: PatchBase,
     /// "fast" | "model" | "fallback"
     pub source: String,
+    /// The session and turn this patch was made for (stamped by the hub when
+    /// it is stored). A patch is only ever delivered inside that one turn of
+    /// that one session (R-40); empty for patches built outside a hub.
+    #[serde(default)]
+    pub session_key: String,
+    #[serde(default)]
+    pub turn_id: String,
+    /// Hub turn generation the patch belongs to (see `HubState::generation`).
+    #[serde(default)]
+    pub generation: u64,
 }
 
 impl SteerPatch {
@@ -365,6 +404,9 @@ impl SteerPatch {
             answer: None,
             base,
             source: source.into(),
+            session_key: String::new(),
+            turn_id: String::new(),
+            generation: 0,
         }
     }
 
@@ -685,11 +727,24 @@ impl Delivery {
     }
 }
 
-#[derive(Default)]
 struct HubState {
+    /// Turn generation: bumped at every `begin_turn`/`end_turn`. Patches are
+    /// stamped with it and only delivered while it is current, so a patch can
+    /// never leak into a later turn or another session (R-40).
+    generation: u64,
+    /// A turn is open for steer delivery. Starts open (the implicit first
+    /// turn, before any `begin_turn`); `end_turn` closes it so a late patch
+    /// is recorded in the inbox but never delivered.
+    turn_open: bool,
+    session_key: String,
+    turn_id: String,
     /// Envelopes read from the channel but not delivered yet (waiting for the
     /// grace window or for their patch).
     pending: VecDeque<SteerEnvelope>,
+    /// Envelopes whose turn stamp is not the current turn (residual B4):
+    /// never delivered, handed back by `take_leftovers` as unapplied.
+    /// Survives `begin_turn`/`end_turn` until taken.
+    leftovers: VecDeque<SteerEnvelope>,
     /// Patches by steer id, not applied yet.
     patches: HashMap<String, SteerPatch>,
     /// Patch uids already applied.
@@ -706,6 +761,26 @@ struct HubState {
     direction_changes: Vec<String>,
 }
 
+impl Default for HubState {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            turn_open: true,
+            session_key: String::new(),
+            turn_id: String::new(),
+            pending: VecDeque::new(),
+            leftovers: VecDeque::new(),
+            patches: HashMap::new(),
+            applied_patches: HashSet::new(),
+            delivered: HashSet::new(),
+            failed: HashSet::new(),
+            checklists: Vec::new(),
+            goal_revisions: Vec::new(),
+            direction_changes: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SteerChecklist {
     pub steer_id: String,
@@ -719,12 +794,15 @@ pub struct SteerHub {
     notify: Notify,
     snapshot_tx: watch::Sender<AgentSnapshot>,
     model: Mutex<Option<SteerModel>>,
-    interpreter: Mutex<Option<mpsc::UnboundedSender<SteerEnvelope>>>,
+    interpreter: Mutex<Option<mpsc::UnboundedSender<(SteerEnvelope, u64)>>>,
     /// How many interpreter tasks were ever spawned (one per handle normally).
     pub spawned: AtomicUsize,
     /// How many model requests the interpreter sent (tests).
     pub requests: AtomicUsize,
     grace_ms: Mutex<u64>,
+    /// Turn generation, watched by the interpreter: when it changes (turn
+    /// ended or a new one began) a running reading is aborted (R-40).
+    generation_tx: watch::Sender<u64>,
     db_path: Mutex<Option<String>>,
     callback: Mutex<Option<Arc<dyn NativeEventCallback>>>,
 }
@@ -738,6 +816,7 @@ impl Default for SteerHub {
 impl SteerHub {
     pub fn new() -> Self {
         let (snapshot_tx, _) = watch::channel(AgentSnapshot::default());
+        let (generation_tx, _) = watch::channel(0u64);
         Self {
             state: Mutex::new(HubState::default()),
             notify: Notify::new(),
@@ -747,6 +826,7 @@ impl SteerHub {
             spawned: AtomicUsize::new(0),
             requests: AtomicUsize::new(0),
             grace_ms: Mutex::new(DEFAULT_GRACE_MS),
+            generation_tx,
             db_path: Mutex::new(None),
             callback: Mutex::new(None),
         }
@@ -792,17 +872,38 @@ impl SteerHub {
         self.snapshot_tx.send_modify(f);
     }
 
-    /// Start of a turn: forget the last turn's per-turn state.
+    /// Start of a turn: forget EVERYTHING of the last turn (pending steers,
+    /// patches, delivered/failed ids, applied patches, checklists). Nothing
+    /// a steer did in one turn may act in a later turn or another session:
+    /// before this, `applied_patches` alone was cleared, so every patch —
+    /// including a Cancel — re-applied on every later turn (R-40).
     pub fn begin_turn(&self, session_key: &str) {
-        let mut s = self.state.lock().unwrap();
-        s.checklists.clear();
-        s.goal_revisions.clear();
-        s.direction_changes.clear();
-        s.applied_patches.clear();
-        drop(s);
+        let turn_id = format!("turn-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        {
+            let mut s = self.state.lock().unwrap();
+            s.generation += 1;
+            s.turn_open = true;
+            s.session_key = session_key.to_string();
+            s.turn_id = turn_id.clone();
+            s.pending.clear();
+            s.patches.clear();
+            s.applied_patches.clear();
+            s.delivered.clear();
+            s.failed.clear();
+            s.checklists.clear();
+            s.goal_revisions.clear();
+            s.direction_changes.clear();
+            // Publish inside the state lock (residual B4): outside it, a
+            // steer stamped with the new generation could reach the
+            // interpreter while the watch still showed the old one, and
+            // the valid batch was dropped as stale. State and watch now
+            // move together; `leftovers` deliberately survives.
+            self.generation_tx.send_replace(s.generation);
+        }
+        self.notify.notify_waiters();
         self.update_snapshot(|snap| {
             snap.session_key = session_key.to_string();
-            snap.turn_id = format!("turn-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            snap.turn_id = turn_id;
             snap.running = true;
             snap.step = 0;
             snap.phase = "model".into();
@@ -811,7 +912,25 @@ impl SteerHub {
         });
     }
 
+    /// End of a turn: close delivery, drop every patch, and abort a running
+    /// interpreter reading. Pending envelopes stay for `take_leftovers` (the
+    /// caller hands them back as unapplied); `begin_turn` clears them.
     pub fn end_turn(&self) {
+        {
+            let mut s = self.state.lock().unwrap();
+            s.generation += 1;
+            s.turn_open = false;
+            s.patches.clear();
+            s.applied_patches.clear();
+            s.delivered.clear();
+            s.failed.clear();
+            s.checklists.clear();
+            s.goal_revisions.clear();
+            s.direction_changes.clear();
+            // Inside the state lock, as in begin_turn (residual B4).
+            self.generation_tx.send_replace(s.generation);
+        }
+        self.notify.notify_waiters();
         self.update_snapshot(|snap| {
             snap.running = false;
             snap.turn_id.clear();
@@ -819,43 +938,69 @@ impl SteerHub {
         });
     }
 
+    fn generation(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+
+    /// Stamp `env` with the turn it is being accepted for — generation and
+    /// session read atomically under the state lock (residual B4). Called
+    /// at `steer()` entry, before the running check, so a steer preempted
+    /// there and drained in a later turn/session is recognised as stale
+    /// instead of delivered. Any stamp the wire carried is overwritten.
+    /// Returns `(session_key, turn_open)`.
+    pub fn stamp(&self, env: &mut SteerEnvelope) -> (String, bool) {
+        let s = self.state.lock().unwrap();
+        env.generation = s.generation;
+        env.session_key = s.session_key.clone();
+        (s.session_key.clone(), s.turn_open)
+    }
+
     /// Hand a steer to the steer process. The first steer spawns it; later
     /// steers go to the same task (which restarts a running reading). The fast
     /// path answers at once without a task.
     pub fn submit(self: &Arc<Self>, env: SteerEnvelope) -> Option<SteerPatch> {
+        // The turn this steer belongs to is its stamp (residual B4), not
+        // whatever turn is current by the time submit runs: a steer
+        // preempted between steer() entry and here must not have its
+        // patch stored into the next turn. A stale stamp is dropped.
+        let generation = env.generation;
+        {
+            let s = self.state.lock().unwrap();
+            if !s.turn_open || s.generation != generation || s.session_key != env.session_key {
+                return None;
+            }
+        }
         let base = self.snapshot().base();
         if let Some(p) = fast_path(&env, &base) {
-            self.store_patch(p.clone());
-            return Some(p);
+            return self.store_patch(p, generation);
         }
         if self.model().is_none() {
             // No route known yet: nothing to interpret with. Verbatim delivery
             // still happens at the next safe point.
-            self.state.lock().unwrap().failed.insert(env.id.clone());
-            self.notify.notify_waiters();
+            self.mark_failed(&[env.id.clone()], generation);
             return None;
         }
         let mut slot = self.interpreter.lock().unwrap();
         if let Some(tx) = slot.as_ref() {
-            match tx.send(env) {
+            match tx.send((env, generation)) {
                 Ok(()) => return None,
                 Err(e) => {
                     // The task ended (runtime shut down): start a new one.
-                    let env = e.0;
+                    let (env, generation) = e.0;
                     let tx = self.spawn_interpreter();
-                    let _ = tx.send(env);
+                    let _ = tx.send((env, generation));
                     *slot = Some(tx);
                     return None;
                 }
             }
         }
         let tx = self.spawn_interpreter();
-        let _ = tx.send(env);
+        let _ = tx.send((env, generation));
         *slot = Some(tx);
         None
     }
 
-    fn spawn_interpreter(self: &Arc<Self>) -> mpsc::UnboundedSender<SteerEnvelope> {
+    fn spawn_interpreter(self: &Arc<Self>) -> mpsc::UnboundedSender<(SteerEnvelope, u64)> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.spawned.fetch_add(1, Ordering::SeqCst);
         let hub = Arc::downgrade(self);
@@ -863,12 +1008,25 @@ impl SteerHub {
         tx
     }
 
-    fn store_patch(&self, p: SteerPatch) {
-        let mut s = self.state.lock().unwrap();
-        for id in &p.steer_ids {
-            s.patches.insert(id.clone(), p.clone());
+    /// Store a patch only if the reading that produced it still belongs
+    /// to the current turn (B4). Before this the patch was stamped with
+    /// whatever generation was current at store time, so a reading that
+    /// raced `end_turn`/`begin_turn` landed in the next turn as if it
+    /// belonged there. A stale patch is dropped whole — not delivered,
+    /// not recorded in the inbox. Returns the stored patch.
+    fn store_patch(&self, mut p: SteerPatch, generation: u64) -> Option<SteerPatch> {
+        {
+            let mut s = self.state.lock().unwrap();
+            if !s.turn_open || s.generation != generation {
+                return None;
+            }
+            p.generation = generation;
+            p.session_key = s.session_key.clone();
+            p.turn_id = s.turn_id.clone();
+            for id in &p.steer_ids {
+                s.patches.insert(id.clone(), p.clone());
+            }
         }
-        drop(s);
         if let Some(db) = self.db_path() {
             if let Ok(conn) = Connection::open(&db) {
                 for id in &p.steer_ids {
@@ -881,12 +1039,15 @@ impl SteerHub {
             json!({"ids": p.steer_ids, "intent": p.intent.as_str(), "source": p.source}),
         );
         self.notify.notify_waiters();
+        Some(p)
     }
 
-    fn mark_failed(&self, ids: &[String]) {
+    fn mark_failed(&self, ids: &[String], generation: u64) {
         let mut s = self.state.lock().unwrap();
-        for id in ids {
-            s.failed.insert(id.clone());
+        if s.turn_open && s.generation == generation {
+            for id in ids {
+                s.failed.insert(id.clone());
+            }
         }
         drop(s);
         self.notify.notify_waiters();
@@ -925,26 +1086,45 @@ impl SteerHub {
 
     pub fn has_pending(&self) -> bool {
         let s = self.state.lock().unwrap();
-        !s.pending.is_empty() || s.patches.values().any(|p| !s.applied_patches.contains(&p.uid))
+        s.turn_open
+            && (!s.pending.is_empty()
+                || s.patches
+                    .values()
+                    .any(|p| p.generation == s.generation && !s.applied_patches.contains(&p.uid)))
     }
 
-    /// Envelopes the loop read from the channel go here first.
+    /// Envelopes the loop read from the channel go here first. Only an
+    /// envelope stamped for the current open turn (residual B4) becomes
+    /// pending; any other stamp — an earlier turn, another session, or a
+    /// closed turn — goes to `leftovers` to be handed back unapplied,
+    /// never delivered.
     pub fn enqueue(&self, envs: Vec<SteerEnvelope>) {
         if envs.is_empty() {
             return;
         }
         let mut s = self.state.lock().unwrap();
         for e in envs {
-            if !s.delivered.contains(&e.id) && !s.pending.iter().any(|p| p.id == e.id) {
+            if s.delivered.contains(&e.id)
+                || s.pending.iter().any(|p| p.id == e.id)
+                || s.leftovers.iter().any(|p| p.id == e.id)
+            {
+                continue;
+            }
+            if s.turn_open && e.generation == s.generation && e.session_key == s.session_key {
                 s.pending.push_back(e);
+            } else {
+                s.leftovers.push_back(e);
             }
         }
     }
 
-    /// Everything still pending, removed (turn ended before a safe point).
+    /// Everything still pending or rejected as stale, removed (turn ended
+    /// before a safe point, or the steer belonged to an earlier turn).
+    /// Stale steers come first: they are the older words.
     pub fn take_leftovers(&self) -> Vec<SteerEnvelope> {
         let mut s = self.state.lock().unwrap();
-        let out: Vec<SteerEnvelope> = s.pending.drain(..).collect();
+        let mut out: Vec<SteerEnvelope> = s.leftovers.drain(..).collect();
+        out.extend(s.pending.drain(..));
         for e in &out {
             s.delivered.insert(e.id.clone());
         }
@@ -960,10 +1140,27 @@ impl SteerHub {
         let mut d = Delivery::default();
         let mut events: Vec<(&'static str, Value)> = Vec::new();
         let mut s = self.state.lock().unwrap();
+        if !s.turn_open {
+            return d;
+        }
+        let generation = s.generation;
+        let session_key = s.session_key.clone();
         let mut keep: VecDeque<SteerEnvelope> = VecDeque::new();
         let pending: Vec<SteerEnvelope> = s.pending.drain(..).collect();
         for env in pending {
-            let patch = s.patches.get(&env.id).cloned();
+            // Residual B4: enqueue already checked the stamp; check again
+            // so no path can deliver a steer into the wrong turn/session.
+            if env.generation != generation || env.session_key != session_key {
+                if !s.leftovers.iter().any(|p| p.id == env.id) {
+                    s.leftovers.push_back(env);
+                }
+                continue;
+            }
+            let patch = s
+                .patches
+                .get(&env.id)
+                .filter(|p| p.generation == generation)
+                .cloned();
             let ready = force
                 || patch.is_some()
                 || s.failed.contains(&env.id)
@@ -1018,6 +1215,7 @@ impl SteerHub {
         let late: Vec<SteerPatch> = s
             .patches
             .values()
+            .filter(|p| p.generation == generation)
             .filter(|p| !s.applied_patches.contains(&p.uid))
             .filter(|p| p.steer_ids.iter().all(|id| s.delivered.contains(id)))
             .cloned()
@@ -1143,53 +1341,122 @@ impl SteerHub {
     }
 }
 
-async fn interpreter_task(hub: std::sync::Weak<SteerHub>, mut rx: mpsc::UnboundedReceiver<SteerEnvelope>) {
-    while let Some(first) = rx.recv().await {
-        let mut batch = vec![first];
-        let mut earlier: Option<String> = None;
+async fn interpreter_task(
+    hub: std::sync::Weak<SteerHub>,
+    mut rx: mpsc::UnboundedReceiver<(SteerEnvelope, u64)>,
+) {
+    // A batch handed over mid-reading for a newer generation (the old
+    // batch was dropped, B4) restarts here instead of recursing.
+    let mut pending: Option<(Vec<SteerEnvelope>, u64)> = None;
+    loop {
+        let (batch, generation) = match pending.take() {
+            Some(p) => p,
+            None => match rx.recv().await {
+                Some((first, generation)) => (vec![first], generation),
+                None => return,
+            },
+        };
+        pending = interpreter_batch(&hub, &mut rx, batch, generation).await;
+        if hub.upgrade().is_none() {
+            return;
+        }
+    }
+}
+
+/// Interpret one batch. Returns a fresh batch to restart with when a steer
+/// for a newer generation arrived mid-reading (the old batch is dropped,
+/// never merged into the new turn's reading — B4).
+async fn interpreter_batch(
+    hub: &std::sync::Weak<SteerHub>,
+    rx: &mut mpsc::UnboundedReceiver<(SteerEnvelope, u64)>,
+    mut batch: Vec<SteerEnvelope>,
+    batch_generation: u64,
+) -> Option<(Vec<SteerEnvelope>, u64)> {
+    let mut earlier: Option<String> = None;
+    loop {
+        let h = hub.upgrade()?;
+        // Envelopes of a finished turn are dropped, never interpreted
+        // into the next one (B4).
+        if h.generation() != batch_generation {
+            return None;
+        }
+        let ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
+        let Some(model) = h.model() else {
+            h.mark_failed(&ids, batch_generation);
+            return None;
+        };
+        let snap = h.snapshot();
+        let base = snap.base();
+        // Subscribe BEFORE checking the generation, then verify the watched
+        // value still is this batch's generation: a turn that ended between
+        // submit and here must not start a reading, and one that ends
+        // during it aborts it below (R-40/B4). A watch BEHIND the state
+        // generation is not staleness — begin_turn is still publishing
+        // (residual B4) — so wait for it to catch up instead of dropping
+        // a valid batch; only a state generation that moved on drops it.
+        let mut generation_rx = h.generation_tx.subscribe();
         loop {
-            let Some(h) = hub.upgrade() else { return };
-            let ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
-            let Some(model) = h.model() else {
-                h.mark_failed(&ids);
+            if *generation_rx.borrow() == batch_generation {
                 break;
-            };
-            let snap = h.snapshot();
-            let base = snap.base();
-            let user = interpreter_prompt(&snap, &batch, earlier.as_deref());
-            h.requests.fetch_add(1, Ordering::SeqCst);
-            h.emit("steer.interpreting", json!({"ids": ids}));
-            drop(h);
-            let call = model(INTERPRETER_SYSTEM.to_string(), user.clone(), 600);
-            tokio::pin!(call);
-            tokio::select! {
-                res = &mut call => {
-                    let Some(h) = hub.upgrade() else { return };
-                    match res.ok().and_then(|t| parse_patch(&t, &ids, &base)) {
-                        Some(p) => h.store_patch(p),
-                        None => h.mark_failed(&ids),
-                    }
-                    break;
+            }
+            if h.generation() != batch_generation {
+                return None;
+            }
+            if generation_rx.changed().await.is_err() {
+                return None;
+            }
+        }
+        let user = interpreter_prompt(&snap, &batch, earlier.as_deref());
+        h.requests.fetch_add(1, Ordering::SeqCst);
+        h.emit("steer.interpreting", json!({"ids": ids}));
+        drop(h);
+        let call = model(INTERPRETER_SYSTEM.to_string(), user.clone(), 600);
+        tokio::pin!(call);
+        tokio::select! {
+            // Generation first: if the turn ended and the model answered
+            // in the same instant, the answer is stale.
+            biased;
+            _ = generation_rx.changed() => {
+                if *generation_rx.borrow() != batch_generation {
+                    // Turn ended (or a new one began): drop the reading
+                    // and the whole batch. The verbatim steers were the
+                    // loop's to deliver or hand back as unapplied;
+                    // nothing is stored.
+                    return None;
                 }
-                next = rx.recv() => {
-                    let Some(next) = next else { return };
-                    // A second steer: stop the running reading, save what it
-                    // had (the earlier steers and the request), ask again with
-                    // the old work plus the new steer.
-                    let Some(h) = hub.upgrade() else { return };
-                    if let Some(db) = h.db_path() {
-                        if let Ok(conn) = Connection::open(&db) {
-                            for id in &ids {
-                                let _ = inbox_set_status(&conn, id, "reinterpreting");
-                            }
+                continue;
+            }
+            res = &mut call => {
+                let h = hub.upgrade()?;
+                match res.ok().and_then(|t| parse_patch(&t, &ids, &base)) {
+                    Some(p) => {
+                        h.store_patch(p, batch_generation);
+                    }
+                    None => h.mark_failed(&ids, batch_generation),
+                }
+                return None;
+            }
+            next = rx.recv() => {
+                let (next, next_generation) = next?;
+                if next_generation != batch_generation {
+                    return Some((vec![next], next_generation));
+                }
+                // A second steer: stop the running reading, save what it
+                // had (the earlier steers and the request), ask again with
+                // the old work plus the new steer.
+                let h = hub.upgrade()?;
+                if let Some(db) = h.db_path() {
+                    if let Ok(conn) = Connection::open(&db) {
+                        for id in &ids {
+                            let _ = inbox_set_status(&conn, id, "reinterpreting");
                         }
                     }
-                    h.emit("steer.restarted", json!({"ids": ids, "by": next.id}));
-                    let saved: Vec<String> = batch.iter().map(|e| format!("- {}: {}", e.id, e.text)).collect();
-                    earlier = Some(saved.join("\n"));
-                    batch.push(next);
-                    continue;
                 }
+                h.emit("steer.restarted", json!({"ids": ids, "by": next.id}));
+                let saved: Vec<String> = batch.iter().map(|e| format!("- {}: {}", e.id, e.text)).collect();
+                earlier = Some(saved.join("\n"));
+                batch.push(next);
+                continue;
             }
         }
     }

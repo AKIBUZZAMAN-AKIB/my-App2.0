@@ -827,6 +827,12 @@ impl SubagentRunner for EngineRunner {
         if let Ok(conn) = crate::db::open_db(&self.config.db_path) {
             let _ = crate::db::clear_session(&conn, session_key);
         }
+        // Its `.context/` mirror folder goes too (R-28): the notes/strategy
+        // files are copies of the deleted chat.
+        let _ = crate::context_tree::mirror::remove_session(
+            &self.config.workspace_path,
+            session_key,
+        );
         // `clear_session` deleted the turn memory and its queued jobs; stop a
         // background summary that is still running for it, as the main chat
         // does on memory.reset / rewind.
@@ -1390,9 +1396,13 @@ impl SubagentManager {
     /// Like `set_settings`, and also returns the keys whose values were
     /// rejected (the others still apply).
     pub fn set_settings_report(self: &Arc<Self>, patch: &Value) -> (SubagentSettings, Vec<String>) {
-        let (next, rejected) = self.settings().merged(patch);
-        *self.settings.lock().unwrap() = next.clone();
-        fs_write_json(&self.state_dir.join("settings.json"), &next);
+        let (next, rejected) = {
+            let mut current = self.settings.lock().unwrap();
+            let (next, rejected) = current.merged(patch);
+            *current = next.clone();
+            fs_write_json(&self.state_dir.join("settings.json"), &next);
+            (next, rejected)
+        };
         next.apply_scheduler();
         // A higher parallel limit lets queued runs start now.
         self.pump();
@@ -1671,9 +1681,212 @@ impl SubagentManager {
         Some(r.clone())
     }
 
+    /// Purge a deleted attachment from sub-agent copies outside the database
+    /// (R-29): record task/result/error text, branch transcripts, logs,
+    /// per-name memory files, asks and comms — every JSON/JSONL file in the
+    /// state dir is rewritten through the same rules. Returns files changed.
+    ///
+    /// B1: the files backed by an in-memory struct (registry, asks, comms,
+    /// titles, settings, allows) are purged in the struct under its lock
+    /// and persisted from there — never rewritten on disk and then reloaded
+    /// over newer in-memory state. Every other file is read, rewritten and
+    /// written back inside its per-path writer lock, so a concurrent
+    /// writer's newer snapshot cannot be clobbered by a stale purge copy.
+    pub fn purge_attachment(&self, spec: &crate::attachment_purge::PurgeSpec) -> usize {
+        use crate::attachment_purge::{rewrite_any_text, rewrite_json_value};
+        let mut changed_files = 0usize;
+        // Whether the on-disk copy of `path` holds a purged copy (for the
+        // changed count when the struct itself was already clean).
+        let disk_dirty = |path: &Path| -> bool {
+            std::fs::read_to_string(path)
+                .map(|text| matches!(rewrite_any_text(&text, spec), Ok(Some(_))))
+                .unwrap_or(false)
+        };
+        // Purge one struct in place; true when it changed. The caller holds
+        // the struct's lock and persists from the struct afterwards.
+        fn purge_struct<T>(value: &mut T, spec: &crate::attachment_purge::PurgeSpec) -> bool
+        where
+            T: Serialize + for<'de> Deserialize<'de>,
+        {
+            let Ok(mut v) = serde_json::to_value(&*value) else {
+                return false;
+            };
+            match rewrite_json_value(&mut v, spec) {
+                Ok(true) => match serde_json::from_value::<T>(v) {
+                    Ok(next) => {
+                        *value = next;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                _ => false,
+            }
+        }
+
+        {
+            let mut recs = self.records.lock().unwrap();
+            let mut changed = false;
+            for r in recs.iter_mut() {
+                for field in [
+                    &mut r.task,
+                    r.result.get_or_insert_with(String::new),
+                    r.error.get_or_insert_with(String::new),
+                ] {
+                    if let Ok(Some(next)) = rewrite_any_text(field, spec) {
+                        *field = next;
+                        changed = true;
+                    }
+                }
+                if r.result.as_deref() == Some("") {
+                    r.result = None;
+                }
+                if r.error.as_deref() == Some("") {
+                    r.error = None;
+                }
+            }
+            drop(recs);
+            let registry = self.state_dir.join("registry.json");
+            if changed || disk_dirty(&registry) {
+                // Persist from the (purged) records either way, so a copy
+                // that only existed on disk is overwritten too.
+                self.persist();
+                changed_files += 1;
+            }
+        }
+        {
+            let path = self.state_dir.join("session_asks.json");
+            let mut asks = self.asks.lock().unwrap();
+            let dirty = disk_dirty(&path);
+            if purge_struct(&mut *asks, spec) || dirty {
+                fs_write_json(&path, &*asks);
+                changed_files += 1;
+            }
+        }
+        {
+            let mut store = self.comms_store.lock().unwrap();
+            if store.purge_attachment(spec) {
+                changed_files += 1;
+            }
+        }
+        {
+            let path = self.state_dir.join("session_titles.json");
+            let mut titles = self.titles.lock().unwrap();
+            let dirty = disk_dirty(&path);
+            if purge_struct(&mut *titles, spec) || dirty {
+                fs_write_json(&path, &*titles);
+                changed_files += 1;
+            }
+        }
+        {
+            let path = self.state_dir.join("settings.json");
+            let mut settings = self.settings.lock().unwrap();
+            let dirty = disk_dirty(&path);
+            if purge_struct(&mut *settings, spec) || dirty {
+                *settings = settings.clone().clamped();
+                fs_write_json(&path, &*settings);
+                changed_files += 1;
+            }
+        }
+        {
+            let path = self.state_dir.join(allows::SESSION_ALLOWS_FILE);
+            let mut allows = self.session_allows.lock().unwrap();
+            let dirty = disk_dirty(&path);
+            if purge_struct(&mut *allows, spec) || dirty {
+                fs_write_json(&path, &*allows);
+                changed_files += 1;
+            }
+        }
+
+        // Everything else in the state dir (branches, logs, memory files,
+        // templates, workflows…): read-modify-write under the per-path lock.
+        // The struct-backed files above are skipped at the root; a same-named
+        // file in a subdirectory is still walked.
+        const STRUCT_FILES: &[&str] = &[
+            "registry.json",
+            "session_asks.json",
+            channels::COMMS_FILE,
+            "session_titles.json",
+            "settings.json",
+            allows::SESSION_ALLOWS_FILE,
+        ];
+        fn walk(
+            dir: &Path,
+            root: &Path,
+            spec: &crate::attachment_purge::PurgeSpec,
+            changed: &mut usize,
+        ) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, root, spec, changed);
+                    continue;
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if !(name.ends_with(".json") || name.ends_with(".jsonl")) {
+                    continue;
+                }
+                if dir == root && STRUCT_FILES.contains(&name.as_ref()) {
+                    continue;
+                }
+                let wrote = crate::json_store::with_path_lock(&path, || {
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        return false;
+                    };
+                    match crate::attachment_purge::rewrite_any_text(&text, spec) {
+                        Ok(Some(next)) => {
+                            crate::json_store::write_atomic_locked(&path, next.as_bytes())
+                                .is_ok()
+                        }
+                        _ => false,
+                    }
+                });
+                if wrote {
+                    *changed += 1;
+                }
+            }
+        }
+        walk(&self.state_dir, &self.state_dir, spec, &mut changed_files);
+        changed_files
+    }
+
+    /// Drop the per-session sidecar entries of a deleted chat (R-28): its
+    /// title, ask-session records naming it, and its "always allow" list.
+    /// Not used on retry — that chat continues under the same key.
+    fn forget_session_sidecars(&self, session_key: &str) {
+        {
+            let mut titles = self.titles.lock().unwrap();
+            if titles.remove(session_key).is_some() {
+                fs_write_json(&self.state_dir.join("session_titles.json"), &*titles);
+            }
+        }
+        {
+            let mut asks = self.asks.lock().unwrap();
+            let before = asks.len();
+            asks.retain(|a| {
+                a.caller_session_key != session_key && a.target_session_key != session_key
+            });
+            if asks.len() != before {
+                fs_write_json(&self.state_dir.join("session_asks.json"), &*asks);
+            }
+        }
+        {
+            let mut allows = self.session_allows.lock().unwrap();
+            if allows.remove(session_key).is_some() {
+                fs_write_json(
+                    &self.state_dir.join(allows::SESSION_ALLOWS_FILE),
+                    &*allows,
+                );
+            }
+        }
+    }
+
     fn persist(&self) {
         let max_kept = self.settings.lock().unwrap().max_kept as usize;
-        let snapshot = {
+        let mut pruned: Vec<String> = Vec::new();
+        {
             let mut recs = self.records.lock().unwrap();
             while recs.len() > max_kept {
                 match recs.iter().position(|r| !r.is_active()) {
@@ -1682,13 +1895,28 @@ impl SubagentManager {
                         self.runner.clear(&old.session_key);
                         self.remove_log(&old.id);
                         self.remove_branches(&old.id);
+                        pruned.push(old.session_key);
                     }
                     None => break,
                 }
             }
-            recs.clone()
-        };
-        fs_write_json(&self.state_dir.join("registry.json"), &snapshot);
+        }
+        for key in &pruned {
+            self.forget_session_sidecars(key);
+        }
+        // Snapshot-and-write under the registry's writer lock (R-13): a
+        // persist that started earlier must not land its stale snapshot
+        // after a newer one and silently drop records.
+        let registry = self.state_dir.join("registry.json");
+        crate::json_store::with_path_lock(&registry, || {
+            let current: Vec<SubagentRecord> = {
+                let recs = self.records.lock().unwrap();
+                recs.clone()
+            };
+            if let Ok(bytes) = serde_json::to_vec_pretty(&current) {
+                let _ = crate::json_store::write_atomic_locked(&registry, &bytes);
+            }
+        });
     }
 
     // ── Tool definitions and prompts ─────────────────────────────────────
@@ -3171,6 +3399,7 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
             return Err("It is still running. Stop it first.".into());
         }
         self.runner.clear(&rec.session_key);
+        self.forget_session_sidecars(&rec.session_key);
         self.remove_log(id);
         self.remove_branches(id);
         self.records.lock().unwrap().retain(|r| r.id != id);
@@ -3548,9 +3777,14 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
     fn memory_write(&self, name: &str, f: impl FnOnce(&mut Vec<MemoryEntry>)) {
         let _g = self.memory_lock.lock().unwrap();
         let path = self.memory_path(name);
-        let mut entries: Vec<MemoryEntry> = fs_read_json(&path).unwrap_or_default();
-        f(&mut entries);
-        fs_write_json(&path, &entries);
+        // Path lock too (B1): the purge walk rewrites memory files under
+        // it, so the read here cannot snapshot pre-purge content and
+        // write it back over the purge.
+        crate::json_store::with_path_lock(&path, || {
+            let mut entries: Vec<MemoryEntry> = fs_read_json(&path).unwrap_or_default();
+            f(&mut entries);
+            crate::json_store::write_json_locked(&path, &entries);
+        });
     }
 
     pub fn memory_store(&self, name: &str, key: &str, text: &str, metadata: Option<Value>) {
@@ -4022,22 +4256,16 @@ fn last_assistant_text(messages: &[Message]) -> Option<String> {
         .map(|m| m.text())
 }
 
+/// Read a JSON state file (R-13): a corrupt file is quarantined with its
+/// bytes preserved, never silently loaded as empty and overwritten.
 fn fs_read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+    crate::json_store::read_json(path)
 }
 
+/// Write a JSON state file atomically (unique tmp + fsync + rename),
+/// serialized per path (R-13).
 fn fs_write_json<T: Serialize>(path: &Path, value: &T) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
-    }
+    crate::json_store::write_json(path, value);
 }
 
 // ── Event interception ─────────────────────────────────────────────────────
@@ -9150,5 +9378,211 @@ mod tests {
             .handle_app_request(&json!({"action": "groups"}), &env, None)
             .unwrap();
         assert!(groups.to_string().contains("gather"), "{groups}");
+    }
+
+    /// R-13: a corrupt registry is quarantined, not silently loaded as empty
+    /// and then overwritten; concurrent writers never leave a torn file.
+    #[test]
+    fn r13_corrupt_json_is_quarantined_and_writes_are_atomic() {
+        let dir = std::env::temp_dir().join(format!("r13-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("registry.json");
+        std::fs::write(&path, b"[{\"id\": \"keep-me\"},").unwrap();
+        let loaded: Option<Vec<Value>> = fs_read_json(&path);
+        assert!(loaded.is_none());
+        let quarantined: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("corrupt"))
+            .collect();
+        assert_eq!(quarantined.len(), 1, "corrupt file not quarantined: {quarantined:?}");
+        let kept = std::fs::read_to_string(dir.join(&quarantined[0])).unwrap();
+        assert!(kept.contains("keep-me"), "quarantine lost the original bytes");
+        // A later persist writes a fresh valid file; the quarantine stays.
+        fs_write_json(&path, &vec![json!({"id": "new"})]);
+        let back: Vec<Value> = fs_read_json(&path).unwrap();
+        assert_eq!(back[0]["id"], "new");
+        assert!(dir.join(&quarantined[0]).exists());
+
+        // Concurrent writers to the same path: the file is always one whole
+        // snapshot, never an interleave of two.
+        let path2 = dir.join("race.json");
+        let mut handles = Vec::new();
+        for n in 0..8 {
+            let p = path2.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25 {
+                    fs_write_json(&p, &json!({"writer": n, "i": i, "pad": "x".repeat(4096)}));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let v: Value = fs_read_json(&path2).expect("raced file must stay valid JSON");
+        assert!(v["writer"].as_u64().unwrap() < 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B1: file-copy purge reaches pretty-printed JSON files, and the
+    /// reload afterwards must not drop newer in-memory state (titles added
+    /// since the file was written) or resurrect the purged text.
+    #[test]
+    fn purge_attachment_reaches_pretty_files_and_keeps_newer_memory() {
+        let (mgr, _script, _app, _env, dir) = setup();
+        let attached = "<attached_file name=\"a.txt\">\nFILESECRET\n</attached_file>";
+        // A pretty branch transcript on disk.
+        let branches = dir.join("branches");
+        std::fs::create_dir_all(&branches).unwrap();
+        std::fs::write(
+            branches.join("x.json"),
+            serde_json::to_string_pretty(&json!([{"note": attached}])).unwrap(),
+        )
+        .unwrap();
+        // Titles: the file holds the secret, memory holds a newer title the
+        // file does not have yet.
+        std::fs::write(
+            dir.join("session_titles.json"),
+            serde_json::to_string_pretty(&json!({"chat-old": attached})).unwrap(),
+        )
+        .unwrap();
+        mgr.titles
+            .lock()
+            .unwrap()
+            .insert("chat-new".into(), "Newer title".into());
+        // Asks in memory hold the secret too.
+        mgr.asks.lock().unwrap().push(AskRecord {
+            id: "ask1".into(),
+            caller_session_key: "chat-new".into(),
+            target_session_key: "chat-old".into(),
+            target_title: "t".into(),
+            message: attached.into(),
+            reply: String::new(),
+            status: "done".into(),
+            tokens: 0,
+            origin: "test".into(),
+            started_at: 0,
+            finished_at: 0,
+        });
+
+        mgr.purge_attachment(&crate::attachment_purge::PurgeSpec {
+            name: Some("a.txt".into()),
+            ..Default::default()
+        });
+
+        let branch = std::fs::read_to_string(branches.join("x.json")).unwrap();
+        assert!(!branch.contains("FILESECRET"), "pretty branch file kept the secret: {branch}");
+        let titles_file = std::fs::read_to_string(dir.join("session_titles.json")).unwrap();
+        assert!(!titles_file.contains("FILESECRET"), "titles file kept the secret");
+        let titles = mgr.session_titles();
+        assert_eq!(
+            titles.get("chat-new").map(String::as_str),
+            Some("Newer title"),
+            "purge reload dropped newer in-memory titles: {titles:?}"
+        );
+        assert!(
+            !titles.values().any(|t| t.contains("FILESECRET")),
+            "in-memory titles kept the secret"
+        );
+        assert!(
+            !mgr.ask_history().iter().any(|a| a.message.contains("FILESECRET")),
+            "in-memory asks kept the secret"
+        );
+        let asks_file = std::fs::read_to_string(dir.join("session_asks.json")).unwrap();
+        assert!(!asks_file.contains("FILESECRET"), "asks file kept the secret");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Residual B1: remove_branches/remove_log deleted without the
+    /// per-path writer lock, so a purge rewrite holding the lock could
+    /// write the deleted file back afterwards. Both removals must wait
+    /// for the lock.
+    #[tokio::test]
+    async fn remove_branches_and_log_wait_for_the_path_lock() {
+        let (mgr, _script, _app, env, dir) = setup();
+        let rec = mgr.spawn(0, spec("first"), &env).unwrap();
+        mgr.wait_for(std::slice::from_ref(&rec.id), None, Duration::from_secs(2))
+            .await;
+        mgr.archive_branch(&rec.id, 0, vec![Message::user("old")], "edit");
+        mgr.append_log(&rec.id, "test.event", &rec, &json!({}));
+        let branches_path = dir.join("branches").join(format!("{}.json", rec.id));
+        let log_path = dir
+            .join("logs")
+            .join(format!("{}.jsonl", rec.id.replace('_', "-")));
+        assert!(branches_path.exists() && log_path.exists());
+
+        let mgr2 = mgr.clone();
+        let id = rec.id.clone();
+        let handle = crate::json_store::with_path_lock(&branches_path, || {
+            crate::json_store::with_path_lock(&log_path, || {
+                let handle = std::thread::spawn(move || {
+                    mgr2.remove_branches(&id);
+                    mgr2.remove_log(&id);
+                });
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(
+                    branches_path.exists(),
+                    "branches file deleted while its writer lock was held"
+                );
+                assert!(
+                    log_path.exists(),
+                    "log file deleted while its writer lock was held"
+                );
+                handle
+            })
+        });
+        handle.join().unwrap();
+        assert!(!branches_path.exists() && !log_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Residual B1: restore_branch read the branches file outside the
+    /// path lock, so a purge rewrite landing between its read and its
+    /// write was overwritten by the stale list (the purged file came
+    /// back). The whole read-modify-write must hold the lock.
+    #[tokio::test]
+    async fn restore_branch_does_not_overwrite_a_purge_rewrite() {
+        let (mgr, _script, _app, env, dir) = setup();
+        let rec = mgr.spawn(0, spec("first"), &env).unwrap();
+        mgr.wait_for(std::slice::from_ref(&rec.id), None, Duration::from_secs(2))
+            .await;
+        let secret = "<attached_file name=\"a.txt\">\nRESTORESECRET\n</attached_file>";
+        let mk = |id: &str, text: &str| branches::Branch {
+            id: id.into(),
+            turn: 0,
+            reason: "edit".into(),
+            created_at: 0,
+            messages: vec![Message::user(text)],
+        };
+        let branches_path = dir.join("branches").join(format!("{}.json", rec.id));
+        std::fs::create_dir_all(branches_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &branches_path,
+            serde_json::to_string_pretty(&vec![mk("v-chosen", "old"), mk("v-other", secret)])
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Hold the lock as the purge walk does; while holding it, spawn
+        // the restore, then land the purge rewrite and release.
+        let mgr2 = mgr.clone();
+        let id = rec.id.clone();
+        let purged =
+            serde_json::to_string_pretty(&vec![mk("v-chosen", "old"), mk("v-other", "[removed]")])
+                .unwrap();
+        let handle = crate::json_store::with_path_lock(&branches_path, || {
+            let handle = std::thread::spawn(move || mgr2.restore_branch(&id, "v-chosen"));
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::write(&branches_path, &purged).unwrap();
+            handle
+        });
+        handle.join().unwrap().unwrap();
+        let after = std::fs::read_to_string(&branches_path).unwrap();
+        assert!(
+            !after.contains("RESTORESECRET"),
+            "restore overwrote the purge rewrite with its stale list: {after}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

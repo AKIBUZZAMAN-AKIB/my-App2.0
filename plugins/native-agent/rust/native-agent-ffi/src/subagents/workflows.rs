@@ -894,6 +894,19 @@ impl SubagentManager {
     ) -> Result<(Workflow, Vec<String>), String> {
         let warnings = normalize_workflow(&mut wf)?;
         let _g = file_lock().lock().unwrap();
+        // Path lock inside file_lock (B1): the purge walk rewrites this
+        // file under the path lock, so the read cannot go stale.
+        crate::json_store::with_path_lock(&self.workflows_path(), || {
+            self.save_workflow_locked(wf, session_key, warnings)
+        })
+    }
+
+    fn save_workflow_locked(
+        &self,
+        mut wf: Workflow,
+        session_key: &str,
+        warnings: Vec<String>,
+    ) -> Result<(Workflow, Vec<String>), String> {
         let mut all: Vec<Workflow> = fs_read_json(&self.workflows_path()).unwrap_or_default();
         let now = now_ms();
         if wf.id.trim().is_empty() {
@@ -917,7 +930,7 @@ impl SubagentManager {
             }
             all.push(wf.clone());
         }
-        fs_write_json(&self.workflows_path(), &all);
+        crate::json_store::write_json_locked(&self.workflows_path(), &all);
         Ok((wf, warnings))
     }
 
@@ -926,9 +939,12 @@ impl SubagentManager {
             return false;
         };
         let _g = file_lock().lock().unwrap();
-        let mut all: Vec<Workflow> = fs_read_json(&self.workflows_path()).unwrap_or_default();
-        all.retain(|w| w.id != wf.id);
-        fs_write_json(&self.workflows_path(), &all);
+        crate::json_store::with_path_lock(&self.workflows_path(), || {
+            let mut all: Vec<Workflow> =
+                fs_read_json(&self.workflows_path()).unwrap_or_default();
+            all.retain(|w| w.id != wf.id);
+            crate::json_store::write_json_locked(&self.workflows_path(), &all);
+        });
         true
     }
 
@@ -960,16 +976,18 @@ impl SubagentManager {
     fn store_run(&self, run: &WorkflowRun, app: &Option<Arc<dyn NativeEventCallback>>) {
         {
             let _g = file_lock().lock().unwrap();
-            let mut runs: Vec<WorkflowRun> =
-                fs_read_json(&self.workflow_runs_path()).unwrap_or_default();
-            if let Some(r) = runs.iter_mut().find(|r| r.id == run.id) {
-                *r = run.clone();
-            } else {
-                runs.push(run.clone());
-            }
-            runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-            runs.truncate(RUNS_KEPT);
-            fs_write_json(&self.workflow_runs_path(), &runs);
+            crate::json_store::with_path_lock(&self.workflow_runs_path(), || {
+                let mut runs: Vec<WorkflowRun> =
+                    fs_read_json(&self.workflow_runs_path()).unwrap_or_default();
+                if let Some(r) = runs.iter_mut().find(|r| r.id == run.id) {
+                    *r = run.clone();
+                } else {
+                    runs.push(run.clone());
+                }
+                runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+                runs.truncate(RUNS_KEPT);
+                crate::json_store::write_json_locked(&self.workflow_runs_path(), &runs);
+            });
         }
         let cb = app
             .clone()

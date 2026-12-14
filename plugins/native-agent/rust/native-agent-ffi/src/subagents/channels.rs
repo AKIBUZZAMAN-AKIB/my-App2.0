@@ -725,6 +725,41 @@ impl CommsStore {
             fs_write_json(&self.path, self);
         }
     }
+
+    /// Purge a deleted attachment from the store in place and persist from
+    /// the struct (B1: never reload the file over newer in-memory comms
+    /// state). The caller holds the comms lock, as every writer does.
+    /// True when the struct or its on-disk copy held the purged file.
+    pub(super) fn purge_attachment(
+        &mut self,
+        spec: &crate::attachment_purge::PurgeSpec,
+    ) -> bool {
+        let disk_dirty = !self.path.as_os_str().is_empty()
+            && std::fs::read_to_string(&self.path)
+                .map(|text| {
+                    matches!(
+                        crate::attachment_purge::rewrite_any_text(&text, spec),
+                        Ok(Some(_))
+                    )
+                })
+                .unwrap_or(false);
+        let mut changed = false;
+        if let Ok(mut v) = serde_json::to_value(&*self) {
+            if matches!(crate::attachment_purge::rewrite_json_value(&mut v, spec), Ok(true)) {
+                if let Ok(mut next) = serde_json::from_value::<CommsStore>(v) {
+                    next.path = self.path.clone();
+                    *self = next;
+                    changed = true;
+                }
+            }
+        }
+        if changed || disk_dirty {
+            self.save();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// An open request (request_peer, or a debate round the engine runs).

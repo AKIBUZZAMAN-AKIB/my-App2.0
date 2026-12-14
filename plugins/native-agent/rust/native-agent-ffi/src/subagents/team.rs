@@ -102,13 +102,22 @@ impl SubagentManager {
         fs_read_json::<Vec<SubagentTemplate>>(&self.templates_path()).unwrap_or_default()
     }
 
+    /// Caller holds the templates path lock (read-modify-write, R-13).
     fn write_templates(&self, list: &[SubagentTemplate]) {
-        fs_write_json(&self.templates_path(), &list);
+        crate::json_store::write_json_locked(&self.templates_path(), &list);
+    }
+
+    fn with_templates_lock<T>(&self, f: impl FnOnce() -> T) -> T {
+        crate::json_store::with_path_lock(&self.templates_path(), f)
     }
 
     /// Templates saved under the old 200k default cap fall back to the
     /// current default (no cap) instead. Run once, with the settings migration.
     pub(super) fn migrate_legacy_template_budgets(&self) {
+        self.with_templates_lock(|| self.migrate_legacy_template_budgets_locked())
+    }
+
+    fn migrate_legacy_template_budgets_locked(&self) {
         let mut list = self.templates();
         let mut changed = false;
         for t in list
@@ -171,6 +180,14 @@ impl SubagentManager {
             t.extends = None;
         }
         let now = now_ms();
+        self.with_templates_lock(|| self.save_template_locked(t, now))
+    }
+
+    fn save_template_locked(
+        &self,
+        mut t: SubagentTemplate,
+        now: i64,
+    ) -> Result<SubagentTemplate, String> {
         let mut list = self.templates();
         match list.iter_mut().find(|x| x.name == t.name) {
             Some(existing) => {
@@ -196,14 +213,16 @@ impl SubagentManager {
     }
 
     pub fn delete_template(&self, name: &str) -> bool {
-        let mut list = self.templates();
-        let before = list.len();
-        list.retain(|t| t.name != name);
-        let removed = list.len() != before;
-        if removed {
-            self.write_templates(&list);
-        }
-        removed
+        self.with_templates_lock(|| {
+            let mut list = self.templates();
+            let before = list.len();
+            list.retain(|t| t.name != name);
+            let removed = list.len() != before;
+            if removed {
+                self.write_templates(&list);
+            }
+            removed
+        })
     }
 
     /// A template with its `extends` chain resolved (child fields win).
@@ -290,11 +309,13 @@ impl SubagentManager {
         if t.shareable && spec.shareable.is_none() {
             spec.shareable = Some(true);
         }
-        let mut list = self.templates();
-        if let Some(x) = list.iter_mut().find(|x| x.name == t.name) {
-            x.uses += 1;
-            self.write_templates(&list);
-        }
+        self.with_templates_lock(|| {
+            let mut list = self.templates();
+            if let Some(x) = list.iter_mut().find(|x| x.name == t.name) {
+                x.uses += 1;
+                self.write_templates(&list);
+            }
+        });
         Ok(())
     }
 

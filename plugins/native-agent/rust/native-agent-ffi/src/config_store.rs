@@ -23,16 +23,29 @@ pub fn persist_config(config: &InitConfig, path: &str) -> Result<(), NativeAgent
     // then on — and there is no UI in that path to surface the error or repair
     // it. temp-file + rename makes the destination either the old content or
     // the new one, never a mix.
-    let tmp = format!("{}.tmp", path);
-    fs::write(&tmp, &json)?;
-    if let Err(err) = fs::rename(&tmp, config_path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.into());
-    }
+    crate::json_store::write_atomic(config_path, &json)?;
     Ok(())
 }
 
 pub fn load_persisted_config(path: &str) -> Result<InitConfig, NativeAgentError> {
+    for _ in 0..3 {
+        let json = fs::read(path)?;
+        match serde_json::from_slice(&json) {
+            Ok(config) => return Ok(config),
+            Err(e) => {
+                // Preserve the damaged bytes instead of letting the next
+                // persist overwrite them silently (R-13). Quarantine only
+                // moves those exact bytes (B5); if a fresh config landed
+                // meanwhile, read that instead of failing.
+                if crate::json_store::quarantine(Path::new(path), &e.to_string(), &json)
+                    .is_some()
+                    || fs::read(path).map(|b| b == json).unwrap_or(false)
+                {
+                    return Err(e.into());
+                }
+            }
+        }
+    }
     let json = fs::read(path)?;
     Ok(serde_json::from_slice(&json)?)
 }

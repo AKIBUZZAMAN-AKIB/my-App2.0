@@ -90,7 +90,7 @@ fn a_late_patch_becomes_a_patch_note_and_is_applied_once() {
     assert_eq!(d.delivered.len(), 1);
     let mut p = parse_patch(r#"{"intent":"Amend","goal_edit":"arm64 build"}"#, &[env.id.clone()], &PatchBase::default()).unwrap();
     p.source = "model".into();
-    hub.store_patch(p);
+    hub.store_patch(p, hub.generation());
     let d = hub.take_deliverable(&SafePoint::BetweenTools, false);
     assert_eq!(d.patches.len(), 1);
     assert!(d.redirect.is_some());
@@ -105,8 +105,8 @@ fn new_task_and_question_do_not_enter_the_running_turn() {
     let a = SteerEnvelope::new("also book me a flight to Dhaka tomorrow morning");
     let b = SteerEnvelope::new("how far along are you with the tests?");
     hub.enqueue(vec![a.clone(), b.clone()]);
-    hub.store_patch(parse_patch(r#"{"intent":"NewTask"}"#, &[a.id.clone()], &PatchBase::default()).unwrap());
-    hub.store_patch(parse_patch(r#"{"intent":"Question","answer":"step 3 of 5"}"#, &[b.id.clone()], &PatchBase::default()).unwrap());
+    hub.store_patch(parse_patch(r#"{"intent":"NewTask"}"#, &[a.id.clone()], &PatchBase::default()).unwrap(), hub.generation());
+    hub.store_patch(parse_patch(r#"{"intent":"Question","answer":"step 3 of 5"}"#, &[b.id.clone()], &PatchBase::default()).unwrap(), hub.generation());
     let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
     assert!(d.messages.is_empty());
     assert!(!hub.has_pending());
@@ -304,4 +304,235 @@ fn the_interpreter_prompt_manages_its_own_window() {
     small.subagents = vec!["sa_1 (tester): run the tests".into()];
     let p = interpreter_prompt(&small, &[SteerEnvelope::new("tell the tester to skip e2e")], None);
     assert!(p.contains("user: build the app") && p.contains("sa_1 (tester)"));
+}
+
+// ── R-40 regression: a patch belongs to one turn of one session ─────────────
+
+#[test]
+fn a_cancel_steer_does_not_poison_later_turns_or_other_sessions() {
+    let hub = Arc::new(SteerHub::new());
+    hub.set_grace_ms(0);
+    hub.begin_turn("chat-a");
+    let mut env = SteerEnvelope::new("stop");
+    hub.stamp(&mut env);
+    // Fast path stores the Cancel patch at once.
+    assert!(hub.submit(env.clone()).is_some());
+    hub.enqueue(vec![env]);
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
+    assert!(d.cancel, "the stop steer cancels its own turn");
+    hub.end_turn();
+    // The next turn — same chat, then another chat — runs normally.
+    for key in ["chat-a", "chat-b"] {
+        hub.begin_turn(key);
+        assert!(!hub.has_pending(), "nothing from the old turn is pending in {key}");
+        let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
+        assert!(!d.cancel, "old Cancel steer cancelled a fresh turn in {key}");
+        assert!(d.messages.is_empty() && d.patches.is_empty());
+        hub.end_turn();
+    }
+}
+
+#[test]
+fn an_amend_patch_is_applied_once_not_on_every_later_turn() {
+    let hub = SteerHub::new();
+    hub.set_grace_ms(0);
+    hub.begin_turn("chat-a");
+    let mut env = SteerEnvelope::new("actually build it for arm64 instead of x86 everywhere");
+    hub.stamp(&mut env);
+    hub.enqueue(vec![env.clone()]);
+    // Verbatim first (grace passed), patch lands late in the same turn.
+    assert_eq!(hub.take_deliverable(&SafePoint::BeforeModel, false).delivered.len(), 1);
+    hub.store_patch(
+        parse_patch(r#"{"intent":"Amend","goal_edit":"arm64 build"}"#, &[env.id.clone()], &PatchBase::default())
+            .unwrap(),
+        hub.generation(),
+    );
+    let d = hub.take_deliverable(&SafePoint::BetweenTools, false);
+    assert_eq!(d.patches.len(), 1);
+    hub.end_turn();
+    hub.begin_turn("chat-b");
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
+    assert!(d.patches.is_empty(), "patch re-applied in another session");
+    assert!(d.messages.is_empty(), "patch note re-sent in another session");
+    assert!(d.redirect.is_none());
+    assert!(!hub.has_pending());
+    hub.end_turn();
+}
+
+#[test]
+fn a_patch_that_lands_after_the_turn_ended_never_enters_the_next_turn() {
+    let hub = SteerHub::new();
+    hub.set_grace_ms(0);
+    hub.begin_turn("chat-a");
+    let mut env = SteerEnvelope::new("actually build it for arm64 instead of x86 everywhere");
+    hub.stamp(&mut env);
+    hub.enqueue(vec![env.clone()]);
+    assert_eq!(hub.take_deliverable(&SafePoint::BeforeModel, false).delivered.len(), 1);
+    let reading_generation = hub.generation();
+    hub.end_turn();
+    // The interpreter answers too late.
+    hub.store_patch(
+        parse_patch(r#"{"intent":"Cancel"}"#, &[env.id.clone()], &PatchBase::default()).unwrap(),
+        reading_generation,
+    );
+    hub.begin_turn("chat-a");
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
+    assert!(!d.cancel && d.patches.is_empty() && d.messages.is_empty());
+    hub.end_turn();
+}
+
+#[tokio::test]
+async fn end_turn_aborts_a_running_interpreter_reading() {
+    use std::sync::atomic::AtomicBool;
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let hub = Arc::new(SteerHub::new());
+    let started = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (s2, d2) = (started.clone(), dropped.clone());
+    hub.set_model(Arc::new(move |_sys, _user, _max| {
+        let (s2, d2) = (s2.clone(), d2.clone());
+        Box::pin(async move {
+            let _guard = DropFlag(d2);
+            s2.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+            Ok(String::new())
+        }) as SteerModelFuture
+    }));
+    hub.begin_turn("chat-a");
+    let mut env = SteerEnvelope::new("please switch the whole approach to the other library instead");
+    hub.stamp(&mut env);
+    hub.enqueue(vec![env.clone()]);
+    hub.submit(env);
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "interpreter started");
+    hub.end_turn();
+    for _ in 0..200 {
+        if dropped.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(dropped.load(Ordering::SeqCst), "end_turn must abort the interpreter reading");
+    // And the next turn is clean.
+    hub.begin_turn("chat-a");
+    assert!(!hub.has_pending());
+    hub.end_turn();
+}
+
+/// B4: a reading that started in one turn but lands after the next turn
+/// began must not be stamped with the new turn's generation and delivered
+/// there (the interpreter race store-time stamping allowed).
+#[test]
+fn a_stale_reading_landing_in_the_next_turn_is_dropped() {
+    let hub = SteerHub::new();
+    hub.set_grace_ms(0);
+    hub.begin_turn("chat-a");
+    let reading_generation = hub.generation();
+    let mut env = SteerEnvelope::new("actually stop the whole thing right now please");
+    hub.stamp(&mut env);
+    hub.enqueue(vec![env.clone()]);
+    assert_eq!(hub.take_deliverable(&SafePoint::BeforeModel, false).delivered.len(), 1);
+    hub.end_turn();
+    hub.begin_turn("chat-b");
+    // The old reading finally answers, inside the new turn.
+    hub.store_patch(
+        parse_patch(r#"{"intent":"Cancel"}"#, &[env.id.clone()], &PatchBase::default()).unwrap(),
+        reading_generation,
+    );
+    hub.mark_failed(&[env.id.clone()], reading_generation);
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
+    assert!(!d.cancel && d.patches.is_empty() && d.messages.is_empty(), "stale patch entered the new turn");
+    assert!(!hub.has_pending());
+    // A patch for the current generation still stores and delivers.
+    let mut now = SteerEnvelope::new("actually use the other library instead please");
+    hub.stamp(&mut now);
+    hub.enqueue(vec![now.clone()]);
+    hub.store_patch(
+        parse_patch(r#"{"intent":"Amend","goal_edit":"other library"}"#, &[now.id.clone()], &PatchBase::default()).unwrap(),
+        hub.generation(),
+    );
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, false);
+    assert_eq!(d.patches.len(), 1, "current-generation patch must deliver");
+    hub.end_turn();
+}
+
+/// Residual B4: the verbatim channel carries no turn stamp, so a steer
+/// accepted in one turn but drained in the next (steer() preempted after
+/// the running check) was delivered into the wrong turn/session. It must
+/// become a leftover instead, never a delivery.
+#[test]
+fn a_verbatim_steer_from_an_earlier_turn_is_not_delivered_in_the_next() {
+    let hub = SteerHub::new();
+    hub.set_grace_ms(0);
+    hub.begin_turn("chat-a");
+    let mut env = SteerEnvelope::new("old words meant for chat-a only please");
+    hub.stamp(&mut env);
+    // The stamp travels the wire channel with the envelope.
+    let env = SteerEnvelope::decode(&env.encode());
+    assert_eq!(env.session_key, "chat-a");
+    hub.end_turn();
+    hub.begin_turn("chat-b");
+    hub.enqueue(vec![env.clone()]);
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, true);
+    assert!(d.messages.is_empty(), "stale verbatim steer delivered into chat-b");
+    assert!(d.delivered.is_empty());
+    let leftovers = hub.take_leftovers();
+    assert_eq!(leftovers.len(), 1, "stale steer must be handed back unapplied");
+    assert_eq!(leftovers[0].id, env.id);
+    // A steer stamped for this turn still delivers normally.
+    let mut now = SteerEnvelope::new("fresh words for chat-b please");
+    hub.stamp(&mut now);
+    hub.enqueue(vec![SteerEnvelope::decode(&now.encode())]);
+    let d = hub.take_deliverable(&SafePoint::BeforeModel, true);
+    assert_eq!(d.delivered, vec![now.id.clone()]);
+    hub.end_turn();
+}
+
+/// Residual B4 (watch-behind): begin_turn bumps the state generation
+/// before send_replace, so a steer submitted in that window has a batch
+/// generation ahead of the watch; the interpreter must catch up, not
+/// drop the valid batch.
+#[tokio::test]
+async fn a_valid_batch_ahead_of_the_generation_watch_is_not_dropped() {
+    let hub = Arc::new(SteerHub::new());
+    hub.set_model(Arc::new(|_s, _u, _t| {
+        Box::pin(async {
+            Ok(r#"{"intent":"Amend","goal_edit":"use yarn"}"#.to_string())
+        }) as SteerModelFuture
+    }));
+    hub.begin_turn("chat-a");
+    let generation = hub.generation();
+    // Simulate begin_turn not having published to the watch yet.
+    hub.generation_tx.send_replace(generation - 1);
+    let mut env = SteerEnvelope::new("please switch the whole build over to yarn now");
+    hub.stamp(&mut env);
+    hub.enqueue(vec![env.clone()]);
+    hub.submit(env.clone());
+    // begin_turn's send_replace lands a moment later.
+    let hub2 = hub.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        hub2.generation_tx.send_replace(generation);
+    });
+    for _ in 0..100 {
+        if hub.state.lock().unwrap().patches.contains_key(&env.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        hub.state.lock().unwrap().patches.contains_key(&env.id),
+        "valid steer batch dropped because the generation watch lagged"
+    );
+    hub.end_turn();
 }

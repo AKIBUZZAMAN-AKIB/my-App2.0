@@ -543,20 +543,101 @@ pub fn load_session_messages(
     Ok(serde_json::to_string(&display)?)
 }
 
+/// Delete a chat completely: the transcript and EVERY session-scoped copy
+/// (R-28). Before this, only `messages`/`sessions` and the 12 memory tables
+/// went; 25 of 39 session tables kept their rows — context-tree notes,
+/// strategy, checklists, policy rows, raw-select, the steer inbox — so a
+/// sub-agent "retry from a clean context" silently inherited the old run's
+/// notes, and a deleted chat's content stayed searchable.
+///
+/// The table list is discovered from the schema (every table with a
+/// `session_key` column), so a future session table cannot silently escape
+/// deletion. Deliberately kept, because they are not this chat's data:
+/// global long-term memory (`ctx_mem_longterm` rows without this session's
+/// prefix), the document index (no session column; documents are the user's
+/// library, removed through its own forget path), and file-store rows other
+/// sessions still reference.
 pub fn clear_session(conn: &Connection, session_key: &str) -> Result<(), NativeAgentError> {
-    // One transaction: the transcript and every memory row of the chat
-    // (summary, versions, archived turns, stored tool results, jobs) go
-    // together, or nothing goes (W-3).
+    ensure_schema(conn)?;
+    crate::turn_memory::ensure_tables(conn)?;
+    crate::context_tree::store::ensure_tables(conn)?;
+    crate::context_tree::memory_checklist::ensure_tables(conn)?;
+    crate::context_policy::store::ensure_tables(conn)?;
+    crate::context_tree::request_log::ensure_table(conn)?;
+    crate::turn_memory::raw_select::ensure_schema(conn)
+        .map_err(|e| NativeAgentError::Database { msg: e.to_string() })?;
+    crate::steer::ensure_schema(conn)?;
+    crate::agent_hub::ensure_tables(conn)?;
     crate::turn_memory::write_tx(conn, |tx| {
+        // File-store content only this session referenced (before its
+        // ctx_mem_files rows go); shared content stays for the others.
         tx.execute(
-            "DELETE FROM messages WHERE session_key = ?",
+            "DELETE FROM ctx_mem_file_store
+             WHERE (path, hash) IN (SELECT path, hash FROM ctx_mem_files WHERE session_key = ?1)
+               AND NOT EXISTS (SELECT 1 FROM ctx_mem_files f
+                               WHERE f.path = ctx_mem_file_store.path
+                                 AND f.hash = ctx_mem_file_store.hash
+                                 AND f.session_key <> ?1)",
+            params![session_key],
+        )?;
+        // Every table that holds rows of one chat. `messages` first and
+        // `sessions` last for the foreign key between them.
+        let mut tables: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                 AND name NOT LIKE 'sqlite_%' AND name <> 'turn_fts'",
+            )?;
+            let names = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for name in names {
+                let has_key: bool = tx.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_table_info('{name}') WHERE name = 'session_key'"
+                    ),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )? > 0;
+                if has_key {
+                    tables.push(name);
+                }
+            }
+        }
+        tables.sort_by_key(|t| match t.as_str() {
+            "messages" => 0,
+            "sessions" => 2,
+            _ => 1,
+        });
+        for t in &tables {
+            tx.execute(
+                &format!("DELETE FROM {t} WHERE session_key = ?1"),
+                params![session_key],
+            )?;
+        }
+        // Copies keyed differently: the FTS index (also covered by the
+        // archive delete trigger, but not for rows whose archive is gone),
+        // hub mail sent in this session, the per-session turn base, and this
+        // session's long-term mirror entries (`<session_key>\u{1f}<key>`).
+        if crate::turn_memory::fts::available(tx) {
+            tx.execute(
+                "DELETE FROM turn_fts WHERE rowid IN
+                 (SELECT rowid FROM turn_fts WHERE session_key = ?1)",
+                params![session_key],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM hub_messages WHERE session = ?1",
             params![session_key],
         )?;
         tx.execute(
-            "DELETE FROM sessions WHERE session_key = ?",
+            "DELETE FROM ctx_meta WHERE key = ?1",
+            params![format!("turn_base:{session_key}")],
+        )?;
+        tx.execute(
+            "DELETE FROM ctx_mem_longterm WHERE substr(key, 1, length(?1) + 1) = ?1 || char(31)",
             params![session_key],
         )?;
-        crate::turn_memory::delete_memory(tx, session_key)?;
         Ok::<(), NativeAgentError>(())
     })
 }

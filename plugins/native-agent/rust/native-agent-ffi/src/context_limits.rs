@@ -64,20 +64,15 @@ pub fn limits_path(workspace_path: &str) -> PathBuf {
 }
 
 fn read(path: &Path) -> LimitsFile {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<LimitsFile>(&raw).ok())
-        .unwrap_or_default()
+    // Corrupt = quarantined, not silently empty-then-overwritten (R-13).
+    crate::json_store::read_json(path).unwrap_or_default()
 }
 
 fn write(path: &Path, file: &LimitsFile) {
     let Ok(raw) = serde_json::to_string_pretty(file) else {
         return;
     };
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, raw).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    let _ = crate::json_store::write_atomic(path, raw.as_bytes());
 }
 
 /// The learned window for this exact route, when one is recorded and fresh.

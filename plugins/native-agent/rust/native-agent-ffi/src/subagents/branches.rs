@@ -57,14 +57,18 @@ impl SubagentManager {
 
     fn write_branches(&self, id: &str, list: &[Branch]) {
         let path = self.branches_path(id);
-        if list.is_empty() {
-            let _ = std::fs::remove_file(&path);
-            return;
-        }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        fs_write_json(&path, &list);
+        // Same per-path lock the attachment purge walk holds (B1);
+        // reentrant when archive_branch already holds it.
+        crate::json_store::with_path_lock(&path, || {
+            if list.is_empty() {
+                let _ = std::fs::remove_file(&path);
+                return;
+            }
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            crate::json_store::write_json_locked(&path, &list);
+        });
     }
 
     /// Keep `messages` (a whole transcript) as a version. Identical copies
@@ -79,6 +83,21 @@ impl SubagentManager {
         if messages.is_empty() {
             return None;
         }
+        // Read-modify-write under the path lock, so a concurrent purge
+        // rewrite and this archive cannot clobber each other (B1).
+        let path = self.branches_path(id);
+        crate::json_store::with_path_lock(&path, || {
+            self.archive_branch_locked(id, turn, messages, reason)
+        })
+    }
+
+    fn archive_branch_locked(
+        &self,
+        id: &str,
+        turn: usize,
+        messages: Vec<Message>,
+        reason: &str,
+    ) -> Option<String> {
         let mut list = self.branches(id);
         let key = transcript_key(&messages);
         if list.iter().any(|b| transcript_key(&b.messages) == key) {
@@ -101,7 +120,12 @@ impl SubagentManager {
     }
 
     pub(super) fn remove_branches(&self, id: &str) {
-        let _ = std::fs::remove_file(self.branches_path(id));
+        // Under the per-path writer lock (residual B1): unlocked, a purge
+        // rewrite holding the lock could write the deleted file back.
+        let path = self.branches_path(id);
+        crate::json_store::with_path_lock(&path, || {
+            let _ = std::fs::remove_file(&path);
+        });
     }
 
     /// Make kept version `branch_id` the current transcript; the current one
@@ -113,29 +137,37 @@ impl SubagentManager {
         if rec.is_active() {
             return Err("It is still running. Stop it first.".into());
         }
-        let mut list = self.branches(id);
-        let pos = list
-            .iter()
-            .position(|b| b.id == branch_id)
-            .ok_or_else(|| format!("There is no kept version {}.", branch_id))?;
-        let chosen = list.remove(pos);
-        let current = self.runner.load_messages(&rec.session_key);
-        let turn = first_difference_turn(&current, &chosen.messages);
-        // Turns both versions share whole keep their memory; the rest is
-        // forgotten, as after a rewind of the main chat.
-        let same = current
-            .iter()
-            .zip(chosen.messages.iter())
-            .take_while(|(x, y)| same_message(x, y))
-            .count();
-        let keep_turns = crate::turn_memory::whole_turns_before(&current, same).min(
-            crate::turn_memory::whole_turns_before(&chosen.messages, same),
-        );
-        self.runner.forget_turns_after(&rec.session_key, keep_turns);
-        self.write_branches(id, &list);
-        if !current.is_empty() {
-            self.archive_branch(id, turn, current, "restore");
-        }
+        // The whole branches read-modify-write under the per-path writer
+        // lock (residual B1): read outside it, a purge rewrite landing
+        // between the read and the write was overwritten by the stale
+        // list. write_branches/archive_branch re-enter the same lock.
+        let path = self.branches_path(id);
+        let (chosen, turn) = crate::json_store::with_path_lock(&path, || {
+            let mut list = self.branches(id);
+            let pos = list
+                .iter()
+                .position(|b| b.id == branch_id)
+                .ok_or_else(|| format!("There is no kept version {}.", branch_id))?;
+            let chosen = list.remove(pos);
+            let current = self.runner.load_messages(&rec.session_key);
+            let turn = first_difference_turn(&current, &chosen.messages);
+            // Turns both versions share whole keep their memory; the rest is
+            // forgotten, as after a rewind of the main chat.
+            let same = current
+                .iter()
+                .zip(chosen.messages.iter())
+                .take_while(|(x, y)| same_message(x, y))
+                .count();
+            let keep_turns = crate::turn_memory::whole_turns_before(&current, same).min(
+                crate::turn_memory::whole_turns_before(&chosen.messages, same),
+            );
+            self.runner.forget_turns_after(&rec.session_key, keep_turns);
+            self.write_branches(id, &list);
+            if !current.is_empty() {
+                self.archive_branch(id, turn, current, "restore");
+            }
+            Ok::<_, String>((chosen, turn))
+        })?;
         let done = RunDone {
             messages: chosen.messages,
             model: rec.model.clone().unwrap_or_default(),

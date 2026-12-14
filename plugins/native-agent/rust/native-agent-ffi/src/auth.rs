@@ -91,29 +91,9 @@ fn save_profiles(path: &str, profiles: &AuthProfiles) -> Result<(), NativeAgentE
     let data = serde_json::to_string_pretty(profiles)
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
 
-    // Write ATOMICALLY: `std::fs::write` truncates the destination first, so a
-    // crash, a full disk, or a process kill mid-write left a half-written file
-    // — which `load_profiles` then had to treat as corrupt, losing every stored
-    // key. Writing to a sibling temp file and renaming means the destination is
-    // either the old content or the new one, never a partial mix.
-    let tmp = format!("{}.tmp", path);
-    std::fs::write(&tmp, &data)?;
-
-    // Restrict to owner-only BEFORE the rename: this file holds API keys and
-    // OAuth refresh tokens, and the default mode would leave it readable by
-    // every other app/user on the device.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(err) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
-            tracing::warn!(path = %tmp, error = %err, "could not restrict auth-store permissions");
-        }
-    }
-
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
-    }
+    // Write ATOMICALLY (unique tmp + fsync + rename, R-13), owner-only
+    // before the rename: this file holds API keys and OAuth refresh tokens.
+    crate::json_store::write_atomic_mode(Path::new(path), data.as_bytes(), Some(0o600))?;
     Ok(())
 }
 

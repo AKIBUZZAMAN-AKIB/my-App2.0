@@ -151,9 +151,7 @@ pub fn settings_path(workspace_path: &str) -> PathBuf {
 }
 
 pub fn load_settings(workspace_path: &str) -> MemorySettings {
-    std::fs::read(settings_path(workspace_path))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<MemorySettings>(&b).ok())
+    crate::json_store::read_json::<MemorySettings>(&settings_path(workspace_path))
         .unwrap_or_default()
         .clamped()
 }
@@ -177,10 +175,7 @@ pub fn save_settings(workspace_path: &str, patch: &Value) -> MemorySettings {
         .unwrap_or(prev)
         .clamped();
     let path = settings_path(workspace_path);
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, serde_json::to_vec_pretty(&next).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    crate::json_store::write_json(&path, &next);
     next
 }
 

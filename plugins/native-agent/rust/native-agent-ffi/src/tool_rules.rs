@@ -142,10 +142,9 @@ pub fn rules_path(workspace_path: &str) -> PathBuf {
 }
 
 pub fn load(workspace_path: &str) -> ToolRules {
-    fs::read(rules_path(workspace_path))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<ToolRules>(&b).ok())
-        .unwrap_or_default()
+    // Corrupt rules are quarantined (R-13), not silently dropped to empty
+    // and then overwritten by the next save.
+    crate::json_store::read_json(&rules_path(workspace_path)).unwrap_or_default()
 }
 
 fn clean(list: Vec<String>) -> Result<Vec<String>, String> {
@@ -202,13 +201,11 @@ pub fn save(workspace_path: &str, rules: &ToolRules) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(rules).map_err(|e| e.to_string())?,
+    crate::json_store::write_atomic(
+        &path,
+        &serde_json::to_vec_pretty(rules).map_err(|e| e.to_string())?,
     )
-    .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
