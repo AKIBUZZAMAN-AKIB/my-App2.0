@@ -34,7 +34,7 @@ pub mod workspace;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, Mutex};
 
 /// Top-level error type exposed via UniFFI.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -302,15 +302,22 @@ pub struct NativeAgentHandle {
     /// cannot kill the next turn (R-41). Cron wakes get their own token.
     abort_flag: Arc<std::sync::Mutex<Arc<Mutex<bool>>>>,
     current_session: Arc<Mutex<Option<types::SessionState>>>,
+    /// Bumped whenever the user explicitly switches/clears the current
+    /// session or rewinds any session (R-43). A main turn captures it
+    /// with its session snapshot (before spawn): `spawn_main_turn`
+    /// rejects the send if it moved on during prepare (stale snapshot),
+    /// and on completion the turn only reinstalls `current_session` if
+    /// nobody switched away mid-turn (or the current session is still
+    /// its own).
+    session_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Pending tool approvals keyed by `tool_call_id` (see agent_loop).
-    approval_senders: Arc<Mutex<HashMap<String, oneshot::Sender<types::ApprovalResponse>>>>,
-    cron_approval_sender: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    approval_senders: agent_loop::PendingMap<types::ApprovalResponse>,
     steer_tx: mpsc::UnboundedSender<String>,
     steer_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
     /// The steer process, patches and snapshot of the main agent.
     steer_hub: Arc<steer::SteerHub>,
     mcp_tools: Arc<Mutex<Vec<types::ToolDefinition>>>,
-    mcp_pending: Arc<Mutex<HashMap<String, oneshot::Sender<types::McpToolResult>>>>,
+    mcp_pending: agent_loop::PendingMap<types::McpToolResult>,
     webllm_pending: protocol_drivers::WebLlmPending,
     active_skills: Arc<Mutex<types::SkillSessions>>,
     /// Set while a foreground turn is in flight.
@@ -324,6 +331,94 @@ pub struct NativeAgentHandle {
     turn_in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// Sub-agent runs, settings and per-name memory.
     subagents: Arc<subagents::SubagentManager>,
+}
+
+/// R-43: may a finishing main turn reinstall `current_session`? Only when
+/// nobody switched sessions while it ran, or the current session is still
+/// the turn's own (a same-session resume mid-turn loaded stale history;
+/// the turn's result is newer).
+fn may_install_current(
+    generation_at_snapshot: u64,
+    generation_now: u64,
+    current_key: Option<&str>,
+    next_key: &str,
+) -> bool {
+    generation_at_snapshot == generation_now || current_key == Some(next_key)
+}
+
+/// R-43: may a finishing skill run become the current session? Only when
+/// there is none, or it already is this skill session — a skill must not
+/// steal the chat the user is in.
+fn skill_may_install_current(current_key: Option<&str>, next_key: &str) -> bool {
+    current_key.is_none() || current_key == Some(next_key)
+}
+
+/// Most concurrent runs of one skill (double-tap protection with headroom).
+const MAX_RUNS_PER_SKILL: usize = 4;
+
+/// Register a skill run (R-43): rejects a second run on the same session
+/// key (transcript overwrite) and runs beyond the per-skill cap.
+fn register_skill_run(
+    skills: &mut types::SkillSessions,
+    skill_id: &str,
+    run: types::SkillSession,
+) -> Result<(), NativeAgentError> {
+    if let Some(existing) = skills
+        .values()
+        .flatten()
+        .find(|r| r.session_key == run.session_key)
+    {
+        return Err(NativeAgentError::Agent {
+            msg: if existing.aborting {
+                format!(
+                    "a skill run on session '{}' is still stopping — wait for it to finish before restarting",
+                    run.session_key
+                )
+            } else {
+                format!(
+                    "a skill run is already active on session '{}'",
+                    run.session_key
+                )
+            },
+        });
+    }
+    let runs = skills.entry(skill_id.to_string()).or_default();
+    if runs.len() >= MAX_RUNS_PER_SKILL {
+        return Err(NativeAgentError::Agent {
+            msg: format!(
+                "skill '{skill_id}' already has {MAX_RUNS_PER_SKILL} runs in flight — stop one first"
+            ),
+        });
+    }
+    runs.push(run);
+    Ok(())
+}
+
+/// Mark every run of the skill aborting and hand out their abort flags.
+/// The entries stay registered — only `finish_skill_run` removes one —
+/// so a same-session restart cannot race the stopping run's final
+/// transcript write.
+fn abort_skill_runs(skills: &mut types::SkillSessions, skill_id: &str) -> Vec<Arc<Mutex<bool>>> {
+    match skills.get_mut(skill_id) {
+        Some(runs) => runs
+            .iter_mut()
+            .map(|run| {
+                run.aborting = true;
+                run.abort_flag.clone()
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Remove only the run that finished; other runs of the skill stay live.
+fn finish_skill_run(skills: &mut types::SkillSessions, skill_id: &str, run_id: &str) {
+    if let Some(runs) = skills.get_mut(skill_id) {
+        runs.retain(|r| r.run_id != run_id);
+        if runs.is_empty() {
+            skills.remove(skill_id);
+        }
+    }
 }
 
 /// Stored transcript for `session_key`; empty for a chat that has no turns yet.
@@ -412,6 +507,12 @@ impl NativeAgentHandle {
         // transcript: the turn's snapshot is written back over the same key, so
         // starting from an empty history would silently delete the conversation
         // and the model would not see any earlier message.
+        // Generation captured as the snapshot is taken, not at spawn: a
+        // switch/clear/rewind during prepare makes `spawn_main_turn`
+        // reject this send as stale instead of running old history.
+        let generation_at_snapshot = self
+            .session_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
         let prior_messages: Option<Vec<types::Message>> =
             match params.prior_messages_json.as_deref() {
                 Some(json) => Some(serde_json::from_str(json)?),
@@ -422,7 +523,12 @@ impl NativeAgentHandle {
         let params = self.prepare_params(params)?;
         let session_state =
             self.session_state_from_params(&params, prior_messages.clone().unwrap_or_default());
-        self.spawn_main_turn(params, prior_messages, session_state)
+        self.spawn_main_turn(
+            params,
+            prior_messages,
+            session_state,
+            generation_at_snapshot,
+        )
     }
 
     /// Follow up on the current conversation with attachments (images or
@@ -437,10 +543,7 @@ impl NativeAgentHandle {
         if attachments.is_empty() {
             return self.follow_up(prompt);
         }
-        let session = self
-            .runtime
-            .block_on(async { self.current_session.lock().await.clone() });
-        let Some(session) = session else {
+        let Some((session, generation_at_snapshot)) = self.snapshot_current_session() else {
             return Err(NativeAgentError::Agent {
                 msg: "No current session to follow up".to_string(),
             });
@@ -449,7 +552,12 @@ impl NativeAgentHandle {
         params.attachments_json = attachments_json;
         let params = self.prepare_params(params)?;
         let session_state = self.session_state_from_params(&params, session.messages.clone());
-        self.spawn_main_turn(params, Some(session.messages), session_state)?;
+        self.spawn_main_turn(
+            params,
+            Some(session.messages),
+            session_state,
+            generation_at_snapshot,
+        )?;
         Ok(())
     }
 
@@ -463,10 +571,7 @@ impl NativeAgentHandle {
             });
         }
 
-        let session = self
-            .runtime
-            .block_on(async { self.current_session.lock().await.clone() });
-        let Some(session) = session else {
+        let Some((session, generation_at_snapshot)) = self.snapshot_current_session() else {
             return Err(NativeAgentError::Agent {
                 msg: "No current session to follow up".to_string(),
             });
@@ -474,7 +579,12 @@ impl NativeAgentHandle {
 
         let params = self.prepare_params(session.to_params(prompt))?;
         let session_state = self.session_state_from_params(&params, session.messages.clone());
-        self.spawn_main_turn(params, Some(session.messages), session_state)?;
+        self.spawn_main_turn(
+            params,
+            Some(session.messages),
+            session_state,
+            generation_at_snapshot,
+        )?;
         Ok(())
     }
 
@@ -601,8 +711,7 @@ impl NativeAgentHandle {
             // Honour `tool_call_id` instead of blindly resolving whatever
             // request happened to be in flight. An unknown id is a no-op rather
             // than a mis-routed approval.
-            let mut pending = self.approval_senders.lock().await;
-            if let Some(tx) = pending.remove(&tool_call_id) {
+            if let Some(tx) = agent_loop::take_pending(&self.approval_senders, &tool_call_id).await {
                 let _ = tx.send(types::ApprovalResponse {
                     tool_call_id,
                     approved,
@@ -643,8 +752,7 @@ impl NativeAgentHandle {
             }
         };
         Ok(self.runtime.block_on(async {
-            let mut pending = self.approval_senders.lock().await;
-            match pending.remove(&tool_call_id) {
+            match agent_loop::take_pending(&self.approval_senders, &tool_call_id).await {
                 Some(tx) => tx
                     .send(types::ApprovalResponse {
                         tool_call_id,
@@ -713,8 +821,7 @@ impl NativeAgentHandle {
         is_error: bool,
     ) -> Result<(), NativeAgentError> {
         self.runtime.block_on(async {
-            let mut pending = self.mcp_pending.lock().await;
-            if let Some(tx) = pending.remove(&tool_call_id) {
+            if let Some(tx) = agent_loop::take_pending(&self.mcp_pending, &tool_call_id).await {
                 // Honour the MCP `isError` carried inside the result and flatten
                 // its content blocks into text the model can actually read.
                 let (result_json, is_error) = normalize_mcp_result(&result_json, is_error);
@@ -883,8 +990,22 @@ impl NativeAgentHandle {
             db::load_session_constraints(&conn, &session_key)?
         };
 
+        // Switching chats mid-turn: the running turn must not reinstall
+        // its session over the one the user just opened (R-43). Resuming
+        // the SAME session does not bump — its completion is newer.
+        // Bump and install under one lock hold, the same lock
+        // snapshot_current_session captures under: a snapshot can never
+        // pair the old session with the new generation.
         self.runtime.block_on(async {
             let mut current = self.current_session.lock().await;
+            let switching = current
+                .as_ref()
+                .map(|c| c.session_key != session_key)
+                .unwrap_or(true);
+            if switching {
+                self.session_generation
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             *current = Some(types::SessionState {
                 session_key,
                 agent_id,
@@ -920,7 +1041,24 @@ impl NativeAgentHandle {
         keep_user_turns: u32,
         expected_prompt: Option<String>,
     ) -> Result<String, NativeAgentError> {
-        self.ensure_no_turn_in_flight("rewind")?;
+        // Hold the turn slot for the whole rewind (R-43): the old
+        // check-then-act let a send start after the check and save its
+        // pre-rewind snapshot over the cut transcript.
+        if self
+            .turn_in_flight
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return Err(NativeAgentError::Agent {
+                msg: "Cannot rewind while a turn is running — call abort() first.".to_string(),
+            });
+        }
+        let _turn_guard = TurnGuard(self.turn_in_flight.clone());
         let conn = db::open_db(&self.config.db_path)?;
         let messages = db::load_session_messages_raw(&conn, &session_key)?;
         let cut = Self::locate_cut(&messages, keep_user_turns, expected_prompt.as_deref())?;
@@ -980,6 +1118,16 @@ impl NativeAgentHandle {
                     state.messages = kept;
                 }
             }
+            // Bump unconditionally, not only when the rewound chat is
+            // current: a `send_message` snapshot of this same session may
+            // be sitting in `prepare_params` while another chat (or none)
+            // is current, and its spawn must reject the pre-rewind
+            // history instead of saving it back over the cut. A turn
+            // already accepted is unaffected — rewind holds the turn
+            // slot, so none is running, and the same-key install
+            // override still covers a later accepted turn (R-43).
+            self.session_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
         Ok(serde_json::json!({
             "sessionKey": session_key,
@@ -1210,6 +1358,10 @@ impl NativeAgentHandle {
         // memory files), the document index, and the .context mirrors of
         // the affected sessions (rebuilt from the purged database).
         let files_changed = if scoped {
+            // Queued follow-ups/next attachments for the scoped chats are
+            // attributable, so they purge even when the global files don't.
+            self.subagents
+                .purge_queued_attachments(&spec, spec.session_keys.as_deref());
             0
         } else {
             self.subagents.purge_attachment(&spec)
@@ -1378,8 +1530,12 @@ impl NativeAgentHandle {
     /// starts a fresh conversation.  The session row in SQLite is preserved
     /// so it remains in the session index for later resume/switch.
     pub fn clear_session(&self) -> Result<(), NativeAgentError> {
+        // Bump and clear under one lock hold (see resume_session).
         self.runtime.block_on(async {
-            self.current_session.lock().await.take();
+            let mut current = self.current_session.lock().await;
+            self.session_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            current.take();
         });
         Ok(())
     }
@@ -1481,19 +1637,50 @@ impl NativeAgentHandle {
         db::set_heartbeat_config(&conn, &config_json)
     }
 
-    /// Respond to a cron approval request.
+    /// Respond to a cron approval request. Cron/heartbeat turns that need
+    /// approval wait on the same pending map as every other run, keyed by
+    /// tool_call_id, so `request_id` is that id. (This used to write to a
+    /// sender slot nothing ever filled: a silent no-op that still returned
+    /// Ok — R-42.) No pending waiter is an error, not a silent success.
+    ///
+    /// Session-filtered: only `cron-*` / `cron-shared` / `heartbeat`
+    /// waiters may be resolved here, so a cron card can never approve a
+    /// main-chat tool that happens to share the tool_call_id. A
+    /// main-target cron runs in session `main` and is answered through
+    /// the normal approval path instead.
     pub fn respond_to_cron_approval(
         &self,
-        _request_id: String,
+        request_id: String,
         approved: bool,
     ) -> Result<(), NativeAgentError> {
-        self.runtime.block_on(async {
-            let mut sender = self.cron_approval_sender.lock().await;
-            if let Some(tx) = sender.take() {
-                let _ = tx.send(approved);
+        let sent = self.runtime.block_on(async {
+            match agent_loop::take_pending_filtered(
+                &self.approval_senders,
+                &request_id,
+                agent_loop::is_cron_approval_session,
+            )
+            .await
+            {
+                Some(tx) => tx
+                    .send(types::ApprovalResponse {
+                        tool_call_id: request_id.clone(),
+                        approved,
+                        reason: None,
+                        modified_args: None,
+                    })
+                    .is_ok(),
+                None => false,
             }
         });
-        Ok(())
+        if sent {
+            Ok(())
+        } else {
+            Err(NativeAgentError::Agent {
+                msg: format!(
+                    "no pending cron approval with id '{request_id}' (already answered, cancelled, or stale)"
+                ),
+            })
+        }
     }
 
     // ── Skills ─────────────────────────────────────────────────────────────
@@ -1635,16 +1822,22 @@ impl NativeAgentHandle {
         let run_id = uuid::Uuid::new_v4().to_string();
         let run_id_for_task = run_id.clone();
         let skill_abort_flag = Arc::new(Mutex::new(false));
+        // Guarded start (R-43): every run is registered under its own
+        // run_id so a double-start stays cancellable; same-session and
+        // over-cap starts are refused before anything spawns.
         self.runtime.block_on(async {
             let mut skills = self.active_skills.lock().await;
-            skills.insert(
-                skill_id.clone(),
+            register_skill_run(
+                &mut skills,
+                &skill_id,
                 types::SkillSession {
+                    run_id: run_id.clone(),
                     session_key: session_key.clone(),
                     abort_flag: skill_abort_flag.clone(),
+                    aborting: false,
                 },
-            );
-        });
+            )
+        })?;
 
         let config = self.config.clone();
         let callback = self.callback_clone();
@@ -1715,12 +1908,14 @@ impl NativeAgentHandle {
                         // Skills are the main source of tool-restricted
                         // sessions; persist the restriction so a resume cannot
                         // widen it.
-                        let _ = db::save_session_constraints(
+                        if let Err(e) = db::save_session_constraints(
                             &conn,
                             &params_for_task.session_key,
                             params_for_task.max_turns,
                             params_for_task.allowed_tools_json.as_deref(),
-                        );
+                        ) {
+                            eprintln!("failed to persist session tool constraints (resume may widen tools): {e}");
+                        }
                     }
 
                     // Store into current_session so followUp() works for skill follow-ups.
@@ -1751,7 +1946,15 @@ impl NativeAgentHandle {
                     let display_json =
                         serde_json::to_string(&display).unwrap_or_else(|_| "[]".into());
 
-                    *current_session.lock().await = Some(next_session);
+                    {
+                        let mut current = current_session.lock().await;
+                        if skill_may_install_current(
+                            current.as_ref().map(|c| c.session_key.as_str()),
+                            &next_session.session_key,
+                        ) {
+                            *current = Some(next_session);
+                        }
+                    }
 
                     if let Some(cb) = &callback {
                         // Was hardcoded to "" so the UI could not tell which run
@@ -1807,21 +2010,28 @@ impl NativeAgentHandle {
                 }
             }
 
-            active_skills.lock().await.remove(&skill_id_for_task);
+            finish_skill_run(
+                &mut *active_skills.lock().await,
+                &skill_id_for_task,
+                &run_id_for_task,
+            );
         });
 
         Ok(session_key)
     }
 
-    /// End a skill session.
+    /// End a skill session: abort every run of the skill (R-43 — a
+    /// double-started skill has two, and both must stop). The entries
+    /// stay registered, marked aborting, until each run actually
+    /// finishes (`finish_skill_run`): unregistering here would let a
+    /// same-session restart race the stopping run's final write.
     pub fn end_skill(&self, skill_id: String) -> Result<(), NativeAgentError> {
-        let session = self
-            .runtime
-            .block_on(async { self.active_skills.lock().await.remove(&skill_id) });
-        if let Some(session) = session {
+        let flags = self.runtime.block_on(async {
+            abort_skill_runs(&mut *self.active_skills.lock().await, &skill_id)
+        });
+        for flag in flags {
             self.runtime.block_on(async {
-                let mut flag = session.abort_flag.lock().await;
-                *flag = true;
+                *flag.lock().await = true;
             });
         }
         Ok(())
@@ -2036,8 +2246,8 @@ impl NativeAgentHandle {
             memory_provider: Arc::new(Mutex::new(None)),
             abort_flag: Arc::new(std::sync::Mutex::new(Arc::new(Mutex::new(false)))),
             current_session,
+            session_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             approval_senders,
-            cron_approval_sender: Arc::new(Mutex::new(None)),
             steer_tx,
             steer_rx: Arc::new(Mutex::new(Some(steer_rx))),
             mcp_tools,
@@ -2154,12 +2364,53 @@ impl NativeAgentHandle {
         }
     }
 
+    /// Clone the current session together with the session generation,
+    /// under the same lock resume/clear bump-and-install under. Capturing
+    /// the generation later (at spawn) left a race: follow_up snapshotted
+    /// chat A, the user switched to chat B, and the spawn-time capture
+    /// read B's generation — so the A turn could reinstall A over B.
+    fn snapshot_current_session(&self) -> Option<(types::SessionState, u64)> {
+        self.runtime.block_on(async {
+            let current = self.current_session.lock().await;
+            current.clone().map(|session| {
+                (
+                    session,
+                    self.session_generation
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                )
+            })
+        })
+    }
+
     fn spawn_main_turn(
         &self,
         params: types::SendMessageParams,
         prior_messages: Option<Vec<types::Message>>,
         session_state: types::SessionState,
+        generation_at_snapshot: u64,
     ) -> Result<String, NativeAgentError> {
+        // The snapshot this turn would run from was taken before
+        // `prepare_params`. If the user switched/cleared/rewound in that
+        // window the generation moved on and the snapshot is stale:
+        // running it would resurrect the pre-rewind transcript over the
+        // cut one (`save_session` + the same-key install override).
+        // Reject before claiming the turn slot so the user can simply
+        // send again against the current transcript (R-43).
+        let stale_snapshot = || {
+            (generation_at_snapshot
+                != self
+                    .session_generation
+                    .load(std::sync::atomic::Ordering::SeqCst))
+            .then(|| NativeAgentError::Agent {
+                msg: "The conversation changed while this message was being \
+                      prepared (it was switched, cleared, or rewound) — \
+                      please send it again."
+                    .to_string(),
+            })
+        };
+        if let Some(err) = stale_snapshot() {
+            return Err(err);
+        }
         // Reject a second concurrent turn rather than letting it race.
         // `compare_exchange` is the atomic test-and-set: only the first caller
         // sees `false` and proceeds.
@@ -2185,6 +2436,18 @@ impl NativeAgentHandle {
                         .to_string(),
                 });
             }
+            // Re-check under the turn slot: a rewind holds the slot for
+            // its whole cut-and-bump, so one that slipped between the
+            // check above and this CAS has already bumped the generation
+            // by the time the CAS succeeds — and no rewind can start
+            // while we hold the slot. Release the slot (the abort token
+            // is not installed yet, so Stop state is untouched) and
+            // reject the stale snapshot.
+            if let Some(err) = stale_snapshot() {
+                self.turn_in_flight
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                return Err(err);
+            }
             let fresh = Arc::new(Mutex::new(false));
             *slot = fresh.clone();
             fresh
@@ -2200,6 +2463,7 @@ impl NativeAgentHandle {
         let webllm_pending = self.webllm_pending.clone();
         let memory_provider = self.memory_provider_clone();
         let current_session = self.current_session.clone();
+        let session_generation = self.session_generation.clone();
         let params_for_task = params.clone();
         let run_id_for_task = run_id.clone();
         let turn_in_flight = self.turn_in_flight.clone();
@@ -2261,7 +2525,13 @@ impl NativeAgentHandle {
                             "id": env.id,
                             "text": env.text,
                             "reason": "turn_ended",
-                            "sessionKey": params_for_task.session_key,
+                            // The steer's own session, not necessarily this
+                            // turn's (a stale envelope can surface here).
+                            "sessionKey": if env.session_key.is_empty() {
+                                params_for_task.session_key.clone()
+                            } else {
+                                env.session_key.clone()
+                            },
                         }),
                     );
                 }
@@ -2309,12 +2579,14 @@ impl NativeAgentHandle {
                         }
                         // Remember the constraints so resumeSession() restores
                         // them instead of defaulting to "unrestricted".
-                        let _ = db::save_session_constraints(
+                        if let Err(e) = db::save_session_constraints(
                             &conn,
                             &params_for_task.session_key,
                             params_for_task.max_turns,
                             params_for_task.allowed_tools_json.as_deref(),
-                        );
+                        ) {
+                            eprintln!("failed to persist session tool constraints (resume may widen tools): {e}");
+                        }
                     }
 
                     let mut next_session = session_state;
@@ -2332,7 +2604,17 @@ impl NativeAgentHandle {
                     let display_json =
                         serde_json::to_string(&display).unwrap_or_else(|_| "[]".into());
 
-                    *current_session.lock().await = Some(next_session);
+                    {
+                        let mut current = current_session.lock().await;
+                        if may_install_current(
+                            generation_at_snapshot,
+                            session_generation.load(std::sync::atomic::Ordering::SeqCst),
+                            current.as_ref().map(|c| c.session_key.as_str()),
+                            &next_session.session_key,
+                        ) {
+                            *current = Some(next_session);
+                        }
+                    }
 
                     if let Some(cb) = &callback {
                         let payload = serde_json::json!({
@@ -3279,6 +3561,92 @@ mod turn_guard_tests {
 }
 
 #[cfg(test)]
+mod session_guard_tests {
+    use super::*;
+
+    fn run(run_id: &str, session_key: &str) -> types::SkillSession {
+        types::SkillSession {
+            run_id: run_id.into(),
+            session_key: session_key.into(),
+            abort_flag: Arc::new(Mutex::new(false)),
+            aborting: false,
+        }
+    }
+
+    /// R-43: double-start keeps both runs registered and cancellable;
+    /// finishing one does not unregister the other.
+    #[test]
+    fn skill_double_start_keeps_both_runs() {
+        let mut skills = types::SkillSessions::new();
+        register_skill_run(&mut skills, "s1", run("r1", "skill-a")).unwrap();
+        register_skill_run(&mut skills, "s1", run("r2", "skill-b")).unwrap();
+        assert_eq!(skills["s1"].len(), 2);
+        finish_skill_run(&mut skills, "s1", "r1");
+        assert_eq!(skills["s1"].len(), 1);
+        assert_eq!(skills["s1"][0].run_id, "r2", "second run stays cancellable");
+        finish_skill_run(&mut skills, "s1", "r2");
+        assert!(!skills.contains_key("s1"));
+    }
+
+    #[test]
+    fn skill_start_guards_same_session_and_cap() {
+        let mut skills = types::SkillSessions::new();
+        register_skill_run(&mut skills, "s1", run("r1", "same")).unwrap();
+        assert!(
+            register_skill_run(&mut skills, "s2", run("r2", "same")).is_err(),
+            "two runs on one session key would overwrite each other"
+        );
+        for i in 0..MAX_RUNS_PER_SKILL {
+            register_skill_run(&mut skills, "cap", run(&format!("c{i}"), &format!("k{i}")))
+                .unwrap();
+        }
+        assert!(register_skill_run(&mut skills, "cap", run("cx", "kx")).is_err());
+    }
+
+    /// B1 review: end_skill must not unregister the run — it only flags
+    /// it aborting. The entry (and the same-session start rejection)
+    /// stays until finish_skill_run, so a restart cannot race the old
+    /// run's final transcript write on the same session key.
+    #[test]
+    fn end_skill_keeps_entry_until_finish_and_blocks_same_session_restart() {
+        let mut skills = types::SkillSessions::new();
+        register_skill_run(&mut skills, "s1", run("r1", "skill-a")).unwrap();
+
+        let flags = abort_skill_runs(&mut skills, "s1");
+        assert_eq!(flags.len(), 1, "the run's abort flag is handed out");
+        assert_eq!(skills["s1"].len(), 1, "entry stays registered");
+        assert!(skills["s1"][0].aborting, "run is marked aborting");
+        assert!(
+            register_skill_run(&mut skills, "s1", run("r2", "skill-a")).is_err(),
+            "same-session restart while aborting must be rejected"
+        );
+        assert!(
+            register_skill_run(&mut skills, "s2", run("r3", "skill-a")).is_err(),
+            "…for any skill, the session key is what collides"
+        );
+
+        finish_skill_run(&mut skills, "s1", "r1");
+        assert!(!skills.contains_key("s1"), "only finish removes the entry");
+        register_skill_run(&mut skills, "s1", run("r2", "skill-a"))
+            .expect("after finish the session key is free again");
+    }
+
+    #[test]
+    fn current_install_guards() {
+        // No switch mid-turn: install.
+        assert!(may_install_current(3, 3, Some("a"), "a"));
+        // Switched to another chat mid-turn: do not steal it back.
+        assert!(!may_install_current(3, 4, Some("b"), "a"));
+        // Cleared mid-turn: do not resurrect.
+        assert!(!may_install_current(3, 4, None, "a"));
+        // Skill: only into empty/same current.
+        assert!(skill_may_install_current(None, "skill-1"));
+        assert!(skill_may_install_current(Some("skill-1"), "skill-1"));
+        assert!(!skill_may_install_current(Some("chat"), "skill-1"));
+    }
+}
+
+#[cfg(test)]
 mod mcp_result_tests {
     use super::*;
 
@@ -3822,6 +4190,282 @@ mod session_continuity_e2e_tests {
         let conn = db::open_db(&config.db_path).unwrap();
         let stored = db::load_session_messages_raw(&conn, "chat-seed").unwrap();
         assert_eq!(stored.len(), 6, "history must be extended, not replaced");
+    }
+
+    /// B1 review (R-43 follow_up race): the generation a turn carries
+    /// must be captured WITH the session snapshot, not later at spawn.
+    /// Snapshot chat A, switch to chat B, and the snapshot's generation
+    /// must already be stale — otherwise the A turn finishing after the
+    /// switch would reinstall A over B.
+    #[test]
+    fn snapshot_generation_goes_stale_on_switch() {
+        let config = sandbox("snapshot-generation");
+        let (base, _requests) = spawn_mock_provider();
+        seed_session(&config, "chat-a", &seeded_history());
+        seed_session(&config, "chat-b", &seeded_history());
+        let (handle, _events) = launch(config.clone(), &base);
+
+        handle
+            .resume_session("chat-a".into(), "main".into(), None, None, None)
+            .unwrap();
+        let (snapshot, generation_at_snapshot) = handle
+            .snapshot_current_session()
+            .expect("chat-a is current");
+        assert_eq!(snapshot.session_key, "chat-a");
+
+        handle
+            .resume_session("chat-b".into(), "main".into(), None, None, None)
+            .unwrap();
+        let generation_now = handle
+            .session_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert_ne!(
+            generation_at_snapshot, generation_now,
+            "switching chats must invalidate the earlier snapshot's generation"
+        );
+        assert!(
+            !may_install_current(
+                generation_at_snapshot,
+                generation_now,
+                Some("chat-b"),
+                "chat-a"
+            ),
+            "the snapshotted turn must not reinstall chat-a over chat-b"
+        );
+    }
+
+    /// B1 blocking (R-43 rewind race): `follow_up` snapshots the current
+    /// session, then `prepare_params` runs before `spawn_main_turn` claims
+    /// the turn slot. A rewind landing in that window cuts the stored
+    /// transcript and bumps the generation — the stale snapshot must be
+    /// REJECTED at spawn, not run: running it would save the pre-rewind
+    /// history back over the cut (resurrecting the removed turns) and
+    /// reinstall it as current via the same-key override. The user can
+    /// simply send again against the rewound transcript.
+    #[test]
+    fn stale_follow_up_snapshot_after_rewind_is_rejected_not_resurrected() {
+        let config = sandbox("rewind-stale-followup");
+        let (base, requests) = spawn_mock_provider();
+        seed_session(&config, "chat-seed", &seeded_history());
+        let (handle, events) = launch(config.clone(), &base);
+        handle
+            .resume_session("chat-seed".into(), "main".into(), None, None, None)
+            .unwrap();
+
+        // Exactly follow_up's steps, with the rewind interleaved between
+        // the snapshot and the spawn (i.e. during prepare_params).
+        let (session, generation_at_snapshot) = handle
+            .snapshot_current_session()
+            .expect("chat-seed is current");
+        assert_eq!(session.messages.len(), 4);
+        handle
+            .rewind_session("chat-seed".into(), 1, Some("দ্বিতীয় প্রশ্ন".into()))
+            .unwrap();
+        let params = handle
+            .prepare_params(session.to_params("তৃতীয় প্রশ্ন".into()))
+            .unwrap();
+        let session_state =
+            handle.session_state_from_params(&params, session.messages.clone());
+        let err = handle
+            .spawn_main_turn(
+                params,
+                Some(session.messages),
+                session_state,
+                generation_at_snapshot,
+            )
+            .expect_err("a pre-rewind snapshot must not start a turn");
+        assert!(
+            err.to_string().contains("send it again"),
+            "rejection must tell the user they can resend: {err}"
+        );
+        assert!(
+            !handle
+                .turn_in_flight
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a rejected stale send must not hold the turn slot"
+        );
+        assert!(
+            requests.recv_timeout(Duration::from_millis(800)).is_err(),
+            "no provider request may be sent for the stale snapshot"
+        );
+        // The cut transcript survives in the DB and as current.
+        let conn = db::open_db(&config.db_path).unwrap();
+        assert_eq!(
+            db::load_session_messages_raw(&conn, "chat-seed")
+                .unwrap()
+                .len(),
+            2,
+            "the rewound transcript must not be overwritten by the stale turn"
+        );
+        let (current, _) = handle.snapshot_current_session().expect("still current");
+        assert_eq!(current.messages.len(), 2);
+
+        // Resending the same prompt now works against the rewound history.
+        handle.follow_up("তৃতীয় প্রশ্ন".into()).unwrap();
+        wait_for_turn(&events);
+        let body = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            conversation_seen_by_provider(&body),
+            vec![
+                ("user".to_string(), "প্রথম প্রশ্ন".to_string()),
+                ("assistant".to_string(), "প্রথম উত্তর".to_string()),
+                ("user".to_string(), "তৃতীয় প্রশ্ন".to_string()),
+            ]
+        );
+        assert_eq!(
+            db::load_session_messages_raw(&conn, "chat-seed")
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    /// Same race through `send_message`'s snapshot path, where the target
+    /// chat is not even the current one: the generation is captured, the
+    /// stored history is loaded, and a rewind of that same session during
+    /// prepare must invalidate the spawn. (Rewinding a non-current session
+    /// must therefore bump the generation too.)
+    #[test]
+    fn stale_send_message_snapshot_after_rewind_is_rejected_not_resurrected() {
+        let config = sandbox("rewind-stale-send");
+        let (base, requests) = spawn_mock_provider();
+        seed_session(&config, "chat-seed", &seeded_history());
+        let (handle, events) = launch(config.clone(), &base);
+
+        // Exactly send_message's steps up to the spawn, rewind interleaved.
+        let generation_at_snapshot = handle
+            .session_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let prior_messages = stored_history(&config.db_path, "chat-seed").unwrap();
+        assert_eq!(prior_messages.len(), 4);
+        let params = handle
+            .prepare_params(types::SendMessageParams {
+                prompt: "নতুন প্রশ্ন".into(),
+                session_key: "chat-seed".into(),
+                model: Some("openrouter/free".into()),
+                provider: Some("openrouter".into()),
+                system_prompt: String::new(),
+                max_turns: None,
+                allowed_tools_json: None,
+                prior_messages_json: None,
+                attachments_json: None,
+            })
+            .unwrap();
+        let session_state =
+            handle.session_state_from_params(&params, prior_messages.clone());
+        handle
+            .rewind_session("chat-seed".into(), 1, Some("দ্বিতীয় প্রশ্ন".into()))
+            .unwrap();
+        let err = handle
+            .spawn_main_turn(
+                params,
+                Some(prior_messages),
+                session_state,
+                generation_at_snapshot,
+            )
+            .expect_err("a pre-rewind snapshot must not start a turn");
+        assert!(
+            err.to_string().contains("send it again"),
+            "rejection must tell the user they can resend: {err}"
+        );
+        assert!(
+            !handle
+                .turn_in_flight
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a rejected stale send must not hold the turn slot"
+        );
+        assert!(
+            requests.recv_timeout(Duration::from_millis(800)).is_err(),
+            "no provider request may be sent for the stale snapshot"
+        );
+        let conn = db::open_db(&config.db_path).unwrap();
+        assert_eq!(
+            db::load_session_messages_raw(&conn, "chat-seed")
+                .unwrap()
+                .len(),
+            2,
+            "the rewound transcript must not be overwritten by the stale turn"
+        );
+
+        // A fresh send_message for the same chat continues the cut history.
+        handle
+            .send_message(types::SendMessageParams {
+                prompt: "নতুন প্রশ্ন".into(),
+                session_key: "chat-seed".into(),
+                model: Some("openrouter/free".into()),
+                provider: Some("openrouter".into()),
+                system_prompt: String::new(),
+                max_turns: None,
+                allowed_tools_json: None,
+                prior_messages_json: None,
+                attachments_json: None,
+            })
+            .unwrap();
+        wait_for_turn(&events);
+        let body = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            conversation_seen_by_provider(&body),
+            vec![
+                ("user".to_string(), "প্রথম প্রশ্ন".to_string()),
+                ("assistant".to_string(), "প্রথম উত্তর".to_string()),
+                ("user".to_string(), "নতুন প্রশ্ন".to_string()),
+            ]
+        );
+        assert_eq!(
+            db::load_session_messages_raw(&conn, "chat-seed")
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    /// R-43: a skill runs alongside the main chat; finishing must not steal
+    /// `current_session` from the chat the user is in, or the next follow-up
+    /// lands in the skill's transcript.
+    #[test]
+    fn skill_completion_does_not_steal_current_session() {
+        let config = sandbox("skill-steal");
+        let (base, requests) = spawn_mock_provider();
+        seed_session(&config, "chat-seed", &seeded_history());
+        let (handle, events) = launch(config.clone(), &base);
+        handle
+            .resume_session("chat-seed".into(), "main".into(), None, None, None)
+            .unwrap();
+        handle
+            .add_skill(
+                serde_json::json!({"id":"skill-1","name":"Skill One","model":"openrouter/free"})
+                    .to_string(),
+            )
+            .unwrap();
+        handle
+            .start_skill(
+                "skill-1".into(),
+                serde_json::json!({"prompt":"skill কাজ","model":"openrouter/free"}).to_string(),
+                Some("openrouter".into()),
+            )
+            .unwrap();
+        // Wait for the skill's completion event specifically.
+        loop {
+            let (event, payload) = events
+                .recv_timeout(Duration::from_secs(30))
+                .expect("skill must finish");
+            if event == "agent.completed" && payload.contains("skill-1") {
+                break;
+            }
+            if event == "agent.error" {
+                panic!("skill failed: {payload}");
+            }
+        }
+        // Drain the skill's provider request(s).
+        while requests.try_recv().is_ok() {}
+        handle.follow_up("তৃতীয় প্রশ্ন".into()).unwrap();
+        wait_for_turn(&events);
+        let body = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            conversation_seen_by_provider(&body),
+            expected_history_plus("তৃতীয় প্রশ্ন"),
+            "follow-up must continue the main chat, not the skill session"
+        );
     }
 
     /// The UI can reach sendMessage() for an existing chat when the restore

@@ -290,6 +290,52 @@ pub fn purge_messages(
     Ok(n)
 }
 
+/// Purge a queued `attachments_json` array (follow-ups / next-run
+/// attachments): items for the deleted file/image are dropped outright —
+/// a marker object would fail attachment parsing on the next run — and
+/// surviving items get the usual text rewrite. `None` when unchanged;
+/// `Some("")` when nothing is left.
+pub fn purge_attachments_json(
+    json: &str,
+    spec: &PurgeSpec,
+) -> Result<Option<String>, NativeAgentError> {
+    let purger = Purger::from_spec(spec)?;
+    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
+        // Not an attachment array: fall back to the generic rewrite.
+        return rewrite_any_text(json, spec);
+    };
+    let mut changed = false;
+    let mut kept = Vec::new();
+    for mut item in items {
+        let name_match = !purger.name.is_empty()
+            && item.get("name").and_then(serde_json::Value::as_str) == Some(purger.name.as_str());
+        let image_match = item
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .map(|d| {
+                let data = d
+                    .strip_prefix("data:")
+                    .and_then(|rest| rest.split_once(',').map(|(_, payload)| payload))
+                    .unwrap_or(d);
+                purger.is_purged_image(data.trim())
+            })
+            .unwrap_or(false);
+        if name_match || image_match {
+            changed = true;
+            continue;
+        }
+        changed |= purger.value(&mut item);
+        kept.push(item);
+    }
+    if !changed {
+        return Ok(None);
+    }
+    if kept.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    Ok(serde_json::to_string(&kept).ok())
+}
+
 /// Rewrite any stored text/JSON copy outside the database (registry records,
 /// branch transcripts, logs, memory files). `None` when unchanged.
 pub fn rewrite_any_text(text: &str, spec: &PurgeSpec) -> Result<Option<String>, NativeAgentError> {

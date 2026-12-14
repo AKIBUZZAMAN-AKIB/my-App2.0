@@ -726,11 +726,9 @@ pub struct EngineRunner {
     /// The engine's open chat, refreshed when another chat's ask adds a turn to it.
     pub current_session: Arc<Mutex<Option<crate::types::SessionState>>>,
     pub config: crate::types::InitConfig,
-    pub approval_senders:
-        Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<crate::types::ApprovalResponse>>>>,
+    pub approval_senders: crate::agent_loop::PendingMap<crate::types::ApprovalResponse>,
     pub mcp_tools: Arc<Mutex<Vec<ToolDefinition>>>,
-    pub mcp_pending:
-        Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<crate::types::McpToolResult>>>>,
+    pub mcp_pending: crate::agent_loop::PendingMap<crate::types::McpToolResult>,
     pub webllm_pending: crate::protocol_drivers::WebLlmPending,
 }
 
@@ -815,12 +813,14 @@ impl SubagentRunner for EngineRunner {
                 session_key,
             );
         }
-        let _ = crate::db::save_session_constraints(
+        if let Err(e) = crate::db::save_session_constraints(
             &conn,
             session_key,
             Some(max_steps),
             Some(tools_json),
-        );
+        ) {
+            eprintln!("failed to persist sub-agent tool constraints (resume may widen tools): {e}");
+        }
     }
 
     fn clear(&self, session_key: &str) {
@@ -1692,8 +1692,68 @@ impl SubagentManager {
     /// over newer in-memory state. Every other file is read, rewritten and
     /// written back inside its per-path writer lock, so a concurrent
     /// writer's newer snapshot cannot be clobbered by a stale purge copy.
+    /// Purge the deleted file from queued follow-ups and next-run
+    /// attachments (in-memory copies the file walk cannot reach). With
+    /// `session_keys`, only queues belonging to those chats (the agent's
+    /// own session or its parent chat) are touched.
+    pub fn purge_queued_attachments(
+        &self,
+        spec: &crate::attachment_purge::PurgeSpec,
+        session_keys: Option<&[String]>,
+    ) {
+        use crate::attachment_purge::{purge_attachments_json, rewrite_any_text};
+        let in_scope = |id: &str| -> bool {
+            let Some(keys) = session_keys else {
+                return true;
+            };
+            match self.get(id) {
+                Some(rec) => {
+                    keys.iter().any(|k| k == &rec.session_key || k == &rec.parent_session_key)
+                }
+                None => false,
+            }
+        };
+        {
+            let mut all = self.followups.lock().unwrap();
+            for (id, queue) in all.iter_mut() {
+                if !in_scope(id) {
+                    continue;
+                }
+                for follow in queue.iter_mut() {
+                    if let Ok(Some(next)) = rewrite_any_text(&follow.text, spec) {
+                        follow.text = next;
+                    }
+                    if let Ok(Some(next)) =
+                        purge_attachments_json(&follow.attachments_json, spec)
+                    {
+                        follow.attachments_json = next;
+                    }
+                }
+            }
+        }
+        {
+            let mut all = self.next_attachments.lock().unwrap();
+            let ids: Vec<String> = all.keys().cloned().collect();
+            for id in ids {
+                if !in_scope(&id) {
+                    continue;
+                }
+                if let Some(json) = all.get(&id).cloned() {
+                    if let Ok(Some(next)) = purge_attachments_json(&json, spec) {
+                        if next.is_empty() {
+                            all.remove(&id);
+                        } else {
+                            all.insert(id, next);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn purge_attachment(&self, spec: &crate::attachment_purge::PurgeSpec) -> usize {
         use crate::attachment_purge::{rewrite_any_text, rewrite_json_value};
+        self.purge_queued_attachments(spec, None);
         let mut changed_files = 0usize;
         // Whether the on-disk copy of `path` holds a purged copy (for the
         // changed count when the struct itself was already clean).
@@ -9491,6 +9551,62 @@ mod tests {
         );
         let asks_file = std::fs::read_to_string(dir.join("session_asks.json")).unwrap();
         assert!(!asks_file.contains("FILESECRET"), "asks file kept the secret");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A follow-up (Batch A review): queued follow-up messages and the
+    /// next-run attachments are in-memory copies too — a purge must clear
+    /// the deleted file from them or the next run sends it again.
+    #[test]
+    fn purge_attachment_clears_queued_followups_and_next_attachments() {
+        let (mgr, _script, _app, env, dir) = setup();
+        let img = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk=";
+        let attachments = serde_json::json!([
+            {"type": "text", "name": "a.txt", "text": "FILESECRET"},
+            {"type": "text", "name": "keep.txt", "text": "keep me"},
+            {"type": "image", "mediaType": "image/png", "data": img},
+        ])
+        .to_string();
+        mgr.followups.lock().unwrap().insert(
+            "agent-1".into(),
+            std::collections::VecDeque::from([FollowUp {
+                text: "look <attached_file name=\"a.txt\">\nFILESECRET\n</attached_file>".into(),
+                attachments_json: attachments.clone(),
+                env: env.clone(),
+            }]),
+        );
+        mgr.next_attachments
+            .lock()
+            .unwrap()
+            .insert("agent-1".into(), attachments);
+
+        mgr.purge_attachment(&crate::attachment_purge::PurgeSpec {
+            name: Some("a.txt".into()),
+            image_sha256: Some(crate::attachment_purge::sha256_hex(img)),
+            ..Default::default()
+        });
+
+        let queued = mgr.followups.lock().unwrap();
+        let follow = &queued["agent-1"][0];
+        assert!(!follow.text.contains("FILESECRET"), "queued text kept secret: {}", follow.text);
+        assert!(
+            !follow.attachments_json.contains("FILESECRET")
+                && !follow.attachments_json.contains(img),
+            "queued attachments kept the deleted file: {}",
+            follow.attachments_json
+        );
+        assert!(
+            follow.attachments_json.contains("keep me"),
+            "unrelated queued attachment must survive: {}",
+            follow.attachments_json
+        );
+        drop(queued);
+        let next = mgr.next_attachments.lock().unwrap();
+        let next = &next["agent-1"];
+        assert!(
+            !next.contains("FILESECRET") && !next.contains(img) && next.contains("keep me"),
+            "next-run attachments not purged: {next}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

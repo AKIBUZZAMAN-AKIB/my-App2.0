@@ -112,6 +112,42 @@ fn new_task_and_question_do_not_enter_the_running_turn() {
     assert!(!hub.has_pending());
 }
 
+/// A follow-up: a steer handed back unapplied carries its OWN session key,
+/// so the UI files it under the chat it was typed in.
+#[test]
+fn unapplied_new_task_event_carries_its_own_session_key() {
+    struct Capture(std::sync::Mutex<Vec<(String, Value)>>);
+    impl NativeEventCallback for Capture {
+        fn on_event(&self, event_type: String, payload_json: String) {
+            self.0.lock().unwrap().push((
+                event_type,
+                serde_json::from_str(&payload_json).unwrap_or(Value::Null),
+            ));
+        }
+    }
+    let hub = SteerHub::new();
+    let capture = Arc::new(Capture(std::sync::Mutex::new(Vec::new())));
+    hub.set_callback(Some(capture.clone()));
+    hub.begin_turn("chat-9");
+    let mut env = SteerEnvelope::new("also book me a flight to Dhaka tomorrow morning");
+    hub.stamp(&mut env);
+    hub.enqueue(vec![env.clone()]);
+    hub.store_patch(
+        parse_patch(r#"{"intent":"NewTask"}"#, &[env.id.clone()], &PatchBase::default()).unwrap(),
+        hub.generation(),
+    );
+    let _ = hub.take_deliverable(&SafePoint::BeforeModel, false);
+    let events = capture.0.lock().unwrap();
+    let unapplied: Vec<&Value> = events
+        .iter()
+        .filter(|(t, _)| t == "steer.unapplied")
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(unapplied.len(), 1, "{events:?}");
+    assert_eq!(unapplied[0]["sessionKey"], "chat-9");
+    assert_eq!(unapplied[0]["reason"], "new_task");
+}
+
 #[tokio::test]
 async fn a_second_steer_goes_to_the_existing_steer_process() {
     let hub = Arc::new(SteerHub::new());

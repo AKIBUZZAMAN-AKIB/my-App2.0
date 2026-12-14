@@ -941,6 +941,10 @@ impl OpenAiDriver {
         LlmError::Api { status, message }
     }
 
+    /// Deliberate gateway tolerance (R-01): some OpenAI-compatible gateways
+    /// omit `finish_reason` entirely; a complete-JSON tool call is then
+    /// accepted as ToolUse. Explicit truncation signals (`length`,
+    /// `content_filter`, in-band errors) still error in the caller.
     fn finish_reason_to_stop(reason: Option<&str>, has_tools: bool) -> StopReason {
         match reason {
             Some("tool_calls") | Some("function_call") => StopReason::ToolUse,
@@ -1559,6 +1563,16 @@ struct StreamAccumulator {
     blocks: Vec<BlockAccum>,
     current_block: Option<BlockAccum>,
     stop_reason: StopReason,
+    /// A terminal signal arrived: `message_stop`, or a `message_delta`
+    /// carrying an explicit stop_reason. Without one the stream was cut
+    /// mid-turn, so tool calls in it must not execute (R-01). Text-only
+    /// streams keep the old gateway tolerance.
+    saw_terminal: bool,
+    /// The provider explicitly stated a stop_reason (vs. the EndTurn
+    /// default). `message_stop` alone terminates the stream but says
+    /// nothing about why: with tool blocks present, finish() infers
+    /// ToolUse; an explicit non-tool_use reason still errors.
+    explicit_stop_reason: bool,
     input_tokens: u32,
     output_tokens: u32,
     model: Option<String>,
@@ -1570,6 +1584,8 @@ impl StreamAccumulator {
             blocks: vec![],
             current_block: None,
             stop_reason: StopReason::EndTurn,
+            saw_terminal: false,
+            explicit_stop_reason: false,
             input_tokens: 0,
             output_tokens: 0,
             model: None,
@@ -1766,6 +1782,8 @@ impl StreamAccumulator {
             "message_delta" => {
                 if let Some(sr) = json["delta"]["stop_reason"].as_str() {
                     self.stop_reason = parse_stop_reason(sr);
+                    self.saw_terminal = true;
+                    self.explicit_stop_reason = true;
                 }
                 // Anthropic documents message_delta usage as CUMULATIVE: each
                 // event repeats the running total, and the terminal one carries
@@ -1778,12 +1796,39 @@ impl StreamAccumulator {
                 }
             }
 
-            _ => {} // ignore ping, message_stop, etc.
+            "message_stop" => {
+                self.saw_terminal = true;
+            }
+
+            // An in-band error is a failed turn, however complete the blocks
+            // before it looked (R-01): surfacing it stops the loop executing
+            // a tool call from a turn the provider aborted.
+            "error" => {
+                let kind = json["error"]["type"].as_str().unwrap_or("");
+                let message = json["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Anthropic stream error")
+                    .to_string();
+                return Err(match kind {
+                    "overloaded_error" => LlmError::Overloaded {
+                        retry_after_ms: 5_000,
+                    },
+                    "rate_limit_error" => LlmError::RateLimited {
+                        retry_after_ms: 5_000,
+                    },
+                    _ => LlmError::Api {
+                        status: 500,
+                        message,
+                    },
+                });
+            }
+
+            _ => {} // ignore ping etc.
         }
         Ok(())
     }
 
-    fn finish(self) -> Result<CompletionResponse, LlmError> {
+    fn finish(mut self) -> Result<CompletionResponse, LlmError> {
         if self.current_block.is_some() {
             return Err(LlmError::Parse(
                 "Anthropic stream ended before content_block_stop".into(),
@@ -1859,6 +1904,27 @@ impl StreamAccumulator {
                     });
                 }
             }
+        }
+
+        // R-01: never hand the loop tool calls from a turn that did not
+        // terminate as tool_use. No terminal signal = truncated stream;
+        // an explicit different stop reason mirrors the non-streaming gate.
+        if !tool_calls.is_empty() && !self.saw_terminal {
+            return Err(LlmError::Parse(
+                "Anthropic stream ended without a terminal event; refusing to execute its tool calls".into(),
+            ));
+        }
+        if !tool_calls.is_empty() && self.explicit_stop_reason {
+            if self.stop_reason != StopReason::ToolUse {
+                return Err(LlmError::Parse(
+                    "Anthropic stream returned tool_use blocks without stop_reason=tool_use".into(),
+                ));
+            }
+        } else if !tool_calls.is_empty() {
+            // Terminated by message_stop alone (some gateways never send
+            // the message_delta stop_reason): the tool blocks are the
+            // reason the turn stopped.
+            self.stop_reason = StopReason::ToolUse;
         }
 
         Ok(CompletionResponse {
@@ -2197,6 +2263,77 @@ mod anthropic_stream_tests {
         );
         // Old behaviour: 1 + 42 = 43.
         assert_eq!(accum.finish().unwrap().usage.output_tokens, 42);
+    }
+
+    fn tool_block(accum: &mut StreamAccumulator) {
+        feed(accum, r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#);
+        feed(accum, r#"{"type":"content_block_start","content_block":{"type":"tool_use","id":"tu_1","name":"write_file","input":{}}}"#);
+        feed(accum, r#"{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}"#);
+        feed(accum, r#"{"type":"content_block_stop"}"#);
+    }
+
+    /// R-01: an in-band `error` event after a complete tool block (even after
+    /// `message_delta` said tool_use) must surface as an error, never as a
+    /// successful ToolUse turn the loop would execute.
+    #[test]
+    fn anthropic_error_event_after_tool_use_is_an_error_not_a_turn() {
+        let mut accum = StreamAccumulator::new();
+        tool_block(&mut accum);
+        feed(&mut accum, r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#);
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        )
+        .unwrap();
+        let err = accum.process_sse(&json, &noop()).unwrap_err();
+        assert!(err.is_retryable(), "overloaded stays retryable: {err}");
+        assert!(err.to_string().to_lowercase().contains("overloaded"), "{err}");
+    }
+
+    /// R-01: EOF with a complete tool block but no terminal signal
+    /// (message_delta stop_reason / message_stop) is a truncated turn.
+    #[test]
+    fn anthropic_tool_use_without_terminal_signal_is_an_error() {
+        let mut accum = StreamAccumulator::new();
+        tool_block(&mut accum);
+        assert!(accum.finish().is_err());
+    }
+
+    /// R-01: tool blocks with a non-tool_use stop reason mirror the
+    /// non-streaming gate instead of reaching the loop as an orphan.
+    #[test]
+    fn anthropic_tool_use_with_end_turn_stop_is_an_error() {
+        let mut accum = StreamAccumulator::new();
+        tool_block(&mut accum);
+        feed(&mut accum, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}"#);
+        feed(&mut accum, r#"{"type":"message_stop"}"#);
+        assert!(accum.finish().is_err());
+    }
+
+    /// B1 review: a gateway may send `message_stop` without any
+    /// `message_delta` stop_reason. The stream did terminate, so a tool
+    /// block in it infers ToolUse instead of erroring as end_turn+tool.
+    /// (An explicit end_turn above still errors.)
+    #[test]
+    fn anthropic_tool_use_with_message_stop_only_infers_tool_use() {
+        let mut accum = StreamAccumulator::new();
+        tool_block(&mut accum);
+        feed(&mut accum, r#"{"type":"message_stop"}"#);
+        let done = accum.finish().unwrap();
+        assert_eq!(done.stop_reason, StopReason::ToolUse);
+        assert_eq!(done.tool_calls.len(), 1);
+    }
+
+    /// The well-formed sequence still succeeds, usage intact.
+    #[test]
+    fn anthropic_tool_use_with_terminal_signal_succeeds() {
+        let mut accum = StreamAccumulator::new();
+        tool_block(&mut accum);
+        feed(&mut accum, r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#);
+        feed(&mut accum, r#"{"type":"message_stop"}"#);
+        let done = accum.finish().unwrap();
+        assert_eq!(done.stop_reason, StopReason::ToolUse);
+        assert_eq!(done.tool_calls.len(), 1);
+        assert_eq!(done.usage.output_tokens, 9);
     }
 
     /// Replaying a thinking block without its signature is a hard 400 that

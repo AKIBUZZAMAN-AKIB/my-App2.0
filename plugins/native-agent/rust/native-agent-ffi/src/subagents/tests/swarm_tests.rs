@@ -2102,3 +2102,88 @@ async fn topology_groups_run_several_topologies_at_once() {
     assert!(mgr.may_message(&by("a"), &by("d")).is_err());
     settle(&mgr).await;
 }
+
+/// G2: deny/hidden are security rules, not just direct-message rules. A
+/// hidden author's blackboard entries and topic posts (name and text) must
+/// not reach the agent they are hidden from through read/list/search,
+/// list_topics or subscribe — and a deny edge blocks the same paths.
+/// Ordinary shared work between visible agents keeps working.
+#[tokio::test]
+async fn blackboard_and_topics_respect_hidden_and_deny() {
+    let (mgr, _s, _a, env) = setup();
+    let spawn = |name: &str, hidden_from: Option<Vec<String>>| {
+        mgr.spawn(
+            0,
+            SpawnSpec {
+                name: Some(name.into()),
+                hidden_from,
+                ..spec("ok")
+            },
+            &env,
+        )
+        .unwrap()
+    };
+    let alpha = spawn("alpha", None);
+    let ghost = spawn("ghost", Some(vec!["alpha".into()]));
+    let pal = spawn("pal", None);
+    mgr.wait_for(
+        &[alpha.id.clone(), ghost.id.clone(), pal.id.clone()],
+        None,
+        Duration::from_secs(5),
+    )
+    .await;
+    let (alpha, ghost, pal) = (
+        mgr.get(&alpha.id).unwrap(),
+        mgr.get(&ghost.id).unwrap(),
+        mgr.get(&pal.id).unwrap(),
+    );
+    let root = mgr.root_of(&alpha.session_key);
+    mgr.set_comms_config(&root, &json!({"topology": "bus"}));
+
+    // Ghost writes the board and posts; pal does the same, visibly.
+    tool(&mgr, &env, &ghost, channels::TOOL_BB_WRITE,
+        json!({"key": "secret-plan", "value": "GHOST-SECRET"})).await;
+    tool(&mgr, &env, &pal, channels::TOOL_BB_WRITE,
+        json!({"key": "open-plan", "value": "PAL-OPEN"})).await;
+    tool(&mgr, &env, &ghost, channels::TOOL_SUBSCRIBE, json!({"topic": "findings"})).await;
+    tool(&mgr, &env, &ghost, channels::TOOL_PUBLISH,
+        json!({"topic": "findings", "message": "GHOST-POST"})).await;
+    tool(&mgr, &env, &pal, channels::TOOL_PUBLISH,
+        json!({"topic": "findings", "message": "PAL-POST"})).await;
+
+    for (label, t, input) in [
+        ("board list", channels::TOOL_BB_READ, json!({})),
+        ("board key", channels::TOOL_BB_READ, json!({"key": "secret-plan"})),
+        ("board search", channels::TOOL_BB_SEARCH, json!({"query": "GHOST"})),
+        ("list topics", channels::TOOL_LIST_TOPICS, json!({})),
+        ("subscribe", channels::TOOL_SUBSCRIBE, json!({"topic": "findings"})),
+    ] {
+        let (out, _) = tool(&mgr, &env, &alpha, t, input).await;
+        assert!(
+            !out.contains("GHOST-SECRET")
+                && !out.contains("GHOST-POST")
+                && !out.contains("by ghost")
+                && !out.contains("ghost:"),
+            "{label} leaked the hidden author to alpha: {out}"
+        );
+    }
+    // Visible shared work still reaches alpha.
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(out.contains("PAL-OPEN") && out.contains("pal"), "{out}");
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_LIST_TOPICS, json!({})).await;
+    assert!(out.contains("PAL-POST"), "{out}");
+
+    // Deny edge pal -> alpha: pal's board/topic content stops reaching alpha.
+    mgr.set_comms_config(
+        &root,
+        &json!({"edges": [{"from": "pal", "to": "alpha", "allow": false}]}),
+    );
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_BB_READ, json!({})).await;
+    assert!(!out.contains("PAL-OPEN"), "deny edge board leak: {out}");
+    let (out, _) = tool(&mgr, &env, &alpha, channels::TOOL_LIST_TOPICS, json!({})).await;
+    assert!(!out.contains("PAL-POST"), "deny edge topic leak: {out}");
+    // The author still sees their own entries.
+    let (out, _) = tool(&mgr, &env, &pal, channels::TOOL_BB_READ, json!({})).await;
+    assert!(out.contains("PAL-OPEN"), "{out}");
+    settle(&mgr).await;
+}

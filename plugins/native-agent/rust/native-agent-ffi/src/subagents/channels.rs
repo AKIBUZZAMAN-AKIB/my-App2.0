@@ -1142,9 +1142,82 @@ impl SubagentManager {
             .filter(|r| {
                 self.root_of(&r.session_key) == root
                     && !Self::hidden_from(r, me)
+                    // Reverse-hidden (G2): if I am hidden from them, my
+                    // broadcast/topic/vote must not reveal me to them.
+                    && !Self::hidden_from(me, r)
                     && self.edge_rule(me, r) != Some(false)
+                    && self.edge_rule(r, me) != Some(false)
             })
             .collect()
+    }
+
+
+    /// G2: may `me` see content authored by `author_id` on the shared
+    /// blackboard / topics? Deny and hidden are security rules, so they
+    /// apply to pattern reads too, not only direct messages. The user's
+    /// own entries (no author id) and my own are always visible;
+    /// canMessage/topology are NOT applied here — in bus topology the
+    /// board/topics are the intended shared path.
+    pub(super) fn author_visible_to(&self, me: &SubagentRecord, author_id: Option<&str>) -> bool {
+        let Some(author_id) = author_id else {
+            return true;
+        };
+        if author_id == me.id {
+            return true;
+        }
+        let author = self
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == author_id)
+            .cloned();
+        let Some(author) = author else {
+            // Author record is gone (deleted agent): nothing to hide from.
+            return true;
+        };
+        !Self::hidden_from(&author, me)
+            && self.edge_rule(&author, me) != Some(false)
+            && self.edge_rule(me, &author) != Some(false)
+    }
+
+    /// Names of agents whose content `me` must not see, for filtering
+    /// compacted digests (which keep author names in gist lines).
+    fn blocked_author_names(&self, me: &SubagentRecord) -> Vec<String> {
+        let root = self.root_of(&me.session_key);
+        self.list()
+            .into_iter()
+            .filter(|r| {
+                r.id != me.id
+                    && self.root_of(&r.session_key) == root
+                    && !self.author_visible_to(me, Some(&r.id))
+            })
+            .map(|r| r.name)
+            .collect()
+    }
+
+    /// A digest with blocked authors' counts and gist lines removed.
+    fn digest_visible_to(
+        &self,
+        me: &SubagentRecord,
+        digest: &compact::Digest,
+    ) -> compact::Digest {
+        let blocked = self.blocked_author_names(me);
+        if blocked.is_empty() {
+            return digest.clone();
+        }
+        let mut out = digest.clone();
+        let removed: u64 = blocked
+            .iter()
+            .filter_map(|name| out.by.remove(name))
+            .sum();
+        out.count = out.count.saturating_sub(removed);
+        out.gist.retain(|line| {
+            !blocked
+                .iter()
+                .any(|name| line.starts_with(&format!("{name}: ")))
+        });
+        out
     }
 
     fn who_rule_allows(&self, rule: &str, rec: &SubagentRecord) -> bool {
@@ -1508,18 +1581,25 @@ impl SubagentManager {
                         if sub {
                             t.subscribers.push(me.id.clone());
                         }
-                        let mut lines: Vec<String> = Vec::new();
-                        if !t.digest.is_empty() && t.posts.len() < 5 {
-                            lines.push(compact::one_line(&t.digest.render("posts"), 400));
-                        }
-                        lines.extend(t.posts.iter().rev().take(5).rev().map(|p| {
-                            format!("- {}: {}", p.from_name, truncate_chars(&p.text, 300))
-                        }));
-                        Ok(lines)
+                        Ok((t.digest.clone(), t.posts.iter().cloned().collect::<Vec<_>>()))
                     });
                 match res {
                     Err(e) => (e, true),
-                    Ok(recent) => {
+                    Ok((digest, posts)) => {
+                        // G2: hidden/deny authors' posts stay out of the
+                        // history a new subscriber is shown.
+                        let visible: Vec<&Post> = posts
+                            .iter()
+                            .filter(|p| self.author_visible_to(&me, p.from_id.as_deref()))
+                            .collect();
+                        let mut recent: Vec<String> = Vec::new();
+                        let digest = self.digest_visible_to(&me, &digest);
+                        if !digest.is_empty() && visible.len() < 5 {
+                            recent.push(compact::one_line(&digest.render("posts"), 400));
+                        }
+                        recent.extend(visible.iter().rev().take(5).rev().map(|p| {
+                            format!("- {}: {}", p.from_name, truncate_chars(&p.text, 300))
+                        }));
                         self.swarm_event(
                             &env,
                             &me,
@@ -1608,54 +1688,73 @@ impl SubagentManager {
             }
             TOOL_LIST_TOPICS => {
                 let names = self.name_map(&root);
-                let lines = self.read_chat(&root, |c| {
+                let topics = self.read_chat(&root, |c| {
                     c.topics
                         .iter()
-                        .map(|(k, t)| {
-                            let subs: Vec<String> = t
-                                .subscribers
-                                .iter()
-                                .map(|i| names.get(i).cloned().unwrap_or_else(|| i.clone()))
-                                .collect();
-                            let last: Vec<String> = t
-                                .posts
-                                .iter()
-                                .rev()
-                                .take(3)
-                                .rev()
-                                .map(|p| {
-                                    format!("    {}: {}", p.from_name, truncate_chars(&p.text, 200))
-                                })
-                                .collect();
-                            format!(
-                                "- #{} ({} post{}; subscribers: {}){}{}{}",
-                                k,
-                                t.total,
-                                if t.total == 1 { "" } else { "s" },
-                                if subs.is_empty() {
-                                    "none".into()
-                                } else {
-                                    subs.join(", ")
-                                },
-                                if t.subscribers.contains(&me.id) {
-                                    "; you are subscribed"
-                                } else {
-                                    ""
-                                },
-                                if t.digest.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!("; {} older compacted", t.digest.count)
-                                },
-                                if last.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!("\n{}", last.join("\n"))
-                                }
-                            )
-                        })
+                        .map(|(k, t)| (k.clone(), t.clone()))
                         .collect::<Vec<_>>()
                 });
+                // G2: hidden/deny subscribers and authors are not named,
+                // and their posts are not shown.
+                let lines: Vec<String> = topics
+                    .iter()
+                    .map(|(k, t)| {
+                        let subs: Vec<String> = t
+                            .subscribers
+                            .iter()
+                            .filter(|i| self.author_visible_to(&me, Some(i)))
+                            .map(|i| names.get(i).cloned().unwrap_or_else(|| i.clone()))
+                            .collect();
+                        let visible: Vec<&Post> = t
+                            .posts
+                            .iter()
+                            .filter(|p| self.author_visible_to(&me, p.from_id.as_deref()))
+                            .collect();
+                        let last: Vec<String> = visible
+                            .iter()
+                            .rev()
+                            .take(3)
+                            .rev()
+                            .map(|p| {
+                                format!("    {}: {}", p.from_name, truncate_chars(&p.text, 200))
+                            })
+                            .collect();
+                        let digest = self.digest_visible_to(&me, &t.digest);
+                        // Post count: the stored total only when nothing was
+                        // filtered out, else the visible count.
+                        let count = if visible.len() == t.posts.len() && digest.count == t.digest.count {
+                            t.total
+                        } else {
+                            visible.len() as u64 + digest.count
+                        };
+                        format!(
+                            "- #{} ({} post{}; subscribers: {}){}{}{}",
+                            k,
+                            count,
+                            if count == 1 { "" } else { "s" },
+                            if subs.is_empty() {
+                                "none".into()
+                            } else {
+                                subs.join(", ")
+                            },
+                            if t.subscribers.contains(&me.id) {
+                                "; you are subscribed"
+                            } else {
+                                ""
+                            },
+                            if digest.is_empty() {
+                                String::new()
+                            } else {
+                                format!("; {} older compacted", digest.count)
+                            },
+                            if last.is_empty() {
+                                String::new()
+                            } else {
+                                format!("\n{}", last.join("\n"))
+                            }
+                        )
+                    })
+                    .collect();
                 if lines.is_empty() {
                     (
                         "No topics yet. subscribe_topic or publish_topic creates one.".into(),
@@ -1676,6 +1775,8 @@ impl SubagentManager {
                             .map(|(k, e)| (k.clone(), e.clone()))
                             .collect::<Vec<_>>()
                     });
+                    // G2: hidden/deny authors' entries are not listed.
+                    rows.retain(|(_, e)| self.author_visible_to(&me, e.author_id.as_deref()));
                     if rows.is_empty() {
                         return ("The blackboard is empty.".into(), false);
                     }
@@ -1709,7 +1810,7 @@ impl SubagentManager {
                     );
                 }
                 match self.read_chat(&root, |c| c.blackboard.get(&key).cloned()) {
-                    Some(e) => (
+                    Some(e) if self.author_visible_to(&me, e.author_id.as_deref()) => (
                         format!(
                             "{} (version {}, by {}, weight {:.1}):\n{}",
                             key,
@@ -1720,7 +1821,7 @@ impl SubagentManager {
                         ),
                         false,
                     ),
-                    None => (format!("No blackboard key {}.", key), false),
+                    _ => (format!("No blackboard key {}.", key), false),
                 }
             }
             TOOL_BB_WRITE => {
@@ -1737,6 +1838,19 @@ impl SubagentManager {
                 }
                 if let Err(e) = self.guard_send(&me, None, true) {
                     return (e, true);
+                }
+                // G2: an entry I may not see (hidden/deny author) cannot be
+                // overwritten, reinforced or deleted by me — and the
+                // version-conflict path must not quote it back.
+                if let Some(existing) =
+                    self.read_chat(&root, |c| c.blackboard.get(&key).cloned())
+                {
+                    if !self.author_visible_to(&me, existing.author_id.as_deref()) {
+                        return (
+                            format!("Blackboard key {key} is in use; pick another key."),
+                            true,
+                        );
+                    }
                 }
                 let value = input.get("value").map(|v| {
                     v.as_str()
@@ -1803,7 +1917,7 @@ impl SubagentManager {
                 if q.is_empty() {
                     return ("`query` is empty.".into(), true);
                 }
-                let hits = self.read_chat(&root, |c| {
+                let rows = self.read_chat(&root, |c| {
                     c.blackboard
                         .iter()
                         .filter(|(k, e)| {
@@ -1811,18 +1925,24 @@ impl SubagentManager {
                                 || e.value.to_lowercase().contains(&q)
                                 || e.tags.iter().any(|t| t.to_lowercase().contains(&q))
                         })
-                        .take(10)
-                        .map(|(k, e)| {
-                            format!(
-                                "- {} (v{}, by {}): {}",
-                                k,
-                                e.version,
-                                e.author_name,
-                                truncate_chars(&e.value, 300)
-                            )
-                        })
+                        .map(|(k, e)| (k.clone(), e.clone()))
                         .collect::<Vec<_>>()
                 });
+                // G2: search must not surface hidden/deny authors either.
+                let hits: Vec<String> = rows
+                    .iter()
+                    .filter(|(_, e)| self.author_visible_to(&me, e.author_id.as_deref()))
+                    .take(10)
+                    .map(|(k, e)| {
+                        format!(
+                            "- {} (v{}, by {}): {}",
+                            k,
+                            e.version,
+                            e.author_name,
+                            truncate_chars(&e.value, 300)
+                        )
+                    })
+                    .collect();
                 if hits.is_empty() {
                     (
                         format!("Nothing on the blackboard matches \"{}\".", q),

@@ -1175,7 +1175,7 @@ impl SteerHub {
                     s.applied_patches.insert(patch.as_ref().unwrap().uid.clone());
                     events.push((
                         "steer.unapplied",
-                        json!({"id": env.id, "text": env.text, "reason": "new_task"}),
+                        json!({"id": env.id, "text": env.text, "reason": "new_task", "sessionKey": env.session_key}),
                     ));
                     continue;
                 }

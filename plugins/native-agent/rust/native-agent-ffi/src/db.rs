@@ -9,9 +9,8 @@ use crate::types::{
 };
 use crate::{MemoryProvider, NativeAgentError, NativeEventCallback, NativeNotifier};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, Mutex};
 
 // ── Connection ──────────────────────────────────────────────────────────────
 
@@ -196,6 +195,10 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), NativeAgentError> {
     add_column_if_missing(conn, "sessions", "provider", "TEXT")?;
     add_column_if_missing(conn, "sessions", "max_turns", "INTEGER")?;
     add_column_if_missing(conn, "sessions", "allowed_tools_json", "TEXT")?;
+    // R-30: optimistic-concurrency revision + idempotency key of the last
+    // committed save, so a retried save cannot double-count usage.
+    add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(conn, "sessions", "last_save_key", "TEXT")?;
     add_column_if_missing(conn, "messages", "content_kind", "TEXT")?;
     add_column_if_missing(conn, "messages", "usage_total", "INTEGER")?;
 
@@ -233,10 +236,19 @@ pub fn save_session_constraints(
     max_turns: Option<u32>,
     allowed_tools_json: Option<&str>,
 ) -> Result<(), NativeAgentError> {
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE sessions SET max_turns = ?, allowed_tools_json = ? WHERE session_key = ?",
         params![max_turns.map(|v| v as i64), allowed_tools_json, session_key],
     )?;
+    // R-31: a zero-row update means the restriction was NOT persisted;
+    // reporting success would let a resume run unrestricted.
+    if changed == 0 {
+        return Err(NativeAgentError::Database {
+            msg: format!(
+                "cannot save tool constraints: session '{session_key}' does not exist"
+            ),
+        });
+    }
     Ok(())
 }
 
@@ -245,19 +257,22 @@ pub fn load_session_constraints(
     conn: &Connection,
     session_key: &str,
 ) -> Result<(Option<u32>, Option<String>), NativeAgentError> {
-    let row = conn
-        .query_row(
-            "SELECT max_turns, allowed_tools_json FROM sessions WHERE session_key = ?",
-            params![session_key],
-            |row| {
-                Ok((
-                    row.get::<_, Option<i64>>(0)?.map(|v| v.max(1) as u32),
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
-        .unwrap_or((None, None));
-    Ok(row)
+    // R-31: "no such session" reads as no constraints, but a failed query
+    // must error — silently returning (None, None) fails OPEN on resume.
+    match conn.query_row(
+        "SELECT max_turns, allowed_tools_json FROM sessions WHERE session_key = ?",
+        params![session_key],
+        |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?.map(|v| v.max(1) as u32),
+                row.get::<_, Option<String>>(1)?,
+            ))
+        },
+    ) {
+        Ok(row) => Ok(row),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok((None, None)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn save_session(
@@ -270,6 +285,53 @@ pub fn save_session(
     start_time: i64,
     usage: Option<&crate::types::TokenUsage>,
 ) -> Result<(), NativeAgentError> {
+    save_session_inner(conn, session_key, agent_id, messages_json, model, provider, start_time, usage, None)
+}
+
+/// R-30 optimistic concurrency: like `save_session`, but refuses when the
+/// stored revision is not `expected_revision` (a newer save landed since
+/// the caller read the session). An idempotent retry of the last save
+/// still succeeds. Read the current value with `session_revision`.
+#[allow(clippy::too_many_arguments)]
+pub fn save_session_cas(
+    conn: &Connection,
+    session_key: &str,
+    agent_id: &str,
+    messages_json: &str,
+    model: Option<&str>,
+    provider: Option<&str>,
+    start_time: i64,
+    usage: Option<&crate::types::TokenUsage>,
+    expected_revision: i64,
+) -> Result<(), NativeAgentError> {
+    save_session_inner(conn, session_key, agent_id, messages_json, model, provider, start_time, usage, Some(expected_revision))
+}
+
+/// Current save revision of a session (0 when it does not exist yet).
+pub fn session_revision(conn: &Connection, session_key: &str) -> Result<i64, NativeAgentError> {
+    let _ = add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
+    let revision: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT revision FROM sessions WHERE session_key = ?1",
+            params![session_key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(revision.flatten().unwrap_or(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_session_inner(
+    conn: &Connection,
+    session_key: &str,
+    agent_id: &str,
+    messages_json: &str,
+    model: Option<&str>,
+    provider: Option<&str>,
+    start_time: i64,
+    usage: Option<&crate::types::TokenUsage>,
+    expected_revision: Option<i64>,
+) -> Result<(), NativeAgentError> {
     let now = chrono::Utc::now().timestamp_millis();
     // This input is produced by the agent loop and is the complete replay
     // snapshot, not an append-only delta. Reject malformed JSON rather than
@@ -280,22 +342,74 @@ pub fn save_session(
     let output_tokens = usage.map(|u| u.output_tokens as i64).unwrap_or(0);
     let total_tokens = usage.map(|u| u.total_tokens as i64).unwrap_or(0);
 
+    // R-30 idempotency: the same snapshot committed with the same usage is
+    // the same turn save retried, not a new turn. Fingerprint the canonical
+    // snapshot + usage; a repeat is a no-op instead of double-counting.
+    // (A genuinely new turn always extends/changes the snapshot.)
+    // Tolerate a concurrent connection adding them first; the INSERT
+    // below still errors honestly if the columns truly are absent.
+    let _ = add_column_if_missing(conn, "sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
+    let _ = add_column_if_missing(conn, "sessions", "last_save_key", "TEXT");
+    let save_key = {
+        use std::hash::{Hash, Hasher};
+        let canonical = serde_json::to_string(&messages).unwrap_or_default();
+        let mut h1 = std::collections::hash_map::DefaultHasher::new();
+        canonical.hash(&mut h1);
+        usage.map(|u| (u.input_tokens, u.output_tokens, u.total_tokens)).hash(&mut h1);
+        let mut h2: u64 = 0xcbf29ce484222325;
+        for b in canonical.bytes() {
+            h2 ^= b as u64;
+            h2 = h2.wrapping_mul(0x100000001b3);
+        }
+        format!("{:016x}-{:016x}", h1.finish(), h2)
+    };
+
     // A save updates both the session row and its exact message snapshot. Keep
     // the two operations atomic: a process death halfway through must not leave
     // new session metadata pointing at a half-old transcript.
     conn.execute_batch("SAVEPOINT native_agent_save_session;")?;
     let save_result = (|| -> Result<(), NativeAgentError> {
+        // Idempotent retry of the last committed save: nothing to do.
+        let already: Option<Option<String>> = conn
+            .query_row(
+                "SELECT last_save_key FROM sessions WHERE session_key = ?1",
+                params![session_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.flatten().as_deref() == Some(save_key.as_str()) {
+            return Ok(());
+        }
+        if let Some(expected) = expected_revision {
+            let current: Option<Option<i64>> = conn
+                .query_row(
+                    "SELECT revision FROM sessions WHERE session_key = ?1",
+                    params![session_key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let current = current.flatten().unwrap_or(0);
+            if current != expected {
+                return Err(NativeAgentError::Database {
+                    msg: format!(
+                        "session '{session_key}' changed since it was read (revision {current}, expected {expected}); refusing to overwrite the newer save"
+                    ),
+                });
+            }
+        }
         conn.execute(
-            "INSERT INTO sessions (session_key, agent_id, created_at, updated_at, provider, model, total_tokens, input_tokens, output_tokens)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO sessions (session_key, agent_id, created_at, updated_at, provider, model, total_tokens, input_tokens, output_tokens, revision, last_save_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10)
              ON CONFLICT(session_key) DO UPDATE SET
                updated_at = excluded.updated_at,
                provider = COALESCE(excluded.provider, sessions.provider),
                model = COALESCE(excluded.model, sessions.model),
                total_tokens = COALESCE(sessions.total_tokens, 0) + excluded.total_tokens,
                input_tokens = COALESCE(sessions.input_tokens, 0) + excluded.input_tokens,
-               output_tokens = COALESCE(sessions.output_tokens, 0) + excluded.output_tokens",
-            params![session_key, agent_id, start_time, now, provider, model, total_tokens, input_tokens, output_tokens],
+               output_tokens = COALESCE(sessions.output_tokens, 0) + excluded.output_tokens,
+               revision = COALESCE(sessions.revision, 0) + 1,
+               last_save_key = excluded.last_save_key",
+            params![session_key, agent_id, start_time, now, provider, model, total_tokens, input_tokens, output_tokens, save_key],
         )?;
 
         let last_assistant_index = messages
@@ -323,12 +437,14 @@ pub fn save_session(
                    role = excluded.role,
                    content = excluded.content,
                    content_kind = excluded.content_kind,
-                   timestamp = excluded.timestamp,
-                   model = excluded.model,
+                   -- R-30: an unchanged message keeps its original
+                   -- timestamp/model/usage; only a changed row is restamped.
+                   timestamp = CASE WHEN messages.role = excluded.role AND messages.content IS excluded.content AND messages.content_kind IS excluded.content_kind THEN messages.timestamp ELSE excluded.timestamp END,
+                   model = CASE WHEN messages.role = excluded.role AND messages.content IS excluded.content AND messages.content_kind IS excluded.content_kind THEN messages.model ELSE excluded.model END,
                    tool_call_id = excluded.tool_call_id,
-                   usage_input = excluded.usage_input,
-                   usage_output = excluded.usage_output,
-                   usage_total = excluded.usage_total",
+                   usage_input = CASE WHEN messages.role = excluded.role AND messages.content IS excluded.content AND messages.content_kind IS excluded.content_kind THEN messages.usage_input ELSE excluded.usage_input END,
+                   usage_output = CASE WHEN messages.role = excluded.role AND messages.content IS excluded.content AND messages.content_kind IS excluded.content_kind THEN messages.usage_output ELSE excluded.usage_output END,
+                   usage_total = CASE WHEN messages.role = excluded.role AND messages.content IS excluded.content AND messages.content_kind IS excluded.content_kind THEN messages.usage_total ELSE excluded.usage_total END",
                 params![
                     session_key,
                     index as i64,
@@ -2855,10 +2971,10 @@ async fn execute_cron_job(
     notifier: Option<&Arc<dyn NativeNotifier>>,
     memory_provider: &Option<Arc<dyn MemoryProvider>>,
     abort_flag: &Arc<Mutex<bool>>,
-    approval_senders: &Arc<Mutex<HashMap<String, oneshot::Sender<crate::types::ApprovalResponse>>>>,
+    approval_senders: &crate::agent_loop::PendingMap<crate::types::ApprovalResponse>,
     steer_rx: &Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
     mcp_tools: &Arc<Mutex<Vec<crate::types::ToolDefinition>>>,
-    mcp_pending: &Arc<Mutex<HashMap<String, oneshot::Sender<crate::types::McpToolResult>>>>,
+    mcp_pending: &crate::agent_loop::PendingMap<crate::types::McpToolResult>,
 ) -> Result<(), NativeAgentError> {
     let callback_ref = Some(effective_callback.as_ref());
 
@@ -3165,10 +3281,10 @@ async fn run_heartbeat(
     notifier: Option<&Arc<dyn NativeNotifier>>,
     memory_provider: &Option<Arc<dyn MemoryProvider>>,
     abort_flag: &Arc<Mutex<bool>>,
-    approval_senders: &Arc<Mutex<HashMap<String, oneshot::Sender<crate::types::ApprovalResponse>>>>,
+    approval_senders: &crate::agent_loop::PendingMap<crate::types::ApprovalResponse>,
     steer_rx: &Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
     mcp_tools: &Arc<Mutex<Vec<crate::types::ToolDefinition>>>,
-    mcp_pending: &Arc<Mutex<HashMap<String, oneshot::Sender<crate::types::McpToolResult>>>>,
+    mcp_pending: &crate::agent_loop::PendingMap<crate::types::McpToolResult>,
 ) -> Result<(), NativeAgentError> {
     let callback_ref = Some(effective_callback.as_ref());
     let now = chrono::Utc::now().timestamp_millis();
@@ -3332,10 +3448,10 @@ pub async fn handle_wake(
     notifier: Option<Arc<dyn NativeNotifier>>,
     memory_provider: Option<Arc<dyn MemoryProvider>>,
     abort_flag: Arc<Mutex<bool>>,
-    approval_senders: Arc<Mutex<HashMap<String, oneshot::Sender<crate::types::ApprovalResponse>>>>,
+    approval_senders: crate::agent_loop::PendingMap<crate::types::ApprovalResponse>,
     steer_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
     mcp_tools: Arc<Mutex<Vec<crate::types::ToolDefinition>>>,
-    mcp_pending: Arc<Mutex<HashMap<String, oneshot::Sender<crate::types::McpToolResult>>>>,
+    mcp_pending: crate::agent_loop::PendingMap<crate::types::McpToolResult>,
 ) -> Result<(), NativeAgentError> {
     let effective_callback = callback.unwrap_or_else(|| {
         Arc::new(PendingEventWriter {
@@ -3787,6 +3903,92 @@ mod session_persistence_tests {
             serde_json::to_value(load_session_messages_raw(&conn, "session").unwrap()).unwrap(),
             serde_json::to_value(&trimmed).unwrap()
         );
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// R-30: retrying the identical save (same snapshot + usage) must not
+    /// double-count tokens, and a later turn's save must not rewrite the
+    /// first turn's per-message timestamp/model/usage.
+    #[test]
+    fn session_save_is_idempotent_and_preserves_message_metadata() {
+        let (path, conn) = open_test_db();
+        let usage1 = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let turn1 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+        ])
+        .unwrap();
+        for _ in 0..2 {
+            save_session(&conn, "s", "main", &turn1, Some("model-a"), Some("p"), 100, Some(&usage1)).unwrap();
+        }
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 15, "identical retry must not double-count");
+        let (ts1, model1, usage_total1): (i64, String, i64) = conn
+            .query_row(
+                "SELECT timestamp, model, usage_total FROM messages WHERE session_key='s' AND sequence=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(model1, "model-a");
+        assert_eq!(usage_total1, 15);
+
+        // Second turn, different model: first turn's metadata stays.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let turn2 = serde_json::to_string(&vec![
+            Message::user("first"),
+            Message::assistant_text("answer one"),
+            Message::user("second"),
+            Message::assistant_text("answer two"),
+        ])
+        .unwrap();
+        let usage2 = TokenUsage { input_tokens: 20, output_tokens: 7, total_tokens: 27 };
+        save_session(&conn, "s", "main", &turn2, Some("model-b"), Some("p"), 200, Some(&usage2)).unwrap();
+        let (ts1b, model1b, usage_total1b): (i64, String, Option<i64>) = conn
+            .query_row(
+                "SELECT timestamp, model, usage_total FROM messages WHERE session_key='s' AND sequence=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((ts1b, model1b.as_str(), usage_total1b), (ts1, "model-a", Some(15)));
+        let total: i64 = conn
+            .query_row("SELECT total_tokens FROM sessions WHERE session_key='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 42);
+        // Revision advances once per committed (non-idempotent) save, and a
+        // CAS save against a stale revision is refused.
+        assert_eq!(session_revision(&conn, "s").unwrap(), 2);
+        assert!(save_session_cas(&conn, "s", "main", &turn1, Some("model-a"), Some("p"), 300, None, 1).is_err());
+        save_session_cas(&conn, "s", "main", &turn2, Some("model-b"), Some("p"), 300, None, 2).unwrap();
+        assert_eq!(session_revision(&conn, "s").unwrap(), 3);
+        drop(conn);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// R-31: constraints for a missing session error instead of silently
+    /// succeeding; a broken constraints query errors instead of reading as
+    /// "unrestricted"; a genuinely absent row still reads as (None, None).
+    #[test]
+    fn session_constraints_fail_closed() {
+        let (path, conn) = open_test_db();
+        assert!(
+            save_session_constraints(&conn, "missing", Some(3), Some("[\"read_file\"]")).is_err(),
+            "zero-row constraints save must error"
+        );
+        assert_eq!(load_session_constraints(&conn, "missing").unwrap(), (None, None));
+        save_session(&conn, "s", "main", "[]", None, None, 1, None).unwrap();
+        save_session_constraints(&conn, "s", Some(3), Some("[\"read_file\"]")).unwrap();
+        assert_eq!(
+            load_session_constraints(&conn, "s").unwrap(),
+            (Some(3), Some("[\"read_file\"]".to_string()))
+        );
+        // Break the query (column gone): load must error, not fail open.
+        conn.execute_batch("ALTER TABLE sessions DROP COLUMN allowed_tools_json").unwrap();
+        assert!(load_session_constraints(&conn, "s").is_err());
         drop(conn);
         std::fs::remove_file(path).ok();
     }

@@ -352,7 +352,9 @@ fn response_tool_call(item: &Value) -> Result<ToolCall, LlmError> {
 }
 
 fn parse_responses_payload(value: &Value) -> Result<CompletionResponse, LlmError> {
-    if let Some(error) = value.get("error") {
+    // The Responses object carries `"error": null` on success — only a
+    // non-null error object is a failure.
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
         return Err(LlmError::Api {
             status: 200,
             message: error
@@ -448,6 +450,227 @@ struct ResponseCallAccum {
     has_arguments: bool,
 }
 
+/// Streaming accumulator for the Responses protocol, split out of the
+/// driver so terminal/error handling is unit-testable (R-01).
+#[derive(Default)]
+struct ResponsesStreamAccum {
+    text: String,
+    calls: BTreeMap<String, ResponseCallAccum>,
+    final_response: Option<Value>,
+    /// A terminal event (`response.completed` / `response.incomplete`)
+    /// arrived. Tracked separately from `final_response`: some gateways
+    /// send `response.completed` with no `response` payload, and that is
+    /// still a terminated turn whose streamed calls are valid.
+    saw_terminal: bool,
+    /// `response.incomplete` arrived: the provider cut the turn short
+    /// (e.g. max_output_tokens). Its tool calls must not execute.
+    incomplete: bool,
+}
+
+impl ResponsesStreamAccum {
+    fn on_json(
+        &mut self,
+        event: Value,
+        on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+    ) -> Result<(), LlmError> {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "response.output_text.delta" => {
+                let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
+                if !delta.is_empty() {
+                    self.text.push_str(delta);
+                    on_event(StreamEvent::TextDelta(delta.to_string()));
+                }
+            }
+            "response.output_item.added" | "response.output_item.done" => {
+                let item = event.get("item").unwrap_or(&Value::Null);
+                if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                    let key = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .or_else(|| event.get("item_id").and_then(Value::as_str))
+                        .unwrap_or("response-call")
+                        .to_string();
+                    let entry = self.calls.entry(key.clone()).or_default();
+                    if let Some(id) = item.get("call_id").and_then(Value::as_str) {
+                        entry.id = id.to_string();
+                    }
+                    if let Some(name) = item.get("name").and_then(Value::as_str) {
+                        entry.name = name.to_string();
+                    }
+                    if let Some(args) = item.get("arguments") {
+                        entry.arguments = args
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| args.to_string());
+                        entry.has_arguments = true;
+                    }
+                    if kind == "response.output_item.added"
+                        && !entry.id.is_empty()
+                        && !entry.name.is_empty()
+                    {
+                        on_event(StreamEvent::ToolUseStart {
+                            id: entry.id.clone(),
+                            name: entry.name.clone(),
+                        });
+                    }
+                }
+            }
+            "response.function_call_arguments.delta"
+            | "response.function_call_arguments.done" => {
+                let key = if let Some(item_id) = event.get("item_id").and_then(Value::as_str) {
+                    item_id.to_string()
+                } else if let Some(index) = event.get("output_index").and_then(Value::as_u64) {
+                    format!("output-{index}")
+                } else {
+                    "response-call".to_string()
+                };
+                let entry = self.calls.entry(key).or_default();
+                if let Some(id) = event.get("call_id").and_then(Value::as_str) {
+                    entry.id = id.to_string();
+                }
+                if let Some(name) = event.get("name").and_then(Value::as_str) {
+                    entry.name = name.to_string();
+                }
+                if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                    if kind.ends_with(".delta") {
+                        entry.arguments.push_str(delta);
+                        entry.has_arguments = true;
+                        if !delta.is_empty() && !entry.id.is_empty() && !entry.name.is_empty() {
+                            on_event(StreamEvent::ToolInputDelta {
+                                id: entry.id.clone(),
+                                name: entry.name.clone(),
+                                delta: delta.to_string(),
+                            });
+                        }
+                    }
+                }
+                if kind.ends_with(".done") {
+                    if let Some(args) = event.get("arguments").and_then(Value::as_str) {
+                        entry.arguments = args.to_string();
+                        entry.has_arguments = true;
+                    }
+                }
+            }
+            "response.completed" => {
+                self.saw_terminal = true;
+                self.final_response = event.get("response").filter(|v| !v.is_null()).cloned();
+            }
+            // R-01: incomplete is a terminal provider signal, not noise.
+            // Keep the payload (usage, reason) for finish(); tool calls in
+            // it must not execute.
+            "response.incomplete" => {
+                self.saw_terminal = true;
+                self.incomplete = true;
+                self.final_response = event.get("response").filter(|v| !v.is_null()).cloned();
+            }
+            "response.failed" | "error" => {
+                let message = event
+                    .pointer("/response/error/message")
+                    .or_else(|| event.pointer("/error/message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Responses stream failed");
+                return Err(LlmError::Api {
+                    status: 500,
+                    message: message.to_string(),
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+    ) -> Result<CompletionResponse, LlmError> {
+        // R-01: a cut-short turn's tool calls never execute, and neither do
+        // calls from a stream that ended with no terminal event at all.
+        // (Text-only EOF keeps the gateway tolerance below.)
+        if self.incomplete && !self.calls.is_empty() {
+            return Err(LlmError::Parse(
+                "Responses API ended an incomplete turn with a function call; refusing to execute it".into(),
+            ));
+        }
+        if !self.saw_terminal && !self.calls.is_empty() {
+            return Err(LlmError::Parse(
+                "Responses stream ended without a terminal event; refusing to execute its function calls".into(),
+            ));
+        }
+        let mut completion = if let Some(value) = self.final_response.take() {
+            parse_responses_payload(&value)?
+        } else {
+            let mut tool_calls = Vec::new();
+            for (_, partial) in std::mem::take(&mut self.calls) {
+                if partial.id.is_empty() || partial.name.is_empty() || !partial.has_arguments {
+                    return Err(LlmError::Parse(
+                        "Responses stream ended with an incomplete function_call".into(),
+                    ));
+                }
+                let input = json_args(
+                    &Value::String(partial.arguments),
+                    "OpenAI Responses",
+                    &partial.name,
+                )?;
+                tool_calls.push(ToolCall {
+                    id: partial.id,
+                    name: partial.name,
+                    input,
+                });
+            }
+            let stop = if !tool_calls.is_empty() {
+                StopReason::ToolUse
+            } else if self.incomplete {
+                StopReason::MaxTokens
+            } else {
+                StopReason::EndTurn
+            };
+            let mut content = Vec::new();
+            if !self.text.is_empty() {
+                content.push(ContentBlock::Text { text: self.text.clone() });
+            }
+            for call in &tool_calls {
+                content.push(ContentBlock::ToolUse {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    input: call.input.clone(),
+                    provider_metadata: None,
+                });
+            }
+            CompletionResponse {
+                content,
+                stop_reason: stop,
+                tool_calls,
+                usage: TokenUsage::default(),
+                model: None,
+            }
+        };
+        // The call may exist only in the incomplete payload (no streamed item
+        // events, and a payload status that parse_responses_payload does not
+        // itself reject) — the streamed-call check above cannot see it.
+        if self.incomplete && !completion.tool_calls.is_empty() {
+            return Err(LlmError::Parse(
+                "Responses API ended an incomplete turn with a function call; refusing to execute it".into(),
+            ));
+        }
+        // The final response is authoritative, but text deltas remain the user
+        // visible stream. If a gateway omitted text from the completed object,
+        // preserve exactly what was streamed.
+        if completion.text().is_empty() && !self.text.is_empty() {
+            completion.content.insert(0, ContentBlock::Text { text: std::mem::take(&mut self.text) });
+        }
+        for call in &completion.tool_calls {
+            on_event(StreamEvent::ToolUseEnd {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                input: call.input.clone(),
+            });
+        }
+        on_event(StreamEvent::MessageDone(completion.clone()));
+        Ok(completion)
+    }
+}
+
 #[async_trait]
 impl LlmDriver for OpenAiResponsesDriver {
     async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
@@ -492,176 +715,9 @@ impl LlmDriver for OpenAiResponsesDriver {
             let body = response.text().await.map_err(map_transport_error)?;
             return Err(api_error(status, &body, retry_after));
         }
-        let mut text = String::new();
-        let mut calls: BTreeMap<String, ResponseCallAccum> = BTreeMap::new();
-        let mut final_response: Option<Value> = None;
-        let on_json = |event: Value,
-                       text: &mut String,
-                       calls: &mut BTreeMap<String, ResponseCallAccum>,
-                       final_response: &mut Option<Value>|
-         -> Result<(), LlmError> {
-            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-            match kind {
-                "response.output_text.delta" => {
-                    let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
-                    if !delta.is_empty() {
-                        text.push_str(delta);
-                        on_event(StreamEvent::TextDelta(delta.to_string()));
-                    }
-                }
-                "response.output_item.added" | "response.output_item.done" => {
-                    let item = event.get("item").unwrap_or(&Value::Null);
-                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                        let key = item
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .or_else(|| event.get("item_id").and_then(Value::as_str))
-                            .unwrap_or("response-call")
-                            .to_string();
-                        let entry = calls.entry(key.clone()).or_default();
-                        if let Some(id) = item.get("call_id").and_then(Value::as_str) {
-                            entry.id = id.to_string();
-                        }
-                        if let Some(name) = item.get("name").and_then(Value::as_str) {
-                            entry.name = name.to_string();
-                        }
-                        if let Some(args) = item.get("arguments") {
-                            entry.arguments = args
-                                .as_str()
-                                .map(str::to_string)
-                                .unwrap_or_else(|| args.to_string());
-                            entry.has_arguments = true;
-                        }
-                        if kind == "response.output_item.added"
-                            && !entry.id.is_empty()
-                            && !entry.name.is_empty()
-                        {
-                            on_event(StreamEvent::ToolUseStart {
-                                id: entry.id.clone(),
-                                name: entry.name.clone(),
-                            });
-                        }
-                    }
-                }
-                "response.function_call_arguments.delta"
-                | "response.function_call_arguments.done" => {
-                    let key = if let Some(item_id) = event.get("item_id").and_then(Value::as_str) {
-                        item_id.to_string()
-                    } else if let Some(index) = event.get("output_index").and_then(Value::as_u64) {
-                        format!("output-{index}")
-                    } else {
-                        "response-call".to_string()
-                    };
-                    let entry = calls.entry(key).or_default();
-                    if let Some(id) = event.get("call_id").and_then(Value::as_str) {
-                        entry.id = id.to_string();
-                    }
-                    if let Some(name) = event.get("name").and_then(Value::as_str) {
-                        entry.name = name.to_string();
-                    }
-                    if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                        if kind.ends_with(".delta") {
-                            entry.arguments.push_str(delta);
-                            entry.has_arguments = true;
-                            if !delta.is_empty() && !entry.id.is_empty() && !entry.name.is_empty() {
-                                on_event(StreamEvent::ToolInputDelta {
-                                    id: entry.id.clone(),
-                                    name: entry.name.clone(),
-                                    delta: delta.to_string(),
-                                });
-                            }
-                        }
-                    }
-                    if kind.ends_with(".done") {
-                        if let Some(args) = event.get("arguments").and_then(Value::as_str) {
-                            entry.arguments = args.to_string();
-                            entry.has_arguments = true;
-                        }
-                    }
-                }
-                "response.completed" => {
-                    *final_response = event.get("response").cloned();
-                }
-                "response.failed" | "error" => {
-                    let message = event
-                        .pointer("/response/error/message")
-                        .or_else(|| event.pointer("/error/message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Responses stream failed");
-                    return Err(LlmError::Api {
-                        status: 500,
-                        message: message.to_string(),
-                    });
-                }
-                _ => {}
-            }
-            Ok(())
-        };
-        for_each_sse_json(response, |event| {
-            on_json(event, &mut text, &mut calls, &mut final_response)
-        })
-        .await?;
-        let mut completion = if let Some(value) = final_response {
-            parse_responses_payload(&value)?
-        } else {
-            let mut tool_calls = Vec::new();
-            for (_, partial) in calls {
-                if partial.id.is_empty() || partial.name.is_empty() || !partial.has_arguments {
-                    return Err(LlmError::Parse(
-                        "Responses stream ended with an incomplete function_call".into(),
-                    ));
-                }
-                let input = json_args(
-                    &Value::String(partial.arguments),
-                    "OpenAI Responses",
-                    &partial.name,
-                )?;
-                tool_calls.push(ToolCall {
-                    id: partial.id,
-                    name: partial.name,
-                    input,
-                });
-            }
-            let stop = if !tool_calls.is_empty() {
-                StopReason::ToolUse
-            } else {
-                StopReason::EndTurn
-            };
-            let mut content = Vec::new();
-            if !text.is_empty() {
-                content.push(ContentBlock::Text { text: text.clone() });
-            }
-            for call in &tool_calls {
-                content.push(ContentBlock::ToolUse {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    input: call.input.clone(),
-                    provider_metadata: None,
-                });
-            }
-            CompletionResponse {
-                content,
-                stop_reason: stop,
-                tool_calls,
-                usage: TokenUsage::default(),
-                model: None,
-            }
-        };
-        // The final response is authoritative, but text deltas remain the user
-        // visible stream. If a gateway omitted text from the completed object,
-        // preserve exactly what was streamed.
-        if completion.text().is_empty() && !text.is_empty() {
-            completion.content.insert(0, ContentBlock::Text { text });
-        }
-        for call in &completion.tool_calls {
-            on_event(StreamEvent::ToolUseEnd {
-                id: call.id.clone(),
-                name: call.name.clone(),
-                input: call.input.clone(),
-            });
-        }
-        on_event(StreamEvent::MessageDone(completion.clone()));
-        Ok(completion)
+        let mut accum = ResponsesStreamAccum::default();
+        for_each_sse_json(response, |event| accum.on_json(event, on_event)).await?;
+        accum.finish(on_event)
     }
 }
 
@@ -1581,5 +1637,115 @@ mod protocol_tests {
             body["contents"][2]["parts"][0]["functionResponse"]["id"],
             "google-id"
         );
+    }
+
+    fn responses_call_events() -> Vec<Value> {
+        vec![
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"write_file","arguments":""}}),
+            json!({"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"path\":\"a.txt\"}"}),
+            json!({"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"write_file","arguments":"{\"path\":\"a.txt\"}"}}),
+        ]
+    }
+
+    fn feed_responses(events: Vec<Value>) -> (ResponsesStreamAccum, Vec<String>) {
+        let seen = std::sync::Mutex::new(Vec::new());
+        let on_event = |e: StreamEvent| {
+            seen.lock().unwrap().push(match e {
+                StreamEvent::ToolUseEnd { .. } => "tool_end".to_string(),
+                StreamEvent::MessageDone(_) => "done".to_string(),
+                _ => "other".to_string(),
+            });
+        };
+        let mut accum = ResponsesStreamAccum::default();
+        for event in events {
+            accum.on_json(event, &on_event).unwrap();
+        }
+        let seen = seen.into_inner().unwrap();
+        // finish() needs its own event sink; the caller re-checks via a
+        // second accumulator when it cares about finish-time events.
+        let _ = &seen;
+        (accum, seen)
+    }
+
+    /// R-01: `response.incomplete` after a complete function call must not
+    /// become a ToolUse turn (the non-streaming path already errors).
+    #[test]
+    fn responses_incomplete_with_tool_call_is_an_error() {
+        let mut events = responses_call_events();
+        events.push(json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"function_call","call_id":"call_1","name":"write_file","arguments":"{\"path\":\"a.txt\"}"}],"usage":{"input_tokens":10,"output_tokens":5}}}));
+        let (accum, _) = feed_responses(events);
+        let err = accum.finish(&|_| {}).unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+    }
+
+    /// R-01: EOF with no terminal event and a complete call is truncated,
+    /// not a gateway-tolerated success.
+    #[test]
+    fn responses_eof_without_terminal_with_tool_call_is_an_error() {
+        let (accum, _) = feed_responses(responses_call_events());
+        assert!(accum.finish(&|_| {}).is_err());
+    }
+
+    /// Incomplete with only text: MaxTokens stop, usage from the payload.
+    #[test]
+    fn responses_incomplete_text_only_keeps_usage_and_max_tokens() {
+        let (accum, _) = feed_responses(vec![
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+            json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{"input_tokens":10,"output_tokens":5}}}),
+        ]);
+        let done = accum.finish(&|_| {}).unwrap();
+        assert_eq!(done.stop_reason, StopReason::MaxTokens);
+        assert_eq!(done.usage.input_tokens, 10);
+        assert_eq!(done.usage.output_tokens, 5);
+        assert!(done.tool_calls.is_empty());
+    }
+
+    /// B1 review: some gateways send `response.completed` with no
+    /// `response` payload at all. That is still a terminal event, so the
+    /// fully streamed call is valid — terminal-ness is not the payload.
+    #[test]
+    fn responses_completed_without_payload_with_tool_call_succeeds() {
+        let mut events = responses_call_events();
+        events.push(json!({"type":"response.completed"}));
+        let (accum, _) = feed_responses(events);
+        let done = accum.finish(&|_| {}).unwrap();
+        assert_eq!(done.stop_reason, StopReason::ToolUse);
+        assert_eq!(done.tool_calls.len(), 1);
+        assert_eq!(done.tool_calls[0].name, "write_file");
+    }
+
+    /// B1 review: the call may exist ONLY in the incomplete payload (no
+    /// streamed item events). Rejecting only streamed calls leaked it.
+    #[test]
+    fn responses_incomplete_payload_only_tool_call_is_an_error() {
+        let (accum, _) = feed_responses(vec![
+            json!({"type":"response.incomplete","response":{"output":[{"type":"function_call","call_id":"call_1","name":"write_file","arguments":"{\"path\":\"a.txt\"}"}],"usage":{"input_tokens":10,"output_tokens":5}}}),
+        ]);
+        let err = accum.finish(&|_| {}).unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+    }
+
+    /// B1 review: the Responses object carries `"error": null` on success;
+    /// that is not an error object.
+    #[test]
+    fn responses_completed_with_null_error_succeeds() {
+        let mut events = responses_call_events();
+        events.push(json!({"type":"response.completed","response":{"status":"completed","error":null,"output":[{"type":"function_call","call_id":"call_1","name":"write_file","arguments":"{\"path\":\"a.txt\"}"}],"usage":{"input_tokens":10,"output_tokens":5}}}));
+        let (accum, _) = feed_responses(events);
+        let done = accum.finish(&|_| {}).unwrap();
+        assert_eq!(done.stop_reason, StopReason::ToolUse);
+        assert_eq!(done.tool_calls.len(), 1);
+    }
+
+    /// The well-formed completed sequence still executes, usage intact.
+    #[test]
+    fn responses_completed_with_tool_call_succeeds() {
+        let mut events = responses_call_events();
+        events.push(json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"call_1","name":"write_file","arguments":"{\"path\":\"a.txt\"}"}],"usage":{"input_tokens":10,"output_tokens":5}}}));
+        let (accum, _) = feed_responses(events);
+        let done = accum.finish(&|_| {}).unwrap();
+        assert_eq!(done.stop_reason, StopReason::ToolUse);
+        assert_eq!(done.tool_calls.len(), 1);
+        assert_eq!(done.usage.total_tokens, 15);
     }
 }

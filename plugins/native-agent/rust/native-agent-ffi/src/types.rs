@@ -312,14 +312,22 @@ pub struct McpToolResult {
     pub is_error: bool,
 }
 
-/// Per-skill execution state tracked by the native handle.
+/// Per-skill execution state tracked by the native handle. One entry per
+/// RUN (R-43): starting the same skill twice must not orphan the first
+/// run's abort flag.
 #[derive(Debug, Clone)]
 pub struct SkillSession {
+    pub run_id: String,
     pub session_key: String,
     pub abort_flag: Arc<Mutex<bool>>,
+    /// `end_skill` asked this run to stop. The entry stays registered
+    /// (blocking a same-session restart) until the run actually finishes
+    /// and `finish_skill_run` removes it.
+    pub aborting: bool,
 }
 
-pub type SkillSessions = HashMap<String, SkillSession>;
+/// Active skill runs by skill id; each run stays individually cancellable.
+pub type SkillSessions = HashMap<String, Vec<SkillSession>>;
 
 // ── Display types (provider-agnostic, UI-facing contract) ──
 

@@ -19,7 +19,7 @@ use crate::types::{
 use crate::MemoryProvider;
 use crate::NativeAgentError;
 use crate::NativeEventCallback;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,6 +99,110 @@ enum CallFailure {
     },
 }
 
+/// One registered waiter for an approval / MCP result (R-42).
+///
+/// The map is keyed by the provider's `tool_call_id`, which is NOT unique
+/// across concurrent runs (local models emit deterministic `call_0`), so
+/// each id holds a queue of waiters, oldest first. A waiter is identified
+/// internally by `generation`; cleanup removes only its own entry, and a
+/// response resolves the oldest waiter for the id (the UI answers cards
+/// in the order they were shown and can only name the tool_call_id).
+pub struct PendingWaiter<T> {
+    generation: u64,
+    session_key: String,
+    tx: oneshot::Sender<T>,
+}
+
+pub(crate) type PendingMap<T> = Arc<Mutex<HashMap<String, VecDeque<PendingWaiter<T>>>>>;
+
+static NEXT_PENDING_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+/// Register a waiter; returns its generation and the receiving end.
+pub(crate) async fn register_pending<T>(
+    map: &PendingMap<T>,
+    tool_call_id: &str,
+    session_key: &str,
+) -> (u64, oneshot::Receiver<T>) {
+    let (tx, rx) = oneshot::channel();
+    let generation = NEXT_PENDING_GENERATION.fetch_add(1, Ordering::SeqCst);
+    map.lock()
+        .await
+        .entry(tool_call_id.to_string())
+        .or_default()
+        .push_back(PendingWaiter {
+            generation,
+            session_key: session_key.to_string(),
+            tx,
+        });
+    (generation, rx)
+}
+
+/// Take the oldest live waiter's sender for `tool_call_id` (a response
+/// arrived). Waiters whose receiver already dropped (timeout/abort,
+/// cleanup not yet run) are pruned instead of swallowing the response
+/// meant for the next live waiter on the same id.
+pub(crate) async fn take_pending<T>(
+    map: &PendingMap<T>,
+    tool_call_id: &str,
+) -> Option<oneshot::Sender<T>> {
+    take_pending_filtered(map, tool_call_id, |_| true).await
+}
+
+/// Sessions whose approvals the cron endpoint may resolve: isolated and
+/// shared cron runs (`cron-<id>` / `cron-shared`) and the heartbeat. A
+/// main-target cron runs in session `main`, indistinguishable from the
+/// main chat, so it stays on the normal approval path.
+pub(crate) fn is_cron_approval_session(session_key: &str) -> bool {
+    session_key == "heartbeat" || session_key.starts_with("cron-")
+}
+
+/// Like `take_pending`, but only a waiter whose session matches may be
+/// taken; live non-matching waiters keep their place in the queue.
+/// Closed waiters are pruned wherever they sit.
+pub(crate) async fn take_pending_filtered<T>(
+    map: &PendingMap<T>,
+    tool_call_id: &str,
+    session_matches: impl Fn(&str) -> bool,
+) -> Option<oneshot::Sender<T>> {
+    let mut pending = map.lock().await;
+    let queue = pending.get_mut(tool_call_id)?;
+    queue.retain(|waiter| !waiter.tx.is_closed());
+    let position = queue
+        .iter()
+        .position(|waiter| session_matches(&waiter.session_key));
+    let taken = position.and_then(|pos| queue.remove(pos));
+    if queue.is_empty() {
+        pending.remove(tool_call_id);
+    }
+    taken.map(|waiter| waiter.tx)
+}
+
+/// Remove only the waiter with `generation` (its own cleanup path).
+pub(crate) async fn remove_pending<T>(map: &PendingMap<T>, tool_call_id: &str, generation: u64) {
+    let mut pending = map.lock().await;
+    if let Some(queue) = pending.get_mut(tool_call_id) {
+        queue.retain(|w| w.generation != generation);
+        if queue.is_empty() {
+            pending.remove(tool_call_id);
+        }
+    }
+}
+
+/// Withdraw the oldest waiter belonging to `session_key` (steer SP4):
+/// dropping its sender closes that wait, nobody else's.
+pub(crate) async fn withdraw_pending<T>(map: &PendingMap<T>, tool_call_id: &str, session_key: &str) {
+    let mut pending = map.lock().await;
+    if let Some(queue) = pending.get_mut(tool_call_id) {
+        if let Some(pos) = queue.iter().position(|w| w.session_key == session_key) {
+            queue.remove(pos);
+        }
+        if queue.is_empty() {
+            pending.remove(tool_call_id);
+        }
+    }
+}
+
 pub struct AgentLoopContext<'a> {
     pub config: &'a InitConfig,
     pub params: &'a SendMessageParams,
@@ -114,10 +218,10 @@ pub struct AgentLoopContext<'a> {
     /// one, so `respondToApproval` could resolve a *different* tool than the one
     /// the user was looking at — approving `read_file` could run
     /// `execute_command`. Keyed pending map, same shape as `mcp_pending`.
-    pub approval_senders: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalResponse>>>>,
+    pub approval_senders: PendingMap<ApprovalResponse>,
     pub steer_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
     pub mcp_tools: Arc<Mutex<Vec<ToolDefinition>>>,
-    pub mcp_pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpToolResult>>>>,
+    pub mcp_pending: PendingMap<McpToolResult>,
     /// Browser/WebGPU request broker. Background runs use an empty broker and
     /// are explicitly barred from selecting WebLLM.
     pub webllm_pending: WebLlmPending,
@@ -2705,7 +2809,7 @@ async fn run_agent_turn_inner(
                                         let envs = drain_steer_envelopes(&ctx.steer_rx).await;
                                         hub.enqueue(envs);
                                         if let Some(id) = hub.redirect_known() {
-                                            ctx.approval_senders.lock().await.remove(&tool_call.id);
+                                            withdraw_pending(&ctx.approval_senders, &tool_call.id, &ctx.session_key).await;
                                             event_bus::emit(
                                                 callback,
                                                 "approval.withdrawn",
@@ -4132,16 +4236,12 @@ pub(crate) async fn wait_for_approval(
     tool_name: &str,
     tool_call_id: &str,
     args: &serde_json::Value,
-    approval_senders: &Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalResponse>>>>,
+    approval_senders: &PendingMap<ApprovalResponse>,
     abort_flag: &Arc<Mutex<bool>>,
     require_biometric: bool,
     session_key: &str,
 ) -> Result<ApprovalResponse, NativeAgentError> {
-    let (tx, rx) = oneshot::channel();
-    {
-        let mut pending = approval_senders.lock().await;
-        pending.insert(tool_call_id.to_string(), tx);
-    }
+    let (generation, rx) = register_pending(approval_senders, tool_call_id, session_key).await;
     event_bus::emit_approval_request(
         callback,
         tool_name,
@@ -4158,14 +4258,14 @@ pub(crate) async fn wait_for_approval(
 
     tokio::select! {
         result = rx => {
-            // Resolved (or the sender was dropped): drop the slot either way.
-            approval_senders.lock().await.remove(tool_call_id);
+            // Resolved (or the sender was dropped): drop only our own slot.
+            remove_pending(approval_senders, tool_call_id, generation).await;
             result.map_err(|_| NativeAgentError::Agent {
                 msg: format!("Approval channel closed for tool '{}'", tool_call_id),
             })
         }
         _ = tokio::time::sleep(Duration::from_millis(APPROVAL_TIMEOUT_MS)) => {
-            approval_senders.lock().await.remove(tool_call_id);
+            remove_pending(approval_senders, tool_call_id, generation).await;
             Ok(crate::types::ApprovalResponse {
                 tool_call_id: tool_call_id.to_string(),
                 approved: false,
@@ -4177,7 +4277,7 @@ pub(crate) async fn wait_for_approval(
             })
         }
         _ = wait_until_cancelled(abort_flag) => {
-            approval_senders.lock().await.remove(tool_call_id);
+            remove_pending(approval_senders, tool_call_id, generation).await;
             Err(NativeAgentError::Cancelled)
         }
     }
@@ -4208,7 +4308,7 @@ async fn wait_for_mcp_tool_result(
     tool_call_id: &str,
     args: &serde_json::Value,
     is_background: bool,
-    mcp_pending: &Arc<Mutex<HashMap<String, oneshot::Sender<McpToolResult>>>>,
+    mcp_pending: &PendingMap<McpToolResult>,
     abort_flag: &Arc<Mutex<bool>>,
     session_key: &str,
     timeout_ms: u64,
@@ -4220,24 +4320,18 @@ async fn wait_for_mcp_tool_result(
         });
     }
 
-    let (tx, rx) = oneshot::channel();
-    {
-        let mut pending = mcp_pending.lock().await;
-        pending.insert(tool_call_id.to_string(), tx);
-    }
+    let (generation, rx) = register_pending(mcp_pending, tool_call_id, session_key).await;
     event_bus::emit_mcp_tool_call(callback, tool_name, tool_call_id, args, session_key);
 
     tokio::select! {
         result = rx => {
-            let mut pending = mcp_pending.lock().await;
-            pending.remove(tool_call_id);
+            remove_pending(mcp_pending, tool_call_id, generation).await;
             result.map_err(|_| NativeAgentError::Agent {
                 msg: format!("MCP result channel closed for tool '{}'", tool_call_id),
             })
         }
         _ = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
-            let mut pending = mcp_pending.lock().await;
-            pending.remove(tool_call_id);
+            remove_pending(mcp_pending, tool_call_id, generation).await;
             // Nobody waits for this call any more: tell the WebView to stop the tool.
             event_bus::emit_mcp_tool_cancel(callback, tool_name, tool_call_id, "timeout", session_key);
             Ok(McpToolResult {
@@ -4246,8 +4340,7 @@ async fn wait_for_mcp_tool_result(
             })
         }
         _ = wait_until_cancelled(abort_flag) => {
-            let mut pending = mcp_pending.lock().await;
-            pending.remove(tool_call_id);
+            remove_pending(mcp_pending, tool_call_id, generation).await;
             // The user pressed Stop: a long device tool (folder_copy) stops too and
             // deletes its partial file, instead of running on with no one waiting.
             event_bus::emit_mcp_tool_cancel(callback, tool_name, tool_call_id, "stopped", session_key);
@@ -5819,7 +5912,7 @@ mod tests {
         });
 
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
-        let tx = senders.lock().await.remove("toolu_1").unwrap();
+        let tx = take_pending(&senders, "toolu_1").await.unwrap();
         tx.send(ApprovalResponse {
             tool_call_id: "toolu_1".to_string(),
             approved: true,
@@ -5862,7 +5955,7 @@ mod tests {
 
         tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
         // Answer B first, and deny it, while A is still waiting.
-        let tx_b = senders.lock().await.remove("toolu_b").unwrap();
+        let tx_b = take_pending(&senders, "toolu_b").await.unwrap();
         tx_b.send(ApprovalResponse {
             tool_call_id: "toolu_b".to_string(),
             approved: false,
@@ -5870,7 +5963,7 @@ mod tests {
             modified_args: None,
         })
         .unwrap();
-        let tx_a = senders.lock().await.remove("toolu_a").unwrap();
+        let tx_a = take_pending(&senders, "toolu_a").await.unwrap();
         tx_a.send(ApprovalResponse {
             tool_call_id: "toolu_a".to_string(),
             approved: true,
@@ -5893,6 +5986,176 @@ mod tests {
             .unwrap();
         assert!(a.approved, "A was approved and must stay approved");
         assert!(!b.approved, "B was denied and must stay denied");
+    }
+
+    /// R-42: two concurrent runs can wait on the SAME tool_call_id (local
+    /// models emit deterministic `call_0`). The second registration must not
+    /// evict the first, and the first waiter's cleanup must not remove the
+    /// second's slot.
+    #[tokio::test]
+    async fn duplicate_tool_call_id_approvals_do_not_evict_each_other() {
+        let senders = Arc::new(Mutex::new(HashMap::new()));
+        let abort_a = Arc::new(Mutex::new(false));
+        let abort_b = Arc::new(Mutex::new(false));
+        let spawn_waiter = |abort: Arc<Mutex<bool>>, session: &'static str| {
+            let s = senders.clone();
+            tokio::spawn(async move {
+                wait_for_approval(
+                    None,
+                    "write_file",
+                    "call_0",
+                    &serde_json::json!({}),
+                    &s,
+                    &abort,
+                    false,
+                    session,
+                )
+                .await
+            })
+        };
+        let task_a = spawn_waiter(abort_a.clone(), "session-a");
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        let task_b = spawn_waiter(abort_b.clone(), "session-b");
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+
+        // A is stopped; its cleanup must leave B's waiter registered.
+        *abort_a.lock().await = true;
+        let result_a = task_a.await.unwrap();
+        assert!(
+            matches!(result_a, Err(NativeAgentError::Cancelled)),
+            "A should be cancelled, got {result_a:?}"
+        );
+
+        // B can still be answered.
+        let tx = take_pending(&senders, "call_0")
+            .await
+            .expect("B's waiter must survive A's cleanup");
+        tx.send(ApprovalResponse {
+            tool_call_id: "call_0".to_string(),
+            approved: true,
+            reason: None,
+            modified_args: None,
+        })
+        .unwrap();
+        let result_b = task_b.await.unwrap().unwrap();
+        assert!(result_b.approved);
+    }
+
+    /// R-42, MCP side: same duplicate-id protection as approvals.
+    #[tokio::test]
+    async fn duplicate_tool_call_id_mcp_waits_do_not_evict_each_other() {
+        let pending: PendingMap<McpToolResult> = Arc::new(Mutex::new(HashMap::new()));
+        let abort_a = Arc::new(Mutex::new(false));
+        let abort_b = Arc::new(Mutex::new(false));
+        let spawn_waiter = |abort: Arc<Mutex<bool>>, session: &'static str| {
+            let p = pending.clone();
+            tokio::spawn(async move {
+                wait_for_mcp_tool_result(
+                    None,
+                    "web_tool",
+                    "call_0",
+                    &serde_json::json!({}),
+                    false,
+                    &p,
+                    &abort,
+                    session,
+                    30_000,
+                )
+                .await
+            })
+        };
+        let task_a = spawn_waiter(abort_a.clone(), "session-a");
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        let task_b = spawn_waiter(abort_b.clone(), "session-b");
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        *abort_a.lock().await = true;
+        assert!(matches!(
+            task_a.await.unwrap(),
+            Err(NativeAgentError::Cancelled)
+        ));
+        let tx = take_pending(&pending, "call_0")
+            .await
+            .expect("B's MCP waiter must survive A's cleanup");
+        tx.send(McpToolResult {
+            result_json: "{}".into(),
+            is_error: false,
+        })
+        .unwrap();
+        assert!(!task_b.await.unwrap().unwrap().is_error);
+    }
+
+    /// B1 review: a waiter whose receiver already dropped (timed out /
+    /// aborted, cleanup not yet run) must not swallow the response meant
+    /// for the next live waiter on the same id.
+    #[tokio::test]
+    async fn take_pending_skips_closed_waiters_for_a_live_one() {
+        let pending: PendingMap<ApprovalResponse> = Arc::new(Mutex::new(HashMap::new()));
+        let (_gen_dead, rx_dead) = register_pending(&pending, "call_0", "session-a").await;
+        drop(rx_dead);
+        let (_gen_live, mut rx_live) = register_pending(&pending, "call_0", "session-b").await;
+
+        let tx = take_pending(&pending, "call_0")
+            .await
+            .expect("the live waiter must be returned, not the closed one");
+        tx.send(ApprovalResponse {
+            tool_call_id: "call_0".to_string(),
+            approved: true,
+            reason: None,
+            modified_args: None,
+        })
+        .expect("send to the live waiter must succeed");
+        assert!(rx_live.try_recv().unwrap().approved);
+        assert!(
+            take_pending(&pending, "call_0").await.is_none(),
+            "the closed waiter is pruned, not left behind"
+        );
+    }
+
+    /// B1 review: the cron approval endpoint must only resolve cron /
+    /// heartbeat waiters. With the same tool_call_id waiting in the main
+    /// chat (older) and a cron session, an unfiltered take would approve
+    /// the main chat's tool from the cron card. A main-target cron runs
+    /// in session "main", so it deliberately stays on the normal
+    /// approval path and is NOT matched here.
+    #[tokio::test]
+    async fn cron_approval_take_is_session_filtered() {
+        assert!(is_cron_approval_session("cron-42"));
+        assert!(is_cron_approval_session("cron-shared"));
+        assert!(is_cron_approval_session("heartbeat"));
+        assert!(!is_cron_approval_session("main"));
+        assert!(!is_cron_approval_session("skill-1"));
+        assert!(!is_cron_approval_session("chat-1"));
+
+        let pending: PendingMap<ApprovalResponse> = Arc::new(Mutex::new(HashMap::new()));
+        let (_g_main, mut rx_main) = register_pending(&pending, "call_0", "main").await;
+        let (_g_cron, mut rx_cron) = register_pending(&pending, "call_0", "cron-42").await;
+
+        let tx = take_pending_filtered(&pending, "call_0", is_cron_approval_session)
+            .await
+            .expect("cron waiter must be found behind the main waiter");
+        tx.send(ApprovalResponse {
+            tool_call_id: "call_0".to_string(),
+            approved: true,
+            reason: None,
+            modified_args: None,
+        })
+        .unwrap();
+        assert!(rx_cron.try_recv().unwrap().approved);
+        assert!(
+            rx_main.try_recv().is_err(),
+            "main waiter must not be resolved by the cron endpoint"
+        );
+
+        // The main waiter is still there for the normal approval path.
+        let tx = take_pending(&pending, "call_0").await.unwrap();
+        tx.send(ApprovalResponse {
+            tool_call_id: "call_0".to_string(),
+            approved: false,
+            reason: None,
+            modified_args: None,
+        })
+        .unwrap();
+        assert!(!rx_main.try_recv().unwrap().approved);
     }
 
     #[tokio::test]
@@ -6166,14 +6429,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_answered_webview_tool_sends_no_cancel() {
-        let pending: Arc<Mutex<HashMap<String, oneshot::Sender<McpToolResult>>>> =
+        let pending: PendingMap<McpToolResult> =
             Arc::new(Mutex::new(HashMap::new()));
         let abort_flag = Arc::new(Mutex::new(false));
         let capture = EventCapture::new();
         let answer = pending.clone();
         tokio::spawn(async move {
             loop {
-                if let Some(tx) = answer.lock().await.remove("toolu_ok") {
+                if let Some(tx) = take_pending(&answer, "toolu_ok").await {
                     let _ = tx.send(McpToolResult {
                         result_json: "{}".into(),
                         is_error: false,
