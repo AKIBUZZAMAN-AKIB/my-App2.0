@@ -127,8 +127,13 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
     @objc func stopRinging(_ call: CAPPluginCall) { alarmAdapter.stop(id: call.getString("id")); call.resolve() }
 
     @objc func startSSE(_ call: CAPPluginCall) {
-        guard let raw = call.getString("url"), let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            call.reject("A valid HTTP(S) url is required"); return
+        // F4b: https, or http only to a local endpoint — enforced natively so
+        // a bypassed JS gate cannot send caller headers in cleartext.
+        guard let raw = call.getString("url"), let url = URL(string: raw),
+              let host = url.host, !host.isEmpty,
+              url.scheme?.lowercased() == "https"
+                || (url.scheme?.lowercased() == "http" && isLocalStreamHost(host)) else {
+            call.reject("Streams must use https (http only for a local endpoint)"); return
         }
         let id = call.getString("streamId") ?? UUID().uuidString
         let format = call.getString("format") ?? "sse"
@@ -268,8 +273,14 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
     /// open_url device tool routes through here where failures reject and
     /// can be reported honestly. The JS caller validated the https: scheme.
     @objc func openUrl(_ call: CAPPluginCall) {
-        guard let urlString = call.getString("url"), let url = URL(string: urlString), url.scheme?.lowercased() == "https" else {
-            call.reject("A valid https: url is required")
+        // F16 parity with Android: https, plus the user-action schemes
+        // tel:/mailto:/sms:. Everything else (file:, content:, custom app
+        // schemes) is refused natively on both platforms.
+        guard let urlString = call.getString("url"), urlString.count <= 8192,
+              let url = URL(string: urlString),
+              ["https", "tel", "mailto", "sms"].contains(url.scheme?.lowercased() ?? ""),
+              url.scheme?.lowercased() != "https" || !(url.host ?? "").isEmpty else {
+            call.reject("Only https:, tel:, mailto: and sms: URLs can be opened")
             return
         }
         DispatchQueue.main.async {

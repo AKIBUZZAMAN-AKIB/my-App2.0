@@ -1649,9 +1649,11 @@ impl SubagentManager {
 
     pub(super) fn find_member(&self, me: &SubagentRecord, r: &str) -> Option<SubagentRecord> {
         let r = r.trim();
+        let canonical = canonical_agent_name(r);
         self.team_members(me).into_iter().find(|x| {
             x.id == r
                 || x.name.eq_ignore_ascii_case(r)
+                || x.name == canonical
                 || x.title
                     .as_deref()
                     .is_some_and(|t| t.eq_ignore_ascii_case(r))

@@ -43,6 +43,40 @@ function subscriptionFor(appId: string, token: string) {
   return { endpoint: `fcm:${token}`, token, appId, expirationTime: null, transport: 'fcm' };
 }
 
+/**
+ * F10: the device push token lives in secure storage (KeyStore/Keychain),
+ * not plaintext Preferences. Builds without secure storage (web/dev) keep
+ * the old preferences slot; a legacy plaintext token is migrated on read
+ * and the plaintext copy removed.
+ */
+async function storeToken(nativeKit: any, token: string): Promise<void> {
+  if (typeof nativeKit.secureStorage?.set === 'function') {
+    await nativeKit.secureStorage.set(PUSH_TOKEN_KEY, token);
+    try { await nativeKit.preferences.remove(PUSH_TOKEN_KEY); } catch { /* legacy slot only */ }
+    return;
+  }
+  await nativeKit.preferences.set(PUSH_TOKEN_KEY, token);
+}
+
+async function readToken(nativeKit: any): Promise<string | null> {
+  if (typeof nativeKit.secureStorage?.get === 'function') {
+    const secure = await nativeKit.secureStorage.get(PUSH_TOKEN_KEY).catch(() => null);
+    if (secure) return String(secure);
+    const legacy = await nativeKit.preferences.get(PUSH_TOKEN_KEY).catch(() => null);
+    if (legacy) {
+      // Best-effort migration: if the secure store throws (keystore locked /
+      // invalidated), the legacy token is still the subscription — return it
+      // and leave the plaintext copy in place for the next attempt instead
+      // of failing getSubscription outright.
+      try { await storeToken(nativeKit, String(legacy)); } catch { /* retry next read */ }
+      return String(legacy);
+    }
+    return null;
+  }
+  const token = await nativeKit.preferences.get(PUSH_TOKEN_KEY);
+  return token ? String(token) : null;
+}
+
 function mapPushError(error: any): Error {
   const message = String(error?.message ?? error ?? '');
   if (/feature|disabled|not implemented|unimplemented|not available/i.test(message)) return webApiError('NOT_SUPPORTED', 'Push messaging is not available in this build');
@@ -62,7 +96,7 @@ async function registerToken(nativeKit: any): Promise<string> {
       ]).then(([ok, err]) => { removeOk = ok; removeErr = err; return nativeKit.push.register(); }).catch((error: unknown) => { clearTimeout(timer); reject(error); });
     });
     if (!token) throw new Error('Push registration returned no token');
-    await nativeKit.preferences.set(PUSH_TOKEN_KEY, token);
+    await storeToken(nativeKit, token);
     return token;
   } catch (error) {
     throw mapPushError(error);
@@ -96,8 +130,8 @@ export const webPushFeature: WebApiFeature = {
         const session = requireSession(context);
         const apps = await readJson<string[]>(nativeKit, PUSH_APPS_KEY, []);
         if (!apps.includes(session.app.id)) return null;
-        const token = await nativeKit.preferences.get(PUSH_TOKEN_KEY);
-        return token ? subscriptionFor(session.app.id, String(token)) : null;
+        const token = await readToken(nativeKit);
+        return token ? subscriptionFor(session.app.id, token) : null;
       },
     },
     'webPush.unsubscribe': {

@@ -9,8 +9,6 @@
 //! the model's `ctx task`, the item IDs the model asked for are still added, so
 //! what it said it needs is kept.
 
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
 use super::dsl_parser::RuleSet;
@@ -80,15 +78,23 @@ fn pick_auto(inp: &SelectInput<'_>) -> (PolicyId, Value, Vec<String>) {
     let terms = crate::turn_memory::select::terms(inp.request);
     let mut ids = Vec::new();
     if !terms.is_empty() {
-        for c in inp.candidates {
-            let t: BTreeSet<String> = crate::turn_memory::select::terms(&c.title);
-            if t.intersection(&terms).next().is_some() {
-                ids.push(c.id.clone());
-            }
-            if ids.len() >= 24 {
-                break;
-            }
-        }
+        // G8: rank by word overlap (whole words + shared stems, the same
+        // scoring turn-memory selection uses) BEFORE the cap, so the best
+        // matches survive instead of whichever came first. Ties keep the
+        // candidates' original order.
+        let mut scored: Vec<(usize, usize, &Candidate)> = inp
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (crate::turn_memory::select::overlap(&terms, &c.title), i, c))
+            .filter(|(score, _, _)| *score > 0)
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        ids = scored
+            .into_iter()
+            .take(24)
+            .map(|(_, _, c)| c.id.clone())
+            .collect();
     }
     (
         PolicyId::T6,
@@ -346,5 +352,42 @@ mod tests {
         assert!(!s.checklist.item_ids.contains(&"turn/t9".to_string()));
         assert_eq!(s.removed.len(), 1);
         assert!(s.checklist.item_ids.contains(&"user/newest".to_string()));
+    }
+
+    #[test]
+    fn auto_ranks_by_overlap_before_the_cap() {
+        // G8: 24 weak one-word matches come first; the best match is 25th.
+        // Ranking must happen before the cap, and stems must count.
+        let mut candidates: Vec<Candidate> = (0..24)
+            .map(|i| Candidate {
+                id: format!("turn/w{i}"),
+                title: format!("alpha note {i}"),
+            })
+            .collect();
+        candidates.push(Candidate {
+            id: "turn/best".into(),
+            title: "alpha beta gamma deployment".into(),
+        });
+        let rules = RuleSet::default();
+        let facts = Facts::new();
+        let known = |_: &str| true;
+        let inp = SelectInput {
+            mode: PolicyMode::Auto,
+            pin: None,
+            rules: &rules,
+            facts: &facts,
+            ai: None,
+            request: "alpha beta gamma deploy",
+            candidates: &candidates,
+            known: &known,
+            group_of: &|_| None,
+            recent_turns: 2,
+            steer_count: 0,
+            now_ms: 1,
+        };
+        let (policy, _params, ids) = pick_auto(&inp);
+        assert_eq!(policy, PolicyId::T6);
+        assert_eq!(ids.len(), 24);
+        assert_eq!(ids[0], "turn/best", "highest overlap (incl. stem) first: {ids:?}");
     }
 }

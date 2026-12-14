@@ -444,7 +444,7 @@ mod tests {
         let a = run(&nodes, &b);
         let cost = super::super::render::estimate_tokens(&a.checklist);
         assert!(
-            cost <= super::super::render::CHECKLIST_BUDGET_TOKENS + 200,
+            cost <= super::super::render::CHECKLIST_BUDGET_TOKENS,
             "checklist cost {cost}"
         );
         assert_eq!(

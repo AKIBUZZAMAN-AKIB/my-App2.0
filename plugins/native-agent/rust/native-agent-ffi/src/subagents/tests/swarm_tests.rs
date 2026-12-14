@@ -2334,3 +2334,68 @@ async fn g2_live_visibility_reinforce_and_digest_tombstone() {
     assert!(!out.contains("ghost"), "digest author name leaked: {out}");
     settle(&mgr).await;
 }
+
+#[tokio::test]
+async fn explicit_vote_and_election_respect_can_message() {
+    // G3: canMessage=[] means "message nobody"; an explicit voter/candidate
+    // list must not smuggle a ballot past it (auction/debate already check).
+    let (mgr, _s, _a, env) = setup();
+    let t = team(&mgr, &env, &[("chair", "ok"), ("v1", "ok"), ("v2", "ok")]).await;
+    let root = mgr.root_of(&t[0].session_key);
+    mgr.set_comms_config(&root, &json!({"topology": "mesh", "patterns": ["vote", "election"]}));
+    mgr.update(&t[0].id, |r| r.can_message = Some(vec![]));
+    let chair = mgr.get(&t[0].id).unwrap();
+    let (out, err) = tool(
+        &mgr,
+        &env,
+        &chair,
+        channels::TOOL_CALL_VOTE,
+        json!({"question": "Ship?", "options": ["Yes", "No"], "voters": ["v1", "v2"]}),
+    )
+    .await;
+    assert!(err, "explicit vote past canMessage=[] must fail: {out}");
+    assert!(
+        mgr.read_chat(&root, |c| c.swarm.votes.is_empty()),
+        "no ballot may be opened"
+    );
+    let (out, err) = tool(
+        &mgr,
+        &env,
+        &chair,
+        channels::TOOL_ELECT,
+        json!({"method": "vote", "candidates": ["v1", "v2"]}),
+    )
+    .await;
+    assert!(err, "explicit election past canMessage=[] must fail: {out}");
+    assert!(mgr.read_chat(&root, |c| c.swarm.votes.is_empty()));
+    settle(&mgr).await;
+}
+
+#[tokio::test]
+async fn sanitize_colliding_names_get_separate_identities() {
+    // G1: "Research Bot" / "research.bot" / "research_bot" all sanitized to
+    // research-bot and silently shared one private memory. Distinct raw
+    // names that only collide through lossy sanitizing must stay distinct,
+    // while the plain spaced name keeps its readable form.
+    let (mgr, _s, _a, env) = setup();
+    let t = team(
+        &mgr,
+        &env,
+        &[
+            ("Research Bot", "ok"),
+            ("research.bot", "ok"),
+            ("research_bot", "ok"),
+        ],
+    )
+    .await;
+    let mut names: Vec<String> = t.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(names[0], "research-bot");
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 3, "colliding raw names merged: {names:?}");
+    // And each keeps its own private memory store.
+    mgr.memory_store(&t[0].name, "k", "from-spaced", None);
+    assert!(mgr.memory_entries(&t[1].name).is_empty());
+    assert!(mgr.memory_entries(&t[2].name).is_empty());
+    settle(&mgr).await;
+}

@@ -23,7 +23,9 @@
 use super::budget::Budget;
 use super::model::{safe_title, ItemState, Node, Pin, CHECKLIST_MARKER, RESUME_MARKER};
 
-/// How many tokens the checklist may cost. Above this it collapses categories.
+/// Hard cap on the checklist's estimated cost (G7): header, category lines,
+/// collapsed summaries and the footer all count against it. Above this it
+/// collapses categories instead of growing.
 pub const CHECKLIST_BUDGET_TOKENS: usize = 900;
 
 /// How many items are listed in detail before the rest of a category collapses.
@@ -155,7 +157,22 @@ pub fn checklist(
         out.push_str("paths are shortened; content stays where it lives\n");
     }
     let mut used = estimate_tokens(&out);
+    // G7: the footer and the collapsed-category summaries are part of the
+    // cost, so reserve them up front instead of appending past the gate.
+    // The extra margin covers chars/4 rounding between per-line estimates
+    // and the whole-string estimate.
+    let footer = format!(
+        "\n{} items in, {} out · rev {} — ctx(action:\"set\", ops:[…], expect_rev:{}) to change what is sent. Nothing is deleted.\n",
+        budget.used_sel,
+        budget.selectable.saturating_sub(budget.used_sel),
+        rev,
+        rev
+    );
+    let body_budget = CHECKLIST_BUDGET_TOKENS
+        .saturating_sub(estimate_tokens(&footer))
+        .saturating_sub(16);
     let mut collapsed: Vec<String> = Vec::new();
+    let mut collapsed_omitted = 0usize;
 
     for cat in categories {
         if cat.nodes.is_empty() {
@@ -195,7 +212,7 @@ pub fn checklist(
         };
         // Cheap check: would the heading plus its first lines fit? If not, collapse.
         let heading_line = Line::new(heading.trim_end().to_string());
-        if used + heading_line.tokens > CHECKLIST_BUDGET_TOKENS {
+        if used + heading_line.tokens > body_budget {
             collapsed.push(collapse_text(cat));
             continue;
         }
@@ -209,7 +226,7 @@ pub fn checklist(
             .sum();
         for node in cat.nodes.iter() {
             let line = Line::new(format!("  {}\n", node_line(node)));
-            if shown >= MAX_LINES_PER_CATEGORY || used + line.tokens > CHECKLIST_BUDGET_TOKENS {
+            if shown >= MAX_LINES_PER_CATEGORY || used + line.tokens > body_budget {
                 hidden_tokens += super::select::sent_tokens(node) as usize;
                 continue;
             }
@@ -229,24 +246,31 @@ pub fn checklist(
                 }
             );
             let line = Line::new(format!("{summary}\n"));
-            if used + line.tokens <= CHECKLIST_BUDGET_TOKENS {
+            if used + line.tokens <= body_budget {
                 out.push_str(&line.text);
                 used += line.tokens;
-            } else {
-                out.push_str(&format!("  … {} more\n", hidden_total));
             }
+            // No uncounted fallback line: the footer already reports the
+            // in/out totals, so dropping the summary loses no numbers.
         }
     }
     for c in collapsed {
-        out.push_str(&format!("{c}\n"));
+        let line = format!("{c}\n");
+        let tokens = estimate_tokens(&line);
+        if used + tokens <= body_budget {
+            out.push_str(&line);
+            used += tokens;
+        } else {
+            collapsed_omitted += 1;
+        }
     }
-    out.push_str(&format!(
-        "\n{} items in, {} out · rev {} — ctx(action:\"set\", ops:[…], expect_rev:{}) to change what is sent. Nothing is deleted.\n",
-        budget.used_sel,
-        budget.selectable.saturating_sub(budget.used_sel),
-        rev,
-        rev
-    ));
+    if collapsed_omitted > 0 {
+        let line = format!("… {collapsed_omitted} more categories collapsed to fit\n");
+        if used + estimate_tokens(&line) <= body_budget {
+            out.push_str(&line);
+        }
+    }
+    out.push_str(&footer);
     out
 }
 
@@ -490,7 +514,7 @@ mod tests {
         let tokens = estimate_tokens(&out);
         assert!(out.starts_with(CHECKLIST_MARKER));
         assert!(
-            tokens <= CHECKLIST_BUDGET_TOKENS + 120,
+            tokens <= CHECKLIST_BUDGET_TOKENS,
             "checklist cost {tokens} tokens:\n{out}"
         );
         assert!(
@@ -573,11 +597,44 @@ mod tests {
         let cats = vec![cat("turns", "Conversation", turns)];
         let out = checklist(&budget(90_000), "m", &cats, 3, false);
         let tokens = estimate_tokens(&out);
-        assert!(tokens <= CHECKLIST_BUDGET_TOKENS + 200, "cost {tokens}");
+        assert!(tokens <= CHECKLIST_BUDGET_TOKENS, "cost {tokens}");
         assert!(
             out.contains("more"),
             "collapsed lines report the count:\n{out}"
         );
+    }
+
+    #[test]
+    fn many_categories_stay_within_the_hard_budget() {
+        // G7: collapsed lines, hidden summaries and the footer used to be
+        // added after the gate, so the real cost ran ~200 over the cap.
+        let cats: Vec<CategoryBlock> = (0..40)
+            .map(|c| {
+                cat(
+                    &format!("cat{c}"),
+                    &format!("Category number {c} with a fairly long title"),
+                    (0..12)
+                        .map(|i| {
+                            node(
+                                &format!("turn/c{c}t{i}"),
+                                NodeKind::Turn,
+                                ItemState::Out,
+                                Pin::None,
+                                &format!("a rather long turn title {c} {i} about the build"),
+                                500,
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let out = checklist(&budget(90_000), "m", &cats, 3, false);
+        let tokens = estimate_tokens(&out);
+        assert!(
+            tokens <= CHECKLIST_BUDGET_TOKENS,
+            "cost {tokens} over hard cap:\n{out}"
+        );
+        assert!(out.contains("rev 3"), "footer survives:\n{out}");
     }
 
     #[test]

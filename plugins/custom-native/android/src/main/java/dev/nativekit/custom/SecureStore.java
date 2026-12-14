@@ -3,10 +3,12 @@ package dev.nativekit.custom;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.UnrecoverableKeyException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -39,7 +41,38 @@ final class SecureStore {
         return generator.generateKey();
     }
 
+    /**
+     * F15: a lockscreen change can permanently invalidate the KeyStore key.
+     * Everything encrypted under it is then undecryptable forever; the old
+     * code threw on every get/set from then on. Reset instead: drop the dead
+     * key and its ciphertexts so the store works again and the user simply
+     * re-enters secrets (they read back as missing, never as garbage).
+     */
+    private void resetAfterInvalidation() {
+        try {
+            KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
+            keyStore.load(null);
+            if (keyStore.containsAlias(KEY_ALIAS)) keyStore.deleteEntry(KEY_ALIAS);
+        } catch (Exception ignored) { }
+        preferences.edit().clear().commit();
+    }
+
+    private static boolean isInvalidation(Throwable error) {
+        return error instanceof KeyPermanentlyInvalidatedException
+            || error instanceof UnrecoverableKeyException;
+    }
+
     void set(String key, String value) throws Exception {
+        try {
+            setOnce(key, value);
+        } catch (Exception error) {
+            if (!isInvalidation(error)) throw error;
+            resetAfterInvalidation();
+            setOnce(key, value);
+        }
+    }
+
+    private void setOnce(String key, String value) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
         byte[] ciphertext = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
@@ -53,9 +86,15 @@ final class SecureStore {
         if (encoded == null) return null;
         String[] parts = encoded.split(":", 2);
         if (parts.length != 2) throw new IllegalStateException("Stored secure value is malformed");
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-        return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
+            return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
+        } catch (Exception error) {
+            if (!isInvalidation(error)) throw error;
+            resetAfterInvalidation();
+            return null;
+        }
     }
 
     void remove(String key) {

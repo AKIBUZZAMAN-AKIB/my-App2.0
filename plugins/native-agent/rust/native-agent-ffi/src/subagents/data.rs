@@ -507,7 +507,7 @@ impl SubagentManager {
         if let Some(r) = self.get(key) {
             return if mine(&r) { Some(r) } else { None };
         }
-        let name = sanitize_name(key);
+        let name = canonical_agent_name(key);
         self.list()
             .into_iter()
             .filter(|r| r.name == name && mine(r))
@@ -523,10 +523,12 @@ impl SubagentManager {
     pub(crate) fn filter_records(&self, input: &Value, session_key: &str) -> Vec<SubagentRecord> {
         let cross = self.settings().reuse_across_chats;
         let scope_all = input.get("scope").and_then(Value::as_str) == Some("all") && cross;
+        // G1: same identity resolution as spawn (see canonical_agent_name),
+        // so a dotted raw name finds its hashed record.
         let name = input
             .get("name")
             .and_then(Value::as_str)
-            .map(sanitize_name)
+            .map(canonical_agent_name)
             .filter(|n| !n.is_empty());
         let query = input
             .get("query")

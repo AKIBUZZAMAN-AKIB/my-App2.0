@@ -242,7 +242,7 @@ pub fn terms(s: &str) -> BTreeSet<String> {
 
 /// Overlap of the request's words with a record's text: whole words, and a
 /// shared stem of five letters for longer words ("deploy" ~ "deployment").
-fn overlap(q: &BTreeSet<String>, text: &str) -> usize {
+pub(crate) fn overlap(q: &BTreeSet<String>, text: &str) -> usize {
     if q.is_empty() {
         return 0;
     }

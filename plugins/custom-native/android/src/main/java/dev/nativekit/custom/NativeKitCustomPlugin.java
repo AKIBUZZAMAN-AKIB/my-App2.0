@@ -463,11 +463,44 @@ public class NativeKitCustomPlugin extends Plugin {
         call.resolve();
     }
 
+    /**
+     * F4b: cleartext streams only to a local endpoint (loopback / private LAN /
+     * local name, e.g. a local LLM) — the same rule the provider-URL validator
+     * uses. Link-local (169.254.0.0/16, cloud metadata), CGNAT and 0.0.0.0 are
+     * deliberately not "local". Enforced natively so a bypassed JS gate cannot
+     * send caller headers (which may carry credentials) in cleartext.
+     */
+    static boolean isLocalStreamHost(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        if (h.equals("localhost") || h.endsWith(".localhost") || h.endsWith(".local")) return true;
+        String[] parts = h.split("\\.");
+        if (parts.length == 4) {
+            int[] v4 = new int[4];
+            for (int i = 0; i < 4; i++) {
+                try { v4[i] = Integer.parseInt(parts[i]); } catch (NumberFormatException e) { return false; }
+                if (v4[i] < 0 || v4[i] > 255) return false;
+            }
+            return v4[0] == 127 || v4[0] == 10
+                || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31)
+                || (v4[0] == 192 && v4[1] == 168);
+        }
+        // IPv6 loopback / unique-local fc00::/7 (Uri.getHost strips brackets).
+        return h.contains(":") && (h.equals("::1") || h.startsWith("fc") || h.startsWith("fd"));
+    }
+
     @PluginMethod public void startSSE(PluginCall pluginCall) {
         String url = required(pluginCall, "url");
         if (url == null) return;
         Uri parsed = Uri.parse(url);
-        if (!("https".equals(parsed.getScheme()) || "http".equals(parsed.getScheme()))) { pluginCall.reject("Only HTTP(S) streams are allowed"); return; }
+        String scheme = parsed.getScheme() == null ? "" : parsed.getScheme().toLowerCase(Locale.US);
+        boolean allowed = "https".equals(scheme)
+            || ("http".equals(scheme) && isLocalStreamHost(parsed.getHost()));
+        if (!allowed || parsed.getHost() == null || parsed.getHost().isEmpty()) {
+            pluginCall.reject("Streams must use https (http only for a local endpoint)");
+            return;
+        }
         String streamId = pluginCall.getString("streamId", UUID.randomUUID().toString());
         String method = pluginCall.getString("method", "GET").toUpperCase();
         String format = pluginCall.getString("format", "sse");
@@ -487,9 +520,11 @@ public class NativeKitCustomPlugin extends Plugin {
             builder.method(method, RequestBody.create(body == null ? "" : body, type));
         } else builder.method(method, null);
 
+        // Never follow an https->http downgrade redirect (headers would go
+        // cleartext); same-scheme redirects still work unless disabled.
         OkHttpClient streamClient = pluginCall.getBoolean("disableRedirects", false)
             ? http.newBuilder().followRedirects(false).followSslRedirects(false).build()
-            : http;
+            : http.newBuilder().followSslRedirects(false).build();
         Call stream = streamClient.newCall(builder.build());
         streams.put(streamId, stream);
         stream.enqueue(new Callback() {

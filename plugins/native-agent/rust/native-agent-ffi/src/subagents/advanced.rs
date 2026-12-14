@@ -88,7 +88,7 @@ impl SubagentManager {
             if key.is_empty() {
                 continue;
             }
-            let wanted = sanitize_name(key);
+            let wanted = canonical_agent_name(key);
             let found = recs
                 .iter()
                 .filter(|r| r.root_session_key == root || r.parent_session_key == env.session_key)

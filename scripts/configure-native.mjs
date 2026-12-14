@@ -67,13 +67,12 @@ function androidPermissions() {
     permissions.add('android.permission.RECEIVE_BOOT_COMPLETED');
     permissions.add('android.permission.FOREGROUND_SERVICE');
     permissions.add('android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK');
-    // Exact alarms. Since Android 14, SCHEDULE_EXACT_ALARM is DENIED by default for fresh installs
-    // of apps that target API 33+, so with 'schedule' alone canScheduleExactAlarms() is false and
-    // every alarm/reminder silently fell back to an inexact alarm (delayed by Doze, and an inexact
-    // alarm may not start the ringing foreground service). USE_EXACT_ALARM (API 33+) is granted
-    // at install for alarm/calendar apps. 'both' declares USE_EXACT_ALARM for 33+ and
-    // SCHEDULE_EXACT_ALARM for Android 12/12L (31-32), where USE_EXACT_ALARM does not exist and
-    // SCHEDULE_EXACT_ALARM is still granted at install.
+    // Exact alarms (audit F8): this app ships 'schedule' only. USE_EXACT_ALARM is
+    // Play-sensitive (auto-granted, core alarm/calendar apps only) and must not be
+    // declared; alarms ring via setAlarmClock (no permission) with
+    // SCHEDULE_EXACT_ALARM as the user-granted fallback. The 'use'/'both' modes
+    // stay available in the generator for a future core-alarm variant, but
+    // app.config.json must keep exactAlarmPermissionMode: "schedule".
     if (a.exactAlarmPermissionMode === 'schedule' || a.exactAlarmPermissionMode === 'both') permissions.add('android.permission.SCHEDULE_EXACT_ALARM');
     if (a.exactAlarmPermissionMode === 'use' || a.exactAlarmPermissionMode === 'both') permissions.add('android.permission.USE_EXACT_ALARM');
     // "Allow the app to run in the background" prompt (battery optimisation exemption) and
@@ -81,6 +80,12 @@ function androidPermissions() {
     permissions.add('android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS');
     permissions.add('com.android.alarm.permission.SET_ALARM');
     if (a.fullScreenAlarm) permissions.add('android.permission.USE_FULL_SCREEN_INTENT');
+  }
+  if (f.widget && wc.enabled && wc.floating.enabled) {
+    // FloatingWidgetService runs as a specialUse foreground service. Declared
+    // here (a Set) rather than in the floating-permissions string below, so it
+    // can never duplicate the advancedAlarms/backgroundLocation declaration.
+    permissions.add('android.permission.FOREGROUND_SERVICE');
   }
   if (f.backgroundLocation && a.backgroundLocationForegroundService) {
     permissions.add('android.permission.ACCESS_BACKGROUND_LOCATION');
@@ -116,7 +121,16 @@ function allHomeWidgetKinds() {
 }
 
 function androidManifest() {
-  const permissions = androidPermissions().map((name) => `    <uses-permission android:name="${name}" />`).join('\n');
+  let permissions = androidPermissions().map((name) => `    <uses-permission android:name="${name}" />`).join('\n');
+  if (config.android.exactAlarmPermissionMode === 'schedule') {
+    // Keep the F8 rationale in the shipped manifest, not just in this file.
+    permissions = permissions.replace(
+      '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
+      '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n'
+        + '    <!-- F8: no USE_EXACT_ALARM (Play-sensitive, auto-grant). Alarms use setAlarmClock\n'
+        + '         (no permission) with SCHEDULE_EXACT_ALARM as the user-granted fallback. -->',
+    );
+  }
   // @capacitor/filesystem refuses public/external storage calls unless these are DECLARED
   // (its manifest check ignores maxSdkVersion, so caps keep them Play-safe and no-op on
   // modern Android). App-scoped directories (Data/Library) need no permission at all.
@@ -156,9 +170,10 @@ function androidManifest() {
       '\n                android:value="floating widget overlay" />' +
       '\n        </service>'
     : '';
+  // FOREGROUND_SERVICE itself comes from androidPermissions() (deduplicated);
+  // only the overlay + specialUse type permissions are floating-specific.
   const floatingPermissions = widgetFeature && wc.floating.enabled
     ? '\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />' +
-      '\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />' +
       '\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />'
     : '';
   const cameraFeature = config.features.camera
@@ -702,9 +717,24 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    // F11: crash log lives in internal storage (not external files, which
+    // other apps with storage access and the user can read), is capped with
+    // simple rotation, and exception text is redacted before it lands:
+    // messages can carry URLs (with tokens) and private file paths.
+    private static final long CRASH_LOG_MAX_BYTES = 256L * 1024L;
+
+    static String redactCrashText(String text) {
+        if (text == null) return "";
+        String out = text.replaceAll("https?://\\\\S+", "<url>");
+        out = out.replaceAll("/data/\\\\S+", "<path>");
+        out = out.replaceAll("/storage/\\\\S+", "<path>");
+        out = out.replaceAll("(?i)(api[_-]?key|token|secret|password|authorization)\\\\s*[:=]\\\\s*\\\\S+", "$1=<redacted>");
+        return out;
+    }
+
     // Capture any uncaught exception in the app process to a durable file + Logcat so a
     // background/foreground crash (e.g. a widget provider render or the floating service)
-    // can be inspected on-device even though the app "just closes". We write first, then
+    // can be inspected even though the app "just closes". We write first, then
     // delegate to the previous handler so normal crash reporting still runs.
     private void installCrashLogger() {
         try {
@@ -715,12 +745,16 @@ public class MainActivity extends BridgeActivity {
                     StringBuilder sb = new StringBuilder();
                     sb.append("=== NativeKit crash ").append(new java.util.Date()).append(" ===").append(nl);
                     sb.append("thread: ").append(thread == null ? "?" : thread.getName()).append(nl);
-                    String stack = android.util.Log.getStackTraceString(throwable);
+                    String stack = redactCrashText(android.util.Log.getStackTraceString(throwable));
                     sb.append(stack).append(nl).append(nl);
-                    java.io.File dir = getExternalFilesDir(null);
-                    if (dir == null) dir = getFilesDir();
+                    java.io.File dir = getFilesDir();
                     if (dir != null) {
                         java.io.File f = new java.io.File(dir, "nk_crash.log");
+                        if (f.length() > CRASH_LOG_MAX_BYTES) {
+                            java.io.File old = new java.io.File(dir, "nk_crash.log.1");
+                            if (old.exists()) old.delete();
+                            f.renameTo(old);
+                        }
                         java.io.FileWriter writer = null;
                         try {
                             writer = new java.io.FileWriter(f, true);
@@ -852,8 +886,9 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * The three things a WebView cannot do on its own: ask for the microphone, run a
-     * real fingerprint check, and hand a file to another app. One interface, so the
+     * The three things a WebView cannot do on its own: ask for the microphone,
+     * report whether a fingerprint check is possible, and hand a file to another app.
+     * One interface, so the
      * page calls a name it can rely on instead of sniffing the platform.
      */
     private void installProJsBridge(final WebView web) {
@@ -880,13 +915,10 @@ public class MainActivity extends BridgeActivity {
                 return st == BiometricGate.NEEDS_ENROLMENT ? "enrol" : "none";
             }
 
-            /** Approve one action. The answer comes back as a page callback, once. */
-            @JavascriptInterface
-            public void confirmBiometric(final String id, final String title, final String reason) {
-                runOnUiThread(() -> BiometricGate.confirm(MainActivity.this, title, reason,
-                        approved -> web.evaluateJavascript(
-                                "window.__nativeConfirm && window.__nativeConfirm(" + approved + ")", null)));
-            }
+            // F7: no biometric-confirm interface here. The old one ignored its id,
+            // answered through one global page callback and showed
+            // caller-written prompt text; it had no caller. Approvals use the
+            // custom-native plugin's per-call verifyBiometric instead.
 
             @JavascriptInterface
             public boolean openFile(String path) {

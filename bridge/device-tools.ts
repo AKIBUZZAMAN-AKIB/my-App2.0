@@ -2886,7 +2886,7 @@ const TOOL_SPECS: DeviceToolSpec[] = [
   },
   {
     name: 'clipboard_read',
-    description: 'Reads the current clipboard text (the device may ask the user for permission). An empty clipboard returns an empty string.',
+    description: 'Reads the current clipboard text. The user approves each read first (always_ask). An empty clipboard returns an empty string.',
     inputSchema: { type: 'object', properties: {} },
     androidOnly: true,
     rateLimit: CLIPBOARD_LIMIT,

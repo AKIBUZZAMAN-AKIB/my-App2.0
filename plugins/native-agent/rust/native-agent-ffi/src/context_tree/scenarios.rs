@@ -81,7 +81,7 @@ fn scenario_a_book_task_keeps_the_newest_and_lists_the_rest() {
     assert_eq!(view["ok"], true);
     let text = view["text"].as_str().unwrap();
     assert!(
-        estimate_tokens(text) <= super::render::CHECKLIST_BUDGET_TOKENS + 200,
+        estimate_tokens(text) <= super::render::CHECKLIST_BUDGET_TOKENS,
         "checklist cost {}",
         estimate_tokens(text)
     );

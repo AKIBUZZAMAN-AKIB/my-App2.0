@@ -1321,6 +1321,38 @@ fn sanitize_name(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// The identity a spawned agent gets from a requested name (G1). Private
+/// memory is keyed by this name, so two different raw names must not merge
+/// just because sanitizing is lossy: "Research Bot", "research.bot" and
+/// "research_bot" all sanitize to "research-bot" and used to share one
+/// memory silently. Case/space/hyphen variants keep the readable form
+/// (that merging is the documented reusable-agent behaviour); a name whose
+/// identity only survives through '.'/'_' or non-ASCII letters gets a short
+/// stable hash of the raw name appended, so it stays distinct and the same
+/// raw name always maps to the same agent/memory across runs.
+fn canonical_agent_name(raw: &str) -> String {
+    let base = sanitize_name(raw);
+    if base.is_empty() {
+        return base;
+    }
+    let lossy = raw
+        .trim()
+        .chars()
+        .any(|c| c == '.' || c == '_' || (c.is_alphanumeric() && !c.is_ascii()));
+    if !lossy {
+        return base;
+    }
+    // FNV-1a 64 over the lowercased raw name; 6 hex chars is plenty to
+    // separate the handful of names one chat can hold.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in raw.trim().to_lowercase().bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let stem: String = base.chars().take(33).collect();
+    format!("{}-{:06x}", stem.trim_end_matches('-'), hash & 0xff_ffff)
+}
+
 /// One context-management event of a sub-agent's run, as its card records it:
 /// `(kind, phase, counts as a compaction)`. `None` for events that are not a
 /// compaction step. The sub-agent runs the main agent's own code for all of
@@ -2128,7 +2160,7 @@ impl SubagentManager {
                         "provider": {"type": "string", "description": "Optional provider id for `model`. Default: your provider."},
                         "token_budget": {"type": "integer", "minimum": 0, "description": "Optional cap on total tokens (input + output, all steps; every step resends its context) before it is stopped. Omit or 0 for no cap: like you, its context then stays within its model's real context window through auto-compaction."},
                         "max_steps": {"type": "integer", "minimum": 1, "description": "Maximum model calls."},
-                        "memory": {"type": "string", "enum": ["private", "read_parent", "shared"], "description": "private: its own memory only. read_parent: its own memory, plus read access to the main memory. shared: reads and writes the main memory."},
+                        "memory": {"type": "string", "enum": ["private", "read_parent", "shared"], "description": "private: own memory (same name in this chat shares it). read_parent: own, plus read main. shared: read/write main."},
                         "wait": {"type": "boolean", "description": "true (default): wait for the report. false: run in the background and return its id."},
                         "priority": {"type": "integer", "description": "Queue priority -10..10 (default 0). When the parallel limit is reached, new sub-agents wait in a queue; higher priority starts first."},
                         "reuse": {"description": "Continue an earlier sub-agent instead of starting a new one: its id or name, or true to reuse the latest one with this `name`. It keeps its chat history and memory, gets `task` as its next message, and follows your current tools and limits. If none matches, a new one starts.", "anyOf": [{"type": "string"}, {"type": "boolean"}]},
@@ -2409,7 +2441,7 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         let name = spec
             .name
             .as_deref()
-            .map(sanitize_name)
+            .map(canonical_agent_name)
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("agent-{}", &id[3..7]));
         // R-25: private memory is keyed by name. The same name in the
@@ -4198,10 +4230,13 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
                 self.sweep_lifetimes();
                 let status = req.get("status").and_then(Value::as_str).unwrap_or("all");
                 let parent = req.get("parentSessionKey").and_then(Value::as_str);
+                // G1: resolve the raw name to the identity spawn assigned
+                // (dotted/underscored names carry a hash suffix); plain
+                // sanitizing would never match those records.
                 let name = req
                     .get("name")
                     .and_then(Value::as_str)
-                    .map(sanitize_name)
+                    .map(canonical_agent_name)
                     .filter(|n| !n.is_empty());
                 let query = req
                     .get("query")
@@ -7892,6 +7927,38 @@ mod tests {
         // find_reusable picks the latest with that name
         assert_eq!(mgr.find_reusable("alpha", "chat-1").unwrap().id, ids[2]);
         assert!(mgr.find_reusable("alpha", "chat-9").is_none());
+        // G1: a dotted raw name gets a hashed canonical identity at spawn;
+        // both list filters must resolve the raw name the same way, or the
+        // agent is unfindable by the name it was spawned with.
+        let dotted = mgr
+            .spawn(
+                0,
+                SpawnSpec {
+                    name: Some("research.bot".into()),
+                    ..spec("dotted name")
+                },
+                &env,
+            )
+            .unwrap();
+        mgr.wait_for(
+            std::slice::from_ref(&dotted.id),
+            None,
+            Duration::from_secs(5),
+        )
+        .await;
+        let recs = mgr.filter_records(&json!({"name": "research.bot"}), "chat-1");
+        assert_eq!(recs.len(), 1, "tool list filter missed the dotted agent");
+        assert_eq!(recs[0].id, dotted.id);
+        let out = mgr
+            .handle_app_request(
+                &json!({"action": "list", "name": "research.bot"}),
+                &env,
+                None,
+            )
+            .unwrap();
+        let listed = out["subagents"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "app list filter missed the dotted agent");
+        assert_eq!(listed[0]["id"], json!(dotted.id));
     }
 
     #[tokio::test]

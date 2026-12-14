@@ -41,6 +41,10 @@ final class WebShareTarget {
 
     static final int MAX_FILES = 10;
     static final long MAX_TOTAL_BYTES = 16L * 1024 * 1024;
+    // F14: the share activity is exported, so any app can spam shares and
+    // prompt-bomb the host. Bound the untaken queue; extra shares are
+    // refused (the sender sees nothing happen) until the user drains it.
+    static final int MAX_PENDING_SHARES = 5;
     private static final long TTL_MS = 10 * 60 * 1000L;
     private static final int MAX_CHUNK = 1024 * 1024;
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -130,6 +134,8 @@ final class WebShareTarget {
     @SuppressWarnings("deprecation")
     static boolean receive(Context context, Intent intent) {
         cleanupExpired(context);
+        long pendingCount = shares.values().stream().filter(s -> !s.taken).count();
+        if (pendingCount >= MAX_PENDING_SHARES) return false;
         String action = intent.getAction();
         if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return false;
         String id = UUID.randomUUID().toString();

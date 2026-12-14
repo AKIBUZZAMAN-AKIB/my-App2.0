@@ -24,7 +24,7 @@ const ContextPolicy = (() => {
       advanced: 'Advanced editor (JSON)', valid: 'Valid', invalid: 'Not valid', save: 'Save',
       exclusions: 'Exclusions', categories: 'Categories', groups: 'Memory groups', items: 'Items', protectedNote: 'Protected items (system, essentials, tools, task block) are always sent.',
       task: 'Active task', noTask: 'No task is running. A task starts with the first tool call of a turn.', request: 'Request', checklist: 'Temp checklist', source: 'Picked by', step: 'Steps', retries: 'Retries', escalations: 'Escalations',
-      timeline: 'Timeline', tokens: 'Tokens', sent: 'Sent', ifT7: 'With T7', saved: 'Saved', fallbacks: 'Fallbacks', recent: 'Recent tasks',
+      timeline: 'Timeline', tokens: 'Tokens', sent: 'Sent', ifT7: 'With T7', saved: 'Saved (est.)', savedEstNote: 'Estimated from the message transcript only \u2014 not billed tokens (system prompt, tools, cache and output are not counted).', fallbacks: 'Fallbacks', recent: 'Recent tasks',
       overall: 'Overall', requests: 'Requests', tokensSent: 'Tokens sent', tokensSaved: 'Tokens saved', avgLatency: 'Avg latency', tasksDone: 'Tasks done', retriesShort: 'Retries', byPolicy: 'By policy', pickedBy: 'Picked by', lastTask: 'Last task',
       chkOff: 'Policies are off: every request sends the full context (T7). Nothing is shortened or measured.', chkNone: 'No request has gone out under a policy in this chat yet. Numbers appear after the first tool call of a turn.',
       chkWorking: '{n} of the last {m} requests went out smaller than the full context (T7), saving {t} tokens.', chkFull: 'The last {m} requests all went out at full size (T7): the picked policy kept everything, or a safeguard sent T7.', chkFallback: '{f} fell back to T7 for safety.', verified: 'Working', notSaving: 'Full size',
@@ -268,7 +268,8 @@ const ContextPolicy = (() => {
       return `<div class="cp-ov" data-cp-overall>${effectiveLine()}${check}<dl class="cp-ov-tiles">${tile0(L('requests'), fmtN(steps.length))}${tile0(L('saved'), sp == null ? '\u2014' : `${sp}%`)}${tile0(L('tokensSent'), steps.length ? fmtK(sent) : '\u2014')}${tile0(L('fallbacks'), fmtN(arr(data && data.events).filter((e) => e && e.kind === 'fallback').length))}</dl><p class="cp-small cp-muted">${esc(mt ? L('noTotals') : L('noMetrics'))}</p></div>`;
     }
     const saved = typeof t.t7Tokens === 'number' && typeof t.inputTokens === 'number' ? Math.max(0, t.t7Tokens - t.inputTokens) : null;
-    const sp = typeof t.savedPct === 'number' ? Math.round(t.savedPct) : pct(t.inputTokens, t.t7Tokens);
+    const spRaw = typeof t.transcriptSavedPct === 'number' ? t.transcriptSavedPct : t.savedPct;
+    const sp = typeof spRaw === 'number' ? Math.round(spRaw) : pct(t.inputTokens, t.t7Tokens);
     const tile = (k, v, sub, cls = '') => `<div class="cp-ov-tile ${cls}"><dt>${esc(k)}</dt><dd>${esc(v)}</dd>${sub ? `<span class="cp-ov-sub">${esc(sub)}</span>` : ''}</div>`;
     const tiles = `<dl class="cp-ov-tiles">
       ${tile(L('requests'), fmtN(t.requests), `${fmtN(t.tasks)} task${t.tasks === 1 ? '' : 's'}`)}
@@ -281,12 +282,13 @@ const ContextPolicy = (() => {
     const byP = Object.entries(obj(mt.byPolicy)).filter(([, v]) => v && v.requests).sort((a, b) => (b[1].requests || 0) - (a[1].requests || 0));
     const name = (id) => (registry().find((r) => r.id === id) || {}).name || '';
     const bars = byP.length ? `<ul class="cp-ov-bars" aria-label="${esc(L('byPolicy'))}">${byP.map(([id, v]) => {
-      const s = typeof v.savedPct === 'number' ? Math.round(v.savedPct) : pct(v.inputTokens, v.t7Tokens) || 0;
+      const sRaw = typeof v.transcriptSavedPct === 'number' ? v.transcriptSavedPct : v.savedPct;
+      const s = typeof sRaw === 'number' ? Math.round(sRaw) : pct(v.inputTokens, v.t7Tokens) || 0;
       return `<li class="cp-ov-bar"><span class="cp-ov-bar-head">${chip(id, 'cp-chip-id')}<span class="cp-ov-bar-name">${esc(name(id))}</span><span class="cp-ov-bar-num">${esc(fill(L('perRequest'), { n: fmtN(v.requests) }))} · ${s}%</span></span><span class="cp-ov-track"><span class="cp-ov-fill" style="width:${Math.max(2, Math.min(100, s))}%"></span></span></li>`;
     }).join('')}</ul>` : '';
     const src = Object.entries(obj(mt.bySource)).filter(([, n]) => n);
     const srcLine = src.length ? `<p class="cp-ov-src"><span class="cp-label">${esc(L('pickedBy'))}</span> ${src.map(([k, n]) => `${chip(`${SOURCES[k] || k} ${n}`, 'cp-chip-src')}`).join(' ')}</p>` : '';
-    return `<div class="cp-ov" data-cp-overall>${effectiveLine()}${check}${tiles}${bars}${compact ? '' : srcLine}</div>`;
+    return `<div class="cp-ov" data-cp-overall>${effectiveLine()}${check}${tiles}<p class="cp-small cp-muted">${esc(L('savedEstNote'))}</p>${bars}${compact ? '' : srcLine}</div>`;
   }
 
   function errorPanel() {

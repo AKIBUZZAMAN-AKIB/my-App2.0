@@ -1,5 +1,22 @@
 import Foundation
 
+/// F4b: cleartext streams only to a local endpoint (loopback / private LAN /
+/// local name, e.g. a local LLM) — the same rule the provider-URL validator
+/// uses. Link-local (169.254.0.0/16, cloud metadata), CGNAT and 0.0.0.0 are
+/// deliberately not "local".
+func isLocalStreamHost(_ host: String?) -> Bool {
+    guard let host else { return false }
+    let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+    if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
+    let octets = h.split(separator: ".").map { Int($0) }
+    if octets.count == 4, octets.allSatisfy({ $0 != nil && (0...255).contains($0!) }) {
+        let a = octets[0]!, b = octets[1]!
+        return a == 127 || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+    }
+    // IPv6 loopback / unique-local fc00::/7.
+    return h.contains(":") && (h == "::1" || h.hasPrefix("fc") || h.hasPrefix("fd"))
+}
+
 final class NativeStreamDelegate: NSObject, URLSessionDataDelegate {
     let streamId: String
     let format: String
@@ -18,7 +35,12 @@ final class NativeStreamDelegate: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(allowRedirects ? request : nil)
+        // Never follow an https->http downgrade (headers would go cleartext),
+        // except to a local endpoint where cleartext was already allowed.
+        let downgrade = response.url?.scheme?.lowercased() == "https"
+            && request.url?.scheme?.lowercased() == "http"
+            && !isLocalStreamHost(request.url?.host)
+        completionHandler(allowRedirects && !downgrade ? request : nil)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {

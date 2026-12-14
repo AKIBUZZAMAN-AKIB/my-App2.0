@@ -166,9 +166,24 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    // F11: crash log lives in internal storage (not external files, which
+    // other apps with storage access and the user can read), is capped with
+    // simple rotation, and exception text is redacted before it lands:
+    // messages can carry URLs (with tokens) and private file paths.
+    private static final long CRASH_LOG_MAX_BYTES = 256L * 1024L;
+
+    static String redactCrashText(String text) {
+        if (text == null) return "";
+        String out = text.replaceAll("https?://\\S+", "<url>");
+        out = out.replaceAll("/data/\\S+", "<path>");
+        out = out.replaceAll("/storage/\\S+", "<path>");
+        out = out.replaceAll("(?i)(api[_-]?key|token|secret|password|authorization)\\s*[:=]\\s*\\S+", "$1=<redacted>");
+        return out;
+    }
+
     // Capture any uncaught exception in the app process to a durable file + Logcat so a
     // background/foreground crash (e.g. a widget provider render or the floating service)
-    // can be inspected on-device even though the app "just closes". We write first, then
+    // can be inspected even though the app "just closes". We write first, then
     // delegate to the previous handler so normal crash reporting still runs.
     private void installCrashLogger() {
         try {
@@ -179,12 +194,16 @@ public class MainActivity extends BridgeActivity {
                     StringBuilder sb = new StringBuilder();
                     sb.append("=== NativeKit crash ").append(new java.util.Date()).append(" ===").append(nl);
                     sb.append("thread: ").append(thread == null ? "?" : thread.getName()).append(nl);
-                    String stack = android.util.Log.getStackTraceString(throwable);
+                    String stack = redactCrashText(android.util.Log.getStackTraceString(throwable));
                     sb.append(stack).append(nl).append(nl);
-                    java.io.File dir = getExternalFilesDir(null);
-                    if (dir == null) dir = getFilesDir();
+                    java.io.File dir = getFilesDir();
                     if (dir != null) {
                         java.io.File f = new java.io.File(dir, "nk_crash.log");
+                        if (f.length() > CRASH_LOG_MAX_BYTES) {
+                            java.io.File old = new java.io.File(dir, "nk_crash.log.1");
+                            if (old.exists()) old.delete();
+                            f.renameTo(old);
+                        }
                         java.io.FileWriter writer = null;
                         try {
                             writer = new java.io.FileWriter(f, true);
@@ -320,7 +339,8 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * The three things a WebView cannot do on its own: ask for the microphone, run a
-     * real fingerprint check, and hand a file to another app. One interface, so the
+     * report whether a fingerprint check is possible, and hand a file to another app.
+     * One interface, so the
      * page calls a name it can rely on instead of sniffing the platform.
      */
     private void installProJsBridge(final WebView web) {
@@ -347,13 +367,10 @@ public class MainActivity extends BridgeActivity {
                 return st == BiometricGate.NEEDS_ENROLMENT ? "enrol" : "none";
             }
 
-            /** Approve one action. The answer comes back as a page callback, once. */
-            @JavascriptInterface
-            public void confirmBiometric(final String id, final String title, final String reason) {
-                runOnUiThread(() -> BiometricGate.confirm(MainActivity.this, title, reason,
-                        approved -> web.evaluateJavascript(
-                                "window.__nativeConfirm && window.__nativeConfirm(" + approved + ")", null)));
-            }
+            // F7: no biometric-confirm interface here. The old one ignored its id,
+            // answered through one global page callback and showed
+            // caller-written prompt text; it had no caller. Approvals use the
+            // custom-native plugin's per-call verifyBiometric instead.
 
             @JavascriptInterface
             public boolean openFile(String path) {

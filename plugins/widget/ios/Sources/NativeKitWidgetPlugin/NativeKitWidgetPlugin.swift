@@ -25,12 +25,15 @@ public class NativeKitWidgetPlugin: CAPPlugin, CAPBridgedPlugin {
     private let keyPrefix = "nativekit.widget."
 
     private func appGroupSuite(_ call: CAPPluginCall?) -> UserDefaults? {
-        if let suite = call?.getString("appGroup"), !suite.isEmpty {
-            return UserDefaults(suiteName: suite)
-        }
-        // Default App Group for the containing app bundle; the widget extension must share it.
+        // F12: the suite is never JS-chosen. Only this bundle's own app group
+        // (which the widget extension shares) is ever opened; a JS-supplied
+        // "appGroup" naming anything else is ignored, not honoured.
         guard let identifier = Bundle.main.bundleIdentifier else { return nil }
-        return UserDefaults(suiteName: "group." + identifier)
+        let own = "group." + identifier
+        if let suite = call?.getString("appGroup"), !suite.isEmpty, suite != own {
+            return nil
+        }
+        return UserDefaults(suiteName: own)
     }
 
     @objc func setConfig(_ call: CAPPluginCall) {

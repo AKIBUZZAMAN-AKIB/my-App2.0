@@ -1362,6 +1362,9 @@ impl SubagentManager {
         let group = input.get("group").and_then(Value::as_str).unwrap_or("");
         let voters = if refs.is_empty() {
             // Inside the topology groups that allow votes (or one named group), else the team.
+            // The default pool is a pattern path (bus teams vote without direct
+            // messaging), so may_message is not applied to it; team_members
+            // already enforces deny/hidden both ways.
             match self.scope_members(me, "vote", group) {
                 Ok(v) => v,
                 Err(e) => return (e, true),
@@ -1372,6 +1375,16 @@ impl SubagentManager {
                 Err(e) => return (e, true),
             }
         };
+        // G3: naming voters explicitly must not smuggle a ballot past
+        // canMessage/topology/group scope (auction and debate already check).
+        if !refs.is_empty() {
+            if let Some(bad) = voters.iter().find(|r| self.may_message(me, r).is_err()) {
+                return (
+                    format!("You may not message {}, so it can't vote.", bad.name),
+                    true,
+                );
+            }
+        }
         if voters.is_empty() {
             return ("Nobody else can vote.".into(), true);
         }
@@ -1837,6 +1850,19 @@ impl SubagentManager {
                 Err(e) => return (e, true),
             }
         };
+        // G3: explicit candidates get the same may_message check as explicit
+        // voters; the default pool stays a pattern path (see call_vote).
+        if !refs.is_empty() {
+            if let Some(bad) = cands.iter().find(|r| self.may_message(me, r).is_err()) {
+                return (
+                    format!(
+                        "You may not message {}, so it can't be a candidate.",
+                        bad.name
+                    ),
+                    true,
+                );
+            }
+        }
         let self_in = refs.is_empty()
             || refs.iter().any(|r| {
                 r == &me.id || r.eq_ignore_ascii_case(&me.name) || r.eq_ignore_ascii_case("me")

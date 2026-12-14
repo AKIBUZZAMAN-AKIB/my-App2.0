@@ -167,7 +167,12 @@ const AgentTeam = (() => {
     const picked = new Set((r.canMessage || []).map(String));
     const hiddenFrom = new Set((r.hiddenFrom || []).map(String));
     const pick = (x, set, slot) => { const v = x.name; const on = set.has(v) || set.has(x.id); return h('label', { class: 'sa-team-pick', 'data-id': x.id }, h('input', { type: 'checkbox', 'data-slot': slot, value: v, checked: on }), h('span', null, x.title || x.name)); };
-    const mode = h('select', { class: 'select', 'aria-label': 'Who it may message', 'data-slot': 'team-can-mode', onchange: () => { pickBox.hidden = mode.value !== 'list'; } },
+    // G4: the picked list is the whole answer — it overrides the topology
+    // and any allow edges (they do not add to it). Deny edges and hidden
+    // still win over it. Say so where the choice is made.
+    const canPrecedence = h('p', { class: 'field-hint', 'data-slot': 'team-can-precedence', hidden: !listMode },
+      'This picked list overrides the topology and any allow edges \u2014 they do not add to it. Blocked (deny) edges and hidden agents still win.');
+    const mode = h('select', { class: 'select', 'aria-label': 'Who it may message', 'data-slot': 'team-can-mode', onchange: () => { pickBox.hidden = mode.value !== 'list'; canPrecedence.hidden = mode.value !== 'list'; } },
       h('option', { value: 'team', selected: !listMode }, `Follow the topology (${(TOPOLOGY[r.topology || topo] || [r.topology || topo])[0]})`),
       h('option', { value: 'list', selected: listMode }, 'Only the agents picked below'));
     const pickBox = h('div', { class: 'sa-team-picks', 'data-slot': 'team-can-picks' }, ...(others.length ? others.map((x) => pick(x, picked, 'team-can-pick')) : [T().hint('No other agents yet.')]));
@@ -236,7 +241,7 @@ const AgentTeam = (() => {
       swarmOk ? h('div', { class: 'field sa-vfield' }, h('label', { class: 'label' }, 'Broadcast to the team'), bcast, h('p', { class: 'field-hint' }, 'Only where its topology has broadcast (Mesh, Bus, Hierarchical, Swarm, or the chat\u2019s patterns). Allowed overrides \u201cleads only\u201d or \u201cnobody\u201d; Never always wins.')) : null,
       h('div', { class: 'field sa-vfield' }, h('label', { class: 'label' }, 'Messages to other agents per minute'), rate, h('p', { class: 'field-hint' }, '0 = no limit. Empty = the chat-wide limit.'), errEl),
       sub('Right now it may message'), now,
-      sub('Its own rule'), mode, pickBox,
+      sub('Its own rule'), mode, canPrecedence, pickBox,
       h('label', { class: 'sa-team-inline' }, hidden, h('span', null, 'Hidden from every other agent')),
       sub('Hidden from'), hideBox,
       h('div', { class: 'row-actions sa-vrow' }, h('button', { type: 'button', class: 'btn btn-default btn-sm', 'data-slot': 'team-perms-save', disabled: !ctx.can('subagentTeam'), onclick: save }, 'Save')));

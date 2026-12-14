@@ -47,10 +47,23 @@ struct NativeKitWidgetProvider: TimelineProvider {
     }
 
     private func load() -> NativeKitWidgetEntry {
-        // Must match the App Group used by the app's NativeKitWidgetPlugin.
-        let suite = "group." + (Bundle.main.bundleIdentifier ?? "")
-        guard let defaults = UserDefaults(suiteName: suite),
-              let raw = defaults.data(forKey: "nativekit.widget.nativekit-widget") else {
+        // Must match the App Group used by the app's NativeKitWidgetPlugin:
+        // "group.<app bundle id>". This extension's own bundle id is
+        // "<app bundle id>.<extension>", so also try the parent id —
+        // group.<extension id> alone would never see the app's writes (F12).
+        let identifier = Bundle.main.bundleIdentifier ?? ""
+        var candidates = ["group." + identifier]
+        if let dot = identifier.lastIndex(of: ".") {
+            candidates.append("group." + String(identifier[..<dot]))
+        }
+        var raw: Data?
+        for suite in candidates {
+            if let data = UserDefaults(suiteName: suite)?.data(forKey: "nativekit.widget.nativekit-widget") {
+                raw = data
+                break
+            }
+        }
+        guard let raw else {
             return .empty
         }
         guard let config = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {

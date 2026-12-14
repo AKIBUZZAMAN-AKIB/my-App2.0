@@ -55,7 +55,12 @@ impl PolicyStats {
             "requests": self.requests,
             "inputTokens": self.input_tokens,
             "t7Tokens": self.t7_tokens,
+            // G6: this is an estimate over the message transcript only —
+            // system prompt, tool schemas, cache and output are not in it,
+            // so it is not a billed-token saving. The honest name is
+            // transcriptSavedPct; savedPct stays for older UIs.
             "savedPct": self.saved_pct(),
+            "transcriptSavedPct": self.saved_pct(),
             "avgLatencyMs": avg(&self.latency_ms),
             "avgFirstTokenMs": avg(&self.first_token_ms),
             "fallbacks": self.fallbacks,
@@ -252,6 +257,7 @@ mod tests {
         assert_eq!((t1.tasks, t1.completed, t1.requests), (1, 1, 2));
         assert_eq!((t1.input_tokens, t1.t7_tokens), (300, 2000));
         assert_eq!(t1.saved_pct(), Some(85.0));
+        assert_eq!(t1.to_json()["transcriptSavedPct"], json!(85.0));
         assert_eq!(t1.to_json()["avgLatencyMs"], json!(50.0));
         assert_eq!(t1.to_json()["avgFirstTokenMs"], json!(25.0));
         let t7 = &m.by_policy["T7"];
@@ -268,6 +274,8 @@ mod tests {
         let m = compute(&db(), "s", 50).unwrap();
         assert!(m.by_policy.is_empty());
         assert_eq!(m.to_json()["total"]["savedPct"], Value::Null);
+        // G6: the honest name rides alongside the legacy one.
+        assert_eq!(m.to_json()["total"]["transcriptSavedPct"], Value::Null);
         assert_eq!(policy_ids().len(), 7);
     }
 }
