@@ -27,6 +27,23 @@ const Vault = (() => {
     try { const v = await bridge.prefsGet(INDEX_KEY); return Array.isArray(v) ? v.filter((e) => e && typeof e.name === 'string' && NAME_RE.test(e.name)) : []; } catch { return []; }
   }
   const saveIndex = (list) => bridge.prefsSet(INDEX_KEY, list.map(({ name, kind, label, createdAt, updatedAt }) => ({ name, kind, label, createdAt, updatedAt })));
+  // MCP token existence is a names-only flag in preferences, so painting the
+  // vault never reads a secret value back. Tokens saved before this flag
+  // existed are "unknown" (Copy still works; it reads after the biometric
+  // check) until they are next saved or removed here or in Settings.
+  const MCP_TOKEN_INDEX_KEY = 'agent.vault.mcpTokenIndex.v1';
+  async function loadMcpTokenIndex() {
+    try { const v = await bridge.prefsGet(MCP_TOKEN_INDEX_KEY); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
+  }
+  async function markMcpToken(name, has) {
+    try {
+      const cur = (await loadMcpTokenIndex()) || {};
+      // false is written, not deleted: deleting made "known absent"
+      // indistinguishable from "never checked", so has===false was dead.
+      cur[name] = !!has;
+      await bridge.prefsSet(MCP_TOKEN_INDEX_KEY, cur);
+    } catch { /* flag only; the secret itself is already saved/removed */ }
+  }
   // A fixed mask: not even the length of a value is shown or stored.
   const mask = () => '\u2022'.repeat(12);
 
@@ -59,17 +76,19 @@ const Vault = (() => {
     const body = h('div', { class: 'vault-screen' });
     let alive = true;
     let busy = false;
+    let paintSeq = 0;
     const guard = async (fn) => { if (busy) return; busy = true; try { await fn(); } finally { busy = false; } };
 
     async function paint() {
+      const seq = ++paintSeq;
       if (!alive) return;
       if (!bridge.available) { setChildren(body, h('p', { class: 'settings-note', 'data-type': 'info' }, icon('info'), h('span', null, 'The vault needs the app: secrets are kept in the phone\u2019s Keychain or Keystore.'))); return; }
-      const [index, mcp] = await Promise.all([loadIndex(), loadMcpServers().catch(() => [])]);
+      const [index, mcp, mcpTokens] = await Promise.all([loadIndex(), loadMcpServers().catch(() => []), loadMcpTokenIndex()]);
       await app.settings.refreshFromNative().catch(() => {});
-      if (!alive) return;
-      setChildren(body, 
+      if (!alive || seq !== paintSeq) return; // a newer paint owns the body
+      setChildren(body,
         h('p', { class: 'settings-note', 'data-type': 'info' }, icon('shield-check'), h('span', null, 'Saved in the phone\u2019s hardware-encrypted storage. Values are never shown, never sent to the AI and never written to chats or logs. Copying asks for your fingerprint or face when the phone supports it.')),
-        ownSection(index), providerSection(), mcpSection(mcp));
+        ownSection(index), providerSection(), mcpSection(mcp, mcpTokens));
     }
 
     function row({ title, sub, value, actions, kind }) {
@@ -115,16 +134,24 @@ const Vault = (() => {
         if (v.length > MAX_VALUE) { value.setAttribute('aria-invalid', 'true'); err.textContent = `Values can be up to ${MAX_VALUE} characters.`; return; }
         const key = entry ? entry.name : n;
         save.disabled = true;
+        let wrote = false;
         try {
-          await bridge.secureSet(SECRET_PREFIX + key, takeValue(value));
+          await bridge.secureSet(SECRET_PREFIX + key, v);
+          wrote = true;
           const now = Date.now();
           const next = { name: key, kind: kind.value, label: label.value.trim(), createdAt: entry?.createdAt || now, updatedAt: now };
           await saveIndex([...list.filter((x) => x.name !== key), next]);
+          // Cleared only once the whole save landed: if the index write
+          // fails, the typed value is still there to retry with.
+          value.value = '';
           dlg.close();
           toast(entry ? 'Secret replaced.' : 'Secret saved.', { type: 'success' });
           paint();
         } catch (e2) {
-          // On a failed write nothing is half-saved in the index.
+          // A brand-new secret whose index entry failed would be an orphan
+          // nobody can see or delete: roll it back. (A replace keeps its
+          // existing index entry; only the metadata may be stale.)
+          if (wrote && !entry) { try { await bridge.secureRemove(SECRET_PREFIX + key); } catch { /* best effort */ } }
           err.textContent = errText(e2);
           save.disabled = false;
         }
@@ -163,34 +190,32 @@ const Vault = (() => {
         if (!v) { value.setAttribute('aria-invalid', 'true'); err.textContent = 'Enter a key.'; return; }
         if (/\s/.test(v)) { value.setAttribute('aria-invalid', 'true'); err.textContent = 'A key can\u2019t contain spaces.'; return; }
         save.disabled = true;
-        value.value = '';
-        try { await bridge.setAuthKey(v, p.id); dlg.close(); toast(`${p.label} key saved.`, { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
+        try { await bridge.setAuthKey(v, p.id); value.value = ''; dlg.close(); toast(`${p.label} key saved.`, { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
       }) }, icon('check'), 'Save key');
       dlg = openDialog({ title: `${p.label} key`, size: 'sm', body: h('div', { class: 'vault-form' }, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), save], initialFocus: value, onClose: () => { value.value = ''; } });
     }
 
-    function mcpSection(servers) {
+    function mcpSection(servers, tokenIndex) {
       const list = Array.isArray(servers) ? servers : [];
       return h('section', { class: 'sa-section', 'aria-label': 'MCP tokens' },
         h('h4', null, `MCP server tokens (${list.length})`),
         list.length ? h('ul', { class: 'vault-list' }, ...list.map((s) => {
-          const row0 = row({ kind: 'mcp', title: s.name, sub: s.url, value: '', actions: [] });
-          const maskEl = row0.querySelector('.vault-mask');
-          const actionsEl = row0.querySelector('.vault-row-actions');
-          // Whether a token exists is checked without keeping the value.
-          bridge.secureGet(MCP_TOKEN_PREFIX + s.name).then((t) => {
-            const has = !!t;
-            t = null;
-            maskEl.textContent = has ? mask() : 'No token';
-            setChildren(actionsEl, 
-              has ? iconButton(`Copy ${s.name} token`, icon('copy'), () => guard(() => copySecret(MCP_TOKEN_PREFIX + s.name, `${s.name} token`))) : null,
-              iconButton(`${has ? 'Replace' : 'Add'} ${s.name} token`, icon(has ? 'pencil' : 'plus'), () => editMcp(s)),
-              has ? iconButton(`Remove ${s.name} token`, icon('trash'), () => confirmDialog({ title: `Remove the ${s.name} token?`, description: 'The server stays. Reconnect it to use it without a token.', confirmLabel: 'Remove', destructive: true, onConfirm: () => guard(async () => {
-                try { await bridge.secureRemove(MCP_TOKEN_PREFIX + s.name); toast('Token removed. Reconnect MCP to apply it.', { type: 'success' }); } catch (e) { toast(errText(e), { type: 'error' }); }
+          // Existence comes from the names-only flag; the value itself is
+          // never read to paint. Unknown = saved before the flag existed.
+          const known = tokenIndex != null && Object.prototype.hasOwnProperty.call(tokenIndex, s.name);
+          const has = known ? !!tokenIndex[s.name] : null;
+          return row({
+            kind: 'mcp', title: s.name, sub: s.url,
+            value: has === true ? mask() : has === false ? '' : 'Token not checked',
+            actions: [
+              has !== false ? iconButton(`Copy ${s.name} token`, icon('copy'), () => guard(() => copySecret(MCP_TOKEN_PREFIX + s.name, `${s.name} token`))) : null,
+              iconButton(`${has === false ? 'Add' : 'Replace'} ${s.name} token`, icon(has === false ? 'plus' : 'pencil'), () => editMcp(s)),
+              has !== false ? iconButton(`Remove ${s.name} token`, icon('trash'), () => confirmDialog({ title: `Remove the ${s.name} token?`, description: 'The server stays. Reconnect it to use it without a token.', confirmLabel: 'Remove', destructive: true, onConfirm: () => guard(async () => {
+                try { await bridge.secureRemove(MCP_TOKEN_PREFIX + s.name); await markMcpToken(s.name, false); toast('Token removed. Reconnect MCP to apply it.', { type: 'success' }); } catch (e) { toast(errText(e), { type: 'error' }); }
                 paint();
-              }) })) : null);
-          }, (e) => { maskEl.textContent = `Couldn\u2019t check: ${errText(e)}`; });
-          return row0;
+              }) })) : null,
+            ].filter(Boolean),
+          });
         })) : h('p', { class: 'field-hint' }, 'No MCP servers. Add one in Settings \u2192 MCP servers; its token is kept here.'));
     }
     function editMcp(s) {
@@ -201,8 +226,7 @@ const Vault = (() => {
         const v = value.value.trim();
         if (!v || /[\s\r\n]/.test(v)) { value.setAttribute('aria-invalid', 'true'); err.textContent = 'Enter the token without spaces or line breaks.'; return; }
         save.disabled = true;
-        value.value = '';
-        try { await bridge.secureSet(MCP_TOKEN_PREFIX + s.name, v); dlg.close(); toast('Token saved. Reconnect MCP to apply it.', { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
+        try { await bridge.secureSet(MCP_TOKEN_PREFIX + s.name, v); value.value = ''; await markMcpToken(s.name, true); dlg.close(); toast('Token saved. Reconnect MCP to apply it.', { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
       }) }, icon('check'), 'Save token');
       dlg = openDialog({ title: `${s.name} token`, size: 'sm', body: h('div', { class: 'vault-form' }, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), save], initialFocus: value, onClose: () => { value.value = ''; } });
     }
@@ -223,7 +247,7 @@ const Vault = (() => {
       if (anchor) anchor.after(btn); else prependKids(footer, btn);
     }
   }
-  const api = { install, open, INDEX_KEY, SECRET_PREFIX, NAME_RE };
+  const api = { install, open, INDEX_KEY, SECRET_PREFIX, NAME_RE, markMcpToken };
   if (typeof window !== 'undefined') window.__vault = api;
   return api;
 })();

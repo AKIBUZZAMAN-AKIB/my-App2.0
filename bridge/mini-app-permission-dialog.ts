@@ -46,14 +46,33 @@ export function showPermissionDialog(request: PermissionAsk, options: { doc?: Do
     title.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:8px;overflow-wrap:anywhere;flex:none';
     title.textContent = permissionTitle(request);
     const body = doc.createElement('div');
+    body.id = `nk-perm-body-${Math.random().toString(36).slice(2, 10)}`;
+    overlay.setAttribute('aria-describedby', body.id);
     body.setAttribute('data-part', 'summary');
     body.style.cssText = 'opacity:.8;margin-bottom:12px;overflow-wrap:anywhere;white-space:pre-wrap;max-height:40vh;overflow-y:auto;flex:0 1 auto;min-height:2.8em';
     body.textContent = request.summary;
     card.append(title, body);
     let settled = false;
+    const previouslyFocused = doc.activeElement as HTMLElement | null;
     const timer = setTimeout(() => finish('deny'), options.timeoutMs ?? PERMISSION_DIALOG_TIMEOUT_MS);
-    function finish(choice: PermissionChoice) { if (settled) return; settled = true; clearTimeout(timer); overlay.remove(); resolve(choice); }
-    overlay.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') finish('deny'); });
+    function finish(choice: PermissionChoice) {
+      if (settled) return; settled = true; clearTimeout(timer); overlay.remove();
+      // Focus goes back where it was, not to the top of the page.
+      try { previouslyFocused?.focus?.(); } catch { /* element gone */ }
+      resolve(choice);
+    }
+    overlay.addEventListener('keydown', (event) => {
+      const e = event as KeyboardEvent;
+      if (e.key === 'Escape') { finish('deny'); return; }
+      if (e.key !== 'Tab') return;
+      // aria-modal promises a trap: Tab cycles inside the sheet only.
+      const focusable = [...card.querySelectorAll('button')].filter((b) => !(b as HTMLButtonElement).disabled);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && doc.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && doc.activeElement === last) { e.preventDefault(); first.focus(); }
+      else if (!card.contains(doc.activeElement)) { e.preventDefault(); first.focus(); }
+    });
     for (const choice of request.choices) {
       const button = doc.createElement('button');
       button.type = 'button';

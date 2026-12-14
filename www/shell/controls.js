@@ -27,6 +27,27 @@
   'use strict';
   if (window.MyAppControls) return;
   const doc = document;
+  /* A rejected async handler used to fail silently: the user tapped and
+   * nothing happened. Surface it once per burst as a small alert. */
+  let lastErrorAt = 0;
+  const surfaceError = (message) => {
+    const now = Date.now();
+    if (now - lastErrorAt < 5000 || !doc.body) return;
+    lastErrorAt = now;
+    const box = doc.createElement('div');
+    box.setAttribute('role', 'alert');
+    box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2147483646;background:#b3261e;color:#fff;padding:10px 14px;border-radius:10px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3)';
+    box.textContent = message || 'Something went wrong. Please try again.';
+    doc.body.append(box);
+    setTimeout(() => box.remove(), 5000);
+  };
+  window.addEventListener('unhandledrejection', (e) => {
+    console.error('unhandled rejection', e && e.reason);
+    surfaceError('Something went wrong. Please try again.');
+  });
+  window.addEventListener('error', (e) => {
+    if (e && e.message) { console.error('page error', e.message); surfaceError('Something went wrong. Please try again.'); }
+  });
   const SEARCH_AT = 8;
   const valueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
   const indexDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex');
@@ -482,7 +503,9 @@
     // Programmatic writes (select.value = x, selectedIndex = n) update the trigger too.
     Object.defineProperty(sel, 'value', { configurable: true, get() { return valueDesc.get.call(this); }, set(v) { valueDesc.set.call(this, v); refresh(this); } });
     Object.defineProperty(sel, 'selectedIndex', { configurable: true, get() { return indexDesc.get.call(this); }, set(v) { indexDesc.set.call(this, v); refresh(this); } });
-    new MutationObserver(() => refresh(sel)).observe(sel, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['disabled', 'selected', 'label', 'required', 'aria-invalid', 'aria-describedby', 'aria-label', 'title'] });
+    const __mcObserver = new MutationObserver(() => refresh(sel));
+    __mcObserver.observe(sel, { childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['disabled', 'selected', 'label', 'required', 'aria-invalid', 'aria-describedby', 'aria-label', 'title'] });
+    sel.__mcObserver = __mcObserver;
     sel.addEventListener('change', () => refresh(sel));
     sel.addEventListener('focus', () => trigger.focus());
     // A wrapping <label> would also "click" the hidden select; keep one action.
@@ -503,7 +526,21 @@
     if (doc.documentElement.dataset.mcDropdown === 'own') return;
     scan(doc.body);
     new MutationObserver((records) => {
-      for (const r of records) for (const n of r.addedNodes) scan(n);
+      for (const r of records) {
+        for (const n of r.addedNodes) scan(n);
+        // innerHTML-rendered pages replace selects constantly: without this
+        // every removed select keeps its observer (and trigger) alive.
+        for (const n of r.removedNodes) {
+          if (!n || n.nodeType !== 1) continue;
+          const gone = n.tagName === 'SELECT' ? [n] : (n.querySelectorAll ? [...n.querySelectorAll('select')] : []);
+          for (const sel of gone) {
+            if (sel.isConnected) continue; // moved, not removed
+            sel.__mcObserver?.disconnect();
+            sel.__mc?.trigger?.remove();
+            delete sel.__mc; delete sel.__mcObserver;
+          }
+        }
+      }
     }).observe(doc.body, { childList: true, subtree: true });
   }
 

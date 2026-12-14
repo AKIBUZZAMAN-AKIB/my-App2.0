@@ -53,7 +53,13 @@
 
   function onNotify(topic, stamp, payload) {
     if (hidden) return;
-    if (typeof stamp === 'number') { if (stamp <= lastStamp) return; lastStamp = stamp; }
+    if (typeof stamp === 'number') {
+      // A stamp from the far future would make every later real notify look
+      // stale forever. Real stamps are Date.now() at send time.
+      if (!isFinite(stamp) || stamp > Date.now() + 5 * 60 * 1000) return;
+      if (stamp <= lastStamp) return;
+      lastStamp = stamp;
+    }
     runRefresh({ topic: topic, payload: payload });
   }
 
@@ -78,7 +84,10 @@
   }
   if (channel) channel.onmessage = function (event) { receive(event && event.data); };
   window.addEventListener('message', function (event) {
-    if (event.origin !== window.location.origin && event.origin !== 'null') return;
+    // Only our own origin may notify/request. A sandboxed frame reports
+    // origin 'null' and must not be able to force a reload (losing unsaved
+    // form state) or poison the stamp. The hidden serve copy is same-origin.
+    if (event.origin !== window.location.origin) return;
     receive(event.data);
   });
 
@@ -93,7 +102,7 @@
     });
     try {
       var stored = JSON.parse(window.localStorage.getItem(STAMP_PREFIX + appId) || 'null');
-      if (stored && typeof stored.stamp === 'number') lastStamp = stored.stamp;
+      if (stored && typeof stored.stamp === 'number' && isFinite(stored.stamp) && stored.stamp <= Date.now() + 5 * 60 * 1000) lastStamp = stored.stamp;
     } catch (e) { /* ignore */ }
   }
 

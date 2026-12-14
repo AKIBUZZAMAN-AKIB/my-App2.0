@@ -86,6 +86,8 @@ const Appearance = (() => {
     const target = host || document.querySelector('[data-appearance]') || null;
     if (!target) return null;
     target.setAttribute('data-appearance', '');
+    if (target.dataset.appearanceBound) { paint(); return target; }
+    target.dataset.appearanceBound = '1';
     target.addEventListener('click', (ev) => {
       const b = ev.target.closest ? ev.target.closest('.ap-opt, .ap-reset') : null;
       if (!b) return;

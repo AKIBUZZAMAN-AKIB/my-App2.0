@@ -2499,13 +2499,23 @@ function fileExtension(file) {
 
 function sanitizeHtmlDocument(source) {
   const parsed = new DOMParser().parseFromString(source, "text/html");
-  parsed.querySelectorAll("script, iframe, object, embed, form, base, link[rel=import]").forEach((node) => node.remove());
+  // meta (refresh redirect), title and style elements go too: the reader
+  // supplies its own head, and page CSS is re-added only after scrubbing.
+  parsed.querySelectorAll("script, iframe, object, embed, form, base, meta, title, link, frame, frameset, applet").forEach((node) => node.remove());
+  const URL_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "poster", "background", "cite", "data", "ping", "manifest"]);
   parsed.querySelectorAll("*").forEach((node) => Array.from(node.attributes).forEach((attribute) => {
     const name = attribute.name.toLowerCase();
-    const value = attribute.value.trim().toLowerCase();
-    if (name.startsWith("on") || name === "srcdoc" || ((name === "href" || name === "src") && value.startsWith("javascript:"))) node.removeAttribute(attribute.name);
+    const value = attribute.value.replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
+    if (name.startsWith("on") || name === "srcdoc" || name === "style" && /(url\s*\(|expression\s*\(|javascript:)/.test(value)
+      || (URL_ATTRS.has(name) && /^(javascript:|vbscript:|data:text\/html)/.test(value))) node.removeAttribute(attribute.name);
   }));
-  const styles = Array.from(parsed.querySelectorAll("style")).map((style) => style.textContent || "").join("\n");
+  // Page CSS must not phone home: no @import, no url() loads, no expression().
+  const styles = Array.from(parsed.querySelectorAll("style")).map((style) => (style.textContent || "")
+    .replace(/@import[^;]+;/gi, "")
+    .replace(/url\s*\([^)]*\)/gi, "none")
+    .replace(/expression\s*\([^)]*\)/gi, "none")
+    .replace(/-moz-binding\s*:[^;}]+/gi, "")).join("\n");
+  parsed.querySelectorAll("style").forEach((node) => node.remove());
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*,*:before,*:after{box-sizing:border-box}body{margin:0;padding:24px;color:#10212d;background:#fff;font:16px/1.7 system-ui,sans-serif;overflow-wrap:anywhere}img,video,iframe{max-width:100%;height:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#087962}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:6px;border:1px solid #dce4e3}${styles}</style></head><body>${parsed.body ? parsed.body.innerHTML : ""}</body></html>`;
 }
 

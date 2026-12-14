@@ -4621,7 +4621,7 @@ p.cc-sel-note b { color: var(--foreground); }
 .cc-undo-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--cc-st-deleted); }
 .cc-undo-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-undo button { flex: none; min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: color-mix(in srgb, var(--background) 16%, transparent); color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
-.cc-undo-timer { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--cc-st-deleted); transform-origin: left; animation: cc-undo-timer 5s linear forwards; }
+.cc-undo-timer { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--cc-st-deleted); transform-origin: left; animation: cc-undo-timer 15s linear forwards; }
 @keyframes cc-undo-timer { to { transform: scaleX(0); } }
 @keyframes cc-rise { from { transform: translateY(8px); opacity: 0; } }
 @keyframes cc-pop-in { from { transform: scale(.6); opacity: 0; } }
@@ -5713,6 +5713,56 @@ html:has(.mn-nav) .sa-group[data-fullscreen="true"] { padding-bottom: calc(var(-
 .wf-output { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .wf-output pre { flex-basis: 100%; margin: 0; max-height: 240px; overflow: auto; padding: 10px; border-radius: 10px; background: var(--muted); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 /* @@END css:21-agent-workflows */
+/* @@BEGIN css:64-panel-sticky */
+/* Sticky tab containers (problems 5 and 8) + collapsible tools + card scrolling.
+   One rule set by role and by the app's own classes, so Settings, Agents and Chat
+   memory all keep their tab row on screen without any JS knowing which panel it is. */
+.gu-tabs, .gu-tabs-wrap,
+.sa-tabs, .sa-dnav, .sa-agent-tabs, .sa-agent-tab-main,
+[data-slot='agent-nav'], [data-slot='subagent-tabs'], [role='tablist'] {
+  position: sticky; top: 0; z-index: 12;
+  background: var(--bg, #fff);
+  border-bottom: 1px solid var(--line, #e4e7ec);
+  padding-bottom: 2px;
+}
+.sa-tabs > *, .gu-tabs > *, [role='tablist'] > * { flex: 0 0 auto; }
+/* The panel under the tabs is the thing that scrolls, not the page. */
+.gu-tab-panel, .sa-panel { position: relative; }
+.sa-panel, .sa-body, .panel-body, [data-slot='panel-body'] { position: relative; }
+.sa-actions, .panel-actions, [data-slot='panel-actions'] {
+  position: sticky; bottom: 0; z-index: 11;
+  background: var(--bg, #fff);
+  border-top: 1px solid var(--line, #e4e7ec);
+  padding: 8px 0;
+}
+details.tool-group > summary, details.tools > summary { cursor: pointer; padding: 8px 0; font-weight: 600; list-style: none; }
+details.tool-group > summary::-webkit-details-marker { display: none; }
+details.tool-group > summary::before { content: '▸ '; color: var(--fg-muted, #98a2b3); }
+details.tool-group[open] > summary::before { content: '▾ '; }
+.info-dot {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; margin-left: 6px; border-radius: 50%;
+  border: 1px solid var(--line, #e4e7ec); font-size: 11px; line-height: 1;
+  color: var(--fg-muted, #667085); background: transparent; cursor: pointer;
+}
+.info-dot:focus-visible { outline: 2px solid var(--accent, #4c8dff); outline-offset: 1px; }
+.ct-card, .cm-card, .mem-card { max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain; }
+
+/* The "Open in another app" affordance: small, right-aligned, never the row's focus. */
+[data-path] { position: relative; }
+.open-external {
+  margin-left: auto;
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #e4e7ec);
+  background: transparent;
+  color: var(--fg-muted, #667085);
+  cursor: pointer;
+}
+.open-external:focus-visible { outline: 2px solid var(--accent, #4c8dff); outline-offset: 1px; }
+/* @@END css:64-panel-sticky */
 </style>
 </head>
 <body>
@@ -5826,7 +5876,15 @@ const storage = (() => {
     onQuotaExceeded: null,
     get(key) {
       if (!ls) return undefined;
-      try { const raw = ls.getItem(PREFIX + key); return raw == null ? undefined : JSON.parse(raw); } catch { return undefined; }
+      const raw = (() => { try { return ls.getItem(PREFIX + key); } catch { return null; } })();
+      if (raw == null) return undefined;
+      try { return JSON.parse(raw); } catch {
+        // Corrupt JSON used to silently reset to defaults, and the next save
+        // overwrote whatever was there. Keep the raw bytes for recovery.
+        try { if (!ls.getItem(PREFIX + key + '.corrupt')) ls.setItem(PREFIX + key + '.corrupt', raw); } catch { /* storage full */ }
+        console.warn('stored value for', key, 'is corrupt; kept a backup under', key + '.corrupt');
+        return undefined;
+      }
     },
     set(key, value) {
       if (!ls) return false;
@@ -5956,6 +6014,7 @@ const Markdown = (() => {
     const probe = u.replace(/[\u0000-\u0020\u007f-\u009f\u200b-\u200d\ufeff]+/g, '').toLowerCase();
     if (/^(?:https?:|mailto:|tel:)/.test(probe)) return u;
     if (/^[a-z][a-z0-9+.-]*:/.test(probe)) return null;
+    if (probe.startsWith('//')) return 'https:' + u; // protocol-relative: pin the scheme, never inherit a downgrade
     return u;
   }
   function safeImageSrc(url) {
@@ -8017,7 +8076,7 @@ async function saveMcpServer(server, token) {
   if (error) throw new Error(error);
   const list = (await loadMcpServers()).filter((s) => s.name !== server.name);
   const entry = { name: server.name, url: server.url, protocolVersion: server.protocolVersion || 'auto', alwaysAsk: server.alwaysAsk !== false };
-  if (token) await bridge.secureSet(MCP_TOKEN_PREFIX + server.name, token);
+  if (token) { await bridge.secureSet(MCP_TOKEN_PREFIX + server.name, token); try { await window.__vault?.markMcpToken?.(server.name, true); } catch { /* flag only */ } }
   await bridge.prefsSet(MCP_SERVERS_KEY, [...list, entry]);
   return entry;
 }
@@ -8025,6 +8084,7 @@ async function removeMcpServer(name) {
   const list = (await loadMcpServers()).filter((s) => s.name !== name);
   await bridge.prefsSet(MCP_SERVERS_KEY, list);
   await bridge.secureRemove(MCP_TOKEN_PREFIX + name);
+  try { await window.__vault?.markMcpToken?.(name, false); } catch { /* flag only */ }
 }
 /** Builds connectMcp's list exactly like agent.html and connects with device tools. */
 async function connectMcpServers() {
@@ -13267,7 +13327,7 @@ const Widgets = (() => {
     const title = str(item.title ?? item.name) || host || url || 'Link';
     const attrs = url ? { href: url, target: '_blank', rel: 'noopener noreferrer', 'data-href': url } : {};
     return h(url ? 'a' : 'div', { class: 'aui-link-card', ...attrs },
-      img && h('span', { class: 'aui-link-card-media' }, h('img', { src: img, alt: '', loading: 'lazy', decoding: 'async', onerror: (e) => e.target.parentElement?.remove() })),
+      img && h('span', { class: 'aui-link-card-media' }, h('img', { src: img, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', onerror: (e) => e.target.parentElement?.remove() })),
       h('span', { class: 'aui-link-card-body' },
         h('span', { class: 'aui-link-card-site' }, h('span', { class: 'aui-link-card-favicon', 'aria-hidden': 'true' }, (site || '?').slice(0, 1).toUpperCase()), h('span', { class: 'truncate' }, site)),
         h('span', { class: 'aui-link-card-title' }, title),
@@ -13305,7 +13365,7 @@ const Widgets = (() => {
       const at = images.indexOf(m);
       return h('figure', { class: 'aui-gallery-item', 'data-kind': 'image' },
         h('button', { type: 'button', class: 'aui-gallery-thumb', 'aria-label': `Zoom ${m.alt || `image ${at + 1}`}`, onclick: () => openZoom(images, at, str(spec.title) || 'Image') },
-          h('img', { src: m.src, alt: m.alt, loading: 'lazy', decoding: 'async' })),
+          h('img', { src: m.src, alt: m.alt, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' })),
         m.caption && h('figcaption', null, m.caption));
     });
     return shell(spec, 'gallery', 'image', h('div', { class: 'aui-gallery', 'data-count': String(Math.min(items.length, 4)) }, tiles));
@@ -13924,7 +13984,7 @@ forkChat = function forkChatV2(appRef, fromRuntime, uptoId, opts = {}) {
 
 /* ---------- sandboxed HTML: inline widgets and MCP Apps ---------- */
 const FRAME_CSP = "default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
-const frameHandlers = new Map();
+const frameHandlers = new WeakMap(); // removed frames release their handler with the node
 
 function sandboxedHtmlFrame(html, { title = 'Widget', csp = FRAME_CSP, minHeight = 80 } = {}) {
   const dark = doc.documentElement.classList.contains('dark');
@@ -17556,6 +17616,23 @@ const Vault = (() => {
     try { const v = await bridge.prefsGet(INDEX_KEY); return Array.isArray(v) ? v.filter((e) => e && typeof e.name === 'string' && NAME_RE.test(e.name)) : []; } catch { return []; }
   }
   const saveIndex = (list) => bridge.prefsSet(INDEX_KEY, list.map(({ name, kind, label, createdAt, updatedAt }) => ({ name, kind, label, createdAt, updatedAt })));
+  // MCP token existence is a names-only flag in preferences, so painting the
+  // vault never reads a secret value back. Tokens saved before this flag
+  // existed are "unknown" (Copy still works; it reads after the biometric
+  // check) until they are next saved or removed here or in Settings.
+  const MCP_TOKEN_INDEX_KEY = 'agent.vault.mcpTokenIndex.v1';
+  async function loadMcpTokenIndex() {
+    try { const v = await bridge.prefsGet(MCP_TOKEN_INDEX_KEY); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
+  }
+  async function markMcpToken(name, has) {
+    try {
+      const cur = (await loadMcpTokenIndex()) || {};
+      // false is written, not deleted: deleting made "known absent"
+      // indistinguishable from "never checked", so has===false was dead.
+      cur[name] = !!has;
+      await bridge.prefsSet(MCP_TOKEN_INDEX_KEY, cur);
+    } catch { /* flag only; the secret itself is already saved/removed */ }
+  }
   // A fixed mask: not even the length of a value is shown or stored.
   const mask = () => '\u2022'.repeat(12);
 
@@ -17588,17 +17665,19 @@ const Vault = (() => {
     const body = h('div', { class: 'vault-screen' });
     let alive = true;
     let busy = false;
+    let paintSeq = 0;
     const guard = async (fn) => { if (busy) return; busy = true; try { await fn(); } finally { busy = false; } };
 
     async function paint() {
+      const seq = ++paintSeq;
       if (!alive) return;
       if (!bridge.available) { setChildren(body, h('p', { class: 'settings-note', 'data-type': 'info' }, icon('info'), h('span', null, 'The vault needs the app: secrets are kept in the phone\u2019s Keychain or Keystore.'))); return; }
-      const [index, mcp] = await Promise.all([loadIndex(), loadMcpServers().catch(() => [])]);
+      const [index, mcp, mcpTokens] = await Promise.all([loadIndex(), loadMcpServers().catch(() => []), loadMcpTokenIndex()]);
       await app.settings.refreshFromNative().catch(() => {});
-      if (!alive) return;
-      setChildren(body, 
+      if (!alive || seq !== paintSeq) return; // a newer paint owns the body
+      setChildren(body,
         h('p', { class: 'settings-note', 'data-type': 'info' }, icon('shield-check'), h('span', null, 'Saved in the phone\u2019s hardware-encrypted storage. Values are never shown, never sent to the AI and never written to chats or logs. Copying asks for your fingerprint or face when the phone supports it.')),
-        ownSection(index), providerSection(), mcpSection(mcp));
+        ownSection(index), providerSection(), mcpSection(mcp, mcpTokens));
     }
 
     function row({ title, sub, value, actions, kind }) {
@@ -17644,16 +17723,24 @@ const Vault = (() => {
         if (v.length > MAX_VALUE) { value.setAttribute('aria-invalid', 'true'); err.textContent = `Values can be up to ${MAX_VALUE} characters.`; return; }
         const key = entry ? entry.name : n;
         save.disabled = true;
+        let wrote = false;
         try {
-          await bridge.secureSet(SECRET_PREFIX + key, takeValue(value));
+          await bridge.secureSet(SECRET_PREFIX + key, v);
+          wrote = true;
           const now = Date.now();
           const next = { name: key, kind: kind.value, label: label.value.trim(), createdAt: entry?.createdAt || now, updatedAt: now };
           await saveIndex([...list.filter((x) => x.name !== key), next]);
+          // Cleared only once the whole save landed: if the index write
+          // fails, the typed value is still there to retry with.
+          value.value = '';
           dlg.close();
           toast(entry ? 'Secret replaced.' : 'Secret saved.', { type: 'success' });
           paint();
         } catch (e2) {
-          // On a failed write nothing is half-saved in the index.
+          // A brand-new secret whose index entry failed would be an orphan
+          // nobody can see or delete: roll it back. (A replace keeps its
+          // existing index entry; only the metadata may be stale.)
+          if (wrote && !entry) { try { await bridge.secureRemove(SECRET_PREFIX + key); } catch { /* best effort */ } }
           err.textContent = errText(e2);
           save.disabled = false;
         }
@@ -17692,34 +17779,32 @@ const Vault = (() => {
         if (!v) { value.setAttribute('aria-invalid', 'true'); err.textContent = 'Enter a key.'; return; }
         if (/\s/.test(v)) { value.setAttribute('aria-invalid', 'true'); err.textContent = 'A key can\u2019t contain spaces.'; return; }
         save.disabled = true;
-        value.value = '';
-        try { await bridge.setAuthKey(v, p.id); dlg.close(); toast(`${p.label} key saved.`, { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
+        try { await bridge.setAuthKey(v, p.id); value.value = ''; dlg.close(); toast(`${p.label} key saved.`, { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
       }) }, icon('check'), 'Save key');
       dlg = openDialog({ title: `${p.label} key`, size: 'sm', body: h('div', { class: 'vault-form' }, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), save], initialFocus: value, onClose: () => { value.value = ''; } });
     }
 
-    function mcpSection(servers) {
+    function mcpSection(servers, tokenIndex) {
       const list = Array.isArray(servers) ? servers : [];
       return h('section', { class: 'sa-section', 'aria-label': 'MCP tokens' },
         h('h4', null, `MCP server tokens (${list.length})`),
         list.length ? h('ul', { class: 'vault-list' }, ...list.map((s) => {
-          const row0 = row({ kind: 'mcp', title: s.name, sub: s.url, value: '', actions: [] });
-          const maskEl = row0.querySelector('.vault-mask');
-          const actionsEl = row0.querySelector('.vault-row-actions');
-          // Whether a token exists is checked without keeping the value.
-          bridge.secureGet(MCP_TOKEN_PREFIX + s.name).then((t) => {
-            const has = !!t;
-            t = null;
-            maskEl.textContent = has ? mask() : 'No token';
-            setChildren(actionsEl, 
-              has ? iconButton(`Copy ${s.name} token`, icon('copy'), () => guard(() => copySecret(MCP_TOKEN_PREFIX + s.name, `${s.name} token`))) : null,
-              iconButton(`${has ? 'Replace' : 'Add'} ${s.name} token`, icon(has ? 'pencil' : 'plus'), () => editMcp(s)),
-              has ? iconButton(`Remove ${s.name} token`, icon('trash'), () => confirmDialog({ title: `Remove the ${s.name} token?`, description: 'The server stays. Reconnect it to use it without a token.', confirmLabel: 'Remove', destructive: true, onConfirm: () => guard(async () => {
-                try { await bridge.secureRemove(MCP_TOKEN_PREFIX + s.name); toast('Token removed. Reconnect MCP to apply it.', { type: 'success' }); } catch (e) { toast(errText(e), { type: 'error' }); }
+          // Existence comes from the names-only flag; the value itself is
+          // never read to paint. Unknown = saved before the flag existed.
+          const known = tokenIndex != null && Object.prototype.hasOwnProperty.call(tokenIndex, s.name);
+          const has = known ? !!tokenIndex[s.name] : null;
+          return row({
+            kind: 'mcp', title: s.name, sub: s.url,
+            value: has === true ? mask() : has === false ? '' : 'Token not checked',
+            actions: [
+              has !== false ? iconButton(`Copy ${s.name} token`, icon('copy'), () => guard(() => copySecret(MCP_TOKEN_PREFIX + s.name, `${s.name} token`))) : null,
+              iconButton(`${has === false ? 'Add' : 'Replace'} ${s.name} token`, icon(has === false ? 'plus' : 'pencil'), () => editMcp(s)),
+              has !== false ? iconButton(`Remove ${s.name} token`, icon('trash'), () => confirmDialog({ title: `Remove the ${s.name} token?`, description: 'The server stays. Reconnect it to use it without a token.', confirmLabel: 'Remove', destructive: true, onConfirm: () => guard(async () => {
+                try { await bridge.secureRemove(MCP_TOKEN_PREFIX + s.name); await markMcpToken(s.name, false); toast('Token removed. Reconnect MCP to apply it.', { type: 'success' }); } catch (e) { toast(errText(e), { type: 'error' }); }
                 paint();
-              }) })) : null);
-          }, (e) => { maskEl.textContent = `Couldn\u2019t check: ${errText(e)}`; });
-          return row0;
+              }) })) : null,
+            ].filter(Boolean),
+          });
         })) : h('p', { class: 'field-hint' }, 'No MCP servers. Add one in Settings \u2192 MCP servers; its token is kept here.'));
     }
     function editMcp(s) {
@@ -17730,8 +17815,7 @@ const Vault = (() => {
         const v = value.value.trim();
         if (!v || /[\s\r\n]/.test(v)) { value.setAttribute('aria-invalid', 'true'); err.textContent = 'Enter the token without spaces or line breaks.'; return; }
         save.disabled = true;
-        value.value = '';
-        try { await bridge.secureSet(MCP_TOKEN_PREFIX + s.name, v); dlg.close(); toast('Token saved. Reconnect MCP to apply it.', { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
+        try { await bridge.secureSet(MCP_TOKEN_PREFIX + s.name, v); value.value = ''; await markMcpToken(s.name, true); dlg.close(); toast('Token saved. Reconnect MCP to apply it.', { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
       }) }, icon('check'), 'Save token');
       dlg = openDialog({ title: `${s.name} token`, size: 'sm', body: h('div', { class: 'vault-form' }, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), save], initialFocus: value, onClose: () => { value.value = ''; } });
     }
@@ -17752,7 +17836,7 @@ const Vault = (() => {
       if (anchor) anchor.after(btn); else prependKids(footer, btn);
     }
   }
-  const api = { install, open, INDEX_KEY, SECRET_PREFIX, NAME_RE };
+  const api = { install, open, INDEX_KEY, SECRET_PREFIX, NAME_RE, markMcpToken };
   if (typeof window !== 'undefined') window.__vault = api;
   return api;
 })();
@@ -19431,8 +19515,18 @@ const GenUI = (() => {
   }
 
   /* ---------- user edits survive a reload ---------- */
+  const STATE_EXPIRY_MS = 30 * 24 * 3600 * 1000; // form values do not live forever
+  let stateWarned = false;
   const userStore = {
-    read() { try { const v = JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); return isObj(v) ? v : {}; } catch { return {}; } },
+    read() {
+      try {
+        const v = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
+        if (!isObj(v)) return {};
+        const cutoff = Date.now() - STATE_EXPIRY_MS;
+        for (const k of Object.keys(v)) if (!v[k] || !(v[k].at > cutoff)) delete v[k];
+        return v;
+      } catch { return {}; }
+    },
     get(id) { const v = this.read()[id]; return isObj(v?.values) ? v.values : null; },
     put(id, values) {
       try {
@@ -19442,7 +19536,10 @@ const GenUI = (() => {
         for (const k of keys.slice(150)) delete all[k];
         const text = JSON.stringify(all);
         if (text.length < 400000) localStorage.setItem(STATE_KEY, text);
-      } catch { /* storage full or blocked */ }
+        else if (!stateWarned) { stateWarned = true; try { toast('These form values are too large to save on this phone, so they were not saved.', { type: 'error' }); } catch { /* no toast here */ } }
+      } catch {
+        if (!stateWarned) { stateWarned = true; try { toast('These form values could not be saved on this phone.', { type: 'error' }); } catch { /* no toast here */ } }
+      }
     },
   };
 
@@ -23242,7 +23339,7 @@ const ChatMemory = (() => {
    stuck because its parent run ended, the open chat never pretends to be
    running, and a request is shown only in the chat it belongs to. */
 const PendingApprovals = (() => {
-  const items = new Map(); // approval id -> request
+  const items = new Map(); // request key (requestId, else toolCallId) -> request
   const listeners = new Set();
   let appRef = null;
   let installed = false;
@@ -23264,20 +23361,25 @@ const PendingApprovals = (() => {
 
   function add(req) {
     const id = String(req?.toolCallId || '');
-    // Duplicate toolCallIds must not collide in the tray either: the
-    // engine's unique requestId keys the item when present.
-    const key = req?.requestId ? String(req.requestId) : id;
-    if (!id || items.has(key)) return;
+    if (!id) return;
+    // Provider toolCallIds repeat across agents/turns; the engine's unique
+    // requestId is the identity when present (same rule as the chat cards),
+    // so two waiting requests never merge into one tray card.
+    const requestId = req.requestId ? String(req.requestId) : '';
+    const key = requestId || id;
+    if (items.has(key)) return;
     const a = parseMaybeJSON(req.args, {}) || {};
     const sub = req.subagent && typeof req.subagent === 'object' && req.subagent.id ? { id: String(req.subagent.id), name: String(req.subagent.name || req.subagent.id) } : null;
     items.set(key, {
-      id, key, requestId: req?.requestId ? String(req.requestId) : undefined, toolName: String(req.toolName || 'tool'), args: a, requireBiometric: !!req.requireBiometric, subagent: sub,
+      id, key, requestId: requestId || undefined, toolName: String(req.toolName || 'tool'), args: a, requireBiometric: !!req.requireBiometric, subagent: sub,
       sessionKey: String(req.sessionKey || currentKey()), subagentSessionKey: req.subagentSessionKey ? String(req.subagentSessionKey) : '', at: Date.now(), busy: false,
     });
     if (items.get(key).sessionKey !== currentKey()) toast(`${titleOf(items.get(key).sessionKey)} needs your approval for ${items.get(key).toolName}.`, { type: 'default' });
     notify();
   }
-  const has = (id) => items.has(String(id)) || [...items.values()].some((r) => r.id === String(id));
+  // Callers may hold the requestId (chat cards) or the toolCallId (older paths).
+  const findReq = (id) => items.get(String(id)) || [...items.values()].find((r) => r.requestId === String(id) || r.id === String(id)) || null;
+  const has = (id) => !!findReq(id);
   const list = (sessionKey) => [...items.values()].filter((r) => sessionKey === undefined || r.sessionKey === sessionKey);
   /** A sub-agent ended: the engine no longer waits for its requests. */
   function dropFor(subagentId) {
@@ -23324,7 +23426,7 @@ const PendingApprovals = (() => {
   }
 
   async function answer(id, { approved, optionId, reason, modifiedArgs } = {}) {
-    const req = items.get(String(id)) || [...items.values()].find((r) => r.id === String(id));
+    const req = findReq(id);
     if (!req || req.busy) return false;
     req.busy = true;
     render();
@@ -23347,7 +23449,7 @@ const PendingApprovals = (() => {
       // "always allow" switched on behind the user's back.
       const delivered = !(res && res.delivered === false);
       if (always && delivered) scope = await allowAlways(req.toolName, req.subagentSessionKey || req.sessionKey);
-      items.delete(req.key || req.id);
+      items.delete(req.key);
       if (!delivered) toast('The agent stopped waiting for this approval.', { type: 'error' });
       else if (scope === 'chat') toast(`${req.toolName} will run without asking in this chat and its sub-agents.`, { type: 'success' });
       else if (scope === 'global') toast(`${req.toolName} will run without asking from now on.`, { type: 'success' });
@@ -23355,7 +23457,7 @@ const PendingApprovals = (() => {
       else toast(ok ? 'Allowed.' : 'Denied.', { type: ok ? 'success' : 'default' });
       if (scope === 'chat' || scope === 'global') {
         // Other requests for the same tool that this answer now covers.
-        for (const other of [...items.values()]) if (other.toolName === req.toolName && !other.requireBiometric && (scope === 'global' || other.sessionKey === req.sessionKey)) answer(other.key || other.id, { approved: true });
+        for (const other of [...items.values()]) if (other.toolName === req.toolName && !other.requireBiometric && (scope === 'global' || other.sessionKey === req.sessionKey)) answer(other.key, { approved: true });
       }
       notify();
       return true;
@@ -23370,13 +23472,27 @@ const PendingApprovals = (() => {
   function partFor(r) {
     return { type: 'tool-call', toolCallId: r.id, toolName: r.toolName, args: r.args, argsText: JSON.stringify(r.args), approval: { id: r.id, ...(r.requestId ? { requestId: r.requestId } : {}), requireBiometric: r.requireBiometric, ...(r.subagent ? { subagent: r.subagent } : {}) } };
   }
+  // Card nodes are reused per request key (r.key): a new request arriving
+  // must not rebuild (and wipe) the args the user is editing on another card.
+  const cardNodes = new Map();
   function render() {
     if (!tray) return;
     const key = currentKey();
     const mine = list(key).sort((a, b) => a.at - b.at);
     const others = list().filter((r) => r.sessionKey !== key);
-    const rows = mine.map((r) => h('div', { class: 'ap-item', 'data-approval-id': r.id, 'data-busy': r.busy ? 'true' : 'false' },
-      renderApprovalCard(partFor(r), { type: 'requires-action' }, (approved, optionId, reason, modifiedArgs) => answer(r.key || r.id, { approved, optionId, reason, modifiedArgs }))));
+    const seen = new Set();
+    const rows = mine.map((r) => {
+      seen.add(r.key);
+      let node = cardNodes.get(r.key);
+      if (!node) {
+        node = h('div', { class: 'ap-item', 'data-approval-id': r.key, 'data-busy': r.busy ? 'true' : 'false' },
+          renderApprovalCard(partFor(r), { type: 'requires-action' }, (approved, optionId, reason, modifiedArgs) => answer(r.key, { approved, optionId, reason, modifiedArgs })));
+        cardNodes.set(r.key, node);
+      }
+      node.setAttribute('data-busy', r.busy ? 'true' : 'false');
+      return node;
+    });
+    for (const k of [...cardNodes.keys()]) if (!seen.has(k) && !list().some((r) => r.key === k)) cardNodes.delete(k);
     const firstOther = others[0];
     const otherRow = others.length ? h('div', { class: 'ap-other', role: 'status', 'data-slot': 'approvals-other-chats' }, icon('messages-square'),
       h('span', { class: 'truncate' }, others.length === 1 ? `${titleOf(firstOther.sessionKey)} needs your approval` : `${others.length} approvals waiting in other chats`),
@@ -23591,8 +23707,10 @@ const SubagentChat = (() => {
     if (!runtime?.subagentId) return;
     const kind = type.slice('subagent.'.length);
     if (kind === 'started' && !runtime._run) runtime._startAssistant(runtime.headId);
-    if ((kind === 'tool_call' || kind === 'tool_use') && runtime._run && p.toolCallId) { const a = parseMaybeJSON(p.args ?? p.input, {}) || {}; runtime._patchTool(String(p.toolCallId), { toolName: String(p.tool || p.toolName || 'tool'), args: typeof a === 'object' ? a : {}, argsText: typeof p.args === 'string' ? p.args : JSON.stringify(a) }, true); }
-    if (kind === 'tool_result' && runtime._run && p.toolCallId) runtime._patchTool(String(p.toolCallId), { result: p.preview ?? (p.isError ? 'Failed' : 'Done'), isError: !!p.isError }, false);
+    // requestId keys the card when present: toolCallIds repeat across agents.
+    const reqId = p.requestId ?? p.request_id ? String(p.requestId ?? p.request_id) : undefined;
+    if ((kind === 'tool_call' || kind === 'tool_use') && runtime._run && p.toolCallId) { const a = parseMaybeJSON(p.args ?? p.input, {}) || {}; runtime._patchTool(String(p.toolCallId), { toolName: String(p.tool || p.toolName || 'tool'), args: typeof a === 'object' ? a : {}, argsText: typeof p.args === 'string' ? p.args : JSON.stringify(a) }, true, reqId); }
+    if (kind === 'tool_result' && runtime._run && p.toolCallId) runtime._patchTool(String(p.toolCallId), { result: p.preview ?? (p.isError ? 'Failed' : 'Done'), isError: !!p.isError }, false, reqId);
     if (kind === 'step') scheduleReload(rec, false);
     if (kind === 'finished' || kind === 'error' || kind === 'cancelled') scheduleReload(rec, true);
     if (appRef?.chat?.mainId === (rec.sessionKey || `subagent:${rec.id}`)) paintHeader();
@@ -28865,7 +28983,8 @@ const ContextTree = (() => {
     const send = ctxSend();
     if (!send) return Promise.resolve({ reset: false, error: 'no engine' });
     const ask = typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm.bind(window) : null;
-    if (!confirmed && ask && !ask('Reset the context tree of this chat? Its notes, summaries and strategy are deleted; the chat itself stays.')) {
+    // Fail closed: without a way to ask, a destructive reset does not run.
+    if (!confirmed && !(ask && ask('Reset the context tree of this chat? Its notes, summaries and strategy are deleted; the chat itself stays.'))) {
       paint();
       return Promise.resolve({ reset: false, cancelled: true });
     }
@@ -29412,7 +29531,7 @@ const ContextTree = (() => {
   function leafRow(it, extra = '') {
     const st = stateOf(it);
     const ra = !RK && switchable(it) && !extra && !/^(sys|ess)\//.test(it.id || '') ? rowAct({ kind: 'item', node: it.id, label: it.title || it.id }) : null;
-    return `<div class="ct-item cc-row cc-g-${groupOf(it) || 'memory'} ct-state-${esc(st)}${kindOf(it) === 'summary' ? ' ct-kind-summary' : ''}${ra ? ' cc-actrow' : ''}" data-node="${esc(it.id)}"${ra ? ra.attrs : ''}>
+    return `<div class="ct-item cc-row cc-g-${groupOf(it) || 'memory'} ct-state-${esc(st)}${kindOf(it) === 'summary' ? ' ct-kind-summary' : ''}${ra ? ' cc-actrow' : ''}" data-node="${esc(it.id)}"${ra ? ra.attrs + (act.select ? ' tabindex="0"' : '') : ''}>
       ${ra ? selDot(ra.on) : ''}${noTwisty}${control(it)}<span class="ct-title" title="${esc(it.title || it.id)}">${esc(it.title || it.id)}</span>${extra}<span class="ct-cost" title="${esc(STATE_LABEL[st] || st)}">${esc(costText(it))}</span></div>`;
   }
 
@@ -30359,14 +30478,14 @@ const ContextTree = (() => {
     });
   }
 
-  /** Delete with undo: the rows leave at once, the engine is told after 5 s unless undone. */
+  /** Delete with undo: the rows leave at once, the engine is told after 15 s unless undone. */
   function deleteRows(rows) {
     if (!rows.length) { say('Only range summaries can be deleted. Use Hide for turns.'); return; }
     flushUndo();
     for (const r of rows) localSeg.set(`${r.key || ''}|${r.rid}`, 'deleted');
     for (const r of rows) act.sel.delete(r.id);
     if (!act.sel.size) act.select = false;
-    const timer = setTimeout(() => commitDelete(), 5000);
+    const timer = setTimeout(() => commitDelete(), 15000); // 15 s: screen-reader and slower users need the time
     act.undo = { rows, timer };
     paint(true);
     showUndo(rows.length === 1 ? `Summary of turns ${rows[0].a}\u2013${rows[0].b} deleted` : `${rows.length} summaries deleted`);
@@ -30739,6 +30858,21 @@ const ContextTree = (() => {
     if (panel.body) panel.body.setAttribute('aria-labelledby', `cc-tab-${panel.tab}`);
   }
 
+  // Focus identity across a full innerHTML rebuild: tag + id + class + every
+  // dataset entry + aria-label with its state-dependent parts normalized
+  // (Include/Leave out, Expand/Collapse, a "(Tried #2)" rank), so the exact
+  // element is found again even when its label flipped with its state.
+  const focusKeyOf = (x) => {
+    const aria = String((x.getAttribute && x.getAttribute('aria-label')) || '')
+      .replace(/^(Include|Leave out|Expand|Collapse):?\s+/, '')
+      .replace(/\([^)]*#\d+[^)]*\)/g, '')
+      .replace(/\s+/g, ' ').trim();
+    const cls = (typeof x.className === 'string' ? x.className : '').split(/\s+/)
+      .filter((c) => c && !/^(active|checked|selected|open|on|off|cp-rule-off|cc-selected|ct-state-.*)$/.test(c)).sort().join(' ');
+    return [x.tagName, x.id || '', cls, ...Object.entries(x.dataset || {}).sort().map(([k, v]) => `${k}=${v}`), aria].join('|');
+  };
+  const FOCUSABLE = 'button, input, select, textarea, summary, [tabindex]';
+
   function paint(force) {
     if (panel.body && !force && panel.open && panel.tab === 'policy') return; // the policy view paints itself
     if (panel.body && !force && panel.open && (panel.tab === 'settings' || panel.tab === 'summary')) {
@@ -30753,11 +30887,26 @@ const ContextTree = (() => {
     const html = (() => { try { return render(); } catch (e) { console.warn('context card paint', e); return null; } })();
     if (html == null) return;
     if (panel.body) {
+      // Full innerHTML rebuild destroys the focused control; remember it by
+      // its data identity (captureFocus) and restore focus after.
+      const a = document.activeElement;
+      // matches(FOCUSABLE), not a tag list: select-mode rows are div[tabindex]
+      // and Space on one repaints, so their focus must be captured too.
+      const captureFocus = a && panel.body.contains(a) && typeof a.matches === 'function' && a.matches(FOCUSABLE)
+        ? focusKeyOf(a)
+        : null;
+      // Identical twins keep their occurrence index, not just their key.
+      const focusAt = captureFocus ? [...panel.body.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === captureFocus).indexOf(a) : -1;
       const sc = panel.body.scrollTop;
       panel.body.innerHTML = html;
       hydrate(panel.body);
       scheduleMarks();
       panel.body.scrollTop = sc;
+      if (captureFocus) {
+        const matches = [...panel.body.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === captureFocus);
+        const x = matches[focusAt] || matches[0];
+        if (x) { try { x.focus({ preventScroll: true }); } catch (e) { x.focus(); } } // restoreFocus
+      }
     }
     paintTabs();
   }
@@ -31416,6 +31565,8 @@ const Appearance = (() => {
     const target = host || document.querySelector('[data-appearance]') || null;
     if (!target) return null;
     target.setAttribute('data-appearance', '');
+    if (target.dataset.appearanceBound) { paint(); return target; }
+    target.dataset.appearanceBound = '1';
     target.addEventListener('click', (ev) => {
       const b = ev.target.closest ? ev.target.closest('.ap-opt, .ap-reset') : null;
       if (!b) return;
@@ -32985,6 +33136,11 @@ const ContextPolicy = (() => {
   let jsonText = null; // advanced editor text (null = follows draft)
   let jsonCheck = null; // { valid, errors }
   let builder = null;
+  // Unsaved work is kept per chat: switching chats stashes it and coming
+  // back restores it, instead of silently throwing the draft away.
+  const draftStash = new Map(); // sessionKey -> { draft, jsonText, builder }
+  let modeSeq = 0; // only the newest mode change may apply its answer
+  const inFlight = new Set(); // pin/unpin/approve/reject/save double-submit guard
   let previewOut = null;
   let live = null; // the newest context.policy event
   let metrics = null; // the last policy.metrics answer: totals over this chat's tasks
@@ -33026,19 +33182,22 @@ const ContextPolicy = (() => {
     return null;
   }
 
-  async function call(action, extra, what) {
+  // `key` pins the call to the chat that asked: if the user switched chats
+  // while it was in flight, its error (or clearing one) must not land in the
+  // chat now open.
+  async function call(action, extra, what, key) {
+    const mine = () => key == null || sessionKey() === key;
     const send = sender();
-    if (!send) { lastError = { what: what || action, message: 'The engine is not available.' }; paint(); return null; }
+    if (!send) { if (mine()) { lastError = { what: what || action, message: 'The engine is not available.' }; paint(); } return null; }
     try {
       const r = await send(action, extra);
       if (r && r.error) throw new Error(typeof r.error === 'string' ? r.error : JSON.stringify(r.error));
-      lastError = null;
+      if (mine()) lastError = null;
       return r || {};
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (UNSUPPORTED_RE.test(message)) unsupported = true;
-      lastError = { what: what || action, message };
-      paint();
+      if (mine()) { lastError = { what: what || action, message }; paint(); }
       return null;
     }
   }
@@ -33049,13 +33208,29 @@ const ContextPolicy = (() => {
     if (!available()) return;
     // Another chat is open now: its numbers, task and pin are not this one's, so they never show under it.
     const key = sessionKey();
-    if (data && dataKey !== key) { data = null; live = null; draft = null; jsonText = null; builder = null; }
+    // dataKey tracks the chat the draft belongs to even while data is null
+    // (first load pending or failed): gating the stash on `data` meant work
+    // done during a failed load was neither stashed nor restored, and the
+    // other chat's draft showed (and could save) under this chat.
+    if (dataKey !== null && dataKey !== key) {
+      if (draft || jsonText != null || builder) draftStash.set(dataKey, { draft, jsonText, builder });
+      else draftStash.delete(dataKey);
+      data = null; live = null;
+      const stashed = draftStash.get(key);
+      draft = stashed ? stashed.draft : null;
+      jsonText = stashed ? stashed.jsonText : null;
+      builder = stashed ? stashed.builder : null;
+      jsonCheck = null;
+    }
+    dataKey = key;
     busy = busy || 'load';
     paint();
-    const r = await call('policy.get', {}, 'load');
+    const r = await call('policy.get', { sessionKey: key }, 'load', key);
     if (busy === 'load') busy = '';
     if (key !== sessionKey()) return; // the chat changed while it loaded
-    if (r && typeof r === 'object') { data = r; dataKey = key; unsupported = false; if (draft == null) jsonText = null; }
+    // jsonText is unsaved work in its own right: a refresh (including the
+    // one that just restored it from the stash) never clears it.
+    if (r && typeof r === 'object') { data = r; dataKey = key; unsupported = false; }
     if (r) await loadMetrics();
     paint();
   }
@@ -33246,6 +33421,12 @@ const ContextPolicy = (() => {
     focusIn(`[data-cp-drag][data-i="${di}"]`);
   }
 
+  /** The unsaved-changes bar; shown in Rules and again in Exclusions, whose
+   * checkboxes edit the same draft far from the Rules section. */
+  function dirtyBar() {
+    return draft ? `<div class="cp-row cp-dirty" role="status"><span>${esc(L('unsaved'))}</span>${btn(L('saveRules'), 'data-cp="rules-save"', 'cp-btn-primary')}${btn(L('revert'), 'data-cp="rules-revert"', 'cp-btn-quiet')}</div>` : '';
+  }
+
   function rulesList() {
     const rules = arr(rulesDoc().rules);
     const rows = ordered(rules);
@@ -33266,13 +33447,12 @@ const ContextPolicy = (() => {
         ${btn(L('approve'), `data-cp="approve" data-id="${esc(p.id)}"`, 'cp-btn-primary cp-btn-sm')}${btn(L('reject'), `data-cp="reject" data-id="${esc(p.id)}"`, 'cp-btn-quiet cp-btn-sm')}</div>
         ${arr(p.errors).length ? `<p class="cp-bad">${esc(arr(p.errors).map((e) => (e && e.message) || e).join('; '))}</p>` : ''}</li>`;
     }).join('')}</ul></div>` : '';
-    const dirty = draft ? `<div class="cp-row cp-dirty" role="status"><span>${esc(L('unsaved'))}</span>${btn(L('saveRules'), 'data-cp="rules-save"', 'cp-btn-primary')}${btn(L('revert'), 'data-cp="rules-revert"', 'cp-btn-quiet')}</div>` : '';
-    return list + dirty + proposals;
+    return list + dirtyBar() + proposals;
   }
 
   function newBuilder(policy) {
     const f = fields()[0];
-    return { id: '', priority: 50, join: 'all', policy: policy || 'T1', conds: [{ field: f ? f.field : '', op: f ? (f.operators || ['=='])[0] : '==', value: isBool(f) ? 'true' : '' }], editing: -1, sample: (builder && builder.sample) || '' };
+    return { id: '', priority: 50, join: 'all', policy: policy || 'T1', conds: [{ field: f ? f.field : '', op: f ? (f.operators || ['=='])[0] : '==', value: isBool(f) ? 'true' : '' }], editing: -1, editingId: null, sample: (builder && builder.sample) || '' };
   }
   function condRow(c, i) {
     const fs = fields();
@@ -33319,9 +33499,24 @@ const ContextPolicy = (() => {
     });
     return { id: b.id.trim(), enabled: true, priority: Number(b.priority) || 0, if: { [b.join]: conds }, then: { policy: b.policy } };
   }
+  /** `builder.editing` is only a cached index: deleting an earlier rule (or
+   * the edited rule itself) shifts it, and replacing by the stale index
+   * silently overwrites whichever rule moved into that slot. The rule ID is
+   * the stable identity (the engine refuses duplicate rule IDs, and it is
+   * captured at edit time, before the builder's own ID field can rename it),
+   * so re-resolve the index from `editingId` against the current document;
+   * a rule that is gone resolves to -1 (append). An ID-less rule has no
+   * stable identity and keeps the index as a fallback. */
+  function resolveEditing(b, doc) {
+    if (!b || b.editing < 0 || !b.editingId || !doc) return;
+    const rules = arr(doc.rules);
+    if (rules[b.editing] && rules[b.editing].id === b.editingId) return;
+    b.editing = rules.findIndex((r) => r && r.id === b.editingId);
+  }
   function docWithBuilder() {
     const d = clone(rulesDoc());
     if (!Array.isArray(d.rules)) d.rules = [];
+    resolveEditing(builder, d);
     const r = builderRule();
     if (builder.editing >= 0 && builder.editing < d.rules.length) d.rules[builder.editing] = r; else d.rules.push(r);
     return d;
@@ -33346,7 +33541,8 @@ const ContextPolicy = (() => {
     return `<p class="cp-muted cp-small">${esc(L('protectedNote'))}</p>
       <fieldset class="cp-fs"><legend>${esc(L('categories'))}</legend><div class="cp-opts">${cats}</div></fieldset>
       <fieldset class="cp-fs"><legend>${esc(L('groups'))}</legend><div class="cp-opts">${groups}</div></fieldset>
-      ${itemBoxes ? `<fieldset class="cp-fs"><legend>${esc(L('items'))}</legend><div class="cp-opts cp-opts-col">${itemBoxes}</div></fieldset>` : ''}`;
+      ${itemBoxes ? `<fieldset class="cp-fs"><legend>${esc(L('items'))}</legend><div class="cp-opts cp-opts-col">${itemBoxes}</div></fieldset>` : ''}
+      ${dirtyBar()}`;
   }
 
   function timeline(task, events) {
@@ -33428,6 +33624,20 @@ const ContextPolicy = (() => {
   }
 
   // ------------------------------------------------------------- painting
+  // Focus identity across a full innerHTML rebuild: tag + id + class + every
+  // dataset entry + aria-label with its state-dependent parts normalized
+  // (Include/Leave out, Expand/Collapse, a "(Tried #2)" rank), so the exact
+  // element is found again even when its label flipped with its state.
+  const focusKeyOf = (x) => {
+    const aria = String((x.getAttribute && x.getAttribute('aria-label')) || '')
+      .replace(/^(Include|Leave out|Expand|Collapse):?\s+/, '')
+      .replace(/\([^)]*#\d+[^)]*\)/g, '')
+      .replace(/\s+/g, ' ').trim();
+    const cls = (typeof x.className === 'string' ? x.className : '').split(/\s+/)
+      .filter((c) => c && !/^(active|checked|selected|open|on|off|cp-rule-off|cc-selected|ct-state-.*)$/.test(c)).sort().join(' ');
+    return [x.tagName, x.id || '', cls, ...Object.entries(x.dataset || {}).sort().map(([k, v]) => `${k}=${v}`), aria].join('|');
+  };
+  const FOCUSABLE = 'button, input, select, textarea, summary, [tabindex]';
   function paint() {
     if (drag) { drag.stale = true; return; } // never rebuild the list under a finger that is dragging a rule
     for (const fn of [...listeners]) { try { fn(); } catch (e) { /* a listener is not our problem */ } }
@@ -33437,9 +33647,21 @@ const ContextPolicy = (() => {
       if (a && h.el.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.type !== 'checkbox') continue; // never repaint under the fingers
       const html = (() => { try { return h.kind === 'tab' ? renderTab() : render(); } catch (e) { console.warn('context policy paint', e); return null; } })();
       if (html == null) continue;
+      // A full innerHTML rebuild destroys the focused checkbox/select/button:
+      // remember it by focusKeyOf and give focus back to the exact element
+      // after (mode buttons differ only by data-mode; the dirty bar renders
+      // twice, so identical twins keep their occurrence index).
+      // matches(FOCUSABLE), not a tag list: a div[tabindex] row is focusable too.
+      const focusKey = a && h.el.contains(a) && typeof a.matches === 'function' && a.matches(FOCUSABLE) ? focusKeyOf(a) : null;
+      const focusAt = focusKey ? [...h.el.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === focusKey).indexOf(a) : -1;
       const sc = h.el.scrollTop;
       h.el.innerHTML = html;
       h.el.scrollTop = sc;
+      if (focusKey) {
+        const matches = [...h.el.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === focusKey);
+        const x = matches[focusAt] || matches[0];
+        if (x) { try { x.focus({ preventScroll: true }); } catch (e) { x.focus(); } }
+      }
     }
   }
 
@@ -33593,22 +33815,45 @@ const ContextPolicy = (() => {
   // ------------------------------------------------------------- actions
   async function setMode(m) {
     if (!MODES.includes(m) || m === mode()) return;
+    const seq = ++modeSeq;
     busy = 'mode'; paint();
     const r = await call('ctx.settings', { settings: { policy_mode: m } }, 'mode');
+    if (seq !== modeSeq) return; // a newer mode change owns the answer
     busy = '';
     if (r) { data = { ...(data || {}), settings: { ...obj(data && data.settings), policy_mode: m } }; }
     await refresh();
   }
 
+  /** Run a one-shot action once: a double tap cannot pin/approve/save twice. */
+  function once(key, fn) {
+    if (inFlight.has(key)) return;
+    inFlight.add(key);
+    Promise.resolve().then(fn).catch(() => {}).finally(() => inFlight.delete(key));
+  }
+
   async function saveDoc(doc, confirmText) {
-    const v = await call('policy.validate', { rules: doc }, 'validate');
+    // Capture the chat and the exact draft being saved: the user may switch
+    // chats while validate/save are in flight, and completion must neither
+    // save into the newly open chat nor clear its unsaved work.
+    const key = sessionKey();
+    const draftAtStart = draft, jsonAtStart = jsonText;
+    const draftSnap = draft ? JSON.stringify(draft) : null;
+    const unchanged = (d, j) => d === draftAtStart && j === jsonAtStart && (d == null || JSON.stringify(d) === draftSnap);
+    const v = await call('policy.validate', { rules: doc, sessionKey: key }, 'validate', key);
     if (!v) return false;
-    if (!v.valid) { jsonCheck = { valid: false, errors: arr(v.errors) }; paint(); return false; }
-    if (confirmText && typeof window.confirm === 'function' && !window.confirm(confirmText)) return false;
-    const r = await call('policy.save', { rules: doc }, 'save');
+    if (!v.valid) { if (sessionKey() === key) { jsonCheck = { valid: false, errors: arr(v.errors) }; paint(); } return false; }
+    if (confirmText && !(typeof window.confirm === 'function' && window.confirm(confirmText))) return false; // no confirm = no save
+    const r = await call('policy.save', { rules: doc, sessionKey: key }, 'save', key);
     if (!r) return false;
-    if (!r.saved) { jsonCheck = { valid: false, errors: arr(r.errors) }; paint(); return false; }
-    draft = null; jsonText = null; jsonCheck = null;
+    if (!r.saved) { if (sessionKey() === key) { jsonCheck = { valid: false, errors: arr(r.errors) }; paint(); } return false; }
+    if (sessionKey() === key) {
+      // Edited again while saving: that newer work stays unsaved, not cleared.
+      if (unchanged(draft, jsonText)) { draft = null; jsonText = null; jsonCheck = null; }
+      draftStash.delete(key);
+    } else {
+      const st = draftStash.get(key);
+      if (st && unchanged(st.draft, st.jsonText)) draftStash.delete(key);
+    }
     await refresh();
     return true;
   }
@@ -33626,19 +33871,22 @@ const ContextPolicy = (() => {
       const host = t.closest('.cp-root');
       const sel = host && host.querySelector('[data-cp-in="pin"]');
       const p = sel ? sel.value : 'T7';
-      call('policy.pin', { policy: p }, 'pin').then((r) => { if (r) refresh(); });
-    } else if (a === 'unpin') call('policy.unpin', {}, 'unpin').then((r) => { if (r) refresh(); });
+      once('pin', async () => { const r = await call('policy.pin', { policy: p }, 'pin'); if (r) refresh(); });
+    } else if (a === 'unpin') once('pin', async () => { const r = await call('policy.unpin', {}, 'unpin'); if (r) refresh(); });
     else if (a === 'use') { builder = newBuilder(t.dataset.policy); paint(); focusIn('[data-cp-in="b-id"]'); }
     else if (a === 'rule-del') {
       const d = arr(rulesDoc().rules)[i];
       if (!d) return;
-      if (typeof window.confirm === 'function' && !window.confirm(`${L('confirmDel')} ${d.id}?`)) return;
-      editDraft().rules.splice(i, 1); paint();
+      if (!(typeof window.confirm === 'function' && window.confirm(`${L('confirmDel')} ${d.id}?`))) return; // fail closed
+      const dd = editDraft();
+      dd.rules.splice(i, 1);
+      resolveEditing(builder, dd); // the cached editing index may have shifted (or its rule is gone)
+      paint();
     } else if (a === 'rule-edit') {
       const r = arr(rulesDoc().rules)[i];
       if (!r) return;
       const { join, conds } = ruleConds(r);
-      builder = { id: r.id || '', priority: r.priority || 0, join, policy: obj(r.then).policy || 'T7', editing: i, sample: builder ? builder.sample : '', conds: conds.map((c) => {
+      builder = { id: r.id || '', priority: r.priority || 0, join, policy: obj(r.then).policy || 'T7', editing: i, editingId: r.id || null, sample: builder ? builder.sample : '', conds: conds.map((c) => {
         const s = condText(c).trim();
         const ex = s.match(/^(\S+)\s+exists$/);
         if (ex) return { field: ex[1], op: 'exists', value: '' };
@@ -33650,34 +33898,87 @@ const ContextPolicy = (() => {
       }) };
       if (!builder.conds.length) builder.conds = newBuilder().conds;
       paint(); focusIn('[data-cp-in="b-id"]');
-    } else if (a === 'rules-save') saveDoc(rulesDoc(), L('confirmSave'));
-    else if (a === 'rules-revert') { draft = null; jsonText = null; jsonCheck = null; paint(); }
-    else if (a === 'approve' || a === 'reject') call(`policy.${a}`, { id: Number(t.dataset.id) }, a).then((r) => { if (r) refresh(); });
+    } else if (a === 'rules-save') once('save', () => saveDoc(rulesDoc(), L('confirmSave')));
+    else if (a === 'rules-revert') {
+      if (!(typeof window.confirm === 'function' && window.confirm('Discard your unsaved policy changes?'))) return;
+      draft = null; jsonText = null; jsonCheck = null; draftStash.delete(sessionKey()); paint();
+    }
+    else if (a === 'approve' || a === 'reject') once(`${a}:${t.dataset.id}`, async () => { const r = await call(`policy.${a}`, { id: Number(t.dataset.id) }, a); if (r) refresh(); });
     else if (a === 'b-add') { const f = fields()[0]; builder.conds.push({ field: f ? f.field : '', op: f ? arr(f.operators)[0] || '==' : '==', value: '' }); paint(); }
     else if (a === 'b-del') { builder.conds.splice(i, 1); if (!builder.conds.length) builder.conds = newBuilder().conds; paint(); }
     else if (a === 'b-validate' || a === 'b-add-rule') {
       if (!builder.id.trim()) { builder.errors = `${L('ruleId')}: required`; paint(); return; }
+      // Capture the chat (and its builder/json) at click time: the answer may
+      // land after a chat switch, and then it must not touch the live chat's
+      // draft, JSON text or builder. A validated add still belongs to its own
+      // chat, so the doc goes into that chat's stash with its jsonText intact;
+      // errors are shown only in the chat that asked.
+      const key = sessionKey();
       const doc = docWithBuilder();
-      call('policy.validate', { rules: doc }, 'validate').then((v) => {
+      const draftAtStart = draft, jsonAtStart = jsonText;
+      const draftSnap = draft ? JSON.stringify(draft) : null;
+      const builderSnap = JSON.stringify(builder);
+      // Same unchanged-guard as saveDoc: `doc` was built from the draft/json/
+      // builder at click time, so if any of them changed while validate was
+      // in flight, applying it would erase that interim edit. Then the rule
+      // is not applied and the builder is kept, so nothing is lost and the
+      // user can review and add it again.
+      const unchanged = (d, j, b) => d === draftAtStart && j === jsonAtStart
+        && (d == null || JSON.stringify(d) === draftSnap)
+        && JSON.stringify(b == null ? null : b) === builderSnap;
+      const staleNotice = 'Changed while validating. Review your changes, then add the rule again.';
+      const sampleAtStart = builder.sample || '';
+      const freshBuilder = () => { const b = newBuilder(); b.sample = sampleAtStart; return b; };
+      call('policy.validate', { rules: doc, sessionKey: key }, 'validate', key).then((v) => {
         if (!v) return;
-        if (!v.valid) { builder.errors = arr(v.errors).map((e) => `${e.path}: ${e.message}`).join('; '); paint(); return; }
-        builder.errors = '';
-        if (a === 'b-add-rule') { draft = doc; jsonText = null; jsonCheck = null; builder = newBuilder(); }
-        else builder.errors = '';
+        if (sessionKey() !== key) {
+          if (a === 'b-add-rule' && v.valid) {
+            const st = draftStash.get(key);
+            if (st) {
+              if (unchanged(st.draft, st.jsonText, st.builder)) {
+                st.draft = doc; // st.jsonText stays exactly as typed
+                st.builder = freshBuilder();
+              } else if (st.builder) {
+                st.builder.errors = staleNotice;
+                // The interim edit may have shifted/deleted the edited rule:
+                // re-resolve its index in the stash draft (a null draft means
+                // the saved rules, which docWithBuilder re-resolves on re-add).
+                if (st.draft) resolveEditing(st.builder, st.draft);
+              }
+            } else if (dataKey === key) {
+              // The switch has not been painted yet, so the live draft/json/
+              // builder are still this chat's; the next refresh stashes them.
+              if (unchanged(draft, jsonText, builder)) { draft = doc; builder = freshBuilder(); }
+              else if (builder) { builder.errors = staleNotice; resolveEditing(builder, rulesDoc()); }
+            } else {
+              draftStash.set(key, { draft: doc, jsonText: jsonAtStart, builder: freshBuilder() });
+            }
+          }
+          return;
+        }
+        if (!v.valid) { builder.errors = arr(v.errors).map((e) => `${e.path}: ${e.message}`).join('; '); resolveEditing(builder, rulesDoc()); paint(); return; }
+        if (a === 'b-add-rule') {
+          if (unchanged(draft, jsonText, builder)) { draft = doc; jsonText = null; jsonCheck = null; builder = newBuilder(); }
+          else if (builder) { builder.errors = staleNotice; resolveEditing(builder, rulesDoc()); }
+        } else { builder.errors = ''; resolveEditing(builder, rulesDoc()); }
         paint();
       });
     } else if (a === 'b-preview') {
+      const key = sessionKey();
       const doc = builder.id.trim() ? docWithBuilder() : rulesDoc();
-      call('policy.preview', { request: builder.sample || '', rules: doc, mode: 'auto' }, 'preview').then((r) => { if (r) { previewOut = r; paint(); } });
+      call('policy.preview', { request: builder.sample || '', rules: doc, mode: 'auto', sessionKey: key }, 'preview', key)
+        .then((r) => { if (r && sessionKey() === key) { previewOut = r; paint(); } });
     } else if (a === 'json-validate') {
+      const key = sessionKey();
       let doc;
       try { doc = JSON.parse(jsonText != null ? jsonText : JSON.stringify(rulesDoc())); } catch (e) { jsonCheck = { valid: false, errors: [{ path: '$', message: String(e.message || e) }] }; paint(); return; }
-      call('policy.validate', { rules: doc }, 'validate').then((v) => { if (v) { jsonCheck = { valid: !!v.valid, errors: arr(v.errors) }; paint(); } });
+      call('policy.validate', { rules: doc, sessionKey: key }, 'validate', key)
+        .then((v) => { if (v && sessionKey() === key) { jsonCheck = { valid: !!v.valid, errors: arr(v.errors) }; paint(); } });
     } else if (a === 'json-save') {
       if (!jsonCheck || !jsonCheck.valid) return;
       let doc;
       try { doc = JSON.parse(jsonText != null ? jsonText : JSON.stringify(rulesDoc())); } catch (e) { return; }
-      saveDoc(doc, L('confirmSave'));
+      once('save', () => saveDoc(doc, L('confirmSave')));
     }
   }
 
@@ -34013,6 +34314,8 @@ const SteerUI = (() => {
     h('span', { class: 'st-bubble-text', dir: 'auto' }, it.text),
     h('span', { class: 'st-bubble-status', 'data-slot': 'steer-status' }, it.answer ? `${LABEL[it.status]}: ${it.answer}` : (LABEL[it.status] || it.status)),
     it.status === 'unapplied' && h('button', { type: 'button', class: 'st-bubble-btn', 'data-action': 'steer-resend', onclick: () => resend(it) }, 'Send as message'),
+    it.status === 'failed' && h('button', { type: 'button', class: 'st-bubble-btn', 'data-action': 'steer-retry', onclick: () => retry(it) }, 'Retry'),
+    it.status === 'failed' && h('button', { type: 'button', class: 'st-bubble-btn', 'data-action': 'steer-edit', onclick: () => editFailed(it) }, 'Edit'),
     (it.status === 'unapplied' || it.status === 'failed' || it.status === 'applied' || it.status === 'answered' || it.status === 'routed') && h('button', { type: 'button', class: 'st-bubble-btn st-bubble-x', 'aria-label': 'Dismiss', 'data-action': 'steer-dismiss', onclick: () => dismiss(it) }, icon('x')))));
   }
 
@@ -34047,14 +34350,43 @@ const SteerUI = (() => {
     }
   }
 
-  function resend(it) {
+  async function retry(it) {
+    const api = agentApi();
+    if (!api?.steer) { toast('Steering needs the native engine.', { type: 'error' }); return; }
+    set(it.id, { status: 'pending' });
+    try { await api.steer({ text: it.text, id: it.id, mode: it.mode }); }
+    catch (e) { set(it.id, { status: 'failed' }); toast(e?.message || 'The steer could not be sent.', { type: 'error' }); }
+  }
+
+  /** Put a failed steer back in the composer for editing; a draft already
+   * there is kept below it, never overwritten. */
+  function editFailed(it) {
     items.delete(it.id);
     render();
-    try { agentApi()?.subagents?.({ action: 'steer.dismiss', id: it.id }); } catch { /* best effort */ }
     const c = composer();
     if (!c) return;
-    c.input.value = it.text;
-    c.send();
+    const draft = c.input.value;
+    c.input.value = draft.trim() ? `${it.text}\n${draft}` : it.text;
+    c.autosize?.(); c.sync(); c.input.focus?.();
+  }
+
+  function resend(it) {
+    const c = composer();
+    const draft = c ? c.input.value : '';
+    const go = () => {
+      items.delete(it.id);
+      render();
+      try { agentApi()?.subagents?.({ action: 'steer.dismiss', id: it.id }); } catch { /* best effort */ }
+      if (!c) return;
+      c.input.value = it.text;
+      c.send();
+    };
+    // Sending replaces the composer text: never lose a draft silently.
+    if (draft.trim() && typeof confirmDialog === 'function') {
+      confirmDialog({ title: 'Replace your draft?', description: 'Sending this as a message replaces the text in the composer. Your draft will be lost.', confirmLabel: 'Replace and send', onConfirm: go });
+      return;
+    }
+    go();
   }
 
   function dismiss(it) {

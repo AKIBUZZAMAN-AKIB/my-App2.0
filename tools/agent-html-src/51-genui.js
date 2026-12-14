@@ -40,8 +40,18 @@ const GenUI = (() => {
   }
 
   /* ---------- user edits survive a reload ---------- */
+  const STATE_EXPIRY_MS = 30 * 24 * 3600 * 1000; // form values do not live forever
+  let stateWarned = false;
   const userStore = {
-    read() { try { const v = JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); return isObj(v) ? v : {}; } catch { return {}; } },
+    read() {
+      try {
+        const v = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
+        if (!isObj(v)) return {};
+        const cutoff = Date.now() - STATE_EXPIRY_MS;
+        for (const k of Object.keys(v)) if (!v[k] || !(v[k].at > cutoff)) delete v[k];
+        return v;
+      } catch { return {}; }
+    },
     get(id) { const v = this.read()[id]; return isObj(v?.values) ? v.values : null; },
     put(id, values) {
       try {
@@ -51,7 +61,10 @@ const GenUI = (() => {
         for (const k of keys.slice(150)) delete all[k];
         const text = JSON.stringify(all);
         if (text.length < 400000) localStorage.setItem(STATE_KEY, text);
-      } catch { /* storage full or blocked */ }
+        else if (!stateWarned) { stateWarned = true; try { toast('These form values are too large to save on this phone, so they were not saved.', { type: 'error' }); } catch { /* no toast here */ } }
+      } catch {
+        if (!stateWarned) { stateWarned = true; try { toast('These form values could not be saved on this phone.', { type: 'error' }); } catch { /* no toast here */ } }
+      }
     },
   };
 

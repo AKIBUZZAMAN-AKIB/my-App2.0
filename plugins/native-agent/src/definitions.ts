@@ -167,7 +167,11 @@ export interface EngineFeatures {
   /**
    * Feature flags: `attachments`, `imageInput`, `approvalWithArgs`,
    * `rewindSession`, `forkSession`, `uiTools`, `removeMcpTools`,
-   * `countTokens`, `tokenBudget`, `toolRules`, `purgeAttachment`, `subagents`.
+   * `countTokens`, `tokenBudget`, `toolRules`, `purgeAttachment`, `subagents`,
+   * `subagentChatAllow`, `subagentTeam`, `subagentAdvanced`, `subagentData`,
+   * `subagentGraph`, `subagentQueue`, `subagentReuse`, `subagentSwarm`,
+   * `subagentWorkflows`, `crossSession`, `contextTree`, `contextPolicy`,
+   * `turnMemory`. (The flags the UI checks; older engines omit the newer ones.)
    */
   features: string[]
   limits?: {
@@ -529,6 +533,33 @@ export type NativeAgentEventType =
   | 'max_turns_reached'
   | 'context.compacted'
   | 'context.trimmed'
+  | 'context.assembly'
+  | 'context.checklist'
+  | 'context.overflow'
+  | 'context.policy'
+  | 'context.request'
+  | 'context.tree'
+  | 'context.usage'
+  // ── Steer / sub-agents ──
+  | 'steer.accepted'
+  | 'steer.answer'
+  | 'steer.applied'
+  | 'steer.routed'
+  | 'steer.unapplied'
+  | 'subagent.broadcast'
+  | 'subagent.cancelled'
+  | 'subagent.compaction'
+  | 'subagent.error'
+  | 'subagent.finished'
+  | 'subagent.message'
+  | 'subagent.paused'
+  | 'subagent.progress'
+  | 'subagent.queued'
+  | 'subagent.reparented'
+  | 'subagent.resumed'
+  | 'subagent.started'
+  | 'subagent.step'
+  | 'subagent.update'
   | 'transcript.repaired'
   | 'agent.background_timeout'
   | 'agent.completed'
@@ -557,7 +588,8 @@ export type NativeAgentEventType =
   | 'heartbeat.error'
 
 export interface NativeAgentEvent {
-  eventType: string
+  /** A known event type, or a newer engine's type this build does not know yet. */
+  eventType: NativeAgentEventType | (string & {})
   payloadJson: string
 }
 
@@ -594,7 +626,11 @@ export interface NativeAgentPlugin {
    */
   followUpWithAttachments(options: { prompt: string; attachmentsJson: string }): Promise<void>
   abort(): Promise<void>
-  steer(options: { text: string }): Promise<void>
+  /**
+   * Steer the running turn. `id` correlates the steer.* events; `mode`
+   * 'update' means the user wants the task changed, not just nudged.
+   */
+  steer(options: { text: string; id?: string; mode?: 'steer' | 'update' }): Promise<void>
 
   // ── Approval gate ──
 

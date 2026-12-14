@@ -6,7 +6,7 @@
    stuck because its parent run ended, the open chat never pretends to be
    running, and a request is shown only in the chat it belongs to. */
 const PendingApprovals = (() => {
-  const items = new Map(); // approval id -> request
+  const items = new Map(); // request key (requestId, else toolCallId) -> request
   const listeners = new Set();
   let appRef = null;
   let installed = false;
@@ -28,17 +28,25 @@ const PendingApprovals = (() => {
 
   function add(req) {
     const id = String(req?.toolCallId || '');
-    if (!id || items.has(id)) return;
+    if (!id) return;
+    // Provider toolCallIds repeat across agents/turns; the engine's unique
+    // requestId is the identity when present (same rule as the chat cards),
+    // so two waiting requests never merge into one tray card.
+    const requestId = req.requestId ? String(req.requestId) : '';
+    const key = requestId || id;
+    if (items.has(key)) return;
     const a = parseMaybeJSON(req.args, {}) || {};
     const sub = req.subagent && typeof req.subagent === 'object' && req.subagent.id ? { id: String(req.subagent.id), name: String(req.subagent.name || req.subagent.id) } : null;
-    items.set(id, {
-      id, toolName: String(req.toolName || 'tool'), args: a, requireBiometric: !!req.requireBiometric, subagent: sub,
+    items.set(key, {
+      id, key, requestId: requestId || undefined, toolName: String(req.toolName || 'tool'), args: a, requireBiometric: !!req.requireBiometric, subagent: sub,
       sessionKey: String(req.sessionKey || currentKey()), subagentSessionKey: req.subagentSessionKey ? String(req.subagentSessionKey) : '', at: Date.now(), busy: false,
     });
-    if (items.get(id).sessionKey !== currentKey()) toast(`${titleOf(items.get(id).sessionKey)} needs your approval for ${items.get(id).toolName}.`, { type: 'default' });
+    if (items.get(key).sessionKey !== currentKey()) toast(`${titleOf(items.get(key).sessionKey)} needs your approval for ${items.get(key).toolName}.`, { type: 'default' });
     notify();
   }
-  const has = (id) => items.has(String(id));
+  // Callers may hold the requestId (chat cards) or the toolCallId (older paths).
+  const findReq = (id) => items.get(String(id)) || [...items.values()].find((r) => r.requestId === String(id) || r.id === String(id)) || null;
+  const has = (id) => !!findReq(id);
   const list = (sessionKey) => [...items.values()].filter((r) => sessionKey === undefined || r.sessionKey === sessionKey);
   /** A sub-agent ended: the engine no longer waits for its requests. */
   function dropFor(subagentId) {
@@ -85,7 +93,7 @@ const PendingApprovals = (() => {
   }
 
   async function answer(id, { approved, optionId, reason, modifiedArgs } = {}) {
-    const req = items.get(String(id));
+    const req = findReq(id);
     if (!req || req.busy) return false;
     req.busy = true;
     render();
@@ -101,14 +109,14 @@ const PendingApprovals = (() => {
       let res;
       let scope = '';
       const always = ok && optionId === 'allow-always' && !req.requireBiometric && !modifiedArgs;
-      if (ok && modifiedArgs && engine.has('approvalWithArgs')) res = await bridge.respondToApprovalWithArgs(req.id, true, reason, modifiedArgs);
-      else res = await bridge.respondToApproval(req.id, ok, ok ? undefined : why);
+      if (ok && modifiedArgs && engine.has('approvalWithArgs')) res = await bridge.respondToApprovalWithArgs(req.id, true, reason, modifiedArgs, req.requestId);
+      else res = await bridge.respondToApproval(req.id, ok, ok ? undefined : why, req.requestId);
       // The standing permission is saved only once the approval itself was
       // delivered. Saving first meant a failed/undelivered answer still left
       // "always allow" switched on behind the user's back.
       const delivered = !(res && res.delivered === false);
       if (always && delivered) scope = await allowAlways(req.toolName, req.subagentSessionKey || req.sessionKey);
-      items.delete(req.id);
+      items.delete(req.key);
       if (!delivered) toast('The agent stopped waiting for this approval.', { type: 'error' });
       else if (scope === 'chat') toast(`${req.toolName} will run without asking in this chat and its sub-agents.`, { type: 'success' });
       else if (scope === 'global') toast(`${req.toolName} will run without asking from now on.`, { type: 'success' });
@@ -116,7 +124,7 @@ const PendingApprovals = (() => {
       else toast(ok ? 'Allowed.' : 'Denied.', { type: ok ? 'success' : 'default' });
       if (scope === 'chat' || scope === 'global') {
         // Other requests for the same tool that this answer now covers.
-        for (const other of [...items.values()]) if (other.toolName === req.toolName && !other.requireBiometric && (scope === 'global' || other.sessionKey === req.sessionKey)) answer(other.id, { approved: true });
+        for (const other of [...items.values()]) if (other.toolName === req.toolName && !other.requireBiometric && (scope === 'global' || other.sessionKey === req.sessionKey)) answer(other.key, { approved: true });
       }
       notify();
       return true;
@@ -129,15 +137,29 @@ const PendingApprovals = (() => {
   }
 
   function partFor(r) {
-    return { type: 'tool-call', toolCallId: r.id, toolName: r.toolName, args: r.args, argsText: JSON.stringify(r.args), approval: { id: r.id, requireBiometric: r.requireBiometric, ...(r.subagent ? { subagent: r.subagent } : {}) } };
+    return { type: 'tool-call', toolCallId: r.id, toolName: r.toolName, args: r.args, argsText: JSON.stringify(r.args), approval: { id: r.id, ...(r.requestId ? { requestId: r.requestId } : {}), requireBiometric: r.requireBiometric, ...(r.subagent ? { subagent: r.subagent } : {}) } };
   }
+  // Card nodes are reused per request key (r.key): a new request arriving
+  // must not rebuild (and wipe) the args the user is editing on another card.
+  const cardNodes = new Map();
   function render() {
     if (!tray) return;
     const key = currentKey();
     const mine = list(key).sort((a, b) => a.at - b.at);
     const others = list().filter((r) => r.sessionKey !== key);
-    const rows = mine.map((r) => h('div', { class: 'ap-item', 'data-approval-id': r.id, 'data-busy': r.busy ? 'true' : 'false' },
-      renderApprovalCard(partFor(r), { type: 'requires-action' }, (approved, optionId, reason, modifiedArgs) => answer(r.id, { approved, optionId, reason, modifiedArgs }))));
+    const seen = new Set();
+    const rows = mine.map((r) => {
+      seen.add(r.key);
+      let node = cardNodes.get(r.key);
+      if (!node) {
+        node = h('div', { class: 'ap-item', 'data-approval-id': r.key, 'data-busy': r.busy ? 'true' : 'false' },
+          renderApprovalCard(partFor(r), { type: 'requires-action' }, (approved, optionId, reason, modifiedArgs) => answer(r.key, { approved, optionId, reason, modifiedArgs })));
+        cardNodes.set(r.key, node);
+      }
+      node.setAttribute('data-busy', r.busy ? 'true' : 'false');
+      return node;
+    });
+    for (const k of [...cardNodes.keys()]) if (!seen.has(k) && !list().some((r) => r.key === k)) cardNodes.delete(k);
     const firstOther = others[0];
     const otherRow = others.length ? h('div', { class: 'ap-other', role: 'status', 'data-slot': 'approvals-other-chats' }, icon('messages-square'),
       h('span', { class: 'truncate' }, others.length === 1 ? `${titleOf(firstOther.sessionKey)} needs your approval` : `${others.length} approvals waiting in other chats`),

@@ -154,7 +154,11 @@ export interface EngineFeatures {
     /**
      * Feature flags: `attachments`, `imageInput`, `approvalWithArgs`,
      * `rewindSession`, `forkSession`, `uiTools`, `removeMcpTools`,
-     * `countTokens`, `tokenBudget`, `toolRules`, `purgeAttachment`, `subagents`.
+     * `countTokens`, `tokenBudget`, `toolRules`, `purgeAttachment`, `subagents`,
+     * `subagentChatAllow`, `subagentTeam`, `subagentAdvanced`, `subagentData`,
+     * `subagentGraph`, `subagentQueue`, `subagentReuse`, `subagentSwarm`,
+     * `subagentWorkflows`, `crossSession`, `contextTree`, `contextPolicy`,
+     * `turnMemory`. (The flags the UI checks; older engines omit the newer ones.)
      */
     features: string[];
     limits?: {
@@ -470,7 +474,7 @@ export type NativeAgentEventType = 'provider.route' | 'provider.selected' | 'pro
  *  ({ tool, toolCallId, limitTokens, chunkTokens, returnedTokens, start, nextOffset, total, unit }). */
  | 'tool_result.read_budget' | 'tools_parallel' | 'tool_queued' | 'tool_dequeued' | 'mcp_tool_call' | 'user_message' | 'approval_request'
 /** An approved tool call ran with user-edited arguments (`respondToApprovalWithArgs`). */
- | 'tool_args_edited' | 'retry' | 'web_search_start' | 'web_search_complete' | 'max_turns_reached' | 'context.compacted' | 'context.trimmed' | 'transcript.repaired' | 'agent.background_timeout' | 'agent.completed' | 'agent.error' | 'wake.no_jobs' | 'wake.jobs_found' | 'wake.skipped'
+ | 'tool_args_edited' | 'retry' | 'web_search_start' | 'web_search_complete' | 'max_turns_reached' | 'context.compacted' | 'context.trimmed' | 'context.assembly' | 'context.checklist' | 'context.overflow' | 'context.policy' | 'context.request' | 'context.tree' | 'context.usage' | 'steer.accepted' | 'steer.answer' | 'steer.applied' | 'steer.routed' | 'steer.unapplied' | 'subagent.broadcast' | 'subagent.cancelled' | 'subagent.compaction' | 'subagent.error' | 'subagent.finished' | 'subagent.message' | 'subagent.paused' | 'subagent.progress' | 'subagent.queued' | 'subagent.reparented' | 'subagent.resumed' | 'subagent.started' | 'subagent.step' | 'subagent.update' | 'transcript.repaired' | 'agent.background_timeout' | 'agent.completed' | 'agent.error' | 'wake.no_jobs' | 'wake.jobs_found' | 'wake.skipped'
 /**
  * The wake ran out of its total time budget and stopped between jobs.
  * `deferred` jobs were left untouched and stay due, so the next wake picks
@@ -478,7 +482,8 @@ export type NativeAgentEventType = 'provider.route' | 'provider.selected' | 'pro
  */
  | 'wake.budget_exhausted' | 'cron.job.started' | 'cron.job.completed' | 'cron.job.error' | 'cron.job.skipped' | 'cron.notification' | 'cron.deduped' | 'cron.delivery_skipped' | 'heartbeat.started' | 'heartbeat.completed' | 'heartbeat.error';
 export interface NativeAgentEvent {
-    eventType: string;
+    /** A known event type, or a newer engine's type this build does not know yet. */
+    eventType: NativeAgentEventType | (string & {});
     payloadJson: string;
 }
 export interface NativeAgentPlugin {
@@ -516,8 +521,14 @@ export interface NativeAgentPlugin {
         attachmentsJson: string;
     }): Promise<void>;
     abort(): Promise<void>;
+    /**
+     * Steer the running turn. `id` correlates the steer.* events; `mode`
+     * 'update' means the user wants the task changed, not just nudged.
+     */
     steer(options: {
         text: string;
+        id?: string;
+        mode?: 'steer' | 'update';
     }): Promise<void>;
     /**
      * Answer a pending approval. `delivered` is false when no waiter

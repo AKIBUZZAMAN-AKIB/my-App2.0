@@ -173,8 +173,10 @@ const SubagentChat = (() => {
     if (!runtime?.subagentId) return;
     const kind = type.slice('subagent.'.length);
     if (kind === 'started' && !runtime._run) runtime._startAssistant(runtime.headId);
-    if ((kind === 'tool_call' || kind === 'tool_use') && runtime._run && p.toolCallId) { const a = parseMaybeJSON(p.args ?? p.input, {}) || {}; runtime._patchTool(String(p.toolCallId), { toolName: String(p.tool || p.toolName || 'tool'), args: typeof a === 'object' ? a : {}, argsText: typeof p.args === 'string' ? p.args : JSON.stringify(a) }, true); }
-    if (kind === 'tool_result' && runtime._run && p.toolCallId) runtime._patchTool(String(p.toolCallId), { result: p.preview ?? (p.isError ? 'Failed' : 'Done'), isError: !!p.isError }, false);
+    // requestId keys the card when present: toolCallIds repeat across agents.
+    const reqId = p.requestId ?? p.request_id ? String(p.requestId ?? p.request_id) : undefined;
+    if ((kind === 'tool_call' || kind === 'tool_use') && runtime._run && p.toolCallId) { const a = parseMaybeJSON(p.args ?? p.input, {}) || {}; runtime._patchTool(String(p.toolCallId), { toolName: String(p.tool || p.toolName || 'tool'), args: typeof a === 'object' ? a : {}, argsText: typeof p.args === 'string' ? p.args : JSON.stringify(a) }, true, reqId); }
+    if (kind === 'tool_result' && runtime._run && p.toolCallId) runtime._patchTool(String(p.toolCallId), { result: p.preview ?? (p.isError ? 'Failed' : 'Done'), isError: !!p.isError }, false, reqId);
     if (kind === 'step') scheduleReload(rec, false);
     if (kind === 'finished' || kind === 'error' || kind === 'cancelled') scheduleReload(rec, true);
     if (appRef?.chat?.mainId === (rec.sessionKey || `subagent:${rec.id}`)) paintHeader();
@@ -345,7 +347,7 @@ const SubagentChat = (() => {
           const n = parseMaybeJSON(event?.payloadJson ?? event?.payload, {}) || {};
           if (String(n.subagent?.id || '') === main.subagentId || (n.subagentSessionKey && n.subagentSessionKey === main.id)) {
             if (!main._run) main._startAssistant(main.headId);
-            main.onApproval({ toolCallId: n.toolCallId ?? n.tool_call_id, toolName: n.toolName ?? n.tool_name, args: n.args ?? n.input, requireBiometric: n.requireBiometric ?? n.require_biometric, subagent: n.subagent, subagentSessionKey: n.subagentSessionKey });
+            main.onApproval({ toolCallId: n.toolCallId ?? n.tool_call_id, requestId: n.requestId ?? n.request_id, toolName: n.toolName ?? n.tool_name, args: n.args ?? n.input, requireBiometric: n.requireBiometric ?? n.require_biometric, subagent: n.subagent, subagentSessionKey: n.subagentSessionKey });
             return undefined;
           }
         }

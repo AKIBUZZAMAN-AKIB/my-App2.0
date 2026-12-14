@@ -392,7 +392,11 @@
     const mem = Number(navigator.deviceMemory || 0);
     if (navigator.connection && navigator.connection.saveData) return ['calendar'];
     if (mem && mem <= 2) return ['calendar'];
-    if (mem && mem <= 3) return ['calendar', 'agent'];
+    // Android WebView often reports no deviceMemory at all: unknown memory
+    // is treated as low memory, not as plenty. Preloading every tab (the
+    // agent page alone parses ~5 MB) on a small phone risks an OOM kill;
+    // a tab still loads on first tap.
+    if (!mem || mem <= 3) return ['calendar', 'agent'];
     return PRELOAD;
   }
   function queuePreload() {
@@ -455,10 +459,13 @@
             if (!page) return;
             // An external link may prefill (e.g. ?ask=) but must not change
             // app chrome state: drop the shell switch from forwarded queries.
-            const params = new URLSearchParams(raw.includes('?') ? raw.slice(raw.indexOf('?') + 1) : '');
+            const hashAt = raw.indexOf('#');
+            const hash = hashAt >= 0 ? raw.slice(hashAt) : '';
+            const noHash = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+            const params = new URLSearchParams(noHash.includes('?') ? noHash.slice(noHash.indexOf('?') + 1) : '');
             params.delete('shell');
             const q = params.toString();
-            open('./' + page + (q ? '?' + q : ''));
+            open('./' + page + (q ? '?' + q : '') + hash);
           });
         }
       } catch { /* the listeners are optional on older hosts */ }

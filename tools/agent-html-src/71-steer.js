@@ -49,6 +49,8 @@ const SteerUI = (() => {
     h('span', { class: 'st-bubble-text', dir: 'auto' }, it.text),
     h('span', { class: 'st-bubble-status', 'data-slot': 'steer-status' }, it.answer ? `${LABEL[it.status]}: ${it.answer}` : (LABEL[it.status] || it.status)),
     it.status === 'unapplied' && h('button', { type: 'button', class: 'st-bubble-btn', 'data-action': 'steer-resend', onclick: () => resend(it) }, 'Send as message'),
+    it.status === 'failed' && h('button', { type: 'button', class: 'st-bubble-btn', 'data-action': 'steer-retry', onclick: () => retry(it) }, 'Retry'),
+    it.status === 'failed' && h('button', { type: 'button', class: 'st-bubble-btn', 'data-action': 'steer-edit', onclick: () => editFailed(it) }, 'Edit'),
     (it.status === 'unapplied' || it.status === 'failed' || it.status === 'applied' || it.status === 'answered' || it.status === 'routed') && h('button', { type: 'button', class: 'st-bubble-btn st-bubble-x', 'aria-label': 'Dismiss', 'data-action': 'steer-dismiss', onclick: () => dismiss(it) }, icon('x')))));
   }
 
@@ -83,14 +85,43 @@ const SteerUI = (() => {
     }
   }
 
-  function resend(it) {
+  async function retry(it) {
+    const api = agentApi();
+    if (!api?.steer) { toast('Steering needs the native engine.', { type: 'error' }); return; }
+    set(it.id, { status: 'pending' });
+    try { await api.steer({ text: it.text, id: it.id, mode: it.mode }); }
+    catch (e) { set(it.id, { status: 'failed' }); toast(e?.message || 'The steer could not be sent.', { type: 'error' }); }
+  }
+
+  /** Put a failed steer back in the composer for editing; a draft already
+   * there is kept below it, never overwritten. */
+  function editFailed(it) {
     items.delete(it.id);
     render();
-    try { agentApi()?.subagents?.({ action: 'steer.dismiss', id: it.id }); } catch { /* best effort */ }
     const c = composer();
     if (!c) return;
-    c.input.value = it.text;
-    c.send();
+    const draft = c.input.value;
+    c.input.value = draft.trim() ? `${it.text}\n${draft}` : it.text;
+    c.autosize?.(); c.sync(); c.input.focus?.();
+  }
+
+  function resend(it) {
+    const c = composer();
+    const draft = c ? c.input.value : '';
+    const go = () => {
+      items.delete(it.id);
+      render();
+      try { agentApi()?.subagents?.({ action: 'steer.dismiss', id: it.id }); } catch { /* best effort */ }
+      if (!c) return;
+      c.input.value = it.text;
+      c.send();
+    };
+    // Sending replaces the composer text: never lose a draft silently.
+    if (draft.trim() && typeof confirmDialog === 'function') {
+      confirmDialog({ title: 'Replace your draft?', description: 'Sending this as a message replaces the text in the composer. Your draft will be lost.', confirmLabel: 'Replace and send', onConfirm: go });
+      return;
+    }
+    go();
   }
 
   function dismiss(it) {

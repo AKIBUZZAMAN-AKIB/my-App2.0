@@ -531,6 +531,14 @@ const kit = () => window.NativeKit;
 const DEMO = !kit() && /[?&]demo\b/.test(location.search);
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* Agent-configured links: http/https (and in-app relative pages) only.
+   esc() alone does not stop a javascript: href. */
+const safeUrl = (u) => {
+  const t = String(u || '').trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  if (/^\.?\/[a-z0-9._~/-]+(\?[^\s"'<>]*)?$/i.test(t) && !t.startsWith('//')) return t;
+  return '';
+};
 const parse = (s, f) => { try { return s == null ? f : (typeof s === 'string' ? JSON.parse(s) : s); } catch { return f; } };
 
 const P = {
@@ -617,10 +625,14 @@ function load() {
 }
 let layout = load();
 let lastJson = JSON.stringify(layout);
+let saveFailedAt = 0;
 function save(by = 'user') {
   layout.updatedAt = Date.now(); layout.updatedBy = by;
   lastJson = JSON.stringify(layout);
-  try { localStorage.setItem(KEY, lastJson); localStorage.setItem(SEEN_KEY, String(layout.updatedAt)); } catch {}
+  try { localStorage.setItem(KEY, lastJson); localStorage.setItem(SEEN_KEY, String(layout.updatedAt)); }
+  catch {
+    if (Date.now() - saveFailedAt > 10000) { saveFailedAt = Date.now(); try { toast('Your Home layout could not be saved on this phone.'); } catch {} }
+  }
 }
 const cache = parse((() => { try { return localStorage.getItem(CACHE_KEY); } catch { return null; } })(), {}) || {};
 const saveCache = () => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch {} };
@@ -814,7 +826,7 @@ R.stat = (w) => {
 R.list = (w) => {
   const items = (Array.isArray(w.config.items) ? w.config.items : []).map((i) => typeof i === 'string' ? { text: i } : i).slice(0, w.size === 'l' ? 9 : 3);
   const tag = w.config.ordered ? 'ol' : 'ul';
-  return head(w, 'List', 'list') + `<div class="wb">${items.length ? `<${tag}>${items.map((i) => `<li>${i.url ? `<a href="${esc(i.url)}">${esc(i.text)}</a>` : esc(i.text)}${i.detail ? `<small>${esc(i.detail)}</small>` : ''}</li>`).join('')}</${tag}>` : '<div class="empty">Empty list. The agent can fill it.</div>'}</div>`;
+  return head(w, 'List', 'list') + `<div class="wb">${items.length ? `<${tag}>${items.map((i) => { const u = i.url ? safeUrl(i.url) : ''; return `<li>${u ? `<a href="${esc(u)}">${esc(i.text)}</a>` : esc(i.text)}${i.detail ? `<small>${esc(i.detail)}</small>` : ''}</li>`; }).join('')}</${tag}>` : '<div class="empty">Empty list. The agent can fill it.</div>'}</div>`;
 };
 R.html = (w) => {
   const dark = document.documentElement.dataset.theme === 'dark';
@@ -1110,7 +1122,7 @@ function checkState() {
 window.addEventListener('storage', (e) => { if ([PREFS_KEY, SW_KEY, CMD_KEY].includes(e.key)) checkState(); });
 window.addEventListener(CMD_EVENT, checkState);
 window.addEventListener(EVENT, checkState);
-setInterval(() => { if (document.visibilityState === 'visible') checkState(); }, 1000);
+setInterval(() => { if (document.visibilityState === 'visible') checkState(); }, 5000); // fallback; storage/event listeners are the fast path
 /* In-page agents (generated UI, the floating overlay, tests) drive Home through this one API. */
 window.MyAppHome = Object.freeze({ actions: ACTIONS.slice(), run: (action, args) => runAction(action, args || {}), state: () => runAction('get_state') });
 applyPrefs();
@@ -1126,8 +1138,13 @@ function tick() {
     }
   });
 }
-let fast = 0;
-setInterval(() => { if (document.visibilityState !== 'visible') return; if (layout.widgets.some((w) => w.type === 'stopwatch' && swOf(w.id).run)) tick(); else if (++fast % 10 === 0) tick(); }, 100);
+/* 100 ms only while a stopwatch/timer actually runs; otherwise 1 s for the
+   clock. A fixed 100 ms interval woke the page 10x a second forever. */
+(function tickLoop() {
+  const running = layout.widgets.some((w) => w.type === 'stopwatch' && swOf(w.id).run);
+  if (document.visibilityState === 'visible') tick();
+  setTimeout(tickLoop, running && document.visibilityState === 'visible' ? 100 : 1000);
+})();
 
 let toastT = 0;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
@@ -1145,7 +1162,7 @@ window.addEventListener('storage', (e) => { if (e.key === KEY) checkExternal(); 
 window.addEventListener(EVENT, checkExternal);
 window.addEventListener('pageshow', () => { checkExternal(); refresh(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkExternal(); refresh(); } });
-setInterval(() => { if (document.visibilityState === 'visible') checkExternal(); }, 2000);
+setInterval(() => { if (document.visibilityState === 'visible') checkExternal(); }, 10000); // fallback; storage/event listeners are the fast path
 window.addEventListener('online', () => { live.online = true; paintType('battery'); });
 window.addEventListener('offline', () => { live.online = false; paintType('battery'); });
 

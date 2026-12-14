@@ -228,10 +228,18 @@ async function loadInstalled() {
     label.textContent = count(0);
     return;
   }
+  let loadError = false;
   try {
     const list = await ab.list();
     installed = Array.isArray(list) ? list : [];
-  } catch { installed = []; }
+  } catch { installed = []; loadError = true; }
+  if (loadError) {
+    // An error is not an empty list: say so and offer a way back.
+    label.textContent = count(0);
+    box.innerHTML = '<p class="empty" role="alert">Could not load your installed apps. <button type="button" class="btn" data-retry-installed>Retry</button></p>';
+    box.querySelector('[data-retry-installed]')?.addEventListener('click', loadInstalled);
+    return;
+  }
   label.textContent = count(installed.length);
   if (!installed.length) {
     box.innerHTML = '<p class="empty">No installed apps yet. Apps you install from the Store show up here.</p>';

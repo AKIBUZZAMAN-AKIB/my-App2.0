@@ -1,5 +1,5 @@
 import { ThemeProvider } from "next-themes";
-import { lazy, StrictMode, Suspense } from "react";
+import { Component, lazy, StrictMode, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
 import { CalendarBody, preloadView } from "@/features/calendar/calendar-body";
@@ -61,11 +61,40 @@ const whenIdle = (fn: () => void) => {
 };
 window.addEventListener("load", () => whenIdle(prefetchEventForm), { once: true });
 
+/** A lazy chunk or render failure shows a retry, not a blank screen. */
+class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+	state = { failed: false };
+	static getDerivedStateFromError() {
+		return { failed: true };
+	}
+	componentDidCatch(error: unknown) {
+		console.error("calendar failed to render", error);
+	}
+	render() {
+		if (!this.state.failed) return this.props.children;
+		return (
+			<div role="alert" style={{ font: "15px/1.5 system-ui,sans-serif", padding: 24, textAlign: "center" }}>
+				<p>The calendar could not start.</p>
+				<button
+					type="button"
+					onClick={() => window.location.reload()}
+					style={{ minHeight: 44, padding: "10px 18px", borderRadius: 10 }}
+				>
+					Retry
+				</button>
+			</div>
+		);
+	}
+}
+
 const rootEl = document.getElementById("root");
 if (rootEl) {
+	rootEl.dataset.started = "1";
 	createRoot(rootEl).render(
 		<StrictMode>
-			<App />
+			<ErrorBoundary>
+				<App />
+			</ErrorBoundary>
 		</StrictMode>,
 	);
 }

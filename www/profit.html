@@ -11,7 +11,7 @@
          because the page is one self-contained file. Staging keeps a page CSP
          instead of injecting the app-wide one, so this is the shipped policy. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ProFit V24 - Data Science Edition</title>
     
     <style>
@@ -1365,6 +1365,12 @@ body {
 
 
 
+        .fab:focus-visible, .type-card:focus-visible, .seg-btn:focus-visible, .freq-dot:focus-visible,
+        .help-badge:focus-visible, .growth-switch:focus-visible, .group-pill:focus-visible,
+        svg.icon[role="button"]:focus-visible, button:focus-visible, a:focus-visible,
+        input:focus-visible, select:focus-visible, textarea:focus-visible {
+            outline: 3px solid #2563eb; outline-offset: 2px;
+        }
     </style>
 </head>
 <body>
@@ -1433,7 +1439,7 @@ body {
         <div class="main-grid" id="mainGrid"></div>
     </div>
 
-    <div class="fab" onclick="openMenu()">
+    <div class="fab" role="button" tabindex="0" aria-label="Open menu" onclick="openMenu()">
         <svg class="icon-xl" style="stroke:white; stroke-width:2; fill:none;"><use href="#i-plus"/></svg>
     </div>
     <div id="toastArea"></div>
@@ -1441,7 +1447,7 @@ body {
     <!-- MAIN MENU -->
     <div class="modal-overlay" id="modalMenu">
         <div class="modal-box" style="max-width:300px;">
-            <div class="m-head"><div class="m-title-wrap"><div class="m-title">Menu</div></div><svg class="icon" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg></div>
+            <div class="m-head"><div class="m-title-wrap"><div class="m-title">Menu</div></div><svg class="icon" role="button" tabindex="0" aria-label="Close" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg></div>
             <div class="m-body" style="display:flex; flex-direction:column; gap:10px;">
                 <div class="section-title" style="margin-top:0;">Create</div>
                 <button class="btn btn-ghost" onclick="openGroupModal()">New Group</button>
@@ -1545,7 +1551,7 @@ body {
         <div class="modal-box">
             <div class="m-head">
                 <div class="m-title-wrap"><div class="m-title">New Group</div></div>
-                <svg class="icon" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg>
+                <svg class="icon" role="button" tabindex="0" aria-label="Close" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg>
             </div>
             <div class="m-body">
                 <input type="hidden" id="gId">
@@ -1577,7 +1583,7 @@ body {
         <div class="modal-box">
             <div class="m-head">
                 <div class="m-title-wrap"><div class="m-title">Create Habit</div></div>
-                <svg class="icon" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg>
+                <svg class="icon" role="button" tabindex="0" aria-label="Close" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg>
             </div>
             <div class="m-body">
                 <input type="hidden" id="hId"> <input type="hidden" id="hType" value="check"> <input type="hidden" id="hGroupId">
@@ -1596,24 +1602,24 @@ body {
                 <!-- Type Selector -->
 <label class="form-label" style="display:flex; align-items:center;">
     Tracking Type 
-    <span class="help-badge" onclick="openHelp('types')"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('types')"><svg><use href="#i-help"/></svg></span>
 </label>
 
 
                 <div class="type-grid">
-                    <div class="type-card active" onclick="setType('check',this)">
+                    <div class="type-card active" role="button" tabindex="0" onclick="setType('check',this)">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
                         <b>Regular</b><span>Yes / No</span>
                     </div>
-                    <div class="type-card" onclick="setType('count',this)">
+                    <div class="type-card" role="button" tabindex="0" onclick="setType('count',this)">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
                         <b>Count</b><span>Repetitions</span>
                     </div>
-                    <div class="type-card" onclick="setType('clock',this)">
+                    <div class="type-card" role="button" tabindex="0" onclick="setType('clock',this)">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
                         <b>Time</b><span>Fixed Time</span>
                     </div>
-                    <div class="type-card" onclick="setType('duration',this)">
+                    <div class="type-card" role="button" tabindex="0" onclick="setType('duration',this)">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 2h4"></path><path d="M12 14v-4"></path><path d="M4 13a8 8 0 0 1 8-7 8 8 0 1 1-8 7"></path></svg>
                         <b>Duration</b><span>Timer / Mins</span>
                     </div>
@@ -1626,22 +1632,22 @@ body {
 
 <label class="form-label" style="margin-top:20px; display:flex; align-items:center;">
     Schedule 
-    <span class="help-badge" onclick="openHelp('freq')"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('freq')"><svg><use href="#i-help"/></svg></span>
 </label>
 
                 <div class="seg-control">
-                    <div class="seg-btn active" onclick="setFreqTab('week', this)">Weekly</div>
-                    <div class="seg-btn" onclick="setFreqTab('month', this)">Monthly</div>
+                    <div class="seg-btn active" role="button" tabindex="0" onclick="setFreqTab('week', this)">Weekly</div>
+                    <div class="seg-btn" role="button" tabindex="0" onclick="setFreqTab('month', this)">Monthly</div>
                 </div>
 
                 <div id="freqWeek" class="freq-grid">
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="0">S</div>
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="1">M</div>
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="2">T</div>
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="3">W</div>
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="4">T</div>
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="5">F</div>
-                    <div class="freq-dot active" onclick="toggleDot(this)" data-v="6">S</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="0">S</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="1">M</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="2">T</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="3">W</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="4">T</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="5">F</div>
+                    <div class="freq-dot active" role="button" tabindex="0" aria-pressed="true" onclick="toggleDot(this)" data-v="6">S</div>
                 </div>
                 <div id="freqMonth" class="freq-grid hidden" style="grid-template-columns: repeat(7, 1fr);"></div>
                 <input type="hidden" id="hFreqMode" value="week">
@@ -1652,11 +1658,11 @@ body {
 
 <div class="growth-title">
     <svg class="icon"><use href="#i-chart"/></svg> Target Auto-Growth
-    <span class="help-badge" onclick="openHelp('growth')" style="border-color:#bae6fd; color:#0284c7;"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('growth')" style="border-color:#bae6fd; color:#0284c7;"><svg><use href="#i-help"/></svg></span>
 </div>
 
 
-                        <div class="growth-switch" id="gSwitch" onclick="toggleGrowth(this)"></div>
+                        <div class="growth-switch" id="gSwitch" role="switch" tabindex="0" aria-checked="false" aria-label="Target auto-growth" onclick="toggleGrowth(this)"></div>
                     </div>
                     <div class="growth-body" id="gBody">
 
@@ -1711,7 +1717,7 @@ body {
                     <div class="m-title" id="logTitle">Log</div>
                     <div id="logSub" style="font-size:0.7rem; color:var(--c-blue); font-weight:600;"></div>
                 </div>
-                <svg class="icon" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg>
+                <svg class="icon" role="button" tabindex="0" aria-label="Close" onclick="closeAll()"><use href="#i-close" stroke="black" stroke-width="2"/></svg>
             </div>
             <div class="m-body">
                 <div id="logInput" style="margin-bottom:15px;"></div>
@@ -1774,7 +1780,7 @@ body {
 <!-- Inside modalAna body (Dynamic JS or HTML structure) -->
 <div class="tree-lbl">
     Growth Points 
-    <span class="help-badge" onclick="openHelp('score')" style="width:16px; height:16px; font-size:9px; margin-left:5px;"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('score')" style="width:16px; height:16px; font-size:9px; margin-left:5px;"><svg><use href="#i-help"/></svg></span>
 </div>
 
 
@@ -1796,7 +1802,7 @@ body {
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
 
 			<label style="margin:0; font-size:0.8rem; font-weight:700; color:var(--text-muted); display:flex; align-items:center;">
-			    PERIOD <span class="help-badge" onclick="openHelp('period')" style="margin-left:5px; width:16px; height:16px; font-size:9px;"><svg><use href="#i-help"/></svg></span>
+			    PERIOD <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('period')" style="margin-left:5px; width:16px; height:16px; font-size:9px;"><svg><use href="#i-help"/></svg></span>
 			</label>
 
                         <div class="tf-group">
@@ -1813,7 +1819,7 @@ body {
 
 <div class="section-title">
     Performance Breakdown 
-    <span class="help-badge" onclick="openHelp('perf')"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('perf')"><svg><use href="#i-help"/></svg></span>
 </div>
 
                     <div class="stat-grid-3" id="perfStats"></div>
@@ -1847,7 +1853,7 @@ body {
 
 <div class="st-lbl">
     Consistency Score 
-    <span class="help-badge" onclick="openHelp('consistency')" style="display:inline-flex; width:14px; height:14px; font-size:9px;"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('consistency')" style="display:inline-flex; width:14px; height:14px; font-size:9px;"><svg><use href="#i-help"/></svg></span>
 </div>
 
 
@@ -1869,7 +1875,7 @@ body {
 
 <div class="section-title">
     Smart Insights 
-    <span class="help-badge" onclick="openHelp('insights')"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('insights')"><svg><use href="#i-help"/></svg></span>
 </div>
 
 
@@ -1889,7 +1895,7 @@ body {
 
 <div class="section-title">
     Trust Score 
-    <span class="help-badge" onclick="openHelp('trust')"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('trust')"><svg><use href="#i-help"/></svg></span>
 </div>
 
                     <div style="background:#fff; padding:16px; border:1px solid var(--border); border-radius:16px; box-shadow:var(--shadow);">
@@ -1916,7 +1922,7 @@ body {
 
 <!-- HEATMAP (NEW) -->
 <div class="chart-card" id="hmCardWrapper"> <!-- 🔥 এই আইডিটি যোগ করুন -->
-    <div class="cc-head"><div class="cc-title">Yearly Intensity <span class="help-badge" onclick="openHelp('heatmap')"><svg><use href="#i-help"/></svg></span></div></div>
+    <div class="cc-head"><div class="cc-title">Yearly Intensity <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('heatmap')"><svg><use href="#i-help"/></svg></span></div></div>
     <div id="hmGrid" class="hm-grid"></div>
     <div style="display:flex; gap:5px; align-items:center; justify-content:flex-end; margin-top:8px; font-size:0.6rem; color:var(--text-muted);">
         Less <div class="hm-cell" style="width:10px;height:10px;"></div>
@@ -1934,7 +1940,7 @@ body {
 <!-- MONTHLY PERFORMANCE ADVANCED -->
 <div class="chart-card">
     <div class="cc-head">
-        <div class="cc-title">Monthly Behavioral Flow <span class="help-badge" onclick="openHelp('monthly_adv')"><svg><use href="#i-help"/></svg></span></div>
+        <div class="cc-title">Monthly Behavioral Flow <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('monthly_adv')"><svg><use href="#i-help"/></svg></span></div>
         <div class="tf-group" id="monthYearSelect">
             <!-- JS dynamically injects years here -->
         </div>
@@ -1966,7 +1972,7 @@ body {
 <div class="chart-card">
     <div class="cc-head">
 
-    <div class="cc-title">Trend & Value <span class="help-badge" onclick="openHelp('trend')"><svg><use href="#i-help"/></svg></span></div>
+    <div class="cc-title">Trend & Value <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('trend')"><svg><use href="#i-help"/></svg></span></div>
         <div class="tf-group" id="tf-trend">
             <div class="tf-btn" onclick="setTrendTf('W',this)">W</div>
             <div class="tf-btn active" onclick="setTrendTf('M',this)">M</div>
@@ -2000,7 +2006,7 @@ body {
 <!-- ADVANCED DISTRIBUTION CHART -->
 <div class="chart-card">
     <div class="cc-head">
-        <div class="cc-title">Outcome Distribution <span class="help-badge" onclick="openHelp('dist_adv')"><svg><use href="#i-help"/></svg></span></div>
+        <div class="cc-title">Outcome Distribution <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('dist_adv')"><svg><use href="#i-help"/></svg></span></div>
         <div class="tf-group">
             <div class="tf-btn" id="btnDistW" onclick="setDistTf('W')">W</div>
             <div class="tf-btn active" id="btnDistM" onclick="setDistTf('M')">M</div>
@@ -2040,7 +2046,7 @@ body {
 <!-- ADVANCED WEEKLY RADAR CHART -->
 <div class="chart-card">
     <div class="cc-head">
-        <div class="cc-title">Weekly Rhythm (Radar) <span class="help-badge" onclick="openHelp('radar_adv')"><svg><use href="#i-help"/></svg></span></div>
+        <div class="cc-title">Weekly Rhythm (Radar) <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('radar_adv')"><svg><use href="#i-help"/></svg></span></div>
         <div class="tf-group">
             <div class="tf-btn" id="btnRadarW" onclick="setRadarTf('W')">W</div>
             <div class="tf-btn active" id="btnRadarM" onclick="setRadarTf('M')">M</div>
@@ -2080,7 +2086,7 @@ body {
 <!-- ADVANCED VALUE DISTRIBUTION (HISTOGRAM) -->
 <div class="chart-card" id="cardHisto">
     <div class="cc-head">
-        <div class="cc-title">Value Distribution <span class="help-badge" onclick="openHelp('histo_adv')"><svg><use href="#i-help"/></svg></span></div>
+        <div class="cc-title">Value Distribution <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('histo_adv')"><svg><use href="#i-help"/></svg></span></div>
         <div class="tf-group">
             <div class="tf-btn" id="btnHistoW" onclick="setHistoTf('W')">W</div>
             <div class="tf-btn active" id="btnHistoM" onclick="setHistoTf('M')">M</div>
@@ -2123,7 +2129,7 @@ body {
         <div class="cc-title" style="display:flex; align-items:center; gap:8px;">
             <div style="width:4px; height:16px; background:var(--c-blue); border-radius:2px;"></div>
             Weekly Efficiency Matrix
-            <span class="help-badge" onclick="openHelp('freq_g')"><svg><use href="#i-help"/></svg></span>
+            <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('freq_g')"><svg><use href="#i-help"/></svg></span>
         </div>
         <div class="tf-group">
             <div class="tf-btn" id="btnFreqW" onclick="setFreqTf('W')">W</div>
@@ -2158,7 +2164,7 @@ body {
         <div class="cc-title" style="display:flex; align-items:center; gap:8px;">
             <div style="width:3px; height:14px; background:var(--c-purple); border-radius:10px;"></div>
             Stability Analysis
-            <span class="help-badge" onclick="openHelp('box')"><svg><use href="#i-help"/></svg></span>
+            <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('box')"><svg><use href="#i-help"/></svg></span>
         </div>
     </div>
     
@@ -2198,7 +2204,7 @@ body {
                     <div class="chart-card">
                         <div class="cc-head">
 
-			    <div class="cc-title">Consistency <span class="help-badge" onclick="openHelp('trust_g')"><svg><use href="#i-help"/></svg></span></div>
+			    <div class="cc-title">Consistency <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('trust_g')"><svg><use href="#i-help"/></svg></span></div>
                             <div class="tf-group" id="tf-trust">
                                 <div class="tf-btn" onclick="updGraph('trust','W')">W</div>
                                 <div class="tf-btn active" onclick="updGraph('trust','M')">M</div>
@@ -2247,7 +2253,7 @@ body {
 
 <!-- Streaks ট্যাবের শুরুতে -->
 <div style="display:flex; justify-content:flex-end; margin-bottom:5px;">
-    <span class="help-badge" onclick="openHelp('streak')"><svg><use href="#i-help"/></svg></span>
+    <span class="help-badge" role="button" tabindex="0" aria-label="Help" onclick="openHelp('streak')"><svg><use href="#i-help"/></svg></span>
 </div>
 
 
@@ -2459,6 +2465,9 @@ function setFreqTab(mode, el) {
             for(let i=1; i<=31; i++){
                 const d = document.createElement('div');
                 d.className = 'freq-dot active'; // Default active
+                d.setAttribute('role', 'button');
+                d.tabIndex = 0;
+                d.setAttribute('aria-pressed', 'true');
                 d.innerText = i;
                 d.setAttribute('data-v', i);
                 d.onclick = function(){ toggleDot(this); };
@@ -2473,7 +2482,8 @@ function setFreqTab(mode, el) {
 
 
 function toggleDot(el) {
-    el.classList.toggle('active'); // ক্লাস টগল করা
+    el.classList.toggle('active');
+    el.setAttribute('aria-pressed', String(el.classList.contains('active'))); // ক্লাস টগল করা
     
     // সাথে সাথে গ্রোথ ইঞ্জিন রিক্যালকুলেট করা (যদি এটি অন থাকে)
     const gSwitch = document.getElementById('gSwitch');
@@ -3308,6 +3318,7 @@ function delGroup() {
 
 function toggleGrowth(el) {
     el.classList.toggle('active');
+    el.setAttribute('aria-checked', String(el.classList.contains('active')));
     document.getElementById('gBody').classList.toggle('show');
     if(el.classList.contains('active')) calcGrowth();
 }
@@ -3452,11 +3463,16 @@ function openHabitModal(id) {
         const isActive = g.id === h.groupId;
         const pill = document.createElement('div');
         pill.className = `group-pill ${isActive ? 'active' : ''}`;
+        pill.tabIndex = 0;
+        pill.setAttribute('role', 'button');
+        pill.setAttribute('aria-pressed', String(isActive));
+        pill.setAttribute('aria-label', g.name);
         pill.innerHTML = `<div class="gp-dot" style="background:${isActive ? 'white' : safeColor(g.color)}"></div>${esc(g.name)}`;
-        pill.onclick = () => { 
-            document.getElementById('hGroupId').value = g.id; 
-            document.querySelectorAll('.group-pill').forEach(p => p.classList.remove('active'));
-            pill.classList.add('active'); 
+        pill.onclick = () => {
+            document.getElementById('hGroupId').value = g.id;
+            document.querySelectorAll('.group-pill').forEach(p => { p.classList.remove('active'); p.setAttribute('aria-pressed', 'false'); });
+            pill.classList.add('active');
+            pill.setAttribute('aria-pressed', 'true');
         };
         gl.appendChild(pill);
     });
@@ -3474,6 +3490,7 @@ function openHabitModal(id) {
         const val = parseInt(d.getAttribute('data-v'));
         if(wDays.includes(val)) d.classList.add('active');
         else d.classList.remove('active');
+        d.setAttribute('aria-pressed', String(d.classList.contains('active')));
     });
 
     // Monthly Grid Re-Generate & Update
@@ -3483,6 +3500,9 @@ function openHabitModal(id) {
         const d = document.createElement('div');
         d.className = 'freq-dot';
         if(mDays.includes(i)) d.classList.add('active');
+        d.setAttribute('role', 'button');
+        d.tabIndex = 0;
+        d.setAttribute('aria-pressed', String(d.classList.contains('active')));
         d.innerText = i;
         d.setAttribute('data-v', i);
         d.onclick = function(){ toggleDot(this); };
@@ -3501,6 +3521,7 @@ function openHabitModal(id) {
         sw.classList.remove('active');
         bd.classList.remove('show');
     }
+    sw.setAttribute('aria-checked', String(!!gData.enabled));
 
     document.getElementById('gFreq').value = gData.freq;
     document.getElementById('gStep').value = gData.step;
@@ -7624,6 +7645,20 @@ function setGUnit(val, el) {
 }
 
 
+</script>
+<script>
+/* Keyboard access for the div/svg controls that carry role="button"/"switch":
+   Enter and Space activate them exactly like a click. */
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var t = e.target;
+    if (!t || !t.getAttribute) return;
+    var role = t.getAttribute('role');
+    if (role !== 'button' && role !== 'switch') return;
+    if (/^(BUTTON|A|INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+    e.preventDefault();
+    t.click();
+});
 </script>
 </body>
 </html>

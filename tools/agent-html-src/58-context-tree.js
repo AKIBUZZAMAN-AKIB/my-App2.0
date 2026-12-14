@@ -336,7 +336,8 @@ const ContextTree = (() => {
     const send = ctxSend();
     if (!send) return Promise.resolve({ reset: false, error: 'no engine' });
     const ask = typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm.bind(window) : null;
-    if (!confirmed && ask && !ask('Reset the context tree of this chat? Its notes, summaries and strategy are deleted; the chat itself stays.')) {
+    // Fail closed: without a way to ask, a destructive reset does not run.
+    if (!confirmed && !(ask && ask('Reset the context tree of this chat? Its notes, summaries and strategy are deleted; the chat itself stays.'))) {
       paint();
       return Promise.resolve({ reset: false, cancelled: true });
     }
@@ -883,7 +884,7 @@ const ContextTree = (() => {
   function leafRow(it, extra = '') {
     const st = stateOf(it);
     const ra = !RK && switchable(it) && !extra && !/^(sys|ess)\//.test(it.id || '') ? rowAct({ kind: 'item', node: it.id, label: it.title || it.id }) : null;
-    return `<div class="ct-item cc-row cc-g-${groupOf(it) || 'memory'} ct-state-${esc(st)}${kindOf(it) === 'summary' ? ' ct-kind-summary' : ''}${ra ? ' cc-actrow' : ''}" data-node="${esc(it.id)}"${ra ? ra.attrs : ''}>
+    return `<div class="ct-item cc-row cc-g-${groupOf(it) || 'memory'} ct-state-${esc(st)}${kindOf(it) === 'summary' ? ' ct-kind-summary' : ''}${ra ? ' cc-actrow' : ''}" data-node="${esc(it.id)}"${ra ? ra.attrs + (act.select ? ' tabindex="0"' : '') : ''}>
       ${ra ? selDot(ra.on) : ''}${noTwisty}${control(it)}<span class="ct-title" title="${esc(it.title || it.id)}">${esc(it.title || it.id)}</span>${extra}<span class="ct-cost" title="${esc(STATE_LABEL[st] || st)}">${esc(costText(it))}</span></div>`;
   }
 
@@ -1830,14 +1831,14 @@ const ContextTree = (() => {
     });
   }
 
-  /** Delete with undo: the rows leave at once, the engine is told after 5 s unless undone. */
+  /** Delete with undo: the rows leave at once, the engine is told after 15 s unless undone. */
   function deleteRows(rows) {
     if (!rows.length) { say('Only range summaries can be deleted. Use Hide for turns.'); return; }
     flushUndo();
     for (const r of rows) localSeg.set(`${r.key || ''}|${r.rid}`, 'deleted');
     for (const r of rows) act.sel.delete(r.id);
     if (!act.sel.size) act.select = false;
-    const timer = setTimeout(() => commitDelete(), 5000);
+    const timer = setTimeout(() => commitDelete(), 15000); // 15 s: screen-reader and slower users need the time
     act.undo = { rows, timer };
     paint(true);
     showUndo(rows.length === 1 ? `Summary of turns ${rows[0].a}\u2013${rows[0].b} deleted` : `${rows.length} summaries deleted`);
@@ -2210,6 +2211,21 @@ const ContextTree = (() => {
     if (panel.body) panel.body.setAttribute('aria-labelledby', `cc-tab-${panel.tab}`);
   }
 
+  // Focus identity across a full innerHTML rebuild: tag + id + class + every
+  // dataset entry + aria-label with its state-dependent parts normalized
+  // (Include/Leave out, Expand/Collapse, a "(Tried #2)" rank), so the exact
+  // element is found again even when its label flipped with its state.
+  const focusKeyOf = (x) => {
+    const aria = String((x.getAttribute && x.getAttribute('aria-label')) || '')
+      .replace(/^(Include|Leave out|Expand|Collapse):?\s+/, '')
+      .replace(/\([^)]*#\d+[^)]*\)/g, '')
+      .replace(/\s+/g, ' ').trim();
+    const cls = (typeof x.className === 'string' ? x.className : '').split(/\s+/)
+      .filter((c) => c && !/^(active|checked|selected|open|on|off|cp-rule-off|cc-selected|ct-state-.*)$/.test(c)).sort().join(' ');
+    return [x.tagName, x.id || '', cls, ...Object.entries(x.dataset || {}).sort().map(([k, v]) => `${k}=${v}`), aria].join('|');
+  };
+  const FOCUSABLE = 'button, input, select, textarea, summary, [tabindex]';
+
   function paint(force) {
     if (panel.body && !force && panel.open && panel.tab === 'policy') return; // the policy view paints itself
     if (panel.body && !force && panel.open && (panel.tab === 'settings' || panel.tab === 'summary')) {
@@ -2224,11 +2240,26 @@ const ContextTree = (() => {
     const html = (() => { try { return render(); } catch (e) { console.warn('context card paint', e); return null; } })();
     if (html == null) return;
     if (panel.body) {
+      // Full innerHTML rebuild destroys the focused control; remember it by
+      // its data identity (captureFocus) and restore focus after.
+      const a = document.activeElement;
+      // matches(FOCUSABLE), not a tag list: select-mode rows are div[tabindex]
+      // and Space on one repaints, so their focus must be captured too.
+      const captureFocus = a && panel.body.contains(a) && typeof a.matches === 'function' && a.matches(FOCUSABLE)
+        ? focusKeyOf(a)
+        : null;
+      // Identical twins keep their occurrence index, not just their key.
+      const focusAt = captureFocus ? [...panel.body.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === captureFocus).indexOf(a) : -1;
       const sc = panel.body.scrollTop;
       panel.body.innerHTML = html;
       hydrate(panel.body);
       scheduleMarks();
       panel.body.scrollTop = sc;
+      if (captureFocus) {
+        const matches = [...panel.body.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === captureFocus);
+        const x = matches[focusAt] || matches[0];
+        if (x) { try { x.focus({ preventScroll: true }); } catch (e) { x.focus(); } } // restoreFocus
+      }
     }
     paintTabs();
   }

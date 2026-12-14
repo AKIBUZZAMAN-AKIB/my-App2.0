@@ -26,6 +26,28 @@ __PRELOAD__
 </head>
 <body class="antialiased">
 <div id="root"></div>
+<script>
+/* No placeholder on first paint (see above), but never a blank screen
+   forever: if the entry chunk fails or has not started in 8 s, say so
+   with a way back. main.tsx marks #root data-started once React renders. */
+(function () {
+  var shown = false;
+  function fail() {
+    var root = document.getElementById('root');
+    if (!root || root.dataset.started || shown) return;
+    shown = true;
+    root.innerHTML = '<div role="alert" style="font:15px/1.5 system-ui,sans-serif;padding:24px;text-align:center">'
+      + '<p>Loading calendar\u2026 it is taking longer than usual, or it could not start.</p>'
+      + '<button type="button" onclick="location.reload()" style="min-height:44px;padding:10px 18px;border-radius:10px">Retry</button></div>';
+  }
+  window.addEventListener('error', function (e) {
+    var t = e && e.target;
+    if (t && t.tagName && t.tagName !== 'SCRIPT') return; // fonts/css failing is not fatal
+    fail();
+  }, true);
+  setTimeout(fail, 8000);
+})();
+</script>
 <!-- async: the entry runs as soon as it is downloaded instead of waiting for the 650 KB deferred
      NativeKit bridge to be parsed first. The calendar context waits for DOMContentLoaded (after
      every deferred script, so after the bridge) before it opens the native store. -->

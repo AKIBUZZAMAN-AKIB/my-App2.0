@@ -66,6 +66,11 @@ const ContextPolicy = (() => {
   let jsonText = null; // advanced editor text (null = follows draft)
   let jsonCheck = null; // { valid, errors }
   let builder = null;
+  // Unsaved work is kept per chat: switching chats stashes it and coming
+  // back restores it, instead of silently throwing the draft away.
+  const draftStash = new Map(); // sessionKey -> { draft, jsonText, builder }
+  let modeSeq = 0; // only the newest mode change may apply its answer
+  const inFlight = new Set(); // pin/unpin/approve/reject/save double-submit guard
   let previewOut = null;
   let live = null; // the newest context.policy event
   let metrics = null; // the last policy.metrics answer: totals over this chat's tasks
@@ -107,19 +112,22 @@ const ContextPolicy = (() => {
     return null;
   }
 
-  async function call(action, extra, what) {
+  // `key` pins the call to the chat that asked: if the user switched chats
+  // while it was in flight, its error (or clearing one) must not land in the
+  // chat now open.
+  async function call(action, extra, what, key) {
+    const mine = () => key == null || sessionKey() === key;
     const send = sender();
-    if (!send) { lastError = { what: what || action, message: 'The engine is not available.' }; paint(); return null; }
+    if (!send) { if (mine()) { lastError = { what: what || action, message: 'The engine is not available.' }; paint(); } return null; }
     try {
       const r = await send(action, extra);
       if (r && r.error) throw new Error(typeof r.error === 'string' ? r.error : JSON.stringify(r.error));
-      lastError = null;
+      if (mine()) lastError = null;
       return r || {};
     } catch (e) {
       const message = String(e && e.message ? e.message : e);
       if (UNSUPPORTED_RE.test(message)) unsupported = true;
-      lastError = { what: what || action, message };
-      paint();
+      if (mine()) { lastError = { what: what || action, message }; paint(); }
       return null;
     }
   }
@@ -130,13 +138,29 @@ const ContextPolicy = (() => {
     if (!available()) return;
     // Another chat is open now: its numbers, task and pin are not this one's, so they never show under it.
     const key = sessionKey();
-    if (data && dataKey !== key) { data = null; live = null; draft = null; jsonText = null; builder = null; }
+    // dataKey tracks the chat the draft belongs to even while data is null
+    // (first load pending or failed): gating the stash on `data` meant work
+    // done during a failed load was neither stashed nor restored, and the
+    // other chat's draft showed (and could save) under this chat.
+    if (dataKey !== null && dataKey !== key) {
+      if (draft || jsonText != null || builder) draftStash.set(dataKey, { draft, jsonText, builder });
+      else draftStash.delete(dataKey);
+      data = null; live = null;
+      const stashed = draftStash.get(key);
+      draft = stashed ? stashed.draft : null;
+      jsonText = stashed ? stashed.jsonText : null;
+      builder = stashed ? stashed.builder : null;
+      jsonCheck = null;
+    }
+    dataKey = key;
     busy = busy || 'load';
     paint();
-    const r = await call('policy.get', {}, 'load');
+    const r = await call('policy.get', { sessionKey: key }, 'load', key);
     if (busy === 'load') busy = '';
     if (key !== sessionKey()) return; // the chat changed while it loaded
-    if (r && typeof r === 'object') { data = r; dataKey = key; unsupported = false; if (draft == null) jsonText = null; }
+    // jsonText is unsaved work in its own right: a refresh (including the
+    // one that just restored it from the stash) never clears it.
+    if (r && typeof r === 'object') { data = r; dataKey = key; unsupported = false; }
     if (r) await loadMetrics();
     paint();
   }
@@ -327,6 +351,12 @@ const ContextPolicy = (() => {
     focusIn(`[data-cp-drag][data-i="${di}"]`);
   }
 
+  /** The unsaved-changes bar; shown in Rules and again in Exclusions, whose
+   * checkboxes edit the same draft far from the Rules section. */
+  function dirtyBar() {
+    return draft ? `<div class="cp-row cp-dirty" role="status"><span>${esc(L('unsaved'))}</span>${btn(L('saveRules'), 'data-cp="rules-save"', 'cp-btn-primary')}${btn(L('revert'), 'data-cp="rules-revert"', 'cp-btn-quiet')}</div>` : '';
+  }
+
   function rulesList() {
     const rules = arr(rulesDoc().rules);
     const rows = ordered(rules);
@@ -347,13 +377,12 @@ const ContextPolicy = (() => {
         ${btn(L('approve'), `data-cp="approve" data-id="${esc(p.id)}"`, 'cp-btn-primary cp-btn-sm')}${btn(L('reject'), `data-cp="reject" data-id="${esc(p.id)}"`, 'cp-btn-quiet cp-btn-sm')}</div>
         ${arr(p.errors).length ? `<p class="cp-bad">${esc(arr(p.errors).map((e) => (e && e.message) || e).join('; '))}</p>` : ''}</li>`;
     }).join('')}</ul></div>` : '';
-    const dirty = draft ? `<div class="cp-row cp-dirty" role="status"><span>${esc(L('unsaved'))}</span>${btn(L('saveRules'), 'data-cp="rules-save"', 'cp-btn-primary')}${btn(L('revert'), 'data-cp="rules-revert"', 'cp-btn-quiet')}</div>` : '';
-    return list + dirty + proposals;
+    return list + dirtyBar() + proposals;
   }
 
   function newBuilder(policy) {
     const f = fields()[0];
-    return { id: '', priority: 50, join: 'all', policy: policy || 'T1', conds: [{ field: f ? f.field : '', op: f ? (f.operators || ['=='])[0] : '==', value: isBool(f) ? 'true' : '' }], editing: -1, sample: (builder && builder.sample) || '' };
+    return { id: '', priority: 50, join: 'all', policy: policy || 'T1', conds: [{ field: f ? f.field : '', op: f ? (f.operators || ['=='])[0] : '==', value: isBool(f) ? 'true' : '' }], editing: -1, editingId: null, sample: (builder && builder.sample) || '' };
   }
   function condRow(c, i) {
     const fs = fields();
@@ -400,9 +429,24 @@ const ContextPolicy = (() => {
     });
     return { id: b.id.trim(), enabled: true, priority: Number(b.priority) || 0, if: { [b.join]: conds }, then: { policy: b.policy } };
   }
+  /** `builder.editing` is only a cached index: deleting an earlier rule (or
+   * the edited rule itself) shifts it, and replacing by the stale index
+   * silently overwrites whichever rule moved into that slot. The rule ID is
+   * the stable identity (the engine refuses duplicate rule IDs, and it is
+   * captured at edit time, before the builder's own ID field can rename it),
+   * so re-resolve the index from `editingId` against the current document;
+   * a rule that is gone resolves to -1 (append). An ID-less rule has no
+   * stable identity and keeps the index as a fallback. */
+  function resolveEditing(b, doc) {
+    if (!b || b.editing < 0 || !b.editingId || !doc) return;
+    const rules = arr(doc.rules);
+    if (rules[b.editing] && rules[b.editing].id === b.editingId) return;
+    b.editing = rules.findIndex((r) => r && r.id === b.editingId);
+  }
   function docWithBuilder() {
     const d = clone(rulesDoc());
     if (!Array.isArray(d.rules)) d.rules = [];
+    resolveEditing(builder, d);
     const r = builderRule();
     if (builder.editing >= 0 && builder.editing < d.rules.length) d.rules[builder.editing] = r; else d.rules.push(r);
     return d;
@@ -427,7 +471,8 @@ const ContextPolicy = (() => {
     return `<p class="cp-muted cp-small">${esc(L('protectedNote'))}</p>
       <fieldset class="cp-fs"><legend>${esc(L('categories'))}</legend><div class="cp-opts">${cats}</div></fieldset>
       <fieldset class="cp-fs"><legend>${esc(L('groups'))}</legend><div class="cp-opts">${groups}</div></fieldset>
-      ${itemBoxes ? `<fieldset class="cp-fs"><legend>${esc(L('items'))}</legend><div class="cp-opts cp-opts-col">${itemBoxes}</div></fieldset>` : ''}`;
+      ${itemBoxes ? `<fieldset class="cp-fs"><legend>${esc(L('items'))}</legend><div class="cp-opts cp-opts-col">${itemBoxes}</div></fieldset>` : ''}
+      ${dirtyBar()}`;
   }
 
   function timeline(task, events) {
@@ -509,6 +554,20 @@ const ContextPolicy = (() => {
   }
 
   // ------------------------------------------------------------- painting
+  // Focus identity across a full innerHTML rebuild: tag + id + class + every
+  // dataset entry + aria-label with its state-dependent parts normalized
+  // (Include/Leave out, Expand/Collapse, a "(Tried #2)" rank), so the exact
+  // element is found again even when its label flipped with its state.
+  const focusKeyOf = (x) => {
+    const aria = String((x.getAttribute && x.getAttribute('aria-label')) || '')
+      .replace(/^(Include|Leave out|Expand|Collapse):?\s+/, '')
+      .replace(/\([^)]*#\d+[^)]*\)/g, '')
+      .replace(/\s+/g, ' ').trim();
+    const cls = (typeof x.className === 'string' ? x.className : '').split(/\s+/)
+      .filter((c) => c && !/^(active|checked|selected|open|on|off|cp-rule-off|cc-selected|ct-state-.*)$/.test(c)).sort().join(' ');
+    return [x.tagName, x.id || '', cls, ...Object.entries(x.dataset || {}).sort().map(([k, v]) => `${k}=${v}`), aria].join('|');
+  };
+  const FOCUSABLE = 'button, input, select, textarea, summary, [tabindex]';
   function paint() {
     if (drag) { drag.stale = true; return; } // never rebuild the list under a finger that is dragging a rule
     for (const fn of [...listeners]) { try { fn(); } catch (e) { /* a listener is not our problem */ } }
@@ -518,9 +577,21 @@ const ContextPolicy = (() => {
       if (a && h.el.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.type !== 'checkbox') continue; // never repaint under the fingers
       const html = (() => { try { return h.kind === 'tab' ? renderTab() : render(); } catch (e) { console.warn('context policy paint', e); return null; } })();
       if (html == null) continue;
+      // A full innerHTML rebuild destroys the focused checkbox/select/button:
+      // remember it by focusKeyOf and give focus back to the exact element
+      // after (mode buttons differ only by data-mode; the dirty bar renders
+      // twice, so identical twins keep their occurrence index).
+      // matches(FOCUSABLE), not a tag list: a div[tabindex] row is focusable too.
+      const focusKey = a && h.el.contains(a) && typeof a.matches === 'function' && a.matches(FOCUSABLE) ? focusKeyOf(a) : null;
+      const focusAt = focusKey ? [...h.el.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === focusKey).indexOf(a) : -1;
       const sc = h.el.scrollTop;
       h.el.innerHTML = html;
       h.el.scrollTop = sc;
+      if (focusKey) {
+        const matches = [...h.el.querySelectorAll(FOCUSABLE)].filter((x) => focusKeyOf(x) === focusKey);
+        const x = matches[focusAt] || matches[0];
+        if (x) { try { x.focus({ preventScroll: true }); } catch (e) { x.focus(); } }
+      }
     }
   }
 
@@ -674,22 +745,45 @@ const ContextPolicy = (() => {
   // ------------------------------------------------------------- actions
   async function setMode(m) {
     if (!MODES.includes(m) || m === mode()) return;
+    const seq = ++modeSeq;
     busy = 'mode'; paint();
     const r = await call('ctx.settings', { settings: { policy_mode: m } }, 'mode');
+    if (seq !== modeSeq) return; // a newer mode change owns the answer
     busy = '';
     if (r) { data = { ...(data || {}), settings: { ...obj(data && data.settings), policy_mode: m } }; }
     await refresh();
   }
 
+  /** Run a one-shot action once: a double tap cannot pin/approve/save twice. */
+  function once(key, fn) {
+    if (inFlight.has(key)) return;
+    inFlight.add(key);
+    Promise.resolve().then(fn).catch(() => {}).finally(() => inFlight.delete(key));
+  }
+
   async function saveDoc(doc, confirmText) {
-    const v = await call('policy.validate', { rules: doc }, 'validate');
+    // Capture the chat and the exact draft being saved: the user may switch
+    // chats while validate/save are in flight, and completion must neither
+    // save into the newly open chat nor clear its unsaved work.
+    const key = sessionKey();
+    const draftAtStart = draft, jsonAtStart = jsonText;
+    const draftSnap = draft ? JSON.stringify(draft) : null;
+    const unchanged = (d, j) => d === draftAtStart && j === jsonAtStart && (d == null || JSON.stringify(d) === draftSnap);
+    const v = await call('policy.validate', { rules: doc, sessionKey: key }, 'validate', key);
     if (!v) return false;
-    if (!v.valid) { jsonCheck = { valid: false, errors: arr(v.errors) }; paint(); return false; }
-    if (confirmText && typeof window.confirm === 'function' && !window.confirm(confirmText)) return false;
-    const r = await call('policy.save', { rules: doc }, 'save');
+    if (!v.valid) { if (sessionKey() === key) { jsonCheck = { valid: false, errors: arr(v.errors) }; paint(); } return false; }
+    if (confirmText && !(typeof window.confirm === 'function' && window.confirm(confirmText))) return false; // no confirm = no save
+    const r = await call('policy.save', { rules: doc, sessionKey: key }, 'save', key);
     if (!r) return false;
-    if (!r.saved) { jsonCheck = { valid: false, errors: arr(r.errors) }; paint(); return false; }
-    draft = null; jsonText = null; jsonCheck = null;
+    if (!r.saved) { if (sessionKey() === key) { jsonCheck = { valid: false, errors: arr(r.errors) }; paint(); } return false; }
+    if (sessionKey() === key) {
+      // Edited again while saving: that newer work stays unsaved, not cleared.
+      if (unchanged(draft, jsonText)) { draft = null; jsonText = null; jsonCheck = null; }
+      draftStash.delete(key);
+    } else {
+      const st = draftStash.get(key);
+      if (st && unchanged(st.draft, st.jsonText)) draftStash.delete(key);
+    }
     await refresh();
     return true;
   }
@@ -707,19 +801,22 @@ const ContextPolicy = (() => {
       const host = t.closest('.cp-root');
       const sel = host && host.querySelector('[data-cp-in="pin"]');
       const p = sel ? sel.value : 'T7';
-      call('policy.pin', { policy: p }, 'pin').then((r) => { if (r) refresh(); });
-    } else if (a === 'unpin') call('policy.unpin', {}, 'unpin').then((r) => { if (r) refresh(); });
+      once('pin', async () => { const r = await call('policy.pin', { policy: p }, 'pin'); if (r) refresh(); });
+    } else if (a === 'unpin') once('pin', async () => { const r = await call('policy.unpin', {}, 'unpin'); if (r) refresh(); });
     else if (a === 'use') { builder = newBuilder(t.dataset.policy); paint(); focusIn('[data-cp-in="b-id"]'); }
     else if (a === 'rule-del') {
       const d = arr(rulesDoc().rules)[i];
       if (!d) return;
-      if (typeof window.confirm === 'function' && !window.confirm(`${L('confirmDel')} ${d.id}?`)) return;
-      editDraft().rules.splice(i, 1); paint();
+      if (!(typeof window.confirm === 'function' && window.confirm(`${L('confirmDel')} ${d.id}?`))) return; // fail closed
+      const dd = editDraft();
+      dd.rules.splice(i, 1);
+      resolveEditing(builder, dd); // the cached editing index may have shifted (or its rule is gone)
+      paint();
     } else if (a === 'rule-edit') {
       const r = arr(rulesDoc().rules)[i];
       if (!r) return;
       const { join, conds } = ruleConds(r);
-      builder = { id: r.id || '', priority: r.priority || 0, join, policy: obj(r.then).policy || 'T7', editing: i, sample: builder ? builder.sample : '', conds: conds.map((c) => {
+      builder = { id: r.id || '', priority: r.priority || 0, join, policy: obj(r.then).policy || 'T7', editing: i, editingId: r.id || null, sample: builder ? builder.sample : '', conds: conds.map((c) => {
         const s = condText(c).trim();
         const ex = s.match(/^(\S+)\s+exists$/);
         if (ex) return { field: ex[1], op: 'exists', value: '' };
@@ -731,34 +828,87 @@ const ContextPolicy = (() => {
       }) };
       if (!builder.conds.length) builder.conds = newBuilder().conds;
       paint(); focusIn('[data-cp-in="b-id"]');
-    } else if (a === 'rules-save') saveDoc(rulesDoc(), L('confirmSave'));
-    else if (a === 'rules-revert') { draft = null; jsonText = null; jsonCheck = null; paint(); }
-    else if (a === 'approve' || a === 'reject') call(`policy.${a}`, { id: Number(t.dataset.id) }, a).then((r) => { if (r) refresh(); });
+    } else if (a === 'rules-save') once('save', () => saveDoc(rulesDoc(), L('confirmSave')));
+    else if (a === 'rules-revert') {
+      if (!(typeof window.confirm === 'function' && window.confirm('Discard your unsaved policy changes?'))) return;
+      draft = null; jsonText = null; jsonCheck = null; draftStash.delete(sessionKey()); paint();
+    }
+    else if (a === 'approve' || a === 'reject') once(`${a}:${t.dataset.id}`, async () => { const r = await call(`policy.${a}`, { id: Number(t.dataset.id) }, a); if (r) refresh(); });
     else if (a === 'b-add') { const f = fields()[0]; builder.conds.push({ field: f ? f.field : '', op: f ? arr(f.operators)[0] || '==' : '==', value: '' }); paint(); }
     else if (a === 'b-del') { builder.conds.splice(i, 1); if (!builder.conds.length) builder.conds = newBuilder().conds; paint(); }
     else if (a === 'b-validate' || a === 'b-add-rule') {
       if (!builder.id.trim()) { builder.errors = `${L('ruleId')}: required`; paint(); return; }
+      // Capture the chat (and its builder/json) at click time: the answer may
+      // land after a chat switch, and then it must not touch the live chat's
+      // draft, JSON text or builder. A validated add still belongs to its own
+      // chat, so the doc goes into that chat's stash with its jsonText intact;
+      // errors are shown only in the chat that asked.
+      const key = sessionKey();
       const doc = docWithBuilder();
-      call('policy.validate', { rules: doc }, 'validate').then((v) => {
+      const draftAtStart = draft, jsonAtStart = jsonText;
+      const draftSnap = draft ? JSON.stringify(draft) : null;
+      const builderSnap = JSON.stringify(builder);
+      // Same unchanged-guard as saveDoc: `doc` was built from the draft/json/
+      // builder at click time, so if any of them changed while validate was
+      // in flight, applying it would erase that interim edit. Then the rule
+      // is not applied and the builder is kept, so nothing is lost and the
+      // user can review and add it again.
+      const unchanged = (d, j, b) => d === draftAtStart && j === jsonAtStart
+        && (d == null || JSON.stringify(d) === draftSnap)
+        && JSON.stringify(b == null ? null : b) === builderSnap;
+      const staleNotice = 'Changed while validating. Review your changes, then add the rule again.';
+      const sampleAtStart = builder.sample || '';
+      const freshBuilder = () => { const b = newBuilder(); b.sample = sampleAtStart; return b; };
+      call('policy.validate', { rules: doc, sessionKey: key }, 'validate', key).then((v) => {
         if (!v) return;
-        if (!v.valid) { builder.errors = arr(v.errors).map((e) => `${e.path}: ${e.message}`).join('; '); paint(); return; }
-        builder.errors = '';
-        if (a === 'b-add-rule') { draft = doc; jsonText = null; jsonCheck = null; builder = newBuilder(); }
-        else builder.errors = '';
+        if (sessionKey() !== key) {
+          if (a === 'b-add-rule' && v.valid) {
+            const st = draftStash.get(key);
+            if (st) {
+              if (unchanged(st.draft, st.jsonText, st.builder)) {
+                st.draft = doc; // st.jsonText stays exactly as typed
+                st.builder = freshBuilder();
+              } else if (st.builder) {
+                st.builder.errors = staleNotice;
+                // The interim edit may have shifted/deleted the edited rule:
+                // re-resolve its index in the stash draft (a null draft means
+                // the saved rules, which docWithBuilder re-resolves on re-add).
+                if (st.draft) resolveEditing(st.builder, st.draft);
+              }
+            } else if (dataKey === key) {
+              // The switch has not been painted yet, so the live draft/json/
+              // builder are still this chat's; the next refresh stashes them.
+              if (unchanged(draft, jsonText, builder)) { draft = doc; builder = freshBuilder(); }
+              else if (builder) { builder.errors = staleNotice; resolveEditing(builder, rulesDoc()); }
+            } else {
+              draftStash.set(key, { draft: doc, jsonText: jsonAtStart, builder: freshBuilder() });
+            }
+          }
+          return;
+        }
+        if (!v.valid) { builder.errors = arr(v.errors).map((e) => `${e.path}: ${e.message}`).join('; '); resolveEditing(builder, rulesDoc()); paint(); return; }
+        if (a === 'b-add-rule') {
+          if (unchanged(draft, jsonText, builder)) { draft = doc; jsonText = null; jsonCheck = null; builder = newBuilder(); }
+          else if (builder) { builder.errors = staleNotice; resolveEditing(builder, rulesDoc()); }
+        } else { builder.errors = ''; resolveEditing(builder, rulesDoc()); }
         paint();
       });
     } else if (a === 'b-preview') {
+      const key = sessionKey();
       const doc = builder.id.trim() ? docWithBuilder() : rulesDoc();
-      call('policy.preview', { request: builder.sample || '', rules: doc, mode: 'auto' }, 'preview').then((r) => { if (r) { previewOut = r; paint(); } });
+      call('policy.preview', { request: builder.sample || '', rules: doc, mode: 'auto', sessionKey: key }, 'preview', key)
+        .then((r) => { if (r && sessionKey() === key) { previewOut = r; paint(); } });
     } else if (a === 'json-validate') {
+      const key = sessionKey();
       let doc;
       try { doc = JSON.parse(jsonText != null ? jsonText : JSON.stringify(rulesDoc())); } catch (e) { jsonCheck = { valid: false, errors: [{ path: '$', message: String(e.message || e) }] }; paint(); return; }
-      call('policy.validate', { rules: doc }, 'validate').then((v) => { if (v) { jsonCheck = { valid: !!v.valid, errors: arr(v.errors) }; paint(); } });
+      call('policy.validate', { rules: doc, sessionKey: key }, 'validate', key)
+        .then((v) => { if (v && sessionKey() === key) { jsonCheck = { valid: !!v.valid, errors: arr(v.errors) }; paint(); } });
     } else if (a === 'json-save') {
       if (!jsonCheck || !jsonCheck.valid) return;
       let doc;
       try { doc = JSON.parse(jsonText != null ? jsonText : JSON.stringify(rulesDoc())); } catch (e) { return; }
-      saveDoc(doc, L('confirmSave'));
+      once('save', () => saveDoc(doc, L('confirmSave')));
     }
   }
 

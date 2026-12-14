@@ -2582,7 +2582,7 @@ setInterval(() => {                                   // accumulate time spent a
   const now = Date.now(), dt = now - lastTick; lastTick = now;
   if (S.advertising) M.advMs += dt;
   if (S.discovering) M.discMs += dt;
-  if (metricsDlg) renderMetrics();
+  if (metricsDlg && document.visibilityState === 'visible') renderMetrics();
 }, 1000);
 
 let metricsDlg = null, metricsTab = 'overview';

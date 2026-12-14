@@ -33,6 +33,11 @@ for name in mods:
     css_p = src / f'{name}.css'
     if css_p.exists():
         s = splice(s, name, 'css', css_p.read_text(), '</style>')
+# CSS-only modules (e.g. 64-panel-sticky.css has no JS): splice them too,
+# otherwise the stylesheet silently never ships.
+for css_p in sorted(src.glob('[0-9][0-9]-*.css')):
+    if css_p.stem not in mods:
+        s = splice(s, css_p.stem, 'css', css_p.read_text(), '</style>')
 # Blocks of modules whose source is gone (e.g. a deleted NN-name.js).
 stale = re.compile(r'/\* @@BEGIN (js|css):(\d\d-[\w-]+) \*/\n.*?/\* @@END \1:\2 \*/\n', re.S)
 removed = []
