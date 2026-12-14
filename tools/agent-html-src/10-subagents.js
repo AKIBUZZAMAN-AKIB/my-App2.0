@@ -686,7 +686,7 @@ const Subagents = (() => {
     let alive = true;
     const body = h('div', { class: 'sa-screen' });
     // Built on every paint: the Swarm tab comes and goes with the engine's subagentSwarm feature.
-    const tabsNow = () => [['agents', 'Agents'], ...(advancedOn() || workflowsOn() ? [['explorer', 'Explorer']] : []), ['diagram', 'Diagram'], ...(swarmOn() ? [['swarm', 'Swarm']] : []), ['presets', 'Presets'], ['settings', 'Limits']];
+    const tabsNow = () => [['agents', 'Agents'], ...(advancedOn() || workflowsOn() ? [['explorer', 'Explorer']] : []), ['diagram', 'Diagram'], ...(swarmOn() ? [['swarm', 'Team']] : []), ['presets', 'Presets'], ['settings', 'Limits']];
     const tablist = h('div', { class: 'segmented sa-tabs', role: 'tablist', 'aria-label': 'Agents sections' });
     const panel = h('div', { class: 'sa-panel', role: 'tabpanel', id: `sa-panel-${uid(5)}` });
     const go = (t, d, at = null) => {
@@ -1489,9 +1489,9 @@ const Subagents = (() => {
        behind the (i) next to it. Opened from an agent (its Team tab or its ··· menu),
        that agent's role row is marked and a chip leads back to it. Each section polls
        the engine itself while it is on screen, so sub-agent events need no repaint. */
-    const SWARM_SECTIONS = [['swarm', 'Overview'], ['topics', 'Topics'], ['board', 'Blackboard'], ['decisions', 'Decisions']];
+    const SWARM_SECTIONS = [['swarm', 'Overview'], ['topics', 'Topics'], ['board', 'Shared notes'], ['decisions', 'Decisions']];
     const SWARM_INFO = {
-      swarm: 'How the agents of this chat talk to each other: the topology, whether messages are live or paused, each agent\u2019s role and what happened lately. Configure changes the rules for this chat.',
+      swarm: 'How the agents of this chat talk to each other: who can talk to whom (the topology), whether messages are live or paused, each agent\u2019s role and what happened lately. Configure changes the rules for this chat.',
       topics: 'Publish / subscribe channels. Agents follow topics and post findings there; you can post too. Old posts fold into a digest so agents keep the gist without the length.',
       board: 'Shared notes every agent can read. Each key keeps its versions; marks fade unless an agent writes them again.',
       decisions: 'Group decisions: Market (agents bid for a task), Votes, Debates and Elections (who coordinates). Each follows the rules set under Configure.',

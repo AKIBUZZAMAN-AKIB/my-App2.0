@@ -19,9 +19,9 @@
   if (window.__MYAPP_SHELL__) return;
 
   const TABS = [
+    { id: 'agent', label: 'Agent', icon: 'spark', href: './agent.html', files: ['agent.html'] },
     { id: 'home', label: 'Home', icon: 'home', href: './home.html', files: ['index.html', 'home.html', ''] },
     { id: 'academic', label: 'Academic', icon: 'book', href: './academic.html', files: ['academic.html'] },
-    { id: 'agent', label: 'Agent', icon: 'spark', href: './agent.html', files: ['agent.html'] },
     { id: 'calendar', label: 'Calendar', icon: 'calendar', href: './calendar.html', files: ['calendar.html'] },
     { id: 'more', label: 'More', icon: 'grid', href: './more.html', files: ['more.html', 'browser.html', 'Bluetooth.html', 'my-note.html', 'openshelf.html', 'reminder.html', 'store.html', 'profit.html'] },
   ];
@@ -35,7 +35,7 @@
   /* Edge-to-edge apps (they draw under the status bar themselves). */
   const EDGE_DEFAULT = { home: true };
   /* Preloaded in this order once the first tab is interactive. */
-  const PRELOAD = ['calendar', 'agent', 'academic', 'more'];
+  const PRELOAD = ['calendar', 'home', 'agent', 'academic', 'more'];
 
   const root = document.documentElement;
   const tabById = (id) => TABS.find((tab) => tab.id === id) || null;
@@ -436,10 +436,10 @@
       const tab = tabById(active);
       if (fr && fr.win && fileOf(fr.win.location) !== tab.href.split('/').pop()) { fr.win.location.replace(tab.href); return true; }
     } catch { /* ignore */ }
-    // 3. the previous tab, else home, else leave.
+    // 3. the previous tab, else the root tab (Agent), else leave.
     const prev = history.pop();
     if (prev) { activate(prev); history.splice(history.indexOf(active), 1); return true; }
-    if (active !== 'home') { activate('home'); return true; }
+    if (active !== 'agent') { activate('agent'); return true; } // Agent is the root tab
     return false;
   }
 
@@ -509,7 +509,7 @@
     navEl = buildBar();
     rememberInsets();
     wireNative();
-    let first = 'home';
+    let first = 'agent'; // the agent is the product: first launch opens it (deep links below still win)
     let url;
     try {
       const q = new URLSearchParams(window.location.search);
@@ -526,7 +526,7 @@
         const asTab = tabById(window.location.hash.slice(1));
         if (asTab) first = asTab.id;
       }
-    } catch { /* home */ }
+    } catch { /* agent */ }
     activate(first, url);
   }
 

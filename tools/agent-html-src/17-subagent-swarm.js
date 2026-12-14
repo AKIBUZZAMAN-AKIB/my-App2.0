@@ -54,7 +54,7 @@ const AgentSwarm = (() => {
     direct: ['Direct messages', 'Agent to agent, where the topology allows.'],
     broadcast: ['Broadcast', 'One message to every agent it may reach.'],
     topics: ['Topics', 'Publish and subscribe to named topics.'],
-    blackboard: ['Blackboard', 'Shared notes with versions; marks fade unless reinforced.'],
+    blackboard: ['Shared notes (blackboard)', 'Notes with versions; marks fade unless reinforced.'],
     request: ['Request / reply', 'Ask a peer and wait for the answer, with a timeout.'],
     handoff: ['Handoff', 'Pass the task on; the report goes back to whoever asked.'],
     gossip: ['Gossip', 'Spread a fact to a few peers at a time, hop by hop.'],
@@ -68,13 +68,13 @@ const AgentSwarm = (() => {
   const POLICIES = { best: 'Best proposal', cheapest: 'Lowest cost', confident: 'Most confident', first: 'First bid', manager: 'Announcer picks' };
   const ROLES = { member: 'Member', lead: 'Lead', hub: 'Hub' };
   const LIMITS = [
-    ['maxHops', 'Max hops', 1, 50, 'How far one message may travel through relays.'],
+    ['maxHops', 'Relay hops at most', 1, 50, 'How far one message may travel through relays.'],
     ['maxPairMessages', 'Messages per pair', 0, 1000, 'Between two agents in 10 minutes. 0 = no limit.'],
     ['maxMessages', 'Messages in this chat', 0, 100000, 'All agent-to-agent traffic. 0 = no limit.'],
     ['maxHandoffs', 'Handoffs per task', 0, 20, 'How many times one task may change hands.'],
-    ['gossipFanout', 'Gossip fanout', 1, 10, 'Peers each hop tells.'],
+    ['gossipFanout', 'Peers told each hop', 1, 10, 'Peers each hop tells.'],
     ['requestTimeoutS', 'Reply timeout (s)', 5, 1800, 'How long a request waits for its reply.'],
-    ['pheromoneHalfLifeMin', 'Mark half-life (min)', 1, 10080, 'How fast unreinforced blackboard marks fade.'],
+    ['pheromoneHalfLifeMin', 'Shared-note mark fade (min)', 1, 10080, 'How fast unreinforced blackboard marks fade.'],
   ];
   const COMPACT = [
     ['compactKeep', 'Keep verbatim', 2, 45, 'Newest items left whole after compacting.'],
@@ -421,7 +421,7 @@ const AgentSwarm = (() => {
       const stats = h('div', { class: 'sw-stats', 'data-slot': 'swarm-stats' },
         stat('Messages', num(s.messageCount), 'stat-messages'),
         stat('Topics', (s.topics || []).length, 'stat-topics', 'topics'),
-        stat('Board keys', (s.blackboard || []).length, 'stat-board', 'board'),
+        stat('Shared notes', (s.blackboard || []).length, 'stat-board', 'board'),
         stat('Open decisions', openVotes + openAuctions + liveDebates, 'stat-open', `decisions:${openVotes ? 'votes' : openAuctions ? 'market' : liveDebates ? 'debates' : 'market'}`),
         stat('Handoffs', (s.handoffs || []).length, 'stat-handoffs'));
       const coord = s.coordinator ? h('p', { class: 'sw-coord', 'data-slot': 'swarm-coordinator' }, icon('crown'), h('span', null, 'Coordinator: ', h('strong', null, s.coordinatorName || nameOf(ctx, s.coordinator)), s.term ? ` · term ${s.term}` : '')) : null;
@@ -722,6 +722,7 @@ const AgentSwarm = (() => {
   function settingsSheet(ctx, { onSaved, scope: scope0 = 'chat' } = {}) {
     const chat = chatKeyOf(ctx);
     let scope = scope0, data = null, dlg = null, draft = {}, edges = [];
+    const openSecs = new Set(); // Advanced accordions the user opened (paint rebuilds the sheet)
     const body = h('div', { class: 'sw-sheet', 'data-slot': 'swarm-settings', 'aria-busy': 'true' }, h('div', { class: 'sw-skeleton', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')));
     const err = h('p', { class: 'field-error', role: 'alert', hidden: true, 'data-slot': 'swarm-settings-error' });
     const save = h('button', { type: 'button', class: 'btn btn-default btn-sm', 'data-slot': 'swarm-settings-save', onclick: () => commit() }, icon('check'), h('span', null, 'Save'));
@@ -784,18 +785,26 @@ const AgentSwarm = (() => {
         return h('label', { class: 'sw-switch' }, cb, h('span', null, h('span', { class: 'sw-check-name' }, label), h('span', { class: 'field-hint' }, hint)));
       };
       const section = (title, desc, ...kids) => h('section', { class: 'sw-sec' }, h('h4', null, title), desc ? h('p', { class: 'field-hint' }, desc) : null, ...kids);
+      // Progressive disclosure: everything past the ready-made setup and the
+      // team shape starts collapsed under Advanced; nothing is removed.
+      const acc = (id, title, desc, ...kids) => h('details', { class: 'sw-sec sw-acc', 'data-sw-acc': id, open: openSecs.has(id) || undefined,
+        ontoggle: (e) => { if (e.target.open) openSecs.add(id); else openSecs.delete(id); } },
+        h('summary', { class: 'sw-acc-head' }, h('h4', null, title)),
+        h('div', { class: 'sw-acc-body' }, desc ? h('p', { class: 'field-hint' }, desc) : null, ...kids));
       setChildren(body,
         h('div', { class: 'sw-sheet-top' }, scopeSeg, h('p', { class: 'field-hint' }, scope === 'defaults' ? 'Every chat starts from these. A chat\u2019s own settings win.' : 'Only this chat. Empty fields follow the defaults.')),
-        section('Preset', null, h('div', { class: 'sw-inline' }, presetSel, applyPreset, delPreset, savePreset), presetDesc),
-        section('Topology', 'Who may talk to whom. Batches and single agents can override it when they start.', topoGrid,
+        section('Ready-made setup (preset)', null, h('div', { class: 'sw-inline' }, presetSel, applyPreset, delPreset, savePreset), presetDesc),
+        section('Who can talk to whom (topology)', 'Batches and single agents can override this when they start.', topoGrid,
           curTopo === 'star' && scope === 'chat' && starWithoutHub(ctx, curTopo).length ? starWarning(starWithoutHub(ctx, curTopo).length) : curTopo === 'star' ? h('p', { class: 'field-hint', 'data-slot': 'swarm-star-hint' }, 'Star needs one agent with the Hub role at each level (set it in Roles); without one, those agents cannot message each other.') : null),
         app ? section('Every chat', 'These two apply to all chats at once (they are not per chat).', appFields()) : null,
-        section('Patterns', null, patHint, patList, h('div', { class: 'row-actions' }, patReset)),
-        section('Permissions', null, h('div', { class: 'sw-formgrid' }, pickField('whoCanBroadcast', 'Who can broadcast', WHO), pickField('whoCanSpawn', 'Who can start agents', WHO), pickField('blackboardWriters', 'Who can write the blackboard', WHO))),
-        section('Decisions', null, h('div', { class: 'sw-formgrid' }, pickField('consensusRule', 'Vote rule', RULES), numField(['quorumPercent', 'Quorum %', 0, 100, 'Share of voters needed.']), pickField('auctionPolicy', 'Market award', POLICIES), pickField('electionMethod', 'Election', { rank: 'By rank', vote: 'By vote' }), numField(['maxRounds', 'Debate rounds', 1, 10, 'Most rounds a debate runs.']))),
-        section('Limits', 'Loop and runaway protection. Requests also check for deadlocks before they wait.', h('div', { class: 'sw-formgrid' }, ...LIMITS.map(numField)), boolField('wakeIdle', 'Wake idle agents', 'A message to a finished agent starts it again.')),
-        section('Auto-compaction', 'Old posts, faded marks and finished decisions fold into short digests; prompts carry a budgeted head and tail of long reports.', boolField('compact', 'Compact coordination state', 'Recommended. Nothing is dropped without a digest line.'), h('div', { class: 'sw-formgrid' }, ...COMPACT.map(numField))),
-        section('Rules', 'Allow or deny messages between two agents. Deny always wins. * means any agent.', edgeEditor()),
+        h('h4', { class: 'sw-advanced-h' }, 'Advanced'),
+        h('p', { class: 'field-hint' }, 'Coordination details. Most teams never need to change these.'),
+        acc('patterns', 'Ways agents coordinate (patterns)', null, patHint, patList, h('div', { class: 'row-actions' }, patReset)),
+        acc('permissions', 'Permissions', 'The blackboard is the team\u2019s shared notes.', h('div', { class: 'sw-formgrid' }, pickField('whoCanBroadcast', 'Who can broadcast to everyone', WHO), pickField('whoCanSpawn', 'Who can start agents', WHO), pickField('blackboardWriters', 'Who can write the shared notes (blackboard)', WHO))),
+        acc('decisions', 'Group decisions (votes, market, debates)', null, h('div', { class: 'sw-formgrid' }, pickField('consensusRule', 'Vote rule', RULES), numField(['quorumPercent', 'Quorum %', 0, 100, 'Share of voters needed.']), pickField('auctionPolicy', 'Market award', POLICIES), pickField('electionMethod', 'Election', { rank: 'By rank', vote: 'By vote' }), numField(['maxRounds', 'Debate rounds', 1, 10, 'Most rounds a debate runs.']))),
+        acc('limits', 'Limits', 'Loop and runaway protection. Requests also check for deadlocks before they wait.', h('div', { class: 'sw-formgrid' }, ...LIMITS.map(numField)), boolField('wakeIdle', 'Wake idle agents', 'A message to a finished agent starts it again.')),
+        acc('compaction', 'Tidy old coordination notes (auto-compaction)', 'Old posts, faded marks and finished decisions fold into short digests; prompts carry a budgeted head and tail of long reports.', boolField('compact', 'Compact coordination state', 'Recommended. Nothing is dropped without a digest line.'), h('div', { class: 'sw-formgrid' }, ...COMPACT.map(numField))),
+        acc('rules', 'Message rules', 'Allow or deny messages between two agents. Deny always wins. * means any agent.', edgeEditor()),
         err);
     }
     function appFields() {
@@ -828,7 +837,7 @@ const AgentSwarm = (() => {
     }
     async function commit() {
       err.hidden = true;
-      for (const i of body.querySelectorAll('input[type=number]')) if (!i.checkValidity()) { i.setAttribute('aria-invalid', 'true'); i.focus(); err.textContent = `${i.closest('.field')?.querySelector('label')?.textContent || 'A number'} must be ${i.min}\u2013${i.max}.`; err.hidden = false; return; }
+      for (const i of body.querySelectorAll('input[type=number]')) if (!i.checkValidity()) { i.setAttribute('aria-invalid', 'true'); i.closest('details')?.setAttribute('open', ''); i.focus(); err.textContent = `${i.closest('.field')?.querySelector('label')?.textContent || 'A number'} must be ${i.min}\u2013${i.max}.`; err.hidden = false; return; }
       const base = data.config || {};
       const next = { ...draft, edges: edges.length ? edges : undefined };
       const patch = {};
@@ -852,7 +861,7 @@ const AgentSwarm = (() => {
       try {
         const r = await ctx.call('setCommsConfig', { sessionKey: key(), patch });
         save.disabled = false;
-        if (r?.rejected?.length) { err.textContent = `Not saved: ${r.rejected.join(', ')}. Check the ranges.`; err.hidden = false; for (const k of r.rejected) body.querySelector(`[data-key="${k}"]`)?.setAttribute('aria-invalid', 'true'); return; }
+        if (r?.rejected?.length) { err.textContent = `Not saved: ${r.rejected.join(', ')}. Check the ranges.`; err.hidden = false; for (const k of r.rejected) { const bad = body.querySelector(`[data-key="${k}"]`); bad?.closest('details')?.setAttribute('open', ''); bad?.setAttribute('aria-invalid', 'true'); } return; }
         toast(scope === 'defaults' ? 'Defaults saved.' : 'Swarm settings saved.', { type: 'success' });
         cache.delete(chat);
         dlg.close();
@@ -871,7 +880,7 @@ const AgentSwarm = (() => {
       } }, 'Save preset');
       d2 = openDialog({ title: 'Save as preset', description: 'Saves what this sheet shows now, so any chat can apply it.', size: 'sm', body: h('div', { class: 'sw-form' }, field('Name', name, 'Letters, digits and dashes.'), field('Title', title), field('Description', desc), e2), footer: h('div', { class: 'row-actions' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => d2.close() }, 'Cancel'), ok), initialFocus: name });
     }
-    dlg = openDialog({ title: 'Swarm settings', description: 'How the agents in this chat talk, decide and stay within limits.', size: 'lg', align: 'top', body,
+    dlg = openDialog({ title: 'Team settings (swarm)', description: 'How the agents in this chat talk, decide and stay within limits.', size: 'lg', align: 'top', body,
       footer: h('div', { class: 'row-actions' }, h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => dlg.close() }, 'Cancel'), save) });
     dlg.panel.classList.add('sw-sheet-dialog');
     reload();
