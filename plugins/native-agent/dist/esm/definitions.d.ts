@@ -203,10 +203,6 @@ export interface ForkSessionResult {
     keptMessages: number;
     keptUserTurns: number;
 }
-export interface AuthTokenResult {
-    apiKey: string | null;
-    isOAuth: boolean;
-}
 export interface AuthStatusResult {
     hasKey: boolean;
     masked: string;
@@ -572,9 +568,6 @@ export interface NativeAgentPlugin {
         isFinal?: boolean;
         isError?: boolean;
     }): Promise<void>;
-    getAuthToken(options: {
-        provider: string;
-    }): Promise<AuthTokenResult>;
     setAuthKey(options: {
         key: string;
         provider: string;
@@ -583,12 +576,17 @@ export interface NativeAgentPlugin {
     deleteAuth(options: {
         provider: string;
     }): Promise<void>;
+    /** Refresh the stored OAuth token in the engine; returns status only, never the token. */
     refreshToken(options: {
         provider: string;
-    }): Promise<AuthTokenResult>;
+    }): Promise<{
+        hasKey: boolean;
+        isOAuth: boolean;
+    }>;
     getAuthStatus(options: {
         provider: string;
     }): Promise<AuthStatusResult>;
+    /** Exchange an OAuth code at an https token URL; tokens are stored in the engine, only status returns. */
     exchangeOAuthCode(options: {
         tokenUrl: string;
         bodyJson: string;
@@ -596,9 +594,6 @@ export interface NativeAgentPlugin {
     }): Promise<{
         success: boolean;
         status?: number;
-        data?: any;
-        text?: string;
-        error?: string;
     }>;
     listSessions(options: {
         agentId: string;

@@ -250,9 +250,10 @@
         return { opened: 'in-app', url: String(url) };
       } catch (error) {
         const message = String(error?.message || error || '');
-        // The isolated renderer refuses non-https addresses; the system browser
-        // is the correct honest fallback for those.
-        if (!isHttpUrl(url) && kit?.extras?.openUrl) { try { await kit.extras.openUrl(url); return { opened: 'external', url: String(url) }; } catch { /* ignore */ } }
+        // The isolated renderer refuses non-https addresses; tel:/mailto:/sms:
+        // links belong to the system apps. Anything else (file:, content:,
+        // another app's custom scheme) is never handed out.
+        if (/^(?:tel|mailto|sms):/i.test(String(url)) && kit?.extras?.openUrl) { try { await kit.extras.openUrl(url); return { opened: 'external', url: String(url) }; } catch { /* ignore */ } }
         toastNow(`Could not open the link: ${message || 'unknown error'}`);
         return { opened: 'failed', url: String(url), reason: message };
       }
@@ -327,7 +328,7 @@
     if (!app?.onBackButton) return;
     try {
       await app.onBackButton(() => {
-        const cancelled = !document.dispatchEvent(new CustomEvent('myapp:back', { cancelable: true }));
+        const cancelled = !document.dispatchEvent(new CustomEvent('myapp:back', { cancelable: true, bubbles: true }));
         if (cancelled) return;
         const file = (location.pathname.split('/').pop() || 'index.html');
         if (file !== 'home.html' && file !== 'index.html' && file !== '') {

@@ -352,13 +352,27 @@ internal object AgentRuntimeConfigStore {
         return parsed.toLong()
     }
 
+    /** http is only for a local endpoint (loopback/private LAN/local name, e.g. Ollama). */
+    private fun isLocalHttpHost(host: String): Boolean {
+        val h = host.trim().trim('[', ']').lowercase()
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true
+        val v4 = h.split(".").map { it.toIntOrNull() }
+        if (v4.size == 4 && v4.all { it != null && it in 0..255 }) {
+            val (a, b) = v4[0]!! to v4[1]!!
+            return a == 127 || a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+        }
+        // IPv6 loopback / unique-local fc00::/7 (URI.host strips the brackets).
+        return h.contains(":") && (h == "::1" || h.startsWith("fc") || h.startsWith("fd"))
+    }
+
     private fun validateProviderUrl(provider: String, raw: String): String {
         val uri = try { URI(raw.trim()) } catch (error: Exception) {
             throw IllegalArgumentException("providerBaseUrls.$provider is not a valid URL", error)
         }
         val scheme = uri.scheme?.lowercase()
-        require((scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()) {
-            "providerBaseUrls.$provider must be an HTTP(S) URL with a host"
+        val host = uri.host
+        require(!host.isNullOrBlank() && (scheme == "https" || (scheme == "http" && isLocalHttpHost(host)))) {
+            "providerBaseUrls.$provider must be an https URL with a host (http only for a local endpoint)"
         }
         require(uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
             "providerBaseUrls.$provider must not contain credentials, a query, or a fragment"

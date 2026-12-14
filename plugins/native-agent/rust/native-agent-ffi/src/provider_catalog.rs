@@ -1111,6 +1111,7 @@ async fn enrich_ovh_model_capabilities(
     // IDs but not tool-capability flags. Their separate public Catalog API is
     // the source of truth for availability and function_calling metadata.
     let client = reqwest::Client::builder()
+        .redirect(crate::runtime_config::credential_redirect_policy())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()
@@ -1216,6 +1217,7 @@ pub async fn list_models(
         msg: format!("{} does not expose a remote model catalog", spec.name),
     })?;
     let client = reqwest::Client::builder()
+        .redirect(crate::runtime_config::credential_redirect_policy())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()

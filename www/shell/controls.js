@@ -123,6 +123,102 @@
     if (refocus) c.st.trigger.focus({ preventScroll: true });
   }
 
+  /* ---- hardware back closes the top dialog/sheet before navigation ---- */
+  // The shell dispatches a bubbling, cancelable `myapp:back` on the page's
+  // document; preventDefault() consumes the press. Pages rarely register
+  // their own listener, so this shared one closes the topmost visible
+  // dialog/sheet first — the Android expectation — and only then lets the
+  // shell switch tabs. The select popup above has its own listener and
+  // wins while it is open.
+  // .kmenu.open / .layer.open / .tour.on are browser.html's top layers (menu
+  // z101, feature dialogs z90, tour z130): without them a back press either
+  // navigated leaving the layer open, or force-hid the sheet underneath it.
+  const OVERLAY_SELECTOR = 'dialog[open], .modal-overlay, .modal, .sheet, .kmenu.open, .layer.open, .tour.on[aria-modal="true"], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]';
+  const overlayVisible = (node) => {
+    if (!node || node.classList?.contains('mc-pop')) return false;
+    const cs = getComputedStyle(node);
+    // Opacity is not checked: a sheet in its open transition is still at
+    // opacity 0 synchronously, but it is already the open layer.
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    return node.getClientRects().length > 0;
+  };
+  // An explicit open state is mandatory. A .sheet or aria-modal element that
+  // merely stays rendered/visible (a closed host panel, a sheet the page
+  // keeps on screen) is not an open layer: treating it as one would consume
+  // every back press forever. Recognised open states, per page:
+  //   dialog[open] · .open (profit modals, browser sheets/menu/layer) ·
+  //   .tour.on · [data-open] (more.html host) · body.sheet-open/.bg-open
+  //   (home sheets) · a dynamic dialog inside .dialog-overlay /
+  //   .cp-dialog-wrap (presence = open).
+  const overlayOpen = (node) => {
+    if (!node || node.isConnected === false) return false; // detached subtree: closest() still matches its wrap
+    if (node.getAttribute?.('aria-hidden') === 'true') return false;
+    if (node.tagName === 'DIALOG') return node.hasAttribute?.('open');
+    if (node.classList?.contains('open') || node.hasAttribute?.('data-open')) return true;
+    if (node.classList?.contains('tour') && node.classList?.contains('on')) return true;
+    if (node.classList?.contains('sheet')
+      && (doc.body?.classList?.contains('sheet-open') || doc.body?.classList?.contains('bg-open'))) return true;
+    const layer = node.closest?.('.layer.open');
+    if (layer && layer !== node) return true;
+    const wrap = node.closest?.('.dialog-overlay, .cp-dialog-wrap');
+    return !!wrap && !wrap.hasAttribute?.('hidden');
+  };
+  const openOverlays = () => [...doc.querySelectorAll(OVERLAY_SELECTOR)]
+    .filter((node) => overlayOpen(node) && overlayVisible(node));
+  function closeTopOverlay() {
+    const candidates = openOverlays();
+    if (!candidates.length) return false;
+    // Topmost = highest z-index; ties go to the later element in the DOM.
+    const top = candidates.reduce((best, node) => {
+      const z = parseInt(getComputedStyle(node).zIndex, 10) || 0;
+      return !best || z >= best.z ? { node, z } : best;
+    }, null).node;
+    // 1. The page's own Escape handling knows how to close its dialog
+    //    (and clean up its state); give it first chance. Dispatch on the
+    //    dialog itself so listeners on it, the document and the window all
+    //    see it, exactly as a real Escape keypress would reach them.
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    top.dispatchEvent(escape);
+    // One press closes one layer. A page handler that acted preventDefaults
+    // the Escape (browser-features dialogs/sheets/menu/tour, browser.html
+    // sheets) — including when it only stepped back a sub-page and the sheet
+    // itself stays open. That press is done: never also click a closer or
+    // force-hide a layer on top of it (force-hiding a sheet skips its inert
+    // bookkeeping and leaves the page dead).
+    if (escape.defaultPrevented) return true;
+    // Otherwise the press is consumed iff some candidate's open state went
+    // away. Open state, not animated visibility: a closing sheet is still
+    // rendered (visibility/opacity mid-transition) synchronously, and
+    // checking that would both close the sheet and navigate.
+    if (candidates.some((node) => !overlayOpen(node))) return true;
+    // 2. A labelled close control inside the dialog. A [data-close] with a
+    //    value names something else (browser.html: data-close="<tab id>"
+    //    closes that tab), so only an empty/true value counts as a closer.
+    const closer = top.querySelector?.('[data-close=""], [data-close="true"], .dialog-close, .modal-close, [data-cp="close"], button[aria-label="Close"]');
+    if (closer) {
+      closer.click();
+      if (candidates.some((node) => !overlayOpen(node))) return true;
+    }
+    // 3. Last resort: hide it the way the pages' own close code does.
+    if (typeof top.close === 'function' && top.hasAttribute?.('open')) { try { top.close(); } catch { /* ignore */ } }
+    const wasOpen = top.classList?.contains('open');
+    top.classList?.remove('open');
+    top.classList?.remove('on');
+    top.removeAttribute?.('data-open');
+    if (wasOpen && top.classList?.contains('sheet')) top.setAttribute?.('aria-hidden', 'true');
+    if (doc.body?.classList?.contains('sheet-open') || doc.body?.classList?.contains('bg-open')) {
+      doc.body.classList.remove('sheet-open');
+      doc.body.classList.remove('bg-open');
+    }
+    // Consume the press iff the open state really went away; a layer whose
+    // open state survives (presence-based wrap) must not trap back forever.
+    return !overlayOpen(top);
+  }
+  window.addEventListener('myapp:back', (event) => {
+    if (current) return; // the select popup's own listener closes it
+    if (closeTopOverlay()) event.preventDefault();
+  });
+
   function place(c) {
     if (c.sheet) return;
     const { pop, st } = c;

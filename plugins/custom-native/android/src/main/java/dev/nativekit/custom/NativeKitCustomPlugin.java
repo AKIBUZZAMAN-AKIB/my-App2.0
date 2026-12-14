@@ -1004,7 +1004,10 @@ public class NativeKitCustomPlugin extends Plugin {
      * Unlike window.open() from the WebView — which Android drops silently
      * unless a WebChromeClient implements onCreateWindow — this either opens
      * the URL or rejects the call so the tool can report a real error.
-     * The JS caller has already validated the https: scheme.
+     * The scheme allowlist is enforced here, at the boundary, not trusted to
+     * the JS caller: https (matching iOS) plus the tel:/mailto:/sms: links a
+     * page may legitimately hand to the system. file:, content:, intent: and
+     * other apps' custom schemes are refused.
      */
     @PluginMethod
     public void openUrl(PluginCall call) {
@@ -1013,10 +1016,20 @@ public class NativeKitCustomPlugin extends Plugin {
         Activity activity = getActivity();
         if (activity == null) { call.reject("No foreground activity is available"); return; }
         try {
-            Uri uri = Uri.parse(url);
+            Uri uri = Uri.parse(url.trim());
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
+            boolean allowed = "https".equals(scheme) || "tel".equals(scheme)
+                || "mailto".equals(scheme) || "sms".equals(scheme);
+            if (!allowed || url.length() > 8192) {
+                call.reject("Only https:, tel:, mailto: and sms: URLs can be opened");
+                return;
+            }
+            if ("https".equals(scheme) && (uri.getHost() == null || uri.getHost().isEmpty())) {
+                call.reject("A valid https: url is required");
+                return;
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-            String tabsPackage = ("http".equals(scheme) || "https".equals(scheme)) ? customTabsPackage(activity) : null;
+            String tabsPackage = "https".equals(scheme) ? customTabsPackage(activity) : null;
             if (tabsPackage != null) {
                 // Custom Tab: in-app look (app-colored toolbar) + bottom-sheet slide
                 // instead of a full app switch into the browser. Deliberately no

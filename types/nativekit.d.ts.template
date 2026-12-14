@@ -251,12 +251,13 @@ interface NativeKitAgentAPI {
   respondToMcpTool(toolCallId: string, resultJson: string, isError?: boolean): Promise<void>;
   respondToProviderRequest(requestId: string, responseJson: string, isFinal?: boolean, isError?: boolean): Promise<void>;
   respondToCronApproval(requestId: string, approved: boolean): Promise<void>;
-  getAuthToken(provider?: NativeKitAgentProvider): Promise<{ apiKey: string | null; isOAuth: boolean }>;
+  // No method returns a raw key/token to JS: status is masked, refresh and
+  // OAuth exchange report success only. The engine reads keys internally.
   setAuthKey(key: string, provider?: NativeKitAgentProvider, authType?: string): Promise<void>;
   deleteAuth(provider?: NativeKitAgentProvider): Promise<void>;
-  refreshToken(provider?: NativeKitAgentProvider): Promise<{ apiKey: string | null; isOAuth: boolean }>;
+  refreshToken(provider?: NativeKitAgentProvider): Promise<{ hasKey: boolean; isOAuth: boolean }>;
   getAuthStatus(provider?: NativeKitAgentProvider): Promise<{ hasKey: boolean; masked: string; provider: string }>;
-  exchangeOAuthCode(tokenUrl: string, bodyJson: string, contentType?: string): Promise<{ success: boolean; status?: number; data?: unknown; text?: string; error?: string }>;
+  exchangeOAuthCode(tokenUrl: string, bodyJson: string, contentType?: string): Promise<{ success: boolean; status?: number }>;
   listSessions(agentId?: string): Promise<{ sessionsJson: string }>;
   loadSession(sessionKey: string, agentId?: string): Promise<{ sessionKey: string; messagesJson: string }>;
   resumeSession(options: { sessionKey: string; agentId?: string; messagesJson?: string; provider?: string; model?: string }): Promise<void>;

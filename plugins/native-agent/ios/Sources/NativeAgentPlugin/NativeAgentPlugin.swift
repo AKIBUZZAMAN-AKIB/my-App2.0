@@ -29,7 +29,6 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "respondToProviderRequest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "respondToCronApproval", returnType: CAPPluginReturnPromise),
         // Auth
-        CAPPluginMethod(name: "getAuthToken", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAuthKey", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteAuth", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "refreshToken", returnType: CAPPluginReturnPromise),
@@ -524,19 +523,8 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // ── Auth ─────────────────────────────────────────────────────────────────
 
-    @objc func getAuthToken(_ call: CAPPluginCall) {
-        withHandle(call) { h in
-            do {
-                let result = try h.getAuthToken(provider: call.getString("provider") ?? "anthropic")
-                call.resolve([
-                    "apiKey": result.apiKey as Any,
-                    "isOAuth": result.isOauth,
-                ])
-            } catch {
-                call.reject("getAuthToken failed: \(error.localizedDescription)")
-            }
-        }
-    }
+    // No getAuthToken: a raw key/token never crosses to JS. getAuthStatus
+    // (masked) is the read surface; the engine uses keys internally.
 
     @objc func setAuthKey(_ call: CAPPluginCall) {
         withHandle(call) { h in
@@ -570,9 +558,10 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func refreshToken(_ call: CAPPluginCall) {
         withHandle(call) { h in
             do {
+                // Status only: the refreshed token stays in the engine.
                 let result = try h.refreshToken(provider: call.getString("provider") ?? "anthropic")
                 call.resolve([
-                    "apiKey": result.apiKey as Any,
+                    "hasKey": result.apiKey != nil,
                     "isOAuth": result.isOauth,
                 ])
             } catch {

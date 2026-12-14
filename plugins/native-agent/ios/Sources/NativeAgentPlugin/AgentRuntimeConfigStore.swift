@@ -358,13 +358,27 @@ enum AgentRuntimeConfigStore {
         return raw.int64Value
     }
 
+    /// http is only for a local endpoint (loopback/private LAN/local name, e.g. Ollama).
+    private static func isLocalHTTPHost(_ host: String) -> Bool {
+        let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
+        let octets = h.split(separator: ".").map { Int($0) }
+        if octets.count == 4, octets.allSatisfy({ $0 != nil && (0...255).contains($0!) }) {
+            let a = octets[0]!, b = octets[1]!
+            return a == 127 || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+        }
+        // IPv6 loopback / unique-local fc00::/7.
+        return h.contains(":") && (h == "::1" || h.hasPrefix("fc") || h.hasPrefix("fd"))
+    }
+
     private static func validateProviderURL(_ provider: String, _ raw: String) throws -> String {
         guard var parts = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let scheme = parts.scheme?.lowercased(),
               let host = parts.host, !host.isEmpty,
+              scheme == "https" || (scheme == "http" && isLocalHTTPHost(host)),
               parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil else {
-            throw configError("providerBaseUrls.\(provider) must be a credential-free HTTP(S) URL with a host and no query or fragment")
+            throw configError("providerBaseUrls.\(provider) must be a credential-free https URL with a host and no query or fragment (http only for a local endpoint)")
         }
         while parts.path.hasSuffix("/") && !parts.path.isEmpty { parts.path.removeLast() }
         guard let normalized = parts.url?.absoluteString, normalized.utf8.count <= 2_048 else {

@@ -24,7 +24,6 @@ class NativeAgentWeb extends WebPlugin {
     async respondToApprovalWithArgs() { throw this.unavailable(ERR); }
     async respondToMcpTool() { throw this.unavailable(ERR); }
     async respondToProviderRequest() { throw this.unavailable(ERR); }
-    async getAuthToken() { throw this.unavailable(ERR); }
     async setAuthKey() { throw this.unavailable(ERR); }
     async deleteAuth() { throw this.unavailable(ERR); }
     async refreshToken() { throw this.unavailable(ERR); }

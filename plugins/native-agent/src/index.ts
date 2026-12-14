@@ -10,7 +10,6 @@ export type {
   CronSchedule,
   CronJobInputBase,
   AuthStatusResult,
-  AuthTokenResult,
   BackgroundWakeResult,
   BackgroundWakeStatus,
   CronJobInput,

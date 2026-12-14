@@ -28,7 +28,6 @@ class NativeAgentWeb extends WebPlugin implements NativeAgentPlugin {
   async respondToApprovalWithArgs(): Promise<any> { throw this.unavailable(ERR) }
   async respondToMcpTool(): Promise<void> { throw this.unavailable(ERR) }
   async respondToProviderRequest(): Promise<void> { throw this.unavailable(ERR) }
-  async getAuthToken(): Promise<any> { throw this.unavailable(ERR) }
   async setAuthKey(): Promise<void> { throw this.unavailable(ERR) }
   async deleteAuth(): Promise<void> { throw this.unavailable(ERR) }
   async refreshToken(): Promise<any> { throw this.unavailable(ERR) }

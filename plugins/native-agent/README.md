@@ -120,10 +120,9 @@ Long-term memory is separate: workspace `MEMORY.md` is loaded into the normal wo
 
 | Method | Description |
 |--------|-------------|
-| `getAuthToken()` | Get stored auth token |
 | `setAuthKey()` | Store API key or OAuth token |
 | `deleteAuth()` | Remove auth for a provider |
-| `refreshToken()` | Refresh an OAuth token |
+| `refreshToken()` | Refresh an OAuth token (status only; the token never returns to JS) |
 | `getAuthStatus()` | Get masked key status |
 
 ### Sessions

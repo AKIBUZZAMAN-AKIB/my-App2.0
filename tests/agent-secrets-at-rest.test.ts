@@ -77,9 +77,12 @@ describe('secrets at rest — engine', () => {
   });
 
   it('writes atomically so a crash cannot destroy every stored key', () => {
-    const src = auth();
-    expect(src).toMatch(/\.tmp/);
-    expect(src).toContain('fs::rename');
+    // The atomic write itself lives in json_store.rs since the A1 quarantine
+    // refactor; auth.rs must route through it with owner-only mode.
+    expect(auth()).toContain('write_atomic_mode');
+    const store = read('plugins/native-agent/rust/native-agent-ffi/src/json_store.rs');
+    expect(store).toMatch(/\.tmp/);
+    expect(store).toContain('fs::rename');
   });
 
   it('keeps a corrupt store instead of overwriting it', () => {

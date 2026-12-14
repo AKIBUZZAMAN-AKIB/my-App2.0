@@ -324,14 +324,8 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
 
     // ── Auth ──────────────────────────────────────────────────────────
 
-    @PluginMethod
-    fun getAuthToken(call: PluginCall) = withHandle(call) { h ->
-        val result = h.getAuthToken(call.getString("provider") ?: "anthropic")
-        val ret = JSObject()
-        ret.put("apiKey", result.apiKey)
-        ret.put("isOAuth", result.isOauth)
-        call.resolve(ret)
-    }
+    // No getAuthToken: a raw key/token never crosses to JS. getAuthStatus
+    // (masked) is the read surface; the engine uses keys internally.
 
     @PluginMethod
     fun setAuthKey(call: PluginCall) = withHandle(call) { h ->
@@ -351,9 +345,10 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
 
     @PluginMethod
     fun refreshToken(call: PluginCall) = withHandle(call) { h ->
+        // Status only: the refreshed token stays in the engine.
         val result = h.refreshToken(call.getString("provider") ?: "anthropic")
         val ret = JSObject()
-        ret.put("apiKey", result.apiKey)
+        ret.put("hasKey", result.apiKey != null)
         ret.put("isOAuth", result.isOauth)
         call.resolve(ret)
     }

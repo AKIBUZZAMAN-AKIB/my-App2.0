@@ -214,10 +214,9 @@ export interface ForkSessionResult {
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
-export interface AuthTokenResult {
-  apiKey: string | null
-  isOAuth: boolean
-}
+// There is deliberately no result type carrying a raw key/token to JS:
+// getAuthStatus (masked) and the status-only refresh/exchange below are the
+// whole auth surface. The engine reads keys internally.
 
 export interface AuthStatusResult {
   hasKey: boolean
@@ -636,12 +635,13 @@ export interface NativeAgentPlugin {
 
   // ── Auth ──
 
-  getAuthToken(options: { provider: string }): Promise<AuthTokenResult>
   setAuthKey(options: { key: string; provider: string; authType: string }): Promise<void>
   deleteAuth(options: { provider: string }): Promise<void>
-  refreshToken(options: { provider: string }): Promise<AuthTokenResult>
+  /** Refresh the stored OAuth token in the engine; returns status only, never the token. */
+  refreshToken(options: { provider: string }): Promise<{ hasKey: boolean; isOAuth: boolean }>
   getAuthStatus(options: { provider: string }): Promise<AuthStatusResult>
-  exchangeOAuthCode(options: { tokenUrl: string; bodyJson: string; contentType?: string }): Promise<{ success: boolean; status?: number; data?: any; text?: string; error?: string }>
+  /** Exchange an OAuth code at an https token URL; tokens are stored in the engine, only status returns. */
+  exchangeOAuthCode(options: { tokenUrl: string; bodyJson: string; contentType?: string }): Promise<{ success: boolean; status?: number }>
 
   // ── Sessions ──
 

@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Files the app may hand to another app. Only what the user asked to open is
-     exposed, and only for reading: no write paths are declared. -->
+<!-- Files the app may hand to another app, read-only. Deliberately narrow:
+     only folders whose contents are meant to be opened/shared elsewhere.
+     The agent database and auth-profiles.json live in files/agent/ (outside
+     agent/workspace) and must never be in this scope. -->
 <paths>
-    <files-path name="files" path="." />
-    <cache-path name="cache" path="." />
-    <external-files-path name="external" path="." />
+    <!-- Agent workspace: "Open in another app" / share sheet for workspace files. -->
+    <files-path name="workspace" path="agent/workspace/" />
+    <!-- Browser downloads saved into the app folder (saveFile fallback). -->
+    <files-path name="downloads" path="downloads/" />
+    <!-- navigator.share({files}) staging (WebShareFiles). -->
+    <cache-path name="share" path="nativekit-share/" />
+    <!-- Browser downloads in the app-specific external Download folder. -->
+    <external-files-path name="external-downloads" path="Download/" />
 </paths>

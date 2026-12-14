@@ -560,12 +560,11 @@ onEvent(callback): Promise<{ remove() }>
 
 | Method | কাজ |
 |---|---|
-| `getAuthToken(provider='anthropic')` | token + OAuth flag |
 | `setAuthKey(key, provider='anthropic', authType='api_key')` | secret save |
 | `deleteAuth(provider)` | auth delete |
-| `refreshToken(provider)` | OAuth refresh |
+| `refreshToken(provider)` | OAuth refresh (status only, token JS-এ ফেরত আসে না) |
 | `getAuthStatus(provider)` | masked status |
-| `exchangeOAuthCode(tokenUrl, bodyJson, contentType?)` | native token endpoint exchange |
+| `exchangeOAuthCode(tokenUrl, bodyJson, contentType?)` | native https token endpoint exchange (status only) |
 
 Facade-এ `refresh`/`expiresAt` parameters রাখলে engine 0.5.2 সেগুলো support না করার কারণে স্পষ্ট error দেয়; silent drop করে না। Secret source code/audit log/MCP config-এ রাখবেন না।
 
@@ -891,7 +890,7 @@ Raw plugin options সাধারণত `{...Json}` string নেয় এবং 
 checkAvailability, initWorkspace, initialize, getRuntimeConfig, setRuntimeConfig,
 sendMessage, followUp, abort, steer, respondToApproval, respondToMcpTool,
 respondToProviderRequest, respondToCronApproval,
-getAuthToken, setAuthKey, deleteAuth, refreshToken, getAuthStatus, exchangeOAuthCode,
+setAuthKey, deleteAuth, refreshToken, getAuthStatus, exchangeOAuthCode,
 listSessions, loadSession, resumeSession, clearSession,
 addCronJob, updateCronJob, removeCronJob, listCronJobs, runCronJob, listCronRuns,
 handleWake, getSchedulerConfig, setSchedulerConfig, setHeartbeatConfig,

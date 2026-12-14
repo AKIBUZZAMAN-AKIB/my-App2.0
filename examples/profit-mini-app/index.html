@@ -7,6 +7,9 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <!-- This page needs no network, frames or objects; inline script/style stay
+         because the page is one self-contained file. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>ProFit V24 - Data Science Edition</title>
     
@@ -2490,6 +2493,12 @@ function toggleDot(el) {
 
 
 
+// Habit/group names, notes and log values are user data (typed or imported
+// from a backup): they are text, never markup. Every innerHTML interpolation
+// of stored data goes through esc()/safeColor().
+const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const safeColor = (v) => (typeof v === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(v) ? v : '#64748b');
+
 const defaultData = { groups: [{id:'g1', name:'General', color:'#3b82f6'}], habits: [{id:'h'+Date.now(), groupId:'g1', name:'Start Here', type:'check', target:1}], logs: {} };
 
 
@@ -2965,7 +2974,7 @@ function renderGrid() {
 
         // গ্রুপ হেডার
         const gr = document.createElement('div'); gr.className = 'row-group';
-        gr.innerHTML = `<div class="g-label"><div class="g-dot" style="background:${g.color}"></div>${g.name}</div><div class="g-stat">Analysis</div>`;
+        gr.innerHTML = `<div class="g-label"><div class="g-dot" style="background:${safeColor(g.color)}"></div>${esc(g.name)}</div><div class="g-stat">Analysis</div>`;
         gr.onclick = () => openStats('group', g.id);
         grid.appendChild(gr);
 
@@ -3008,7 +3017,7 @@ function renderGrid() {
             }
 
             let tgt = 'Daily'; if(h.type!=='check') tgt = h.type==='clock' ? h.target : `${h.target}`;
-            hr.innerHTML = `<div class="habit-info"><div class="habit-name">${h.name}</div><div class="tag-target">${tgt}</div></div>`;
+            hr.innerHTML = `<div class="habit-info"><div class="habit-name">${esc(h.name)}</div><div class="tag-target">${esc(tgt)}</div></div>`;
             hr.prepend(pieWrap);
             hr.onclick = () => openStats('habit', h.id);
             grid.appendChild(hr);
@@ -3023,9 +3032,10 @@ function renderGrid() {
                     if(log.val==='skip') cell.innerHTML+=`<div class="badge s-skip"><svg class="icon"><use href="#i-right" stroke="currentColor" stroke-width="2"/></svg></div>`;
                     else {
                         const isG = checkStatus(h, log.val, dStr);
-                        let cnt = log.val;
-                        if(h.type==='check') cnt = isG ? '<svg class="icon"><use href="#i-check" stroke="currentColor" stroke-width="3" fill="none"/></svg>' : '<svg class="icon"><use href="#i-close" stroke="currentColor" stroke-width="3"/></svg>';
-                        else if(!isG) cnt = log.val;
+                        // check habits show an icon; other types show the stored
+                        // value, which is user data and must stay text.
+                        let cntHtml = esc(log.val);
+                        if(h.type==='check') cntHtml = isG ? '<svg class="icon"><use href="#i-check" stroke="currentColor" stroke-width="3" fill="none"/></svg>' : '<svg class="icon"><use href="#i-close" stroke="currentColor" stroke-width="3"/></svg>';
                         
                         let trustClass = 't-green';
                         if(log.ts) {
@@ -3033,7 +3043,7 @@ function renderGrid() {
                             if(diff === 1) trustClass='t-yellow';
                             else if(diff > 1) trustClass='t-pink';
                         }
-                        cell.innerHTML += `<div class="badge ${isG?'s-good':'s-bad'}">${cnt}<div class="t-dot ${trustClass}"></div></div>`;
+                        cell.innerHTML += `<div class="badge ${isG?'s-good':'s-bad'}">${cntHtml}<div class="t-dot ${trustClass}"></div></div>`;
                     }
                 } else cell.innerHTML += `<span class="s-empty">·</span>`;
                 grid.appendChild(cell);
@@ -3227,7 +3237,7 @@ function openGroupModal(id) {
 
 
     function saveGroup() {
-        const id=document.getElementById('gId').value, n=document.getElementById('gName').value, c=document.getElementById('gColor').value;
+        const id=document.getElementById('gId').value, n=document.getElementById('gName').value, c=safeColor(document.getElementById('gColor').value);
         if(!n) return;
         if(id) { const g=app.groups.find(x=>x.id===id); g.name=n; g.color=c; } else app.groups.push({id:'g'+Date.now(), name:n, color:c});
         save(); closeAll();
@@ -3415,7 +3425,7 @@ function openHabitModal(id) {
         const isActive = g.id === h.groupId;
         const pill = document.createElement('div');
         pill.className = `group-pill ${isActive ? 'active' : ''}`;
-        pill.innerHTML = `<div class="gp-dot" style="background:${isActive ? 'white' : g.color}"></div>${g.name}`;
+        pill.innerHTML = `<div class="gp-dot" style="background:${isActive ? 'white' : safeColor(g.color)}"></div>${esc(g.name)}`;
         pill.onclick = () => { 
             document.getElementById('hGroupId').value = g.id; 
             document.querySelectorAll('.group-pill').forEach(p => p.classList.remove('active'));
@@ -3513,17 +3523,17 @@ function setType(t, el, vMin, vIdeal) {
             minInputHtml = `
                 <div class="modern-input" id="hMin" 
                      onclick="openTimePicker(this.innerText, function(v){ document.getElementById('hMin').innerText = v; checkGrowthVis(); })">
-                     ${valMin}
+                     ${esc(valMin)}
                 </div>`;
                 
             idealInputHtml = `
                 <div class="modern-input" id="hIdeal" 
                      onclick="openTimePicker(this.innerText, function(v){ document.getElementById('hIdeal').innerText = v; checkGrowthVis(); })">
-                     ${valIdeal}
+                     ${esc(valIdeal)}
                 </div>`;
         } else {
-            minInputHtml = `<input type="number" class="modern-input" id="hMin" value="${valMin}" oninput="checkGrowthVis()">`;
-            idealInputHtml = `<input type="number" class="modern-input" id="hIdeal" value="${valIdeal}" oninput="checkGrowthVis()">`;
+            minInputHtml = `<input type="number" class="modern-input" id="hMin" value="${esc(valMin)}" oninput="checkGrowthVis()">`;
+            idealInputHtml = `<input type="number" class="modern-input" id="hIdeal" value="${esc(valIdeal)}" oninput="checkGrowthVis()">`;
         }
 
         w.innerHTML = `
@@ -3620,13 +3630,13 @@ function openLog(hid, d) {
                 <label class="form-label">Time Reached</label>
                 <div class="modern-input" id="lValDiv" 
                      onclick="openTimePicker(this.innerText, function(v){ document.getElementById('lValDiv').innerText = v; })">
-                     ${v}
+                     ${esc(v)}
                 </div>
                 <button class="btn btn-ghost" onclick="subLog('skip')" style="margin-top:10px;">Skip Day</button>
             `;
         } else {
             // Standard Number Input
-            box.innerHTML = `<label class="form-label">Value</label><input type="number" class="modern-input" id="lVal" value="${v}"><button class="btn btn-ghost" onclick="subLog('skip')">Skip</button>`;
+            box.innerHTML = `<label class="form-label">Value</label><input type="number" class="modern-input" id="lVal" value="${esc(v)}"><button class="btn btn-ghost" onclick="subLog('skip')">Skip</button>`;
         }
         btn.style.display='block';
     }
@@ -3818,15 +3828,12 @@ function subLog(v) {
     }
 
 // Normalizes and stores imported data (replacing everything), then reloads once it is stored.
-function applyImportedData(imported) {
-    if(!imported || !Array.isArray(imported.groups) || !Array.isArray(imported.habits) || !imported.logs || typeof imported.logs !== 'object' || Array.isArray(imported.logs)) throw new Error("Invalid Format");
-
-    // Missing properties from older backups (same shapes the app itself creates).
-    imported.habits.forEach(h => {
-        if(!h.growth) h.growth = { enabled: false, freq: 7, step: 1, unit: 'val' };
-        if(!h.freq || (!Array.isArray(h.freq.weekDays) && !Array.isArray(h.freq.monthDays))) h.freq = { weekDays: [0,1,2,3,4,5,6], monthDays: [] };
-        if(h.minTarget === undefined) h.minTarget = (h.type==='clock'?'00:00':0);
-    });
+function applyImportedData(rawImported) {
+    // A backup can come from someone else: schema-sanitize it (known fields,
+    // hex colors, enum types, numeric/clock log values) before it is stored
+    // or rendered. Older backups get the same defaults the app creates.
+    const imported = window.ProFitStorage.sanitizeDocument(rawImported);
+    if(!imported) throw new Error("Invalid Format");
 
     app = imported;
     // Import replaces everything; reload only once the data is really stored.
@@ -6775,7 +6782,7 @@ function renderGroupComparison() {
         listEl.innerHTML += `
             <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px dashed #e2e8f0; font-size:0.85rem;">
                 <span style="font-weight:600; color:var(--text-main); flex:1; word-wrap:break-word; overflow-wrap:anywhere; padding-right:15px; line-height:1.3;">
-                    ${d.name}
+                    ${esc(d.name)}
                 </span>
                 <span style="color:var(--text-muted); flex-shrink:0; white-space:nowrap; font-size:0.75rem;">
                     <b>${d.success}</b> successes

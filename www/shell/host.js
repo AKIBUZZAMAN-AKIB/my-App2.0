@@ -425,7 +425,7 @@
     // 1. an app may cancel it (a sheet to close, a screen to leave).
     try {
       const win = fr && fr.win;
-      if (win && !win.document.dispatchEvent(new win.CustomEvent('myapp:back', { cancelable: true }))) return true;
+      if (win && !win.document.dispatchEvent(new win.CustomEvent('myapp:back', { cancelable: true, bubbles: true }))) return true;
     } catch { /* ignore */ }
     // 2. a sub-page of the tab goes back to the tab's page.
     try {

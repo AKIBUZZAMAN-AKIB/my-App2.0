@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(crate::runtime_config::credential_redirect_policy())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .build()

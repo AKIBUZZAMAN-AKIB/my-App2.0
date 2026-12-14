@@ -17,8 +17,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ResultReceiver;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.HapticFeedbackConstants;
+import android.webkit.MimeTypeMap;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewDatabase;
@@ -213,22 +215,116 @@ public final class NativeKitBrowserDataPlugin extends Plugin {
         return "file".equals(u.getScheme()) && u.getPath() != null ? u.getPath() : localUri;
     }
 
+    /**
+     * content: URIs a download may legitimately live behind. Authority alone
+     * is not enough: "media" and "downloads" serve the whole device library,
+     * so the path is allowlisted to a single download item —
+     * media -> /external/downloads/<id> (MediaStore.Downloads),
+     * downloads -> /all_downloads/<id> or /my_downloads/<id> (DownloadManager).
+     * Our own FileProvider is already confined by file_paths.xml.
+     */
+    private boolean allowedContentUri(Uri uri) {
+        if (!"content".equals(uri.getScheme())) return false;
+        String authority = uri.getAuthority();
+        if (authority == null) return false;
+        if (authority.equals(getContext().getPackageName() + ".fileprovider")) return true;
+        List<String> seg = uri.getPathSegments();
+        if (authority.equals("media")) {
+            return seg.size() == 3 && seg.get(0).equals("external")
+                && seg.get(1).equals("downloads") && isNumericId(seg.get(2));
+        }
+        if (authority.equals("downloads")) {
+            return seg.size() == 2
+                && (seg.get(0).equals("all_downloads") || seg.get(0).equals("my_downloads"))
+                && isNumericId(seg.get(1));
+        }
+        return false;
+    }
+
+    private static boolean isNumericId(String segment) {
+        if (segment == null || segment.isEmpty()) return false;
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    /** The provider's display name for the chooser title, or null. */
+    private String displayName(Uri uri) {
+        try (Cursor c = getContext().getContentResolver()
+                .query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0);
+                if (name != null && !name.trim().isEmpty()) return name;
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    /** App download folders a plain file path may point into (canonical, symlink-safe). */
+    private boolean isDownloadFile(File file) {
+        try {
+            String path = file.getCanonicalFile().getPath();
+            File[] roots = {
+                getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                new File(getContext().getFilesDir(), "downloads"),
+            };
+            for (File root : roots) {
+                if (root == null) continue;
+                String rootPath = root.getCanonicalFile().getPath();
+                if (path.startsWith(rootPath + File.separator)) return true;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return false;
+    }
+
     @PluginMethod
     public void openDownload(PluginCall call) {
         try {
             Uri uri = null;
-            String mime = call.getString("mime", "*/*");
+            String title = "Open download";
+            String mime = null;
             if (call.hasOption("dmId") && call.getLong("dmId") != null && call.getLong("dmId") > 0) uri = dm().getUriForDownloadedFile(call.getLong("dmId"));
             String path = call.getString("path", "");
-            if (uri == null && path.startsWith("content:")) uri = Uri.parse(path);
+            if (uri == null && path.startsWith("content:")) {
+                Uri parsed = Uri.parse(path);
+                // Never hand an arbitrary provider to another app with a read
+                // grant: only our FileProvider, or one MediaStore/DownloadManager
+                // download item (path-allowlisted, not the whole authority).
+                if (allowedContentUri(parsed)) uri = parsed;
+            }
             if (uri == null && !path.isEmpty()) {
                 File f = new File(path);
-                if (f.exists()) uri = androidx.core.content.FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+                if (f.isFile() && isDownloadFile(f)) {
+                    uri = androidx.core.content.FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+                    title = f.getName();
+                    int dot = title.lastIndexOf('.');
+                    if (dot > 0) mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(title.substring(dot + 1).toLowerCase());
+                }
             }
             if (uri == null) throw new IllegalStateException("The file is no longer available");
-            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime == null || mime.isEmpty() ? "*/*" : mime)
+            // Name the actual file in the chooser when the provider knows it,
+            // so the grant is never approved under a generic title.
+            if ("Open download".equals(title)) {
+                String name = displayName(uri);
+                if (name != null) title = name;
+            }
+            // The MIME type is never caller-controlled (a spoofed type could
+            // steer the file to a chosen app): extension or provider only.
+            if (mime == null) {
+                try { mime = getContext().getContentResolver().getType(uri); } catch (Exception ignored) { }
+            }
+            if (mime == null || mime.isEmpty() || mime.contains("*")) mime = "application/octet-stream";
+            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(view);
+            // Always a chooser: the user sees the file name and picks the app,
+            // instead of a default handler silently receiving the read grant.
+            Intent chooser = Intent.createChooser(view, title)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
             call.resolve();
         } catch (Exception e) { call.reject(msg(e), e); }
     }

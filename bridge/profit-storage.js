@@ -40,6 +40,97 @@
     return isPlainObject(value) && Array.isArray(value.groups) && Array.isArray(value.habits) && isPlainObject(value.logs);
   }
 
+  var ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+  var COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+  var CLOCK_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  var LOG_KEY_RE = /^[A-Za-z0-9_.-]+_\d{4}-\d{2}-\d{2}$/;
+  var HABIT_TYPES = ['check', 'count', 'clock', 'duration'];
+
+  function cleanText(value, max) {
+    if (typeof value === 'string') return value.slice(0, max);
+    if (typeof value === 'number' && isFinite(value)) return String(value).slice(0, max);
+    return '';
+  }
+  function cleanNumber(value, fallback) {
+    var n = typeof value === 'number' ? value : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN);
+    return isFinite(n) ? n : fallback;
+  }
+  function cleanTarget(value, type) {
+    if (type === 'clock') return typeof value === 'string' && CLOCK_RE.test(value) ? value : '00:00';
+    return cleanNumber(value, 0);
+  }
+  function cleanDays(value, min, max, fallback) {
+    if (!Array.isArray(value)) return fallback.slice();
+    var out = [];
+    value.forEach(function (d) {
+      if (Number.isInteger(d) && d >= min && d <= max && out.indexOf(d) === -1) out.push(d);
+    });
+    return out;
+  }
+
+  /**
+   * Schema-sanitizes an untrusted ProFit document (a backup file someone else
+   * made, agent-written data) into exactly the shape the page renders: known
+   * fields only, strings capped, colors hex-only, types/targets/log values
+   * coerced to their enums and numbers. Returns null when the input is not a
+   * ProFit document at all. Names/notes stay plain text — the page escapes
+   * them at render time; this stops type confusion and CSS/attribute
+   * breakouts from ever being stored.
+   */
+  function sanitizeDocument(value) {
+    if (!validDocument(value)) return null;
+    var groups = [];
+    value.groups.slice(0, 500).forEach(function (g) {
+      if (!isPlainObject(g) || typeof g.id !== 'string' || !ID_RE.test(g.id)) return;
+      groups.push({
+        id: g.id,
+        name: cleanText(g.name, 200),
+        color: typeof g.color === 'string' && COLOR_RE.test(g.color) ? g.color : '#64748b',
+      });
+    });
+    var habits = [];
+    value.habits.slice(0, 2000).forEach(function (h) {
+      if (!isPlainObject(h) || typeof h.id !== 'string' || !ID_RE.test(h.id)) return;
+      var type = HABIT_TYPES.indexOf(h.type) !== -1 ? h.type : 'check';
+      var freq = isPlainObject(h.freq) ? h.freq : {};
+      var growth = isPlainObject(h.growth) ? h.growth : {};
+      var step = cleanNumber(growth.step, 1);
+      habits.push({
+        id: h.id,
+        groupId: typeof h.groupId === 'string' && ID_RE.test(h.groupId) ? h.groupId : '',
+        name: cleanText(h.name, 200),
+        type: type,
+        minTarget: cleanTarget(h.minTarget, type),
+        target: cleanTarget(h.target, type),
+        freq: {
+          weekDays: cleanDays(freq.weekDays, 0, 6, [0, 1, 2, 3, 4, 5, 6]),
+          monthDays: cleanDays(freq.monthDays, 1, 31, []),
+        },
+        growth: {
+          enabled: growth.enabled === true,
+          freq: Math.min(365, Math.max(1, Math.round(cleanNumber(growth.freq, 7)))),
+          step: step > 0 ? Math.min(step, 1000000) : 1,
+          unit: growth.unit === 'perc' ? 'perc' : 'val',
+        },
+      });
+    });
+    var logs = {};
+    Object.keys(value.logs).slice(0, 200000).forEach(function (key) {
+      var log = value.logs[key];
+      if (!LOG_KEY_RE.test(key) || !isPlainObject(log)) return;
+      var val;
+      if (log.val === 'skip') val = 'skip';
+      else if (typeof log.val === 'string' && CLOCK_RE.test(log.val)) val = log.val;
+      else val = cleanNumber(log.val, 0);
+      var entry = { val: val };
+      var note = cleanText(log.note, 2000);
+      if (note) entry.note = note;
+      if (typeof log.ts === 'number' && isFinite(log.ts)) entry.ts = log.ts;
+      logs[key] = entry;
+    });
+    return { groups: groups, habits: habits, logs: logs };
+  }
+
   function errorText(error) { return error && error.message ? error.message : String(error); }
 
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -351,5 +442,5 @@
     };
   }
 
-  root.ProFitStorage = { create: create, validDocument: validDocument, mergeDocuments: mergeDocuments, importMiniAppCopy: importMiniAppCopy, MINI_APP_DIR: MINI_APP_DIR, IMPORT_MARKER: IMPORT_MARKER, nativeFs: nativeFs, browserIdb: browserIdb, STORE_DIR: STORE_DIR, V1_PATH: V1_PATH, LEGACY_DB: LEGACY_DB };
+  root.ProFitStorage = { create: create, validDocument: validDocument, sanitizeDocument: sanitizeDocument, mergeDocuments: mergeDocuments, importMiniAppCopy: importMiniAppCopy, MINI_APP_DIR: MINI_APP_DIR, IMPORT_MARKER: IMPORT_MARKER, nativeFs: nativeFs, browserIdb: browserIdb, STORE_DIR: STORE_DIR, V1_PATH: V1_PATH, LEGACY_DB: LEGACY_DB };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

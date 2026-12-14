@@ -198,7 +198,7 @@ impl AgentRuntimeConfig {
             }
             let url = normalize_provider_base_url(raw_url).ok_or_else(|| {
                 format!(
-                    "providerBaseUrls.{provider} must be a credential-free HTTP(S) URL with a host"
+                    "providerBaseUrls.{provider} must be a credential-free https URL with a host (http only for a local endpoint)"
                 )
             })?;
             if url.len() > 2_048 {
@@ -302,12 +302,66 @@ where
     Ok(())
 }
 
+/// Whether an http (cleartext) provider endpoint is a local one: loopback,
+/// a private LAN address, or a local name. A local LLM (Ollama-style) has no
+/// TLS and usually no real provider key; a public http endpoint would send
+/// the key and the whole conversation in cleartext, so it is refused.
+/// Link-local (169.254.0.0/16, cloud metadata), CGNAT and 0.0.0.0 are not
+/// local for this purpose.
+pub fn is_local_http_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 // unique-local fc00::/7
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether a redirect may be followed by a client that carries credentials.
+/// Same origin only (host AND port), never https -> http: reqwest strips
+/// Authorization on a cross-host hop but not custom key headers (x-api-key,
+/// x-goog-api-key), a port change is another origin on the same host, and a
+/// downgrade would put every header on the wire in cleartext. The one safe
+/// port change is the http:80 -> https:443 upgrade.
+pub fn redirect_allowed(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
+    let port_ok = previous.port_or_known_default() == next.port_or_known_default()
+        || (previous.scheme() == "http"
+            && previous.port_or_known_default() == Some(80)
+            && next.scheme() == "https"
+            && next.port_or_known_default() == Some(443));
+    matches!(next.scheme(), "http" | "https")
+        && previous.host_str() == next.host_str()
+        && port_ok
+        && !(previous.scheme() == "https" && next.scheme() == "http")
+}
+
+/// Redirect policy for every client that sends a provider key.
+pub fn credential_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let previous = attempt.previous().last().cloned();
+        match previous {
+            Some(prev) if attempt.previous().len() < 5 && redirect_allowed(&prev, attempt.url()) => {
+                attempt.follow()
+            }
+            _ => attempt.error("refusing a redirect that would carry credentials to another host or over cleartext"),
+        }
+    })
+}
+
 /// Match `workspace::provider_base_url`'s endpoint safety rules and strip a
-/// trailing slash so provider paths are appended exactly once.
+/// trailing slash so provider paths are appended exactly once. https is
+/// required, except http to a local endpoint (see `is_local_http_host`).
 pub fn normalize_provider_base_url(raw: &str) -> Option<String> {
     let url = reqwest::Url::parse(raw.trim()).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
+    let host = url.host_str()?;
+    let scheme_ok = url.scheme() == "https"
+        || (url.scheme() == "http" && is_local_http_host(host));
+    if !scheme_ok
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -463,6 +517,59 @@ mod tests {
         ] {
             assert!(normalize_provider_base_url(bad).is_none(), "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn http_provider_urls_are_only_for_local_endpoints() {
+        // Local LLM endpoints (Ollama-style) keep working over http.
+        for ok in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:11434",
+            "http://192.168.1.20:11434/v1",
+            "http://10.0.0.5:8080",
+            "http://172.16.0.9:8080",
+            "http://[::1]:11434",
+            "http://my-pc.local:11434",
+            "https://gateway.example/v1",
+        ] {
+            assert!(normalize_provider_base_url(ok).is_some(), "rejected {ok}");
+        }
+        // A public http endpoint would send the provider key in cleartext.
+        for bad in [
+            "http://gateway.example/v1",
+            "http://8.8.8.8/v1",
+            "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0:11434",
+            "http://100.64.0.1:11434",
+        ] {
+            assert!(normalize_provider_base_url(bad).is_none(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn credential_redirects_never_downgrade_or_change_host() {
+        use super::redirect_allowed;
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert!(redirect_allowed(&u("https://api.example/v1"), &u("https://api.example/v2")));
+        assert!(redirect_allowed(&u("http://127.0.0.1:11434/v1"), &u("http://127.0.0.1:11434/v2")));
+        // https -> http would carry Authorization/x-api-key in cleartext.
+        assert!(!redirect_allowed(&u("https://api.example/v1"), &u("http://api.example/v1")));
+        // Cross-host would carry custom key headers reqwest does not strip.
+        assert!(!redirect_allowed(&u("https://api.example/v1"), &u("https://other.example/v1")));
+        assert!(!redirect_allowed(&u("https://api.example/v1"), &u("file:///etc/passwd")));
+        // A port change is another origin: x-api-key must not follow it.
+        assert!(!redirect_allowed(&u("https://api.example/v1"), &u("https://api.example:8443/v1")));
+        assert!(!redirect_allowed(&u("https://api.example:8443/v1"), &u("https://api.example/v1")));
+        assert!(!redirect_allowed(&u("http://127.0.0.1:11434/v1"), &u("http://127.0.0.1:9999/v1")));
+        // Explicit default port is the same origin; a non-default port kept
+        // across the hop is too.
+        assert!(redirect_allowed(&u("https://api.example/v1"), &u("https://api.example:443/v2")));
+        assert!(redirect_allowed(&u("https://api.example:8443/v1"), &u("https://api.example:8443/v2")));
+        // The one port change that is safe: http:80 -> https:443 upgrade.
+        assert!(redirect_allowed(&u("http://api.example/v1"), &u("https://api.example/v1")));
+        assert!(redirect_allowed(&u("http://api.example:80/v1"), &u("https://api.example:443/v1")));
+        assert!(!redirect_allowed(&u("http://api.example:8080/v1"), &u("https://api.example/v1")));
+        assert!(!redirect_allowed(&u("http://api.example/v1"), &u("https://api.example:8443/v1")));
     }
 
     #[test]

@@ -109,15 +109,24 @@ const inertTargets = () => [document.querySelector('.wrap'), $('dock')].filter(B
 function openSheet(id) {
   const s = $(id); if (s.classList.contains('open')) return;
   s.classList.add('open'); s.removeAttribute('aria-hidden'); s._prev = document.activeElement;
+  s._inertCounted = true;
   inertCount++; inertTargets().forEach((n) => n.setAttribute('inert', ''));
   setTimeout(() => (s.querySelector('[data-autofocus]') || s.querySelector('button'))?.focus(), 80);
 }
 function closeSheet(id) {
   const s = $(id); if (!s || !s.classList.contains('open')) return;
   s.classList.remove('open'); s.setAttribute('aria-hidden', 'true');
-  inertCount = Math.max(0, inertCount - 1); if (!inertCount) inertTargets().forEach((n) => n.removeAttribute('inert'));
+  // Only a sheet this layer opened (and counted) releases inert; closing a
+  // base-page sheet must not steal another sheet's count.
+  if (s._inertCounted) {
+    s._inertCounted = false;
+    inertCount = Math.max(0, inertCount - 1); if (!inertCount) inertTargets().forEach((n) => n.removeAttribute('inert'));
+  }
   try { s._prev?.focus?.(); } catch { /* gone */ }
 }
+// browser.html's base script delegates sheet open/close here (inert owner).
+window.__b2OpenSheet = openSheet;
+window.__b2CloseSheet = closeSheet;
 function makeSheet(id, title, bodyHtml, headRight = '') {
   const s = document.createElement('section'); s.className = 'sheet b2sheet'; s.id = id; s.setAttribute('aria-hidden', 'true'); s.setAttribute('aria-label', title);
   s.innerHTML = `<div class="sheet-head"><button class="tbtn" data-back aria-label="Back">${ic('back')}</button><h1 data-title>${E(title)}</h1>${headRight}</div><div class="sheet-body" data-body>${bodyHtml}</div>`;
@@ -357,7 +366,7 @@ const menu = (on) => { kmenu.classList.toggle('open', on); scrim.classList.toggl
 $('dockMenu').addEventListener('click', () => menu(!kmenu.classList.contains('open')));
 $('tabsKebab').addEventListener('click', () => menu(!kmenu.classList.contains('open')));
 scrim.addEventListener('click', () => menu(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && kmenu.classList.contains('open')) { e.stopImmediatePropagation(); menu(false); } }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && kmenu.classList.contains('open')) { e.stopImmediatePropagation(); e.preventDefault(); menu(false); } }, true);
 function closeAllSheets() { openSheets().forEach((s) => closeSheet(s.id)); closeSheet('tabsSheet'); }
 kmenu.addEventListener('click', (e) => {
   const b = e.target.closest('[data-k]'); if (!b) return; menu(false); const k = b.dataset.k;
@@ -770,7 +779,7 @@ function startTour() { ti = 0; tprev = document.activeElement; closeAllSheets();
 function tourEnd() { tour.classList.remove('on'); sset('tourDone', true); if (!inertCount) inertTargets().forEach((n) => n.removeAttribute('inert')); try { tprev?.focus?.(); } catch { /* gone */ } }
 $('tNext').addEventListener('click', () => { if (ti >= (tour._n || 1) - 1) tourEnd(); else { ti++; tourShow(); } });
 $('tSkip').addEventListener('click', tourEnd);
-document.addEventListener('keydown', (e) => { if (!tour.classList.contains('on')) return; if (e.key === 'Escape') { e.stopImmediatePropagation(); tourEnd(); } }, true);
+document.addEventListener('keydown', (e) => { if (!tour.classList.contains('on')) return; if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); tourEnd(); } }, true);
 addEventListener('resize', () => { if (tour.classList.contains('on')) tourShow(); });
 
 /* ---------------- init ---------------- */

@@ -1678,13 +1678,16 @@ refreshCapability();
 
   /* ---------- sheets ---------- */
   const scrim = $('scrim'), kmenu = $('kmenu');
-  const openSheet = (id) => { const s = $(id); s.classList.add('open'); s.removeAttribute('aria-hidden'); };
-  const closeSheet = (id) => { const s = $(id); s.classList.remove('open'); s.setAttribute('aria-hidden', 'true'); };
+  // browser-features.js owns inert bookkeeping for sheets; delegate so a
+  // close here cannot leave the page inert. Plain preview: local fallback.
+  const openSheet = (id) => { if (window.__b2OpenSheet) return window.__b2OpenSheet(id); const s = $(id); s.classList.add('open'); s.removeAttribute('aria-hidden'); };
+  const closeSheet = (id) => { if (window.__b2CloseSheet) return window.__b2CloseSheet(id); const s = $(id); s.classList.remove('open'); s.setAttribute('aria-hidden', 'true'); };
   const menu = (on) => { kmenu.classList.toggle('open', on); scrim.classList.toggle('open', on); };
   $('dockMenu').addEventListener('click', () => menu(!kmenu.classList.contains('open')));
   $('tabsKebab').addEventListener('click', () => menu(!kmenu.classList.contains('open')));
   scrim.addEventListener('click', () => menu(false));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { menu(false); closeSheet('tabsSheet'); if (!$('setDetail').hidden) showMain(); else closeSheet('settingsSheet'); } });
+  // One Escape/back press closes one layer: menu, then settings, then tabs.
+  document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (kmenu.classList.contains('open')) { e.preventDefault(); e.stopImmediatePropagation(); menu(false); } else if ($('settingsSheet').classList.contains('open')) { e.preventDefault(); e.stopImmediatePropagation(); if (!$('setDetail').hidden) showMain(); else closeSheet('settingsSheet'); } else if ($('tabsSheet').classList.contains('open')) { e.preventDefault(); e.stopImmediatePropagation(); closeSheet('tabsSheet'); } });
 
   /* ---------- tabs ---------- */
   const TKEY = 'b2.tabs.v1';
@@ -1918,7 +1921,7 @@ refreshCapability();
     const r = e.target.closest('[data-url]'); if (r) { go({ kind: 'url', url: r.dataset.url }); return; }
     if (e.target.closest('[data-retry]')) render();
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && wv.classList.contains('open') && !document.querySelector('.sheet.open:not(#wv)')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && wv.classList.contains('open') && !document.querySelector('.sheet.open:not(#wv)')) { e.preventDefault(); e.stopImmediatePropagation(); close(); } });
 })();
 </script>
 <link rel="stylesheet" href="browser-features.css">

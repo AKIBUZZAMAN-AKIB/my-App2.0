@@ -741,12 +741,17 @@ impl NativeAgentHandle {
 
     // ── Auth ──────────────────────────────────────────────────────────────
 
-    /// Get auth token for a provider.
+    /// Auth presence for a provider, masked. The FFI signature is kept for
+    /// ABI compatibility, but the raw key never crosses it: callers get the
+    /// same masked form as `get_auth_status`. The engine reads the real key
+    /// internally (`auth::get_auth_token`).
     pub fn get_auth_token(
         &self,
         provider: String,
     ) -> Result<types::AuthTokenResult, NativeAgentError> {
-        auth::get_auth_token(&self.config.auth_profiles_path, &provider)
+        let mut result = auth::get_auth_token(&self.config.auth_profiles_path, &provider)?;
+        result.api_key = result.api_key.as_deref().map(auth::mask_key);
+        Ok(result)
     }
 
     /// Set an auth key for a provider.
@@ -764,14 +769,17 @@ impl NativeAgentHandle {
         auth::delete_auth(&self.config.auth_profiles_path, &provider)
     }
 
-    /// Refresh an OAuth token.
+    /// Refresh an OAuth token. Status only: the refreshed token stays in
+    /// the engine, masked in the result like `get_auth_token`.
     pub fn refresh_token(
         &self,
         provider: String,
     ) -> Result<types::AuthTokenResult, NativeAgentError> {
-        self.runtime.block_on(async {
+        let mut result = self.runtime.block_on(async {
             auth::refresh_oauth_token(&self.config.auth_profiles_path, &provider).await
-        })
+        })?;
+        result.api_key = result.api_key.as_deref().map(auth::mask_key);
+        Ok(result)
     }
 
     /// Exchange an OAuth authorization code for tokens.
@@ -811,7 +819,8 @@ impl NativeAgentHandle {
                     }
                 }
             }
-            Ok(raw)
+            // Only {success, status} crosses back; the token body stays here.
+            Ok(auth::sanitize_exchange_result(&raw))
         })
     }
 

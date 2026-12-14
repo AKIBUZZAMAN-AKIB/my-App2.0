@@ -1457,7 +1457,8 @@ const NativeKit: any = {
     },
 
     // ── Auth (stored in the engine's auth-profiles.json) ──
-    getAuthToken: async (provider = 'anthropic') => { feature('agent'); requireNative(); return NativeAgent.getAuthToken({ provider }); },
+    // No method returns a raw key/token to JS: status is masked, refresh and
+    // OAuth exchange report success only. The engine reads keys internally.
     setAuthKey: async (key: string, provider = 'anthropic', authType = 'api_key', refresh?: string, expiresAt?: number) => {
       feature('agent'); requireNative();
       // The pinned 0.5.2 API stores key/provider/authType only. Never silently

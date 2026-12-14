@@ -221,6 +221,7 @@ pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Opti
 
 fn llm_client() -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(crate::runtime_config::credential_redirect_policy())
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
         .build()

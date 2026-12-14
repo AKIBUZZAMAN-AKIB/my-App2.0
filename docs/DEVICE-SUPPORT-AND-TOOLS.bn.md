@@ -58,7 +58,7 @@
 | Skill | `addSkill`, `updateSkill`, `removeSkill`, `listSkills`, `startSkill`, `endSkill` |
 | টুল-অনুমতি | `seedToolPermissions`, `setToolPermission`, `listToolPermissions`, `resetToolPermissions` |
 | MCP সার্ভার | `startMcp`, `restartMcp` |
-| লগইন/কী | `setAuthKey`, `getAuthToken`, `getAuthStatus`, `refreshToken`, `deleteAuth`, `exchangeOAuthCode` |
+| লগইন/কী | `setAuthKey`, `getAuthStatus` (masked), `refreshToken`, `deleteAuth`, `exchangeOAuthCode` |
 | অন্যান্য | `getModels`, `invokeTool` |
 
 ### খ) শেলের অন্যান্য ফিচার (২১টি — `app.config.json`-এ সব সক্রিয়)

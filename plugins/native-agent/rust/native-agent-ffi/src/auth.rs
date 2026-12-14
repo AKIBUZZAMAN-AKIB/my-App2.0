@@ -48,7 +48,7 @@ impl Default for AuthProfiles {
 }
 
 /// Mask a secret for display: first 7 and last 4 *characters*, never bytes.
-fn mask_key(key: &str) -> String {
+pub(crate) fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() > 11 {
         let head: String = chars[..7].iter().collect();
@@ -279,12 +279,58 @@ pub fn persist_oauth_tokens(
     save_profiles(path, &profiles)
 }
 
+/// An OAuth token endpoint must be https with a host and no embedded
+/// credentials — the request body carries the authorization code and often
+/// a client secret, so there is no local/http exception here.
+pub fn validate_token_url(raw: &str) -> Result<(), NativeAgentError> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| NativeAgentError::Auth {
+        msg: "OAuth token URL is not a valid URL".to_string(),
+    })?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(NativeAgentError::Auth {
+            msg: "OAuth token URL must be an https URL with a host and no credentials".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The only part of an exchange result that may cross back to JS: whether it
+/// worked and the HTTP status. Tokens are persisted in the engine
+/// (`persist_oauth_tokens`); the raw provider body never leaves it.
+pub fn sanitize_exchange_result(raw: &str) -> String {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(raw).ok();
+    let success = parsed
+        .as_ref()
+        .and_then(|v| v.get("success"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut out = serde_json::json!({ "success": success });
+    if let Some(status) = parsed
+        .as_ref()
+        .and_then(|v| v.get("status"))
+        .and_then(|v| v.as_u64())
+    {
+        out["status"] = serde_json::json!(status);
+    }
+    out.to_string()
+}
+
 pub async fn exchange_oauth_code(
     token_url: &str,
     body_json: &str,
     content_type: Option<&str>,
 ) -> Result<String, NativeAgentError> {
-    let client = reqwest::Client::new();
+    validate_token_url(token_url)?;
+    // No redirects: a token endpoint that redirects would carry the code and
+    // client secret to wherever it points.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let ct = content_type.unwrap_or("application/json");
 
     let request = if ct.contains("x-www-form-urlencoded") {
@@ -379,7 +425,12 @@ pub async fn refresh_oauth_token(
         ("refresh_token", refresh_token.as_str()),
     ];
 
-    let response = reqwest::Client::new()
+    // No redirects: the body carries the refresh token.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
+    let response = client
         .post("https://console.anthropic.com/v1/oauth/token")
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
@@ -593,6 +644,38 @@ mod mask_tests {
             let out = mask_key(key);
             assert!(out.contains("***"), "{key} -> {out}");
         }
+    }
+
+    #[test]
+    fn oauth_token_url_must_be_https() {
+        assert!(validate_token_url("https://console.anthropic.com/v1/oauth/token").is_ok());
+        for bad in [
+            "http://console.anthropic.com/v1/oauth/token",
+            "http://127.0.0.1:8080/token",
+            "https://user:pass@example.com/token",
+            "file:///etc/passwd",
+            "not a url",
+        ] {
+            assert!(validate_token_url(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn exchange_result_returned_to_js_carries_no_tokens() {
+        let raw = serde_json::json!({
+            "success": true, "status": 200,
+            "data": { "access_token": "a-secret", "refresh_token": "r-secret" }
+        })
+        .to_string();
+        let out = sanitize_exchange_result(&raw);
+        assert!(!out.contains("a-secret") && !out.contains("r-secret"), "{out}");
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["success"], true);
+        assert_eq!(parsed["status"], 200);
+        assert!(parsed.get("data").is_none());
+        // Garbage in, honest failure out — never the raw body.
+        let out = sanitize_exchange_result("access_token=a-secret");
+        assert!(!out.contains("a-secret"), "{out}");
     }
 
     #[test]
