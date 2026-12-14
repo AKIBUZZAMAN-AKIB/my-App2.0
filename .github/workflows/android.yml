@@ -142,14 +142,22 @@ jobs:
         run: npm run ci:android
 
       # Every published build must be installable over the previous one, so the version code
-      # has to grow monotonically. The run number is monotonic for this repository.
+      # has to grow monotonically. The stamp derives from the release counter in
+      # app.config.json (the single version source, see docs/RELEASING.md):
+      #   stamped = versionCode * 100000 + run_number
+      # run_number only grows and stays far below 100000, and the counter only
+      # grows, so the stamp can never go backwards — unlike the old 100+run,
+      # which a recreated workflow (run numbers restart) could rewind below an
+      # already-published build. Local/store builds use the counter as-is.
       - name: Stamp a monotonic version code
         shell: bash
         env:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          version_code=$((100 + RUN_NUMBER))
+          node scripts/version.mjs check
+          counter="$(node -e "console.log(JSON.parse(require('fs').readFileSync('app.config.json','utf8')).app.versionCode)")"
+          version_code=$((counter * 100000 + RUN_NUMBER))
           sed -i -E "s/versionCode [0-9]+/versionCode ${version_code}/" android/app/build.gradle
           grep -n "versionCode\|versionName" android/app/build.gradle | head -3
           echo "MYAPP_VERSION_CODE=${version_code}" >> "$GITHUB_ENV"

@@ -202,6 +202,27 @@ impl TokenMeter {
         }
     }
 
+    /// Same meter as `for_model`, but never reads the process-global learned
+    /// calibration. For measurements that must be deterministic regardless of
+    /// what other code (or other tests, in any order) has recorded: the
+    /// factor is exactly the uncalibrated prior for the model.
+    pub fn for_model_uncalibrated(provider: &str, model: &str) -> Self {
+        let provider = provider.trim().to_ascii_lowercase();
+        let key = format!("{}/{}", provider, model.trim());
+        let (encoding, exact) = match openai_tokenizer(&provider, model) {
+            Some(enc) => (enc, true),
+            None => (Encoding::O200k, false),
+        };
+        Self {
+            encoding,
+            exact,
+            factor: if exact { 1.0 } else { UNKNOWN_TOKENIZER_PRIOR },
+            calibrated: false,
+            overhead: 0,
+            key,
+        }
+    }
+
     /// Raw BPE count of one string, before the factor.
     pub fn raw(&self, text: &str) -> usize {
         if text.is_empty() {
@@ -530,6 +551,20 @@ mod tests {
             "factor {}",
             learned.factor
         );
+    }
+
+    #[test]
+    fn uncalibrated_meter_ignores_recorded_calibration() {
+        // The schema-size gate measures with this meter; if it read the
+        // global calibration, the result would depend on test order.
+        let model = format!("uncalibrated-{}", uuid::Uuid::new_v4());
+        let m = TokenMeter::for_model("openrouter", &model);
+        m.record_usage(10_000, 5_000); // learn a ~0.5 ratio
+        assert!(TokenMeter::for_model("openrouter", &model).calibrated);
+        let fresh = TokenMeter::for_model_uncalibrated("openrouter", &model);
+        assert!(!fresh.calibrated);
+        assert_eq!(fresh.factor, UNKNOWN_TOKENIZER_PRIOR);
+        assert_eq!(fresh.request_overhead(), 0);
     }
 
     /// The real-provider run (Kilo, nemotron): provider counts for seven

@@ -1045,6 +1045,11 @@ interface NativeKitAPI {
     remove(key: string): Promise<void>;
     clear(): Promise<void>;
   };
+  /** Local crash diagnostics (host only; not exposed to mini-apps). */
+  diagnostics: {
+    getCrashLog(): Promise<{ exists: boolean; text: string; bytes: number }>;
+    clearCrashLog(): Promise<void>;
+  };
   sqlite: {
     open(name: string, options?: NativeKitSqliteOpenOptions): Promise<unknown>;
     execute(name: string, statements: string, transaction?: boolean): Promise<NativeKitSqliteChanges>;

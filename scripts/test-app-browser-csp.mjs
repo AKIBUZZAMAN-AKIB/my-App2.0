@@ -53,6 +53,9 @@ await build({
   platform: 'browser',
   target: ['chrome120'],
   logLevel: 'silent',
+  // Built-in page SKILL.md files are bundled as text, as in build-bridge.mjs;
+  // without this the bundle step fails before any CSP check runs.
+  loader: { '.md': 'text' },
 });
 
 const childScript = String.raw`
@@ -69,15 +72,17 @@ async function run(){
   try{const response=await fetch('https://127.0.0.1:9443/json');results.approvedFetch=response.ok&&(await response.json()).ok===true}catch{}
   try{await fetch('https://blocked.invalid/nope')}catch{results.blockedFetch=true}
   await new Promise(resolve=>{try{const workerUrl=URL.createObjectURL(new Blob(["postMessage('ok')"],{type:'text/javascript'}));const worker=new Worker(workerUrl);worker.onmessage=()=>{results.blobWorker=true;worker.terminate();URL.revokeObjectURL(workerUrl);resolve()};worker.onerror=()=>resolve();setTimeout(resolve,800)}catch{resolve()}});
-  try{const worker=new Worker("data:text/javascript,postMessage('bad')");worker.onerror=()=>{results.dataWorkerBlocked=true};setTimeout(()=>worker.terminate(),500)}catch{results.dataWorkerBlocked=true}
+  await new Promise(resolve=>{try{const worker=new Worker("data:text/javascript,postMessage('bad')");worker.onerror=()=>{results.dataWorkerBlocked=true;worker.terminate();resolve()};worker.onmessage=()=>{worker.terminate();resolve()};setTimeout(()=>{worker.terminate();resolve()},800)}catch{results.dataWorkerBlocked=true;resolve()}});
   await new Promise(resolve=>{try{const socket=new WebSocket('wss://127.0.0.1:9443/socket');socket.onmessage=event=>{results.approvedWebSocket=event.data==='approved';socket.close();resolve()};socket.onerror=()=>resolve();setTimeout(resolve,1000)}catch{resolve()}});
   try{const blocked=new WebSocket('wss://blocked.invalid/socket');blocked.onerror=()=>{results.blockedWebSocket=true};setTimeout(()=>blocked.close(),500)}catch{results.blockedWebSocket=true}
   const remote=document.createElement('script');remote.src='https://127.0.0.1:9443/evil.js';document.body.append(remote);
   const form=document.createElement('form');form.action='https://127.0.0.1:9443/form';form.method='post';document.body.append(form);results.formAttempted=true;try{form.submit()}catch{}
   results.nativeKitFacade=!!window.NativeKit&&NativeKit.appIdentity?.id==='browser.csp.test'&&await NativeKit.ready()===NativeKit;
-  try{const value=await NativeKit.haptics.impact('LIGHT');results.allowOnceCall=value?.style==='LIGHT'}catch{}
-  try{const value=await NativeKit.haptics.notification('SUCCESS');results.allowAlwaysCall=value?.type==='SUCCESS'}catch{}
-  try{const value=await NativeKit.haptics.notification('WARNING');results.storedAllowCall=value?.type==='WARNING'}catch{}
+  // Brokered haptics resolve void; that the call reached the trusted
+  // implementation with the right argument is asserted via nativeCalls.
+  try{await NativeKit.haptics.impact('LIGHT');results.allowOnceCall=true}catch{}
+  try{await NativeKit.haptics.notification('SUCCESS');results.allowAlwaysCall=true}catch{}
+  try{await NativeKit.haptics.notification('WARNING');results.storedAllowCall=true}catch{}
   try{await NativeKit.haptics.vibrate(101)}catch(error){results.blockOnceCall=error?.code==='POLICY_BLOCKED_ONCE'}
   try{await NativeKit.haptics.vibrate(102)}catch(error){results.blockAlwaysCall=error?.code==='POLICY_BLOCKED_ALWAYS'}
   try{await NativeKit.haptics.vibrate(103)}catch(error){results.storedBlockCall=error?.code==='POLICY_DENIED'}
@@ -91,7 +96,7 @@ const packageHtmlJson = JSON.stringify(indexHtml).replaceAll('</script', '<\\/sc
 const parentHtml = `<!doctype html><html><head><meta charset="utf-8"><title>NativeKit CSP browser test</title><script src="/app-browser.js"></script></head><body><main id="target"></main><script>
 (async()=>{
   document.documentElement.dataset.stage='started';
-  const config={enabled:true,maxApps:4,maxPackageBytes:1048576,maxFiles:32,auditLogLimit:100,maxRequestsPerMinute:100,defaultCapabilities:[],permissionPrompts:{enabled:true,requestTimeoutMs:10000,requestedCapabilityDefault:'ask',unrequestedCapabilityDefault:'block'},allowDirectWebNetwork:true,urlMode:{enabled:true,allowedHosts:['127.0.0.1:9443']},renderer:'iframe',isolated:{enabled:false,stageChunkBytes:65536,androidMinApi:28,hangTerminationDelayMs:4000}};
+  const config={enabled:true,maxApps:4,maxPackageBytes:1048576,maxFiles:32,auditLogLimit:100,rateLimits:{defaultTier:'medium',tiers:{userVisible:{perMinute:600,burst:60}}},defaultCapabilities:[],permissionPrompts:{enabled:true,requestTimeoutMs:10000,requestedCapabilityDefault:'ask',unrequestedCapabilityDefault:'block'},allowDirectWebNetwork:true,urlMode:{enabled:true,allowedHosts:['127.0.0.1:9443']},renderer:'iframe',isolated:{enabled:false,stageChunkBytes:65536,androidMinApi:28,hangTerminationDelayMs:4000}};
   const nativeCalls=[];
   const nativeKit={isNative:false,config:{features:{haptics:true}},haptics:{impact:async style=>{nativeCalls.push(['impact',style]);return{style}},notification:async type=>{nativeCalls.push(['notification',type]);return{type}},vibrate:async duration=>{nativeCalls.push(['vibrate',duration]);return{duration}}}};
   const browser=NativeKitAppBrowserModule.createAppBrowser(nativeKit,config);
@@ -112,7 +117,7 @@ const parentHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Nati
     {path:'index.html',data:${packageHtmlJson}},
     {path:'classic.js',data:"window.results.classicScript=true"},
     {path:'module.js',data:"window.results.moduleScript=true"}
-  ],manifest:{id:'browser.csp.test',name:'Browser CSP Test',entry:'index.html',requestedCapabilities:['haptics'],allowedHosts:['127.0.0.1:9443']}});
+  ],manifest:{id:'browser.csp.test',name:'Browser CSP Test',entry:'index.html',requestedCapabilities:['haptics'],allowedHosts:['127.0.0.1:9443'],networkMode:'hosts'}});
   document.documentElement.dataset.stage='installed';
   const session=await browser.launch('browser.csp.test',document.getElementById('target'));
   document.documentElement.dataset.stage='launched';
@@ -177,6 +182,9 @@ const port = httpServer.address().port;
 try {
   const child = spawn(chrome, [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-proxy-server',
+    // Fresh profile per run: IndexedDB holds the app policy, and a reused
+    // profile silently replays the previous run's decisions/network mode.
+    `--user-data-dir=${path.join(temp, 'chrome-profile')}`,
     '--ignore-certificate-errors', '--disable-background-networking', '--remote-debugging-port=0', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';

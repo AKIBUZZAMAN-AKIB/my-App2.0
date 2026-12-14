@@ -22,6 +22,8 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         CAPPluginMethod(name: "secureGet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secureRemove", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secureClear", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCrashLog", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearCrashLog", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "startBackgroundLocation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopBackgroundLocation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getBackgroundLocationStatus", returnType: CAPPluginReturnPromise),
@@ -197,6 +199,39 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         do { try secureStore.clear(); call.resolve() } catch { call.reject("Secure storage clear failed", nil, error) }
     }
 
+    public override func load() {
+        NativeKitCrashLog.install()
+    }
+
+    /// Local crash-log export, mirroring Android (audit F11 + Batch E):
+    /// reads only the internal nk_crash.log (+ rotated .1), caps the text
+    /// and re-applies redaction. Nothing is sent anywhere; the user copies
+    /// or downloads it from Settings and chooses where it goes.
+    @objc func getCrashLog(_ call: CAPPluginCall) {
+        var text = ""
+        var bytes = 0
+        for name in ["nk_crash.log.1", "nk_crash.log"] {
+            guard let url = NativeKitCrashLog.fileURL(name),
+                  let data = try? Data(contentsOf: url) else { continue }
+            bytes += data.count
+            text += String(decoding: data, as: UTF8.self)
+        }
+        text = NativeKitCrashLog.redact(text)
+        if text.count > NativeKitCrashLog.maxBytes {
+            text = String(text.suffix(NativeKitCrashLog.maxBytes))
+        }
+        call.resolve(["exists": bytes > 0, "text": text, "bytes": bytes])
+    }
+
+    @objc func clearCrashLog(_ call: CAPPluginCall) {
+        for name in ["nk_crash.log.1", "nk_crash.log"] {
+            if let url = NativeKitCrashLog.fileURL(name) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        call.resolve()
+    }
+
     @objc func startBackgroundLocation(_ call: CAPPluginCall) {
         let manager = locationManager ?? CLLocationManager()
         locationManager = manager
@@ -293,5 +328,78 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
     deinit {
         for (_, handle) in streams { handle.session.invalidateAndCancel() }
         locationManager?.stopUpdatingLocation()
+    }
+}
+
+/// Internal, capped, redacted crash log — the iOS counterpart of Android
+/// MainActivity.installCrashLogger (audit F11). Writes only inside the app
+/// sandbox (Application Support), rotates at 256 KB, redacts URLs, paths
+/// and secret-looking values before writing, and chains to the previous
+/// handler so normal crash reporting still runs. Export is user-initiated
+/// via getCrashLog; nothing leaves the device from here.
+enum NativeKitCrashLog {
+    static let maxBytes = 256 * 1024
+    private static var previous: (@convention(c) (NSException) -> Void)?
+
+    static func fileURL(_ name: String) -> URL? {
+        FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent(name)
+    }
+
+    static func install() {
+        previous = NSGetUncaughtExceptionHandler()
+        NSSetUncaughtExceptionHandler { exception in
+            NativeKitCrashLog.append(exception)
+            NativeKitCrashLog.previous?(exception)
+        }
+    }
+
+    static func redact(_ text: String) -> String {
+        var out = text
+        let rules: [(String, String)] = [
+            (#"https?://\S+"#, "<url>"),
+            (#"(/private)?/var/\S+"#, "<path>"),
+            (#"/Users/\S+"#, "<path>"),
+            (#"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+"#, "$1=<redacted>"),
+        ]
+        for (pattern, replacement) in rules {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                out = regex.stringByReplacingMatches(
+                    in: out,
+                    range: NSRange(out.startIndex..., in: out),
+                    withTemplate: replacement
+                )
+            }
+        }
+        return out
+    }
+
+    private static func append(_ exception: NSException) {
+        guard let url = fileURL("nk_crash.log") else { return }
+        let entry = redact(
+            "=== NativeKit crash \(Date()) ===\n"
+                + "\(exception.name.rawValue): \(exception.reason ?? "")\n"
+                + exception.callStackSymbols.joined(separator: "\n")
+                + "\n\n"
+        )
+        let fm = FileManager.default
+        try? fm.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil,
+           size > maxBytes, let rotated = fileURL("nk_crash.log.1") {
+            try? fm.removeItem(at: rotated)
+            try? fm.moveItem(at: url, to: rotated)
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(entry.utf8))
+            try? handle.close()
+        } else {
+            try? Data(entry.utf8).write(to: url)
+        }
     }
 }

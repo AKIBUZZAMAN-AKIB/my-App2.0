@@ -1066,6 +1066,14 @@ const NativeKit: any = {
     remove: (key: string) => { feature('secureStorage'); return NativeKitCustom.secureRemove({ key }); },
     clear: () => { feature('secureStorage'); return NativeKitCustom.secureClear(); },
   },
+  // Local crash diagnostics: the native side keeps a capped, redacted
+  // crash log inside the app sandbox. Export is user-initiated only
+  // (Settings → General); nothing is sent anywhere from here.
+  diagnostics: {
+    getCrashLog: (): Promise<{ exists: boolean; text: string; bytes: number }> =>
+      NativeKitCustom.getCrashLog(),
+    clearCrashLog: (): Promise<void> => NativeKitCustom.clearCrashLog(),
+  },
   sqlite: {
     open: openDatabase,
     execute: async (name: string, statements: string, transaction = true) => (await openDatabase(name)).execute(statements, transaction),

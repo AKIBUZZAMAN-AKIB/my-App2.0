@@ -17,7 +17,7 @@ uniffi = { version = "0.28", features = ["tokio", "cli"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util", "net"] }
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -45,3 +45,7 @@ libgit2 = ["dep:git2"]
 opt-level = "z"
 lto = "thin"
 strip = true
+# Explicit, not default-by-accident: the FFI boundary relies on catch_unwind
+# (lib.rs, agent_loop.rs) so a Rust panic becomes an error instead of
+# aborting the host app. panic = "abort" would silently break that.
+panic = "unwind"

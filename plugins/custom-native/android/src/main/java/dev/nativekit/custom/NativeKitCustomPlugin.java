@@ -634,6 +634,55 @@ public class NativeKitCustomPlugin extends Plugin {
     @PluginMethod public void secureRemove(PluginCall call) { String key = required(call, "key"); if (key != null) { secureStore.remove(key); call.resolve(); } }
     @PluginMethod public void secureClear(PluginCall call) { secureStore.clear(); call.resolve(); }
 
+    // Local crash-log export (audit F11 + Batch E). MainActivity's crash
+    // logger writes redacted stack traces to internal filesDir/nk_crash.log
+    // (rotated to nk_crash.log.1). This reads only those two files, caps the
+    // returned text, and re-applies the same redaction before handing it to
+    // JS, so the user can copy/download it from Settings. Nothing is sent
+    // anywhere by this code; where the text goes is the user's choice.
+    private static String redactCrashText(String text) {
+        if (text == null) return "";
+        String out = text.replaceAll("https?://\\S+", "<url>");
+        out = out.replaceAll("/data/\\S+", "<path>");
+        out = out.replaceAll("/storage/\\S+", "<path>");
+        out = out.replaceAll("(?i)(api[_-]?key|token|secret|password|authorization)\\s*[:=]\\s*\\S+", "$1=<redacted>");
+        return out;
+    }
+
+    @PluginMethod public void getCrashLog(PluginCall call) {
+        try {
+            java.io.File dir = getContext().getFilesDir();
+            StringBuilder sb = new StringBuilder();
+            long bytes = 0;
+            for (String name : new String[] { "nk_crash.log.1", "nk_crash.log" }) {
+                java.io.File f = new java.io.File(dir, name);
+                if (!f.isFile()) continue;
+                bytes += f.length();
+                sb.append(new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8));
+            }
+            String text = redactCrashText(sb.toString());
+            final int maxChars = 256 * 1024;
+            if (text.length() > maxChars) text = text.substring(text.length() - maxChars);
+            JSObject result = new JSObject();
+            result.put("exists", bytes > 0);
+            result.put("text", text);
+            result.put("bytes", bytes);
+            call.resolve(result);
+        } catch (Exception error) { call.reject("Crash log read failed", error); }
+    }
+
+    @PluginMethod public void clearCrashLog(PluginCall call) {
+        try {
+            java.io.File dir = getContext().getFilesDir();
+            for (String name : new String[] { "nk_crash.log.1", "nk_crash.log" }) {
+                java.io.File f = new java.io.File(dir, name);
+                if (f.exists()) f.delete();
+            }
+            call.resolve();
+        } catch (Exception error) { call.reject("Crash log clear failed", error); }
+    }
+
     @PluginMethod public void startBackgroundLocation(PluginCall call) {
         boolean foreground = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;

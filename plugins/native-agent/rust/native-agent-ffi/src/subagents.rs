@@ -2147,47 +2147,47 @@ impl SubagentManager {
         vec![
             def(
                 TOOL_SPAWN,
-                "Delegate a self-contained task to a sub-agent: a separate agent with a fresh context, its own memory and a subset of your tools. Use it for independent multi-step work (searching or reading many files, a focused change in one area, a review) or to run several independent tasks in parallel. The sub-agent cannot see this conversation or ask the user anything, so `task` must be a complete brief: the goal, relevant paths and facts, constraints, and what the final report must contain. It returns one final report. With wait=true (default) this call blocks until the report is ready. With wait=false it returns an id at once: start several, then call list_subagents with wait=true to collect the reports.",
+                "Delegate a self-contained task to a sub-agent: a separate agent with fresh context, its own memory and a subset of your tools. Use for independent multi-step work, or several tasks in parallel. It cannot see this conversation or ask the user, so `task` must be a complete brief: goal, paths, facts, constraints, and what the final report must contain. wait=true (default) blocks until the report is ready; wait=false returns an id at once — start several, then collect with list_subagents wait=true.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "task": {"type": "string", "description": "With `tasks`: the shared goal and context every one of them gets above its own part. Otherwise: Complete, self-contained brief: goal, context, constraints, and the shape of the report you want back."},
+                        "task": {"type": "string", "description": "With `tasks`: shared goal/context each one gets above its own part. Otherwise: the complete brief — goal, context, constraints, report shape."},
                         "name": {"type": "string", "description": "Short handle such as 'researcher' or 'test-fixer'. Sub-agents with the same name share a memory store."},
                         "role": {"type": "string", "description": "One line describing the sub-agent's role or expertise."},
                         "system_prompt": {"type": "string", "description": "Optional extra instructions for how it should work."},
-                        "tools": {"type": "array", "items": {"type": "string"}, "description": "Tool names it may use; must be tools you have. Default: all of your tools except UI tools. Give only what it needs."},
+                        "tools": {"type": "array", "items": {"type": "string"}, "description": "Tool names it may use (must be yours). Default: all except UI tools. Give only what it needs."},
                         "model": {"type": "string", "description": "Optional model id. Default: the same model as you."},
                         "provider": {"type": "string", "description": "Optional provider id for `model`. Default: your provider."},
-                        "token_budget": {"type": "integer", "minimum": 0, "description": "Optional cap on total tokens (input + output, all steps; every step resends its context) before it is stopped. Omit or 0 for no cap: like you, its context then stays within its model's real context window through auto-compaction."},
+                        "token_budget": {"type": "integer", "minimum": 0, "description": "Optional cap on total tokens (input + output, all steps) before it is stopped. Omit or 0 for no cap (auto-compaction keeps it in its model's window)."},
                         "max_steps": {"type": "integer", "minimum": 1, "description": "Maximum model calls."},
                         "memory": {"type": "string", "enum": ["private", "read_parent", "shared"], "description": "private: own memory (same name in this chat shares it). read_parent: own, plus read main. shared: read/write main."},
                         "wait": {"type": "boolean", "description": "true (default): wait for the report. false: run in the background and return its id."},
-                        "priority": {"type": "integer", "description": "Queue priority -10..10 (default 0). When the parallel limit is reached, new sub-agents wait in a queue; higher priority starts first."},
-                        "reuse": {"description": "Continue an earlier sub-agent instead of starting a new one: its id or name, or true to reuse the latest one with this `name`. It keeps its chat history and memory, gets `task` as its next message, and follows your current tools and limits. If none matches, a new one starts.", "anyOf": [{"type": "string"}, {"type": "boolean"}]},
+                        "priority": {"type": "integer", "description": "Queue priority -10..10 (default 0); higher starts first when the parallel limit is reached."},
+                        "reuse": {"description": "Continue an earlier sub-agent: its id or name, or true for the latest with this `name`. Keeps history and memory; `task` is its next message. No match: a new one starts.", "anyOf": [{"type": "string"}, {"type": "boolean"}]},
                         "title": {"type": "string", "description": "Short human title shown to the user, e.g. 'Find the CSE 201 syllabus'."},
                         "description": {"type": "string", "description": "One or two sentences for the user on what it does and why."},
                         "template": {"type": "string", "description": "Name of a saved sub-agent template to start from; your other fields override it."},
                         "hidden_from": {"type": "array", "items": {"type": "string"}, "description": "Ids or names of other sub-agents that must not see or message it."},
                         "can_message": {"type": "array", "items": {"type": "string"}, "description": "Ids or names it may message with message_peer (mesh/ring topologies). Default: whatever the topology allows."},
-                        "context": {"type": "string", "enum": ["fresh", "fork"], "description": "fresh (default): it sees only your brief. fork: it also gets the recent messages of your conversation, for work that needs what was already said."},
-                        "after": {"type": "array", "items": {"type": "string"}, "description": "Ids or names of sub-agents it must wait for. It starts when they all finish and gets their reports with its brief; if one fails it is cancelled."},
-                        "handoff": {"type": "boolean", "description": "true: hand the answer over. Its report is your reply to the user, word for word; you add nothing and call no more tools this turn."},
-                        "tasks": {"type": "array", "description": "Start several sub-agents in one call instead of one. Each item is a brief (string) or an object with the same fields as this tool (task, name, title, model, tools, ...); fields given outside `tasks` apply to all of them.", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
-                        "mode": {"type": "string", "enum": ["parallel", "pipeline", "race", "review", "gather"], "description": "With `tasks`: parallel (default) runs them at once (fan-out) and returns every report; gather runs every brief but the last at once, then the last agent combines all their reports and you get only its one report (fan-out/gather, saves your context); pipeline runs them one after another, each getting the previous report; race runs them at once, keeps the first that finishes and stops the rest; review takes two briefs, a worker then a reviewer: the reviewer checks the work and its feedback goes back to the worker until it approves or `rounds` run out."},
+                        "context": {"type": "string", "enum": ["fresh", "fork"], "description": "fresh (default): only your brief. fork: also recent messages of this conversation."},
+                        "after": {"type": "array", "items": {"type": "string"}, "description": "Ids/names it must wait for; starts when all finish, with their reports in its brief. One fails: it is cancelled."},
+                        "handoff": {"type": "boolean", "description": "true: its report is your reply to the user, word for word; add nothing, call no more tools."},
+                        "tasks": {"type": "array", "description": "Start several sub-agents in one call. Each item: a brief string, or an object with this tool's fields (task, name, title, model, tools, ...). Fields outside `tasks` apply to all.", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
+                        "mode": {"type": "string", "enum": ["parallel", "pipeline", "race", "review", "gather"], "description": "With `tasks`: parallel (default) all at once, every report returned; gather: all but the last at once, the last combines their reports into the only one you get; pipeline: one after another, each gets the previous report; race: first to finish wins, rest stopped; review: two briefs, worker then reviewer, feedback loops until approval or `rounds` run out."},
                         "rounds": {"type": "integer", "minimum": 1, "maximum": 5, "description": "With mode review: most review rounds (default 3)."},
-                        "topology": {"type": "string", "enum": ["tree", "star", "mesh", "ring", "chain", "bus", "hierarchical", "swarm", "custom"], "description": "Who it (or the batch) may message: tree up/down, star via hub, mesh anyone, ring/chain neighbours, bus topics+blackboard, hierarchical sub-teams, swarm decentralised, custom user edges. Default: yours, else the chat's."},
+                        "topology": {"type": "string", "enum": ["tree", "star", "mesh", "ring", "chain", "bus", "hierarchical", "swarm", "custom"], "description": "Who it may message: tree up/down, star via hub, mesh anyone, ring/chain neighbours, bus topics+blackboard, hierarchical sub-teams, swarm decentralised, custom edges. Default: yours, else the chat's."},
                         "hub": {"description": "With `tasks`: index or name of the star hub / hierarchical lead.", "anyOf": [{"type": "integer"}, {"type": "string"}]},
                         "comms_role": {"type": "string", "enum": ["hub", "lead", "member"]},
-                        "lifetime": {"type": "string", "enum": ["temp", "reusable", "standby"], "description": "reusable (default): kept until the user deletes it; reuse it later by name. temp: deleted automatically once you have its report (one-off work). standby: kept for reuse, deleted after it has been idle for `ttl_secs`."},
+                        "lifetime": {"type": "string", "enum": ["temp", "reusable", "standby"], "description": "reusable (default): kept until the user deletes it. temp: deleted once you have its report. standby: kept, deleted after `ttl_secs` idle."},
                         "ttl_secs": {"type": "integer", "minimum": 300, "maximum": 2592000, "description": "With lifetime standby: idle seconds before it is deleted. Default: the user's setting (24 hours)."},
-                        "render_in_chat": {"type": "boolean", "description": "true: its final answer is shown to the user in the chat as its own message, and you get it as a context tree note instead of the full text. Use for an answer the user should read as written."}
+                        "render_in_chat": {"type": "boolean", "description": "true: its final answer is shown to the user as its own message; you get a context-tree note instead of the full text."}
                     },
                     "required": ["task"]
                 }),
             ),
             def(
                 TOOL_LIST,
-                "List or find the sub-agents you started in this chat, newest first, with status, steps, runs and token use. They persist across turns and app restarts, so use this to find one to reuse. With wait=true, block until the given sub-agents (default: all of yours that are running) finish, then return their final reports.",
+                "List/find sub-agents you started in this chat, newest first: status, steps, runs, token use. They persist across turns and restarts — find one here to reuse. wait=true blocks until the given ones (default: all running) finish, then returns their reports.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -7174,7 +7174,12 @@ mod tests {
     /// in the swarm tools a sub-agent only gets when its topology needs them.
     #[test]
     fn subagent_tool_schemas_stay_compact() {
-        let meter = crate::tokens::TokenMeter::for_model("openrouter", "openrouter/free");
+        // Uncalibrated on purpose: the learned calibration is process-global,
+        // so measuring through it made this test order-dependent (targeted
+        // run 2368 > cap, full suite green after other tests recorded usage
+        // for the same model). The cap is against the fixed prior instead.
+        let meter =
+            crate::tokens::TokenMeter::for_model_uncalibrated("openrouter", "openrouter/free");
         let cost = meter.tools(&SubagentManager::tool_definitions());
         eprintln!("subagent tool schema tokens: {cost}");
         assert!(

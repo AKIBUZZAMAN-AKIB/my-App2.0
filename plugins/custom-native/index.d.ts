@@ -23,6 +23,9 @@ export interface NativeKitCustomPlugin extends Plugin {
   secureGet(options: { key: string }): Promise<{ value: string | null }>;
   secureRemove(options: { key: string }): Promise<void>;
   secureClear(): Promise<void>;
+  /** Internal, capped, redacted crash log (nk_crash.log) for user-initiated export. Local only. */
+  getCrashLog(): Promise<{ exists: boolean; text: string; bytes: number }>;
+  clearCrashLog(): Promise<void>;
   startBackgroundLocation(options: Record<string, any>): Promise<Record<string, any>>;
   stopBackgroundLocation(): Promise<void>;
   getBackgroundLocationStatus(): Promise<Record<string, any>>;

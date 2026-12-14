@@ -142,7 +142,7 @@ impl SubagentManager {
         // between the read and the write was overwritten by the stale
         // list. write_branches/archive_branch re-enter the same lock.
         let path = self.branches_path(id);
-        let (chosen, turn) = crate::json_store::with_path_lock(&path, || {
+        let turn = crate::json_store::with_path_lock(&path, || {
             let mut list = self.branches(id);
             let pos = list
                 .iter()
@@ -188,7 +188,7 @@ impl SubagentManager {
             let mut list = self.branches(id);
             list.retain(|b| b.id != branch_id);
             self.write_branches(id, &list);
-            Ok::<_, String>((chosen, turn))
+            Ok::<_, String>(turn)
         })?;
         self.append_log(
             id,

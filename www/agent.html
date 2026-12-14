@@ -12724,6 +12724,18 @@ class App {
       const n = chat.native;
       const logCount = h('span', null, String(eventLog.entries.length));
       const keys = (...names) => names.map((k) => h('kbd', null, k));
+      // Crash log export: local only. The native side keeps a capped,
+      // redacted log in the app sandbox; these buttons copy/download/clear
+      // it. Nothing is sent anywhere — the user chooses where it goes.
+      const crashLogText = async () => {
+        const diag = nativeKit()?.diagnostics;
+        if (!diag?.getCrashLog) { toast('The crash log is only available inside the app.', { type: 'error' }); return null; }
+        try {
+          const log = await diag.getCrashLog();
+          if (!log?.exists || !log.text) { toast('No crashes recorded on this device.'); return null; }
+          return log.text;
+        } catch { toast('Could not read the crash log.', { type: 'error' }); return null; }
+      };
       return h('div', { class: 'settings-section' },
         h('div', { class: 'field' }, h('p', { class: 'field-label' }, 'Theme'), themeGroup),
         field('Sending messages', submit),
@@ -12734,6 +12746,12 @@ class App {
           h('p', { class: 'field-hint' }, `${n.phase === 'ready' ? 'Connected' : n.phase === 'unavailable' ? 'Not available (open this inside the app)' : n.phase === 'starting' ? 'Starting' : 'Error'}${n.abi ? ` · ABI ${n.abi}` : ''}${n.phase !== 'ready' && n.message ? ` · ${n.message}` : ''}`)),
         h('div', { class: 'field-label-row' }, h('p', { class: 'field-hint' }, 'Event log entries on this device: ', logCount),
           h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { eventLog.clear(); logCount.textContent = '0'; toast('Event log cleared.', { type: 'success' }); } }, icon('trash'), 'Clear log')),
+        h('div', { class: 'field' }, h('p', { class: 'field-label' }, 'Crash log'),
+          h('p', { class: 'field-hint' }, 'If the app crashes, a short report is kept on this device. Links, file paths and passwords are removed before saving, and nothing is sent anywhere — you choose where to paste or save it.'),
+          h('div', { class: 'field-label-row' },
+            h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { const text = await crashLogText(); if (text) toast(await copyText(text) ? 'Crash log copied.' : "Couldn't copy to the clipboard.", { type: 'success' }); } }, icon('copy'), 'Copy crash log'),
+            h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { const text = await crashLogText(); if (text && downloadText('crash-log.txt', text, 'text/plain')) toast('Crash log downloaded.', { type: 'success' }); } }, icon('download'), 'Download crash log'),
+            h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { const diag = nativeKit()?.diagnostics; if (!diag?.clearCrashLog) { toast('The crash log is only available inside the app.', { type: 'error' }); return; } try { await diag.clearCrashLog(); toast('Crash log cleared.', { type: 'success' }); } catch { toast('Could not clear the crash log.', { type: 'error' }); } } }, icon('trash'), 'Clear crash log'))),
         h('div', { class: 'divider' }),
         h('div', { class: 'field' }, h('p', { class: 'field-label' }, 'Keyboard shortcuts'),
           h('dl', { class: 'shortcut-list' },
