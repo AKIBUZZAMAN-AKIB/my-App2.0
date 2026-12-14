@@ -128,6 +128,16 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
     private var _handle: NativeAgentHandle?
     private let handleLock = NSLock()
 
+    /// Serialises initialize()/initWorkspace() and remembers the paths the
+    /// engine was started with: a second initialize with the SAME paths is a
+    /// no-op only while a handle exists (WebView reload) — initWorkspace()
+    /// alone records the paths without creating an engine, so initialize()
+    /// must still create one. With DIFFERENT paths it is refused — JS must
+    /// not relocate the DB/auth/workspace under a running engine or poison
+    /// the persisted config path for the next cold start.
+    private let initLock = NSLock()
+    private var initializedPaths: [String]?
+
     private var handle: NativeAgentHandle? {
         get {
             handleLock.lock()
@@ -143,26 +153,75 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // ── Helper ──────────────────────────────────────────────────────────────
 
-    /// Resolves a `files://` prefixed path to an absolute iOS path
-    /// under the app's Library directory to match the app workspace root.
-    private func resolvePath(_ path: String) -> String {
-        if path.hasPrefix("files://") {
-            let relative = String(path.dropFirst("files://".count))
-            let base = FileManager.default
-                .urls(for: .libraryDirectory, in: .userDomainMask)
-                .first!
-                .path
-            let resolved = (base as NSString).appendingPathComponent(relative)
-            // Ensure parent directory exists
-            let parentDir = (resolved as NSString).deletingLastPathComponent
-            try? FileManager.default.createDirectory(
-                atPath: parentDir,
-                withIntermediateDirectories: true,
-                attributes: nil
-            )
-            return resolved
+    /// JS may only name paths inside the app's own agent directory, as
+    /// `files://agent/...` under Library. Anything else — an absolute path,
+    /// `..` escaping the container, a sibling directory, or a symlink
+    /// pointing out — is refused here at the native boundary, not trusted
+    /// to the caller. Standardisation + symlink resolution happen before
+    /// the containment check, so spelling tricks do not slip past it.
+    private func resolvePath(_ path: String) throws -> String {
+        func refuse(_ message: String) -> NSError {
+            NSError(domain: "NativeAgentPlugin", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
         }
-        return path
+        guard path.hasPrefix("files://") else {
+            throw refuse("NativeAgent paths must be files:// paths inside the app sandbox")
+        }
+        let relative = String(path.dropFirst("files://".count))
+        guard !relative.isEmpty, !relative.contains("\\"), !relative.contains("\0") else {
+            throw refuse("NativeAgent path is not a valid sandbox-relative path")
+        }
+        let base = FileManager.default
+            .urls(for: .libraryDirectory, in: .userDomainMask)
+            .first!
+        let agentRoot = base.appendingPathComponent("agent", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = base.appendingPathComponent(relative)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        guard resolved.path == agentRoot.path
+                || resolved.path.hasPrefix(agentRoot.path + "/") else {
+            throw refuse("NativeAgent path escapes the agent directory")
+        }
+        // Ensure parent directory exists
+        try? FileManager.default.createDirectory(
+            at: resolved.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: nil
+        )
+        return resolved.path
+    }
+
+    /// Cross-path guard for initialize()/initWorkspace(), on already-resolved
+    /// (standardised, inside agent/) paths. The workspace is agent-writable,
+    /// so it must be a strict subdirectory of agent/ — workspace == agent/
+    /// would put the auth store and database inside it — and neither the db
+    /// nor the auth path may live inside the workspace. All three distinct.
+    /// Every comparison is case-folded: APFS is case-insensitive, so
+    /// workspace=agent/Workspace with auth=agent/workspace/auth.json would
+    /// otherwise pass each check while naming the same directory.
+    private func validateInitPaths(_ paths: [String]) throws {
+        func refuse(_ message: String) -> NSError {
+            NSError(domain: "NativeAgentPlugin", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        let db = paths[0].lowercased()
+        let workspace = paths[1].lowercased()
+        let auth = paths[2].lowercased()
+        guard Set([db, workspace, auth]).count == 3 else {
+            throw refuse("NativeAgent db, workspace and auth paths must be different")
+        }
+        let base = FileManager.default
+            .urls(for: .libraryDirectory, in: .userDomainMask)
+            .first!
+        let agentRoot = base.appendingPathComponent("agent", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        guard workspace != agentRoot else {
+            throw refuse("NativeAgent workspace must be a subdirectory of the agent directory")
+        }
+        guard db != workspace, !db.hasPrefix(workspace + "/") else {
+            throw refuse("NativeAgent db path must not be inside the workspace")
+        }
+        guard auth != workspace, !auth.hasPrefix(workspace + "/") else {
+            throw refuse("NativeAgent auth path must not be inside the workspace")
+        }
     }
 
     private func resolveConfigPath(workspacePath: String) -> String {
@@ -204,17 +263,29 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [self] in
+            self.initLock.lock()
+            defer { self.initLock.unlock() }
             do {
-                let resolvedDb = self.resolvePath(dbPath)
-                let resolvedAuth = self.resolvePath(authProfilesPath)
+                let paths = [try self.resolvePath(dbPath),
+                             try self.resolvePath(workspacePath),
+                             try self.resolvePath(authProfilesPath)]
+                try self.validateInitPaths(paths)
+                if let existing = self.initializedPaths, existing != paths {
+                    call.reject("NativeAgent already initialized with different paths; refusing to relocate its files")
+                    return
+                }
                 try callInitWorkspace(
                     config: InitConfig(
-                        dbPath: resolvedDb,
-                        workspacePath: self.resolvePath(workspacePath),
-                        authProfilesPath: resolvedAuth
+                        dbPath: paths[0],
+                        workspacePath: paths[1],
+                        authProfilesPath: paths[2]
                     )
                 )
-                self.hardenAtRest([resolvedAuth, resolvedDb])
+                self.hardenAtRest([paths[2], paths[0]])
+                // Record only after success: from here on a later
+                // initWorkspace/initialize with different paths is refused
+                // instead of relocating the engine's files.
+                self.initializedPaths = paths
                 call.resolve()
             } catch {
                 call.reject("initWorkspace failed: \(error.localizedDescription)")
@@ -277,10 +348,34 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [self] in
+            self.initLock.lock()
+            defer { self.initLock.unlock() }
             do {
-                let resolvedWorkspacePath = self.resolvePath(workspacePath)
-                let resolvedDbPath = self.resolvePath(dbPath)
-                let resolvedAuthPath = self.resolvePath(authProfilesPath)
+                let paths = [try self.resolvePath(dbPath),
+                             try self.resolvePath(workspacePath),
+                             try self.resolvePath(authProfilesPath)]
+                try self.validateInitPaths(paths)
+                if let existing = self.initializedPaths {
+                    // Different paths: refuse, so JS cannot relocate the
+                    // DB/auth/workspace or poison the persisted config path
+                    // under a live engine.
+                    if existing != paths {
+                        call.reject("NativeAgent already initialized with different paths; refusing to relocate its files")
+                        return
+                    }
+                    // Same paths with a live handle: WebView reload
+                    // re-initialising — keep the running engine. Same paths
+                    // WITHOUT a handle means only initWorkspace() ran, which
+                    // records the paths but creates no engine; fall through
+                    // so the handle is actually created below.
+                    if self.handle != nil {
+                        call.resolve()
+                        return
+                    }
+                }
+                let resolvedDbPath = paths[0]
+                let resolvedWorkspacePath = paths[1]
+                let resolvedAuthPath = paths[2]
                 let config = InitConfig(
                     dbPath: resolvedDbPath,
                     workspacePath: resolvedWorkspacePath,
@@ -303,6 +398,7 @@ public class NativeAgentPlugin: CAPPlugin, CAPBridgedPlugin {
                 // attributes land on real paths rather than being skipped.
                 self.hardenAtRest([resolvedAuthPath, resolvedDbPath])
                 self.handle = h
+                self.initializedPaths = paths
                 UserDefaults.standard.set(
                     self.resolveConfigPath(workspacePath: resolvedWorkspacePath),
                     forKey: Self.configPathKey

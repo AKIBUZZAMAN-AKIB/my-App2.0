@@ -2612,7 +2612,25 @@ const CDN_INTEGRITY = Object.freeze({
   "https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js": "sha384-ZqmkDa/1AGF4SKdSmXgEG+3G+Gsb6yNqUSq2Mqp0jDf1GWk+UY5eNbEd7hgwiywI",
   "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js": "sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG",
   "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js": "sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI",
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/build/pdf.mjs": "sha384-ZBNQD/ZuHE95jQ9E1MY43iSjj5XjXC1IbhFeSvpE1lRdZhfz2NpO96QHyZ44LQL2",
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/build/pdf.worker.mjs": "sha384-V9kqOvnyXqXtJnsx/KWwiP7o5dsk2/AokGBg/aL+7ikVK7I6qk08aRlyIky5kaQT",
 });
+
+// Dynamic import() and Worker() cannot take an integrity attribute, so the
+// PDF.js module + worker are fetched, hash-checked against the pins above,
+// and only then run from blob: URLs this page created. A compromised CDN
+// file fails the check and nothing executes. No pin / no WebCrypto = refuse.
+async function fetchVerifiedBlobUrl(url) {
+  const pin = CDN_INTEGRITY[url];
+  if (!pin || !crypto?.subtle?.digest) throw new Error("PDF.js integrity check is unavailable, so it was not loaded.");
+  const response = await fetch(url, { mode: "cors", credentials: "omit" });
+  if (!response.ok) throw new Error(`PDF.js could not be downloaded (${response.status}).`);
+  const bytes = await response.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-384", bytes);
+  const actual = "sha384-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
+  if (actual !== pin) throw new Error("PDF.js failed its integrity check, so it was not loaded.");
+  return URL.createObjectURL(new Blob([bytes], { type: "text/javascript" }));
+}
 
 function loadEpubJs() {
   if (window.ePub && window.JSZip) return Promise.resolve(window.ePub);
@@ -2689,12 +2707,17 @@ const pdfReaderState = {
 async function loadPdfJs() {
   if (window.pdfjsLib && window.pdfjsLib.getDocument) return window.pdfjsLib;
   if (!pdfJsPromise) {
-    pdfJsPromise = import(PDFJS_MODULE_URL).then((module) => {
+    pdfJsPromise = (async () => {
+      const [moduleUrl, workerUrl] = await Promise.all([
+        fetchVerifiedBlobUrl(PDFJS_MODULE_URL),
+        fetchVerifiedBlobUrl(PDFJS_WORKER_URL),
+      ]);
+      const module = await import(moduleUrl);
       const library = module.default && module.default.getDocument ? module.default : module;
-      library.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+      library.GlobalWorkerOptions.workerSrc = workerUrl;
       window.pdfjsLib = library;
       return library;
-    });
+    })().catch((error) => { pdfJsPromise = null; throw error; });
   }
   return pdfJsPromise;
 }

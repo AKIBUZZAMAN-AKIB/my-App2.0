@@ -389,7 +389,14 @@ internal object AgentRuntimeConfigStore {
             .getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
             .getString(CONFIG_PATH_KEY, null)
             ?: throw IllegalStateException("NativeAgent not initialized — call initialize() first")
-        val parent = File(configPath).parentFile
+        // Re-validate the persisted path on read: it must stay inside the
+        // app's agent directory, whatever an older build wrote there.
+        val agentRoot = File(context.filesDir, "agent").canonicalFile
+        val resolved = File(configPath).canonicalFile
+        require(resolved.path.startsWith(agentRoot.path + File.separator)) {
+            "NativeAgent config path escapes the agent directory"
+        }
+        val parent = resolved.parentFile
             ?: throw IllegalStateException("NativeAgent config path has no parent directory")
         return File(parent, FILE_NAME)
     }

@@ -47,12 +47,15 @@ impl Default for AuthProfiles {
     }
 }
 
-/// Mask a secret for display: first 7 and last 4 *characters*, never bytes.
+/// Mask a secret for display: first 3 and last 2 *characters*, never bytes.
+/// Enough for the user to tell which key is saved, too little to identify
+/// or reconstruct it (the old 7+4 revealed a provider prefix plus the
+/// identifying tail). Keys of 11 characters or fewer reveal nothing.
 pub(crate) fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() > 11 {
-        let head: String = chars[..7].iter().collect();
-        let tail: String = chars[chars.len() - 4..].iter().collect();
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[chars.len() - 2..].iter().collect();
         format!("{}***{}", head, tail)
     } else {
         "***".to_string()
@@ -74,8 +77,25 @@ fn load_profiles(path: &str) -> AuthProfiles {
                     "auth profile store is corrupt; preserving a .corrupt backup"
                 );
                 let backup = format!("{}.corrupt.{}", path, chrono::Utc::now().timestamp());
-                if let Err(copy_err) = std::fs::copy(path, &backup) {
-                    tracing::error!(error = %copy_err, "could not write the corrupt-profile backup");
+                match std::fs::copy(path, &backup) {
+                    Ok(_) => {
+                        // The backup holds the same secrets as the store:
+                        // force it owner-only (0o600) rather than trusting
+                        // whatever mode the copy inherited.
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            if let Err(e) = std::fs::set_permissions(
+                                &backup,
+                                std::fs::Permissions::from_mode(0o600),
+                            ) {
+                                tracing::error!(error = %e, "could not restrict corrupt-profile backup permissions");
+                            }
+                        }
+                    }
+                    Err(copy_err) => {
+                        tracing::error!(error = %copy_err, "could not write the corrupt-profile backup");
+                    }
                 }
                 AuthProfiles::default()
             }
@@ -632,8 +652,8 @@ mod mask_tests {
     #[test]
     fn masking_is_character_based_and_never_panics() {
         let masked = mask_key("sk-ant-api03-abcdefghijklmnop");
-        assert!(masked.starts_with("sk-ant-"));
-        assert!(masked.ends_with("mnop"));
+        assert_eq!(masked, "sk-***op", "mask reveals only 3 head + 2 tail chars");
+        assert!(!masked.contains("ant"), "provider prefix beyond 3 chars must not leak");
         assert!(masked.contains("***"));
         // A key with multi-byte characters must not panic.
         for key in [

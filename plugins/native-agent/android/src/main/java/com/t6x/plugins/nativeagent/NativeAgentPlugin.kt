@@ -33,6 +33,17 @@ class NativeAgentPlugin : Plugin() {
     // impossible to reproduce on a fast device but shows up under load.
     @Volatile
     private var handle: NativeAgentHandle? = null
+
+    // Serialises initialize()/initWorkspace() and remembers the paths the
+    // engine was started with: a second initialize with the SAME paths is a
+    // no-op only while a handle exists (WebView reload) — initWorkspace()
+    // alone records the paths without creating an engine, so initialize()
+    // must still create one. With DIFFERENT paths it is refused — JS must
+    // not be able to relocate the DB/auth/workspace under a running engine
+    // or poison the persisted config path for the next cold start.
+    private val initLock = Any()
+    @Volatile
+    private var initializedPaths: List<String>? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     companion object {
@@ -121,14 +132,24 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
 
         scope.launch {
             try {
-                uniffi.native_agent_ffi.initWorkspace(
-                    InitConfig(
-                        dbPath = resolvePath(dbPath),
-                        workspacePath = resolvePath(workspacePath),
-                        authProfilesPath = resolvePath(authProfilesPath),
+                synchronized(initLock) {
+                    val paths = listOf(resolvePath(dbPath), resolvePath(workspacePath), resolvePath(authProfilesPath))
+                    validateInitPaths(paths)
+                    val existing = initializedPaths
+                    if (existing != null && existing != paths) {
+                        call.reject("NativeAgent already initialized with different paths; refusing to relocate its files")
+                        return@synchronized
+                    }
+                    uniffi.native_agent_ffi.initWorkspace(
+                        InitConfig(dbPath = paths[0], workspacePath = paths[1], authProfilesPath = paths[2])
                     )
-                )
-                call.resolve()
+                    hardenAtRest(listOf(paths[2], paths[0]))
+                    // Record only after success: from here on a later
+                    // initWorkspace/initialize with different paths is
+                    // refused instead of relocating the engine's files.
+                    initializedPaths = paths
+                    call.resolve()
+                }
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) throw t
                 call.reject("initWorkspace failed: ${t.message ?: t::class.java.simpleName}", asException(t))
@@ -147,11 +168,31 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
 
         scope.launch {
             try {
-                val resolvedWorkspacePath = resolvePath(workspacePath)
+              synchronized(initLock) {
+                val paths = listOf(resolvePath(dbPath), resolvePath(workspacePath), resolvePath(authProfilesPath))
+                validateInitPaths(paths)
+                val existing = initializedPaths
+                if (existing != null && existing != paths) {
+                    // Different paths: refuse, so JS cannot relocate the
+                    // DB/auth/workspace or poison the persisted config path
+                    // under a live engine.
+                    call.reject("NativeAgent already initialized with different paths; refusing to relocate its files")
+                    return@synchronized
+                }
+                if (existing != null && handle != null) {
+                    // Same paths with a live handle: WebView reload
+                    // re-initialising — keep the running engine. Same paths
+                    // WITHOUT a handle means only initWorkspace() ran, which
+                    // records the paths but creates no engine; fall through
+                    // so the handle is actually created below.
+                    call.resolve()
+                    return@synchronized
+                }
+                val resolvedWorkspacePath = paths[1]
                 val config = InitConfig(
-                    dbPath = resolvePath(dbPath),
+                    dbPath = paths[0],
                     workspacePath = resolvedWorkspacePath,
-                    authProfilesPath = resolvePath(authProfilesPath),
+                    authProfilesPath = paths[2],
                 )
                 val h = NativeAgentHandle(config)
                 h.setEventCallback(object : NativeEventCallback {
@@ -172,13 +213,16 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
                 // missing class can no longer silently disable the feature.
                 h.setMemoryProvider(MemoryProviderImpl(context.applicationContext))
                 h.persistConfig()
+                hardenAtRest(listOf(paths[2], paths[0]))
                 handle = h
+                initializedPaths = paths
                 context
                     .getSharedPreferences(STORAGE_FILE, android.content.Context.MODE_PRIVATE)
                     .edit()
                     .putString(CONFIG_PATH_KEY, resolveConfigPath(resolvedWorkspacePath))
                     .apply()
                 call.resolve()
+              }
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) throw t
                 call.reject("Failed to initialize NativeAgent: ${t.message ?: t::class.java.simpleName}", asException(t))
@@ -883,14 +927,81 @@ private fun withHandle(call: PluginCall, block: (NativeAgentHandle) -> Unit) {
     override fun handleOnDestroy() {
         scope.cancel()
         handle = null
+        initializedPaths = null
     }
 
+    /**
+     * JS may only name paths inside the app's own agent directory, as
+     * `files://agent/...`. Anything else — an absolute path, `..` escaping
+     * the sandbox, a sibling directory like shared_prefs, or a symlink
+     * pointing out — is refused here at the native boundary, not trusted to
+     * the caller. Canonicalisation resolves `.`/`..`/symlinks before the
+     * containment check, so spelling tricks do not slip past it.
+     */
     private fun resolvePath(path: String): String {
-        return if (path.startsWith("files://")) {
-            val rel = path.removePrefix("files://")
-            "${context.filesDir.absolutePath}/$rel"
-        } else {
-            path
+        require(path.startsWith("files://")) {
+            "NativeAgent paths must be files:// paths inside the app sandbox"
+        }
+        val rel = path.removePrefix("files://")
+        require(rel.isNotBlank() && !rel.contains('\\') && !rel.contains('\u0000')) {
+            "NativeAgent path is not a valid sandbox-relative path"
+        }
+        val agentRoot = java.io.File(context.filesDir, "agent").canonicalFile
+        val resolved = java.io.File(context.filesDir, rel).canonicalFile
+        require(
+            resolved.path == agentRoot.path ||
+                resolved.path.startsWith(agentRoot.path + java.io.File.separator)
+        ) { "NativeAgent path escapes the agent directory" }
+        return resolved.path
+    }
+
+    /**
+     * Cross-path guard for initialize()/initWorkspace(), on already-resolved
+     * (canonical, inside agent/) paths. The workspace is agent-writable, so
+     * it must be a strict subdirectory of agent/ — workspace == agent/ would
+     * put the auth store and database inside it — and neither the db nor the
+     * auth path may live inside the workspace. All three must be distinct.
+     */
+    private fun validateInitPaths(paths: List<String>) {
+        val db = paths[0]
+        val workspace = paths[1]
+        val auth = paths[2]
+        require(paths.toSet().size == 3) {
+            "NativeAgent db, workspace and auth paths must be different"
+        }
+        val agentRoot = java.io.File(context.filesDir, "agent").canonicalFile.path
+        require(workspace != agentRoot) {
+            "NativeAgent workspace must be a subdirectory of the agent directory"
+        }
+        require(db != workspace && !db.startsWith(workspace + java.io.File.separator)) {
+            "NativeAgent db path must not be inside the workspace"
+        }
+        require(auth != workspace && !auth.startsWith(workspace + java.io.File.separator)) {
+            "NativeAgent auth path must not be inside the workspace"
+        }
+    }
+
+    /**
+     * Owner-only permissions on the auth store and database (and their
+     * directory), matching iOS hardenAtRest. The files already live in the
+     * app sandbox with backup disabled; this is defence in depth so no
+     * other uid on the device can read provider keys or chat history.
+     * Best effort: a failure here must never break initialization.
+     */
+    private fun hardenAtRest(paths: List<String>) {
+        for (path in paths) {
+            try {
+                val file = java.io.File(path)
+                for (target in listOf(file, file.parentFile).filterNotNull()) {
+                    target.setReadable(true, true)
+                    target.setWritable(true, true)
+                    if (target.isDirectory) target.setExecutable(true, true)
+                    else target.setExecutable(false, false)
+                }
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                Log.w(LOG_TAG, "hardenAtRest failed for $path", t)
+            }
         }
     }
 

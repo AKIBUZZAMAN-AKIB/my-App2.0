@@ -112,11 +112,14 @@ public final class HtmlWidgetRenderer {
                     wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
 
                     WebSettings s = wv.getSettings();
-                    final boolean sandboxed = cfg.optBoolean("sandboxed", false);
+                    // Inline HTML is agent/artifact-authored (untrusted): sandboxed
+                    // by default — no network, file or content access. Only a
+                    // bundled trusted page (no inline html) keeps the legacy
+                    // asset-loader behavior, and unsandboxing inline HTML takes
+                    // an explicit "sandboxed": false from a trusted host caller.
+                    final String inlineHtml = cfg.optString("html", null);
+                    final boolean sandboxed = cfg.optBoolean("sandboxed", inlineHtml != null && !inlineHtml.isEmpty());
                     s.setJavaScriptEnabled(true);
-                    // Mini App artifacts are self-contained untrusted HTML. They must not
-                    // read host assets/files or exfiltrate data over the network. Trusted
-                    // host widgets retain the legacy asset-loader behavior.
                     s.setBlockNetworkLoads(sandboxed);
                     s.setDomStorageEnabled(!sandboxed);
                     s.setAllowFileAccess(!sandboxed);

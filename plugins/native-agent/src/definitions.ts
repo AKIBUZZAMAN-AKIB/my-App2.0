@@ -27,11 +27,17 @@ export interface AgentAvailabilityResult {
 // ── Config & params ─────────────────────────────────────────────────────────
 
 export interface InitConfig {
-  /** Path to the SQLite database */
+  /**
+   * Path to the SQLite database. Must be a `files://agent/...` path: the
+   * native bridges canonicalise it and refuse anything outside the app's
+   * own agent directory (absolute paths, `..` escapes, symlinks out).
+   * Re-initializing with different paths is refused; the same paths are a
+   * no-op.
+   */
   dbPath: string
-  /** Path to the workspace root */
+  /** Path to the workspace root (`files://agent/...`, see dbPath) */
   workspacePath: string
-  /** Path to auth-profiles.json */
+  /** Path to auth-profiles.json (`files://agent/...`, see dbPath) */
   authProfilesPath: string
 }
 

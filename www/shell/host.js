@@ -453,8 +453,12 @@
             const m = /^[a-z]+:\/\/([^/?#]+)/i.exec(raw);
             const page = m && PAGES[m[1].toLowerCase()];
             if (!page) return;
-            const q = raw.includes('?') ? raw.slice(raw.indexOf('?')) : '';
-            open('./' + page + q);
+            // An external link may prefill (e.g. ?ask=) but must not change
+            // app chrome state: drop the shell switch from forwarded queries.
+            const params = new URLSearchParams(raw.includes('?') ? raw.slice(raw.indexOf('?') + 1) : '');
+            params.delete('shell');
+            const q = params.toString();
+            open('./' + page + (q ? '?' + q : ''));
           });
         }
       } catch { /* the listeners are optional on older hosts */ }

@@ -22,8 +22,10 @@
          the insets, the visibility state and the page colour, and stop;
        - this page was opened on its own (an old shortcut, a cold deep link):
          send it into the shell, which opens the right tab.
-     `localStorage['mn:shell'] = 'off'` (or ?shell=off once) switches the shell
-     off again: every page is then a normal top-level page with its own bar.
+     `?shell=off` switches the shell off for this session only
+     (sessionStorage): every page is then a normal top-level page with its
+     own bar, and the next launch is back in the shell. It used to persist
+     in localStorage with no UI to undo it, so one link trapped the user.
      ------------------------------------------------------------------------ */
   const MAIN_PAGES = /^(home|academic|agent|calendar|more|browser|Bluetooth|my-note|openshelf|reminder|store|profit)\.html$/;
   let shellApi = null;
@@ -33,9 +35,14 @@
     if (window !== window.top && window.parent.__MYAPP_SHELL__) { shellApi = window.parent.__MYAPP_SHELL__; window.__MN_CHILD__ = true; }
   } catch { /* cross-origin parent: not our shell */ }
   try {
-    if (/[?&]shell=off(?:&|$)/.test(window.location.search)) window.localStorage.setItem('mn:shell', 'off');
-    if (/[?&]shell=on(?:&|$)/.test(window.location.search)) window.localStorage.removeItem('mn:shell');
-    const shellOff = window.localStorage.getItem('mn:shell') === 'off';
+    window.localStorage.removeItem('mn:shell'); // legacy persistent flag: drop it
+    // sessionStorage can be missing/blocked in some WebViews: shell routing
+    // must still work then (shell simply stays on).
+    let ss = null;
+    try { ss = window.sessionStorage; } catch { ss = null; }
+    if (ss && /[?&]shell=off(?:&|$)/.test(window.location.search)) ss.setItem('mn:shell', 'off');
+    if (ss && /[?&]shell=on(?:&|$)/.test(window.location.search)) ss.removeItem('mn:shell');
+    const shellOff = !!ss && ss.getItem('mn:shell') === 'off';
     const file = window.location.pathname.split('/').pop() || '';
     if (!shellApi && !hiddenFrame && !shellOff && window === window.top && MAIN_PAGES.test(file)) {
       window.__MN_REDIRECTING__ = true;

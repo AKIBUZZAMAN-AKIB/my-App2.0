@@ -100,6 +100,13 @@ internal class NativeWakeStore(private val context: Context) {
         .getSharedPreferences(CAPACITOR_STORAGE_FILE, Context.MODE_PRIVATE)
         .getString(CONFIG_PATH_KEY, null)
         ?.takeIf { it.isNotBlank() }
+        // Re-validate on read: a value persisted by an older/poisoned build
+        // must not point the background engine outside the agent directory.
+        ?.takeIf { path ->
+            val agentRoot = File(context.filesDir, "agent").canonicalFile
+            val resolved = File(path).canonicalFile
+            resolved.path.startsWith(agentRoot.path + File.separator)
+        }
         ?.takeIf { File(it).isFile }
 
     // ── Surfaced messages ───────────────────────────────────────────────────

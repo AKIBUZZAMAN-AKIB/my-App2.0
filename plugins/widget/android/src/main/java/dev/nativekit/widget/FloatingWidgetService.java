@@ -138,7 +138,13 @@ public class FloatingWidgetService extends Service {
             touchThrough = config.optBoolean("touchThrough", false);
             chromeBar = !"none".equalsIgnoreCase(config.optString("chrome", "bar"));
             draggable = config.optBoolean("draggable", true);
-            boolean nextSandboxed = config.optBoolean("sandboxed", false);
+            String html = config.optString("html", null);
+            // Inline HTML is agent/artifact-authored (untrusted): sandboxed by
+            // default — no network/file access and no NativeKitFloating JS
+            // interface. Only the bundled trusted page (no inline html) keeps
+            // legacy access; unsandboxing inline HTML requires an explicit
+            // "sandboxed": false from a trusted host caller.
+            boolean nextSandboxed = config.optBoolean("sandboxed", html != null && !html.isEmpty());
             if (nextSandboxed != sandboxed) htmlDirty = true;
             sandboxed = nextSandboxed;
 
@@ -163,7 +169,6 @@ public class FloatingWidgetService extends Service {
                 startY = 96;
             }
 
-            String html = config.optString("html", null);
             String page = config.optString("page", "public/widgets/floating.html");
             if (html != null && !html.isEmpty()) {
                 // Switching FROM a previous page/html to a new html (or editing it) marks content dirty.

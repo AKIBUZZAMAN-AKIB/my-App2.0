@@ -391,7 +391,17 @@ enum AgentRuntimeConfigStore {
         guard let path = UserDefaults.standard.string(forKey: configPathKey) else {
             throw configError("NativeAgent not initialized — call initialize() first")
         }
-        let configURL = URL(fileURLWithPath: path)
+        // Re-validate the persisted path on read: it must stay inside the
+        // app's agent directory, whatever an older build wrote there.
+        guard let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+            throw configError("NativeAgent config path escapes the agent directory")
+        }
+        let agentRoot = library.appendingPathComponent("agent", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let configURL = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard configURL.path.hasPrefix(agentRoot.path + "/") else {
+            throw configError("NativeAgent config path escapes the agent directory")
+        }
         return configURL.deletingLastPathComponent().appendingPathComponent(fileName, isDirectory: false)
     }
 

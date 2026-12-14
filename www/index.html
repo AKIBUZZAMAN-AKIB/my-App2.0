@@ -17,15 +17,21 @@
 <script>
   /* The persistent shell: ONE bottom bar, every main app in its own kept-alive frame
      (shell/host.js). Settled before the first frame: the marker the shell scripts read,
-     the last known insets and the last page colour. `localStorage['mn:shell']='off'`
-     (or ?shell=off) switches back to separate pages. */
+     the last known insets and the last page colour. `?shell=off` switches
+     back to separate pages for THIS SESSION only (sessionStorage): a link
+     must not be able to turn the shell off for good, and there was no UI to
+     turn it back on. `?shell=on` clears it immediately. */
   window.__MN_SHELL__ = true;
   (function () {
     try {
-      var ls = window.localStorage, r = document.documentElement;
-      if (/[?&]shell=off(?:&|$)/.test(location.search)) ls.setItem('mn:shell', 'off');
-      if (/[?&]shell=on(?:&|$)/.test(location.search)) ls.removeItem('mn:shell');
-      if (ls.getItem('mn:shell') === 'off') { location.replace('./home.html'); return; }
+      var ls = window.localStorage, r = document.documentElement, ss = null;
+      try { ss = window.sessionStorage; } catch (e) { ss = null; }
+      // Legacy persistent flag from older builds: drop it so anyone already
+      // trapped in separate pages gets the shell back on this launch.
+      ls.removeItem('mn:shell');
+      if (ss && /[?&]shell=off(?:&|$)/.test(location.search)) ss.setItem('mn:shell', 'off');
+      if (ss && /[?&]shell=on(?:&|$)/.test(location.search)) ss.removeItem('mn:shell');
+      if (ss && ss.getItem('mn:shell') === 'off') { location.replace('./home.html'); return; }
       var ok = /^\d+(\.\d+)?px$/;
       var top = ls.getItem('mn:inset-top'), bottom = ls.getItem('mn:inset-bottom'), color = ls.getItem('mn:color');
       if (top && ok.test(top)) r.style.setProperty('--safe-area-inset-top', top);
@@ -39,7 +45,7 @@
 <link rel="stylesheet" href="./shell/host.css">
 <script defer src="./shell/runtime.js"></script>
 <script defer src="./shell/host.js"></script>
-<noscript><meta http-equiv="refresh" content="0; url=./home.html?shell=off"></noscript>
+<noscript><meta http-equiv="refresh" content="0; url=./home.html"></noscript>
 </head>
 <body>
   <div id="mnTopStrip" aria-hidden="true"></div>

@@ -16,6 +16,21 @@ const ToolPermissions = (() => {
     { value: 'never', label: 'Never', hint: 'The agent can’t use it' },
   ];
   const choiceOf = (pm) => (pm && pm.enabled === false ? 'never' : (pm?.permission || 'always_ask'));
+  // "Ask + fingerprint" is only offered where a fingerprint/face check can
+  // actually run (66-biometric-honest detects it). Offering it elsewhere
+  // saved a policy that then blocked every approval. Unknown availability
+  // (detect not finished) also hides it: fail closed, never offer a check
+  // the device may not honour. The approval itself stays fail-closed either
+  // way — this is about not letting the user pick a broken policy.
+  const visibleChoices = (biometricAvailable) => CHOICES.filter((c) => c.requires !== 'biometric' || biometricAvailable === true);
+  let biometricAvailable = false;
+  async function refreshBiometricAvailability() {
+    try {
+      const probe = typeof window !== 'undefined' ? window.__biometricOption : null;
+      biometricAvailable = probe && typeof probe.detect === 'function' ? (await probe.detect()) === true : false;
+    } catch { biometricAvailable = false; }
+    return biometricAvailable;
+  }
   const SESSION_TOOLS = ['list_sessions', 'ask_session'];
   const SUB_TOOLS = ['spawn_subagent', 'list_subagents', 'message_subagent', 'stop_subagent'];
   const GROUPS = [
@@ -84,7 +99,14 @@ const ToolPermissions = (() => {
     let cur = value;
     const text = h('span', { class: 'pd-text' });
     const btn = h('button', { type: 'button', class: 'pd-btn', 'data-slot': slot, 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-label': label, disabled }, text, icon('chevron-down'));
-    const paint = () => { const c = CHOICES.find((x) => x.value === cur) || CHOICES[1]; text.textContent = c.label; btn.dataset.value = cur; };
+    const paint = () => {
+      const c = CHOICES.find((x) => x.value === cur) || CHOICES[1];
+      // A saved fingerprint policy on a device without biometrics reads as
+      // "Always ask" (what effectively happens: the check cannot pass), and
+      // the trigger stays visible so the user can change it.
+      text.textContent = c.requires === 'biometric' && !biometricAvailable ? 'Always ask' : c.label;
+      btn.dataset.value = cur;
+    };
     paint();
     const pick = async (v) => {
       closeMenu(true);
@@ -97,17 +119,22 @@ const ToolPermissions = (() => {
     const open = () => {
       if (openMenu?.btn === btn) { closeMenu(true); return; }
       closeMenu();
+      const choices = visibleChoices(biometricAvailable);
       const list = h('ul', { class: 'pd-list', role: 'listbox', id, 'aria-label': label, tabindex: '-1' },
-        ...CHOICES.map((c) => h('li', { role: 'option', id: `${id}-${c.value}`, class: 'pd-option', 'data-value': c.value, 'aria-selected': String(c.value === cur), onclick: () => pick(c.value) },
+        ...choices.map((c) => h('li', { role: 'option', id: `${id}-${c.value}`, class: 'pd-option', 'data-value': c.value, 'aria-selected': String(c.value === cur), onclick: () => pick(c.value) },
           h('span', { class: 'pd-option-label' }, c.label), h('span', { class: 'pd-option-hint' }, c.hint))));
-      let active = Math.max(0, CHOICES.findIndex((c) => c.value === cur));
+      // cur may not be visible (saved fingerprint policy, biometrics now
+      // unavailable): fall back to Always ask — the label the trigger shows —
+      // never index 0, or one Enter would silently save Always allow.
+      const curIndex = choices.findIndex((c) => c.value === cur);
+      let active = curIndex >= 0 ? curIndex : choices.findIndex((c) => c.value === 'always_ask');
       const mark = () => { [...list.children].forEach((li, i) => li.classList.toggle('is-active', i === active)); list.setAttribute('aria-activedescendant', list.children[active].id); };
       list.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowDown') { active = (active + 1) % CHOICES.length; mark(); e.preventDefault(); }
-        else if (e.key === 'ArrowUp') { active = (active + CHOICES.length - 1) % CHOICES.length; mark(); e.preventDefault(); }
+        if (e.key === 'ArrowDown') { active = (active + 1) % choices.length; mark(); e.preventDefault(); }
+        else if (e.key === 'ArrowUp') { active = (active + choices.length - 1) % choices.length; mark(); e.preventDefault(); }
         else if (e.key === 'Home') { active = 0; mark(); e.preventDefault(); }
-        else if (e.key === 'End') { active = CHOICES.length - 1; mark(); e.preventDefault(); }
-        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(CHOICES[active].value); }
+        else if (e.key === 'End') { active = choices.length - 1; mark(); e.preventDefault(); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(choices[active].value); }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
         else if (e.key === 'Tab') closeMenu();
       });
@@ -157,6 +184,7 @@ const ToolPermissions = (() => {
   const redact = (s) => String(s).replace(/\b(sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}/g, '[hidden]').replace(/(bearer\s+)[^\s]+/ig, '$1[hidden]');
 
   async function render(app, refresh) {
+    await refreshBiometricAvailability();
     const bridgeRef = typeof bridge !== 'undefined' ? bridge : null;
     let perms = [];
     let loadErr = '';
@@ -261,13 +289,13 @@ const ToolPermissions = (() => {
 
     return h('div', { class: 'pr-page', 'data-slot': 'tool-permissions' },
       h('div', { class: 'field-label-row' }, h('p', { class: 'field-label' }, 'Tool permissions'), h('div', { class: 'row-actions' }, seedBtn, resetBtn)),
-      h('p', { class: 'field-hint' }, '“Never” turns the tool off. “Ask + fingerprint” checks your fingerprint or face before it runs.' + (rulesOn ? ' Patterns let a tool run some commands, paths or sites without asking, or block them.' : '')),
+      h('p', { class: 'field-hint' }, '“Never” turns the tool off.' + (biometricAvailable ? ' “Ask + fingerprint” checks your fingerprint or face before it runs.' : ' Fingerprint checks are not available on this device, so that option is hidden.') + (rulesOn ? ' Patterns let a tool run some commands, paths or sites without asking, or block them.' : '')),
       loadErr ? h('p', { class: 'field-error', role: 'alert', 'data-slot': 'perm-error' }, `Couldn’t read the saved permissions: ${redact(loadErr)}. Showing the defaults.`) : null,
       h('div', { class: 'pr-toolbar' }, search, groupSel),
       countEl, bulkBar, listHost);
   }
 
-  const api = { render, collect, CHOICES, groupOf, closeMenu };
+  const api = { render, collect, CHOICES, visibleChoices, groupOf, closeMenu };
   if (typeof window !== 'undefined') window.__toolPermissions = api;
   return api;
 })();

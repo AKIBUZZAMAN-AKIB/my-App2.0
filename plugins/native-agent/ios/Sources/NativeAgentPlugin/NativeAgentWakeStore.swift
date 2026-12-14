@@ -64,6 +64,17 @@ public final class NativeAgentWakeStore {
               fileManager.fileExists(atPath: path) else {
             return nil
         }
+        // Re-validate on read: a value persisted by an older/poisoned build
+        // must not point the background engine outside the agent directory.
+        guard let library = fileManager.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let agentRoot = library.appendingPathComponent("agent", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard resolved.path.hasPrefix(agentRoot.path + "/") else {
+            return nil
+        }
         return path
     }
 

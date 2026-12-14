@@ -14,7 +14,6 @@
    shown as "Always ask" so nothing is left selected-but-invisible. */
 (() => {
   const VALUE = 'always_ask_biometric';
-  const TEXT = /ask\s*\+\s*(fingerprint|biometric)|বায়োমেট্রিক/i;
   let available = null;
 
   function bridge() {
@@ -51,28 +50,24 @@
   function sweep() {
     if (available !== false) return 0;
     let n = 0;
-    for (const opt of document.querySelectorAll('option[value="${VALUE}"], [data-policy="${VALUE}"], button')) {
-      const isOption = opt.tagName === 'OPTION' || opt.getAttribute('data-policy') === VALUE;
-      const text = (opt.textContent || '').trim();
-      if (!(isOption || TEXT.test(text))) continue;
+    // Only actual option items: a native <option>, the permissions page's
+    // li.pd-option, or an element explicitly tagged with the policy value.
+    // Never a <button>: the dropdown trigger shows the current choice as its
+    // label, so matching buttons by text hid the whole control and left no
+    // way to change the policy from that page. (The old selector was also
+    // single-quoted, so ${VALUE} never interpolated and nothing matched.)
+    const selector = `option[value="${VALUE}"], .pd-option[data-value="${VALUE}"], [data-policy="${VALUE}"], [data-policy-value="${VALUE}"], [data-approval="${VALUE}"]`;
+    for (const opt of document.querySelectorAll(selector)) {
       if (opt.dataset.hiddenBiometric === '1') continue;
       opt.dataset.hiddenBiometric = '1';
       opt.setAttribute('hidden', '');
       opt.style.display = 'none';
       // A chosen value that no longer exists would look like an empty policy.
-      if (isOption && opt.selected && opt.parentElement) {
+      if (opt.tagName === 'OPTION' && opt.selected && opt.parentElement) {
         const fallback = [...opt.parentElement.querySelectorAll('option')].find((o) => o.value === 'always_ask');
         if (fallback) fallback.selected = true;
       }
       n += 1;
-    }
-    for (const el of document.querySelectorAll('[data-policy-value], [data-approval]')) {
-      if ((el.getAttribute('data-policy-value') || el.getAttribute('data-approval')) === VALUE && el.dataset.hiddenBiometric !== '1') {
-        el.dataset.hiddenBiometric = '1';
-        el.setAttribute('hidden', '');
-        el.style.display = 'none';
-        n += 1;
-      }
     }
     return n;
   }

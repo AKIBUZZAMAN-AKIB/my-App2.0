@@ -935,7 +935,9 @@ describe('floating ui', () => {
     const result = await callTool(deps, 'show_floating_ui', { html: '<b>hi</b>', width: 300, height: 200 });
     expect(result.isError).toBeFalsy();
     const shown = calls.find((entry) => entry.method === 'showFloating');
-    expect(shown?.args).toMatchObject({ html: '<b>hi</b>', width: 300, height: 200 });
+    // Agent-authored HTML is sandboxed (no network/file egress) even on the
+    // fallback path that bypasses the artifact surface (audit F5).
+    expect(shown?.args).toMatchObject({ html: '<b>hi</b>', width: 300, height: 200, sandboxed: true });
   });
 
   it('publishes a listable artifact before it shows the overlay', async () => {
@@ -1049,9 +1051,12 @@ describe('widgets', () => {
   });
 
   it('sets an html snapshot widget and validates inputs', async () => {
-    const { deps } = fakeDeps();
+    const { deps, calls } = fakeDeps();
     const html = await callTool(deps, 'set_widget', { kind: 'notes', html: '<p>hello</p>' });
     expect(html.isError).toBeFalsy();
+    // Agent HTML must not get network/file access in the snapshot WebView (F5).
+    const config = calls.find((entry) => entry.method === 'setConfig')?.args;
+    expect(config.config).toMatchObject({ render: 'html', html: '<p>hello</p>', sandboxed: true });
     expect((await callTool(deps, 'set_widget', { kind: 'bad kind!' })).isError).toBe(true);
     expect((await callTool(deps, 'set_widget', { kind: 'x', value: 'v', backgroundColor: 'red' })).isError).toBe(true);
     expect((await callTool(deps, 'set_widget', { kind: 'x' })).isError).toBe(true);

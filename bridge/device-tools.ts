@@ -1692,6 +1692,8 @@ const TOOL_SPECS: DeviceToolSpec[] = [
         }
         const result = await deps.widget.showFloating({
           html,
+          // Agent-authored HTML: no network/file egress, no JS interface.
+          sandboxed: true,
           ...(width !== undefined ? { width } : {}),
           ...(height !== undefined ? { height } : {}),
           ...(args.fullscreen === true ? { fullscreen: true } : {}),
@@ -1822,6 +1824,10 @@ const TOOL_SPECS: DeviceToolSpec[] = [
       if (html) {
         config.render = 'html';
         config.html = html;
+        // Agent-authored HTML snapshot: sandboxed WebView (no network, no
+        // file/content access, no mixed content). The HTML must be
+        // self-contained, as the tool description already promises.
+        config.sandboxed = true;
       } else {
         if (value) config.value = value;
         if (optionalString(args, 'title', 120)) config.title = optionalString(args, 'title', 120);

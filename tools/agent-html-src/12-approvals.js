@@ -55,15 +55,26 @@ const PendingApprovals = (() => {
 
   /**
    * "Always allow": where it applies follows Limits > "Always allow covers"
-   * (engine setting alwaysAllowScope, default "chat"). Returns 'chat' when it
-   * was saved for the chat (and every sub-agent started from it), 'global'
-   * when the caller should save the tool's permission everywhere, or 'none'
-   * when the chat-scoped save failed (the request is then allowed once).
+   * (engine setting alwaysAllowScope, default "chat"). Saves the standing
+   * permission and returns the scope actually saved: 'chat', 'global', or
+   * 'none' when nothing was saved. A chat-scoped choice NEVER widens to
+   * global on its own: if the engine cannot save it for this chat only,
+   * nothing is saved and the caller tells the user it was allowed once.
+   * Callers must only invoke this AFTER the approval itself was delivered.
    */
   async function allowAlways(toolName, sessionKey) {
     const scope = (typeof Subagents !== 'undefined' && Subagents.settings?.alwaysAllowScope) === 'global' ? 'global' : 'chat';
+    if (scope === 'global') {
+      try {
+        await bridge.setToolPermission(toolName, 'always_allow', true);
+        return 'global';
+      } catch (e) {
+        eventLog.add('error', `setToolPermission: ${e?.message || e}`);
+        return 'none';
+      }
+    }
     const kit = nativeKit();
-    if (scope === 'global' || !engine.has('subagentChatAllow') || typeof kit?.agent?.subagents !== 'function') return 'global';
+    if (!engine.has('subagentChatAllow') || typeof kit?.agent?.subagents !== 'function') return 'none';
     try {
       parseResult(await kit.agent.subagents({ action: 'allowTool', sessionKey: String(sessionKey || currentKey()), toolName: String(toolName) }));
       return 'chat';
@@ -89,19 +100,19 @@ const PendingApprovals = (() => {
     try {
       let res;
       let scope = '';
+      const always = ok && optionId === 'allow-always' && !req.requireBiometric && !modifiedArgs;
       if (ok && modifiedArgs && engine.has('approvalWithArgs')) res = await bridge.respondToApprovalWithArgs(req.id, true, reason, modifiedArgs);
-      else {
-        const always = ok && optionId === 'allow-always' && !req.requireBiometric;
-        if (always) {
-          scope = await allowAlways(req.toolName, req.subagentSessionKey || req.sessionKey);
-          if (scope === 'global') { try { await bridge.setToolPermission(req.toolName, 'always_allow', true); } catch (e) { eventLog.add('error', `setToolPermission: ${e?.message || e}`); } }
-        }
-        res = await bridge.respondToApproval(req.id, ok, ok ? undefined : why);
-      }
+      else res = await bridge.respondToApproval(req.id, ok, ok ? undefined : why);
+      // The standing permission is saved only once the approval itself was
+      // delivered. Saving first meant a failed/undelivered answer still left
+      // "always allow" switched on behind the user's back.
+      const delivered = !(res && res.delivered === false);
+      if (always && delivered) scope = await allowAlways(req.toolName, req.subagentSessionKey || req.sessionKey);
       items.delete(req.id);
-      if (res && res.delivered === false) toast('The agent stopped waiting for this approval.', { type: 'error' });
+      if (!delivered) toast('The agent stopped waiting for this approval.', { type: 'error' });
       else if (scope === 'chat') toast(`${req.toolName} will run without asking in this chat and its sub-agents.`, { type: 'success' });
       else if (scope === 'global') toast(`${req.toolName} will run without asking from now on.`, { type: 'success' });
+      else if (always) toast(`${req.toolName} was allowed only this once — the standing permission could not be saved for the scope you chose.`, { type: 'error' });
       else toast(ok ? 'Allowed.' : 'Denied.', { type: ok ? 'success' : 'default' });
       if (scope === 'chat' || scope === 'global') {
         // Other requests for the same tool that this answer now covers.
