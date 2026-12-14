@@ -1,5 +1,4 @@
-/* Appearance: theme/density/text size, applied by attribute so nothing re-renders.
-   No language choice: the app interface is always English. */
+/* Appearance: the four choices, applied by attribute so nothing re-renders. */
 :root { --ap-radius: 10px; --ap-gap: 8px; --ap-font: 13px; --ap-pad: 12px; }
 
 html[data-density='compact'] { --ap-gap: 4px; --ap-pad: 8px; --ap-font: 12.5px; }
@@ -31,9 +30,9 @@ html[data-theme='dark'] { --bg: #0f1115; --bg-soft: #1a1d23; --fg: #e8eaed; --fg
    "New Chat". */
 body > [data-appearance]:not([data-appearance-keep]) { display: none; }
 
-/* Text must render on every device. Chat content can be in any language the
-   user writes, so the UI stack keeps a Bengali-capable face as a fallback even
-   though the interface itself is English. */
+/* Text must render on every device. A Bengali label came out as empty boxes in a
+   headless Chromium with no Bengali font installed, so the UI stack carries a
+   Bengali-capable face as a fallback and the default language stays English. */
 :root {
   --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
              'Noto Sans Bengali', 'Noto Sans', system-ui, sans-serif;

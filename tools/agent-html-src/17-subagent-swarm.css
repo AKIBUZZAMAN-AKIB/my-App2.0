@@ -298,14 +298,3 @@ ol.sw-group-order li::before { counter-increment: sw-ord; content: counter(sw-or
 .sw-gchip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.0625rem 0.5rem; border: 1px solid color-mix(in oklab, var(--sw-group) 45%, var(--border)); border-radius: 999px; color: var(--foreground); }
 .sw-gchip i { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--sw-group); }
 .sw-roleline:has(.sw-roleline-groups) .sw-roleline-text { flex: 1 1 0; }
-
-/* Batch D: Advanced accordions in the team settings sheet. */
-.sw-advanced-h { margin: 0.5rem 0 0; font-size: 0.8125rem; font-weight: 600; }
-details.sw-acc { padding-top: 0.5rem; }
-.sw-acc-head { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; list-style: none; min-height: 2.75rem; }
-.sw-acc-head::-webkit-details-marker { display: none; }
-.sw-acc-head::after { content: '›'; margin-left: auto; color: var(--muted-foreground); transition: transform .15s; }
-details.sw-acc[open] > .sw-acc-head::after { transform: rotate(90deg); }
-.sw-acc-head:focus-visible { outline: 2px solid var(--ring, var(--primary)); outline-offset: 2px; border-radius: 0.5rem; }
-.sw-acc-body { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
-@media (prefers-reduced-motion: reduce) { .sw-acc-head::after { transition: none; } }

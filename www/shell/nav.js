@@ -25,9 +25,9 @@
      that belongs to that destination — the extra apps behind "More" keep their
      own top-level page and simply light up the More tab. */
   const TABS = [
-    { id: 'agent', label: 'Agent', icon: 'spark', href: './agent.html', files: ['agent.html'] },
     { id: 'home', label: 'Home', icon: 'home', href: './home.html', files: ['index.html', 'home.html', ''] },
     { id: 'academic', label: 'Academic', icon: 'book', href: './academic.html', files: ['academic.html'] },
+    { id: 'agent', label: 'Agent', icon: 'spark', href: './agent.html', files: ['agent.html'] },
     { id: 'calendar', label: 'Calendar', icon: 'calendar', href: './calendar.html', files: ['calendar.html'] },
     { id: 'more', label: 'More', icon: 'grid', href: './more.html', files: ['more.html', 'browser.html', 'Bluetooth.html', 'my-note.html', 'openshelf.html', 'reminder.html', 'store.html', 'profit.html'] },
   ];

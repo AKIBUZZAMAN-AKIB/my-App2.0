@@ -1,23 +1,24 @@
 /* ==========================================================================
-   Appearance settings: theme, density, text size.
+   Appearance settings: theme, density, text size, language.
 
-   The app interface is always English (user decision 2026-12-14): there is no
-   language choice here, and apply() pins lang="en" so a value saved by an older
-   build can never make a screen reader read English text as another language.
-   The choices are stored on the device and applied as attributes on <html> so
+   Four choices, all stored on the device, all applied as attributes on <html> so
    that nothing has to be re-rendered to change them. A missing or corrupt stored
    value falls back to the default — the same rule the context tree follows: a
    preference that can break the screen is not a preference.
    ========================================================================== */
 const Appearance = (() => {
   const KEY = 'app.appearance.v1';
-  const DEFAULTS = { theme: 'system', density: 'comfortable', text: 'md' };
+  const DEFAULTS = { theme: 'system', density: 'comfortable', text: 'md', lang: 'en' };
   const CHOICES = {
-    theme: [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']],
-    density: [['comfortable', 'Comfortable'], ['compact', 'Compact']],
-    text: [['sm', 'Small'], ['md', 'Medium'], ['lg', 'Large']],
+    theme: [['system', 'System', 'সিস্টেম'], ['light', 'Light', 'লাইট'], ['dark', 'Dark', 'ডার্ক']],
+    density: [['comfortable', 'Comfortable', 'আরামদায়ক'], ['compact', 'Compact', 'কম্প্যাক্ট']],
+    text: [['sm', 'Small', 'ছোট'], ['md', 'Medium', 'মাঝারি'], ['lg', 'Large', 'বড়']],
+    lang: [['en', 'English', 'English'], ['bn', 'বাংলা', 'বাংলা']],
   };
-  const LABEL = { title: 'Appearance', theme: 'Theme', density: 'Density', text: 'Text size', reset: 'Reset', saved: 'Saved on this device. The app interface is in English.' };
+  const LABEL = {
+    en: { title: 'Appearance', theme: 'Theme', density: 'Density', text: 'Text size', lang: 'Language', reset: 'Reset', saved: 'Saved on this device.' },
+    bn: { title: 'চেহারা', theme: 'থিম', density: 'ঘনত্ব', text: 'লেখার আকার', lang: 'ভাষা', reset: 'আগের অবস্থায়', saved: 'এই ডিভাইসে সংরক্ষিত।' },
+  };
   let current = { ...DEFAULTS };
   const subs = new Set();
 
@@ -42,7 +43,7 @@ const Appearance = (() => {
     html.setAttribute('data-theme', current.theme);
     html.setAttribute('data-density', current.density);
     html.setAttribute('data-text', current.text);
-    html.setAttribute('lang', 'en'); // English-only UI; see the header note
+    html.setAttribute('lang', current.lang === 'bn' ? 'bn' : 'en');
   }
 
   function save() {
@@ -60,12 +61,12 @@ const Appearance = (() => {
     return { ok: true, state: { ...current } };
   }
 
-  function t(key) { return LABEL[key]; }
+  function t(key) { return (LABEL[current.lang] || LABEL.en)[key]; }
 
   function rows() {
     return Object.keys(CHOICES).map((key) => {
-      const opts = CHOICES[key].map(([v, label]) => `<button class="ap-opt${current[key] === v ? ' is-on' : ''}" type="button"
-          data-key="${key}" data-value="${v}" aria-pressed="${current[key] === v}">${label}</button>`).join('');
+      const opts = CHOICES[key].map(([v, en, bn]) => `<button class="ap-opt${current[key] === v ? ' is-on' : ''}" type="button"
+          data-key="${key}" data-value="${v}" aria-pressed="${current[key] === v}">${current.lang === 'bn' ? bn : en}</button>`).join('');
       return `<div class="ap-row" role="group" aria-label="${t(key)}"><span class="ap-name">${t(key)}</span><span class="ap-opts">${opts}</span></div>`;
     }).join('');
   }

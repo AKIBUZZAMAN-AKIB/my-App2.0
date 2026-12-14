@@ -13,35 +13,47 @@ const ContextPolicy = (() => {
   const CATEGORIES = [['sys', 'System prompt'], ['ess', 'Essentials'], ['turns', 'Conversation'], ['files', 'Files'], ['results', 'Tool output'], ['notes', 'Notebook'], ['strategy', 'Strategy']];
   const GROUPS = ['mem', 'mem.goals', 'mem.goals.closed', 'mem.goal_history', 'mem.topics', 'mem.decisions', 'mem.decisions.closed', 'mem.facts', 'mem.prefs', 'mem.replaced', 'mem.files', 'mem.tasks', 'mem.tasks.closed', 'mem.ranges', 'mem.ranges.old', 'mem.versions', 'mem.longterm'];
   const SOURCES = { ai: 'AI', auto: 'Auto', pin: 'Pin', rule: 'Rule', fallback: 'Fallback', manual: 'Manual' };
-  // Plain-English name first; the T-code stays as a small tag so logs, rules
-  // and the engine's own words still match what the user sees.
-  const PLAIN = {
-    T1: 'Most economical', T2: 'Economical + summaries', T3: 'Economical + key memories',
-    T4: 'Almost full (old search results trimmed)', T5: 'Recent turns', T6: 'Hand-picked items', T7: 'Full context',
-  };
-  const plainName = (id) => PLAIN[id] || String(id || '');
-  const plainChip = (id, cls = '') => `<span class="cp-chip ${cls}">${esc(plainName(id))} <small class="cp-tcode">${esc(id)}</small></span>`;
-  const plainOption = (id) => `${plainName(id)} (${id})`;
 
-  // English-only UI (user decision 2026-12-14): one label table, no language switch.
   const LABEL = {
+    en: {
       title: 'Context Policies', open: 'Open Context Policies', close: 'Close', note: 'Tools and rules always go in full; only older parts of the chat get shorter.',
-      mode: 'Mode', modeTitle: 'How much history is sent', modeHint: 'Off sends everything. Manual uses your pin or the model\u2019s pick. Auto also tries your rules first. Shorter history costs less; tools and rules always go in full.', advancedTitle: 'Advanced', advancedHint: 'Rules, exclusions, presets and history. Most people never need these.', off: 'Off', manual: 'Manual', auto: 'Auto', defaultPolicy: 'Default', locked: 'Locked',
-      pin: 'Pin for this chat', pinBtn: 'Pin', unpin: 'Unpin', noPin: 'No pin', presets: 'The choices (presets)', keeps: 'Keeps', drops: 'Leaves out', defaults: 'Defaults', lifecycle: 'Starts at first tool call · ends when the task completes · on error retries, then full context (T7)',
+      mode: 'Mode', off: 'Off', manual: 'Manual', auto: 'Auto', defaultPolicy: 'Default policy', locked: 'Locked',
+      pin: 'Pin for this chat', pinBtn: 'Pin', unpin: 'Unpin', noPin: 'No pin', presets: 'Presets', keeps: 'Keeps', drops: 'Leaves out', defaults: 'Defaults', lifecycle: 'Starts at first tool call · ends when the task completes · on error retries, then T7',
       rules: 'Automatic rules', noRules: 'No rules yet. Build one below.', enabled: 'Enabled', priority: 'Priority', edit: 'Edit', del: 'Delete', proposals: 'Suggested by the model', approve: 'Approve', reject: 'Reject',
-      builder: 'Build a rule', ruleId: 'Rule ID', addCond: 'Add condition', remove: 'Remove', then: 'Then use', all: 'AND (all)', any: 'OR (any)', sample: 'Sample request', preview: 'Preview', validate: 'Validate', addRule: 'Add rule', saveRules: 'Save rules', revert: 'Discard changes',
+      builder: 'Rule builder', ruleId: 'Rule ID', addCond: 'Add condition', remove: 'Remove', then: 'Then use', all: 'AND (all)', any: 'OR (any)', sample: 'Sample request', preview: 'Preview', validate: 'Validate', addRule: 'Add rule', saveRules: 'Save rules', revert: 'Discard changes',
       advanced: 'Advanced editor (JSON)', valid: 'Valid', invalid: 'Not valid', save: 'Save',
-      exclusions: 'Always leave out (exclusions)', categories: 'Categories', groups: 'Memory groups', items: 'Items', protectedNote: 'Protected items (system, essentials, tools, task block) are always sent.',
+      exclusions: 'Exclusions', categories: 'Categories', groups: 'Memory groups', items: 'Items', protectedNote: 'Protected items (system, essentials, tools, task block) are always sent.',
       task: 'Active task', noTask: 'No task is running. A task starts with the first tool call of a turn.', request: 'Request', checklist: 'Temp checklist', source: 'Picked by', step: 'Steps', retries: 'Retries', escalations: 'Escalations',
-      timeline: 'Timeline', tokens: 'Tokens', sent: 'Sent', ifT7: 'With full context (T7)', saved: 'Saved (est.)', savedEstNote: 'Estimated from the message transcript only \u2014 not billed tokens (system prompt, tools, cache and output are not counted).', fallbacks: 'Fallbacks', recent: 'Recent tasks',
-      overall: 'Savings so far', requests: 'Requests', tokensSent: 'Tokens sent', tokensSaved: 'Tokens saved', avgLatency: 'Avg latency', tasksDone: 'Tasks done', retriesShort: 'Retries', byPolicy: 'By policy', pickedBy: 'Picked by', lastTask: 'Last task',
+      timeline: 'Timeline', tokens: 'Tokens', sent: 'Sent', ifT7: 'With T7', saved: 'Saved (est.)', savedEstNote: 'Estimated from the message transcript only \u2014 not billed tokens (system prompt, tools, cache and output are not counted).', fallbacks: 'Fallbacks', recent: 'Recent tasks',
+      overall: 'Overall', requests: 'Requests', tokensSent: 'Tokens sent', tokensSaved: 'Tokens saved', avgLatency: 'Avg latency', tasksDone: 'Tasks done', retriesShort: 'Retries', byPolicy: 'By policy', pickedBy: 'Picked by', lastTask: 'Last task',
       chkOff: 'Policies are off: every request sends the full context (T7). Nothing is shortened or measured.', chkNone: 'No request has gone out under a policy in this chat yet. Numbers appear after the first tool call of a turn.',
-      chkWorking: '{n} of the last {m} requests went out smaller than the full context (T7), saving {t} tokens.', chkFull: 'The last {m} requests all went out at full size (T7): the picked policy kept everything, or a safeguard sent full context.', chkFallback: '{f} fell back to full context (T7) for safety.', verified: 'Working', notSaving: 'Full size',
-      effective: 'Next request uses', effOff: 'Full context (T7) \u2014 policies are off', effPinOff: 'You pinned {p}, but the mode is Off, so the pin is ignored. Turn on Manual or Auto.', effPin: '{p} (your pin) from the first tool call of a turn', effManual: 'the model\u2019s pick, else full context (T7) (Manual mode applies only a pin or the model\u2019s own pick)', effAuto: 'pin \u2192 first matching rule \u2192 model\u2019s pick \u2192 auto, from the first tool call of a turn', effFirst: 'A turn\u2019s first request always goes full (T7); the policy starts at its first tool call.',
+      chkWorking: '{n} of the last {m} requests went out smaller than the full context (T7), saving {t} tokens.', chkFull: 'The last {m} requests all went out at full size (T7): the picked policy kept everything, or a safeguard sent T7.', chkFallback: '{f} fell back to T7 for safety.', verified: 'Working', notSaving: 'Full size',
+      effective: 'Next request uses', effOff: 'T7 full context (policies are off)', effPinOff: 'You pinned {p}, but the mode is Off, so the pin is ignored. Turn on Manual or Auto.', effPin: '{p} (your pin) from the first tool call of a turn', effManual: 'the model\u2019s pick, else T7 (Manual mode applies only a pin or the model\u2019s own pick)', effAuto: 'pin \u2192 first matching rule \u2192 model\u2019s pick \u2192 auto, from the first tool call of a turn', effFirst: 'A turn\u2019s first request always goes full (T7); the policy starts at its first tool call.',
       order: 'Order the engine tries them', dragHint: 'Drag \u2261 to reorder: the top rule is tried first. Priorities are rewritten to match.', moveUp: 'Move up', moveDown: 'Move down', rank: 'Tried #{n}', disabledRule: 'Off', noTotals: 'No task has run under a policy in this chat yet: the totals fill in after the first tool call.',
       perRequest: '{n} req', noMetrics: 'No totals from the engine yet.', events: 'Why', retry: 'Retry', loading: 'Loading…', unsupported: 'This app\u2019s engine does not answer Context Policies (policy.*) yet. Update the app to a build whose native engine includes them; the rest of the context card works as before.', unsupportedTitle: 'Needs an app update', confirmDel: 'Delete rule', confirmSave: 'Replace the whole rule set with this one?', unsaved: 'Unsaved changes',
+    },
+    bn: {
+      title: 'Context Policies', open: 'Context Policies খুলুন', close: 'বন্ধ', note: 'Tool ও rules সবসময় পুরো যায়; শুধু chat-এর পুরনো অংশ ছোট হয়।',
+      mode: 'Mode', off: 'বন্ধ', manual: 'Manual', auto: 'Auto', defaultPolicy: 'Default policy', locked: 'তালাবদ্ধ',
+      pin: 'এই chat-এর pin', pinBtn: 'Pin', unpin: 'Pin সরান', noPin: 'Pin নেই', presets: 'Preset', keeps: 'থাকে', drops: 'বাদ যায়', defaults: 'Default', lifecycle: 'প্রথম tool call-এ শুরু · task শেষে শেষ · ব্যর্থ হলে আবার চেষ্টা, তারপর T7',
+      rules: 'Automatic rules', noRules: 'এখনো rule নেই। নিচে বানান।', enabled: 'চালু', priority: 'Priority', edit: 'সম্পাদনা', del: 'মুছুন', proposals: 'Model-এর প্রস্তাব', approve: 'Approve', reject: 'Reject',
+      builder: 'Rule Builder', ruleId: 'Rule ID', addCond: 'Condition যোগ', remove: 'সরান', then: 'তাহলে', all: 'AND (সব)', any: 'OR (যেকোনো)', sample: 'নমুনা request', preview: 'Preview', validate: 'যাচাই', addRule: 'Rule যোগ', saveRules: 'Rules সংরক্ষণ', revert: 'বাতিল',
+      advanced: 'Advanced editor (JSON)', valid: 'বৈধ', invalid: 'বৈধ নয়', save: 'সংরক্ষণ',
+      exclusions: 'Exclusions', categories: 'Category', groups: 'Memory group', items: 'Item', protectedNote: 'Protected item (system, essentials, tool, task block) সবসময় যায়।',
+      task: 'চলমান task', noTask: 'কোনো task চলছে না। Turn-এর প্রথম tool call-এ task শুরু হয়।', request: 'Request', checklist: 'Temp checklist', source: 'কে বাছাই করেছে', step: 'ধাপ', retries: 'Retry', escalations: 'Escalation',
+      timeline: 'Timeline', tokens: 'Token', sent: 'পাঠানো', ifT7: 'T7 হলে', saved: 'বাঁচল', fallbacks: 'Fallback', recent: 'সাম্প্রতিক task',
+      overall: 'সার্বিক', requests: 'Request', tokensSent: 'পাঠানো token', tokensSaved: 'বাঁচানো token', avgLatency: 'গড় latency', tasksDone: 'শেষ হওয়া task', retriesShort: 'Retry', byPolicy: 'Policy অনুযায়ী', pickedBy: 'কে বাছাই করেছে', lastTask: 'শেষ task',
+      chkOff: 'Policy বন্ধ: প্রতিটি request পুরো context (T7) পাঠায়। কিছু ছোট হয় না, মাপাও হয় না।', chkNone: 'এই chat-এ এখনো কোনো request policy দিয়ে যায়নি। Turn-এর প্রথম tool call-এর পর সংখ্যা দেখা যাবে।',
+      chkWorking: 'শেষ {m}টি request-এর {n}টি পুরো context (T7)-এর চেয়ে ছোট গেছে, {t} token বেঁচেছে।', chkFull: 'শেষ {m}টি request সবই পুরো আকারে (T7) গেছে: বাছাই করা policy সব রেখেছে, অথবা safeguard T7 পাঠিয়েছে।', chkFallback: '{f}টি নিরাপত্তার জন্য T7-এ ফিরে গেছে।', verified: 'কাজ করছে', notSaving: 'পুরো আকার',
+      effective: 'পরের request এ যাবে', effOff: 'T7 পুরো context (policy বন্ধ)', effPinOff: 'আপনি {p} pin করেছেন, কিন্তু mode বন্ধ, তাই pin কাজ করবে না। Manual বা Auto চালু করুন।', effPin: '{p} (আপনার pin), turn এর প্রথম tool call থেকে', effManual: 'model এর বাছাই, না হলে T7 (Manual mode এ শুধু pin বা model এর বাছাই খাটে)', effAuto: 'pin \u2192 প্রথম মিলে যাওয়া rule \u2192 model এর বাছাই \u2192 auto, turn এর প্রথম tool call থেকে', effFirst: 'Turn এর প্রথম request সবসময় পুরো (T7) যায়; policy শুরু হয় প্রথম tool call এ।',
+      order: 'Engine যে ক্রমে চেষ্টা করে', dragHint: '\u2261 ধরে টেনে ক্রম বদলান: উপরের rule আগে চেষ্টা হয়। Priority সেই অনুযায়ী বদলে যায়।', moveUp: 'উপরে', moveDown: 'নিচে', rank: '#{n} এ চেষ্টা', disabledRule: 'বন্ধ', noTotals: 'এই chat এ এখনো কোনো task policy দিয়ে চলেনি: প্রথম tool call এর পর মোট হিসাব আসবে।',
+      perRequest: '{n} req', noMetrics: 'Engine থেকে এখনো মোট হিসাব আসেনি।', events: 'কেন', retry: 'আবার', loading: 'লোড হচ্ছে…', unsupported: 'এই app এর engine এখনো Context Policies (policy.*) চেনে না। যে build এর native engine এ এগুলো আছে, সেই app update করুন; context card এর বাকি সব আগের মতো কাজ করবে।', unsupportedTitle: 'App update লাগবে', confirmDel: 'Rule মুছবেন', confirmSave: 'পুরো rule set এটা দিয়ে বদলাবেন?', unsaved: 'সংরক্ষণ হয়নি',
+    },
   };
-  const L = (k) => LABEL[k] || k;
+  const lang = () => {
+    try { const l = (window.__policyLang || document.documentElement.lang || navigator.language || 'en').toLowerCase(); return l.startsWith('bn') ? 'bn' : 'en'; } catch (e) { return 'en'; }
+  };
+  const L = (k) => (LABEL[lang()] && LABEL[lang()][k]) || LABEL.en[k] || k;
 
   // ------------------------------------------------------------------ state
   let data = null; // the last policy.get answer
@@ -199,12 +211,6 @@ const ContextPolicy = (() => {
   // --------------------------------------------------------------- pieces
   const chip = (text, cls = '') => `<span class="cp-chip ${cls}">${esc(text)}</span>`;
   const section = (id, title, body, extra = '') => `<section class="cp-sec" aria-labelledby="cp-h-${id}"><div class="cp-sec-head"><h3 class="cp-h" id="cp-h-${id}">${esc(title)}</h3>${extra}</div>${body}</section>`;
-  // Progressive disclosure: advanced sections start collapsed. paint() rebuilds
-  // the whole view, so which ones the user opened is remembered here (the
-  // toggle listener in wire()) instead of living only in the DOM. A section
-  // with unsaved work or an error is forced open so its save bar stays visible.
-  const openSecs = new Set();
-  const accSection = (id, title, body, forceOpen = false) => `<details class="cp-sec cp-acc" data-cp-acc="${id}"${forceOpen || openSecs.has(id) ? ' open' : ''}><summary class="cp-acc-head"><h3 class="cp-h" id="cp-h-${id}">${esc(title)}</h3></summary><div class="cp-acc-body">${body}</div></details>`;
   const btn = (label, attrs, cls = '') => `<button type="button" class="cp-btn ${cls}" ${attrs}>${esc(label)}</button>`;
   const fmtN = (n) => (typeof n === 'number' && isFinite(n) ? n.toLocaleString('en-US') : '—');
   const fmtK = (n) => (typeof n !== 'number' || !isFinite(n) ? '—' : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}k` : n.toLocaleString('en-US'));
@@ -236,8 +242,8 @@ const ContextPolicy = (() => {
   function effective() {
     const m = mode();
     const pin = data && data.pin && data.pin.policy;
-    if (m === 'off') return pin ? { kind: 'warn', text: fill(L('effPinOff'), { p: plainOption(pin) }) } : { kind: 'off', text: L('effOff') };
-    if (pin) return { kind: 'ok', text: fill(L('effPin'), { p: plainOption(pin) }) };
+    if (m === 'off') return pin ? { kind: 'warn', text: fill(L('effPinOff'), { p: pin }) } : { kind: 'off', text: L('effOff') };
+    if (pin) return { kind: 'ok', text: fill(L('effPin'), { p: pin }) };
     return { kind: 'ok', text: m === 'manual' ? L('effManual') : L('effAuto') };
   }
   function effectiveLine() {
@@ -278,7 +284,7 @@ const ContextPolicy = (() => {
     const bars = byP.length ? `<ul class="cp-ov-bars" aria-label="${esc(L('byPolicy'))}">${byP.map(([id, v]) => {
       const sRaw = typeof v.transcriptSavedPct === 'number' ? v.transcriptSavedPct : v.savedPct;
       const s = typeof sRaw === 'number' ? Math.round(sRaw) : pct(v.inputTokens, v.t7Tokens) || 0;
-      return `<li class="cp-ov-bar"><span class="cp-ov-bar-head">${plainChip(id, 'cp-chip-id')}<span class="cp-ov-bar-name">${esc(name(id))}</span><span class="cp-ov-bar-num">${esc(fill(L('perRequest'), { n: fmtN(v.requests) }))} · ${s}%</span></span><span class="cp-ov-track"><span class="cp-ov-fill" style="width:${Math.max(2, Math.min(100, s))}%"></span></span></li>`;
+      return `<li class="cp-ov-bar"><span class="cp-ov-bar-head">${chip(id, 'cp-chip-id')}<span class="cp-ov-bar-name">${esc(name(id))}</span><span class="cp-ov-bar-num">${esc(fill(L('perRequest'), { n: fmtN(v.requests) }))} · ${s}%</span></span><span class="cp-ov-track"><span class="cp-ov-fill" style="width:${Math.max(2, Math.min(100, s))}%"></span></span></li>`;
     }).join('')}</ul>` : '';
     const src = Object.entries(obj(mt.bySource)).filter(([, n]) => n);
     const srcLine = src.length ? `<p class="cp-ov-src"><span class="cp-label">${esc(L('pickedBy'))}</span> ${src.map(([k, n]) => `${chip(`${SOURCES[k] || k} ${n}`, 'cp-chip-src')}`).join(' ')}</p>` : '';
@@ -294,16 +300,15 @@ const ContextPolicy = (() => {
     const m = mode();
     const opts = MODES.map((k) => `<button type="button" role="radio" class="cp-seg-btn" data-cp="mode" data-mode="${k}" aria-checked="${k === m}" tabindex="${k === m ? 0 : -1}"${busy === 'mode' ? ' disabled' : ''}>${esc(L(k))}</button>`).join('');
     return `<div class="cp-row cp-row-wrap"><div class="cp-seg" role="radiogroup" aria-label="${esc(L('mode'))}">${opts}</div>
-      <span class="cp-muted">${esc(L('defaultPolicy'))}: ${plainChip('T7', 'cp-chip-lock')} <span class="cp-lock" aria-label="${esc(L('locked'))}">${esc(L('locked'))}</span></span></div>
-      <p class="cp-muted cp-small">${esc(L('modeHint'))}</p>`;
+      <span class="cp-muted">${esc(L('defaultPolicy'))}: ${chip('T7 full_context', 'cp-chip-lock')} <span class="cp-lock" aria-label="${esc(L('locked'))}">${esc(L('locked'))}</span></span></div>`;
   }
 
   function pinControl() {
     const pin = data && data.pin && data.pin.policy;
-    const opts = POLICIES.map((p) => `<option value="${p}"${p === pin ? ' selected' : ''}>${esc(plainOption(p))}</option>`).join('');
+    const opts = POLICIES.map((p) => `<option value="${p}"${p === pin ? ' selected' : ''}>${p} ${esc((registry().find((r) => r.id === p) || {}).name || '')}</option>`).join('');
     return `<div class="cp-row cp-row-wrap"><label class="cp-field"><span class="cp-label">${esc(L('pin'))}</span><select class="cp-input" data-cp-in="pin" aria-label="${esc(L('pin'))}">${opts}</select></label>
       ${btn(L('pinBtn'), 'data-cp="pin"')}${pin ? btn(L('unpin'), 'data-cp="unpin"', 'cp-btn-quiet') : `<span class="cp-muted">${esc(L('noPin'))}</span>`}
-      ${pin ? plainChip(pin, 'cp-chip-pin') : ''}</div>`;
+      ${pin ? chip(`📌 ${pin}`, 'cp-chip-pin') : ''}</div>`;
   }
 
   function presets() {
@@ -311,7 +316,7 @@ const ContextPolicy = (() => {
       const locked = p.id === 'T7';
       const defaults = Object.entries(obj(p.defaults)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join(' · ');
       return `<li class="cp-preset" data-policy="${esc(p.id)}">
-        <div class="cp-preset-head"><span class="cp-preset-name">${esc(plainName(p.id))}</span><small class="cp-tcode">${esc(p.id)}${p.name ? ` · ${esc(p.name)}` : ''}</small>${locked ? `<span class="cp-lock">${esc(L('locked'))}</span>` : ''}
+        <div class="cp-preset-head">${chip(p.id, 'cp-chip-id')}<span class="cp-preset-name">${esc(p.name)}</span>${locked ? `<span class="cp-lock">${esc(L('locked'))}</span>` : ''}
           <button type="button" class="cp-btn cp-btn-quiet cp-btn-sm" data-cp="use" data-policy="${esc(p.id)}"${locked ? ' disabled aria-disabled="true"' : ''}>${esc(L('edit'))}</button></div>
         <p class="cp-desc">${esc(p.description)}</p>
         <dl class="cp-kv"><dt>${esc(L('keeps'))}</dt><dd>${esc(arr(p.keeps).join(', ') || p.keeps || '—')}</dd><dt>${esc(L('drops'))}</dt><dd>${esc(arr(p.drops).join(', ') || p.drops || '—')}</dd>${defaults ? `<dt>${esc(L('defaults'))}</dt><dd>${esc(defaults)}</dd>` : ''}</dl></li>`;
@@ -364,13 +369,13 @@ const ContextPolicy = (() => {
         <div class="cp-rule-head"><button type="button" class="cp-drag" data-cp-drag="1" data-i="${i}" aria-label="${esc(L('order'))}: ${esc(r.id)} (${esc(fill(L('rank'), { n: k + 1 }))})" title="${esc(L('dragHint'))}">\u2261</button><span class="cp-rank" title="${esc(fill(L('rank'), { n: k + 1 }))}">${k + 1}</span><label class="cp-check"><input type="checkbox" data-cp-in="rule-enabled" data-i="${i}"${r.enabled !== false ? ' checked' : ''} aria-label="${esc(L('enabled'))} ${esc(r.id)}"></label>
           <span class="cp-rule-id">${esc(r.id)}</span>
               <span class="cp-rule-btns">${btn(L('edit'), `data-cp="rule-edit" data-i="${i}"`, 'cp-btn-quiet cp-btn-sm')}${btn(L('del'), `data-cp="rule-del" data-i="${i}"`, 'cp-btn-danger cp-btn-sm')}</span></div>
-        <div class="cp-rule-body"><span class="cp-kw">IF</span> ${conds.map((c) => `<code>${esc(condText(c))}</code>`).join(` <span class="cp-kw">${join === 'any' ? 'OR' : 'AND'}</span> `) || '<code>true</code>'} <span class="cp-kw">THEN</span> ${plainChip(then, 'cp-chip-id')}${r.enabled === false ? ` <span class="cp-chip cp-chip-status">${esc(L('disabledRule'))}</span>` : ''}</div>
+        <div class="cp-rule-body"><span class="cp-kw">IF</span> ${conds.map((c) => `<code>${esc(condText(c))}</code>`).join(` <span class="cp-kw">${join === 'any' ? 'OR' : 'AND'}</span> `) || '<code>true</code>'} <span class="cp-kw">THEN</span> ${chip(then, 'cp-chip-id')}${r.enabled === false ? ` <span class="cp-chip cp-chip-status">${esc(L('disabledRule'))}</span>` : ''}</div>
         <div class="cp-rule-foot"><label class="cp-prio"><span class="cp-label">${esc(L('priority'))}</span><input class="cp-input cp-input-num" type="number" min="0" max="1000" value="${esc(r.priority == null ? 0 : r.priority)}" data-cp-in="rule-priority" data-i="${i}" aria-label="${esc(L('priority'))} ${esc(r.id)}"></label></div></li>`;
     }).join('')}</ol>` : `<p class="cp-empty">${esc(L('noRules'))}</p>`;
     const props = arr(data && data.proposals);
     const proposals = props.length ? `<div class="cp-sub"><h4 class="cp-h4">${esc(L('proposals'))}</h4><ul class="cp-list">${props.map((p) => {
       const r = obj(p.rule);
-      return `<li class="cp-rule cp-proposal"><div class="cp-rule-head"><span class="cp-rule-id">${esc(r.id || '#' + p.id)}</span>${plainChip(obj(r.then).policy || '?', 'cp-chip-id')}
+      return `<li class="cp-rule cp-proposal"><div class="cp-rule-head"><span class="cp-rule-id">${esc(r.id || '#' + p.id)}</span>${chip(obj(r.then).policy || '?', 'cp-chip-id')}
         ${btn(L('approve'), `data-cp="approve" data-id="${esc(p.id)}"`, 'cp-btn-primary cp-btn-sm')}${btn(L('reject'), `data-cp="reject" data-id="${esc(p.id)}"`, 'cp-btn-quiet cp-btn-sm')}</div>
         ${arr(p.errors).length ? `<p class="cp-bad">${esc(arr(p.errors).map((e) => (e && e.message) || e).join('; '))}</p>` : ''}</li>`;
     }).join('')}</ul></div>` : '';
@@ -397,13 +402,13 @@ const ContextPolicy = (() => {
   function builderView() {
     if (!builder) builder = newBuilder();
     const b = builder;
-    const pv = previewOut ? (previewOut.valid === false ? `<p class="cp-bad">${esc(arr(previewOut.errors).map((e) => `${e.path}: ${e.message}`).join('; '))}</p>` : `<div class="cp-preview" role="status"><div>${plainChip(previewOut.policy || '?', 'cp-chip-id')} ${esc(previewOut.policyName || '')} · ${esc(L('source'))}: ${esc(SOURCES[previewOut.source] || previewOut.source || '')}${previewOut.rule ? ` · ${esc(previewOut.rule)}` : ''}</div><div class="cp-small cp-muted">${esc(L('checklist'))}: ${esc(arr(obj(previewOut.checklist).items).join(', ') || '—')}</div></div>`) : '';
+    const pv = previewOut ? (previewOut.valid === false ? `<p class="cp-bad">${esc(arr(previewOut.errors).map((e) => `${e.path}: ${e.message}`).join('; '))}</p>` : `<div class="cp-preview" role="status"><div>${chip(previewOut.policy || '?', 'cp-chip-id')} ${esc(previewOut.policyName || '')} · ${esc(L('source'))}: ${esc(SOURCES[previewOut.source] || previewOut.source || '')}${previewOut.rule ? ` · ${esc(previewOut.rule)}` : ''}</div><div class="cp-small cp-muted">${esc(L('checklist'))}: ${esc(arr(obj(previewOut.checklist).items).join(', ') || '—')}</div></div>`) : '';
     return `<div class="cp-builder">
       <div class="cp-row cp-row-wrap"><label class="cp-field"><span class="cp-label">${esc(L('ruleId'))}</span><input class="cp-input" data-cp-in="b-id" value="${esc(b.id)}" placeholder="R_MY_RULE" aria-label="${esc(L('ruleId'))}"></label>
         <label class="cp-field cp-field-sm"><span class="cp-label">${esc(L('priority'))}</span><input class="cp-input cp-input-num" type="number" min="0" max="1000" data-cp-in="b-priority" value="${esc(b.priority)}" aria-label="${esc(L('priority'))}"></label>
         <label class="cp-field cp-field-sm"><span class="cp-label">Join</span><select class="cp-input" data-cp-in="b-join" aria-label="Join"><option value="all"${b.join === 'all' ? ' selected' : ''}>${esc(L('all'))}</option><option value="any"${b.join === 'any' ? ' selected' : ''}>${esc(L('any'))}</option></select></label></div>
       <div class="cp-conds"><span class="cp-kw">IF</span>${b.conds.map(condRow).join('')}${btn('+ ' + L('addCond'), 'data-cp="b-add"', 'cp-btn-quiet cp-btn-sm')}</div>
-      <div class="cp-row cp-row-wrap"><span class="cp-kw">THEN</span><select class="cp-input" data-cp-in="b-policy" aria-label="${esc(L('then'))}">${POLICIES.map((p) => `<option value="${p}"${p === b.policy ? ' selected' : ''}>${esc(plainOption(p))}</option>`).join('')}</select></div>
+      <div class="cp-row cp-row-wrap"><span class="cp-kw">THEN</span><select class="cp-input" data-cp-in="b-policy" aria-label="${esc(L('then'))}">${POLICIES.map((p) => `<option value="${p}"${p === b.policy ? ' selected' : ''}>${p} ${esc((registry().find((r) => r.id === p) || {}).name || '')}</option>`).join('')}</select></div>
       <div class="cp-row cp-row-wrap"><label class="cp-field cp-grow"><span class="cp-label">${esc(L('sample'))}</span><input class="cp-input" data-cp-in="b-sample" value="${esc(b.sample)}" placeholder="Turn on the torch" aria-label="${esc(L('sample'))}"></label>${btn(L('preview'), 'data-cp="b-preview"', 'cp-btn-quiet')}</div>
       ${pv}
       <div class="cp-row cp-actions">${btn(L('validate'), 'data-cp="b-validate"', 'cp-btn-quiet')}${btn(b.editing >= 0 ? L('save') : L('addRule'), 'data-cp="b-add-rule"', 'cp-btn-primary')}</div>
@@ -502,7 +507,7 @@ const ContextPolicy = (() => {
     const items = arr(obj(task.checklist).items);
     const req = String(goal.user_request || goal.request || '');
     return `<div class="cp-task">
-      <div class="cp-row cp-row-wrap">${plainChip(task.policy, 'cp-chip-id')}${chip(SOURCES[task.source] || task.source || '', 'cp-chip-src')}${chip(task.status || 'active', 'cp-chip-status')}<span class="cp-muted cp-small">${esc(L('retries'))} ${esc(task.retries || 0)} · ${esc(L('escalations'))} ${esc(task.escalations || 0)}</span></div>
+      <div class="cp-row cp-row-wrap">${chip(task.policy, 'cp-chip-id')}${chip(SOURCES[task.source] || task.source || '', 'cp-chip-src')}${chip(task.status || 'active', 'cp-chip-status')}<span class="cp-muted cp-small">${esc(L('retries'))} ${esc(task.retries || 0)} · ${esc(L('escalations'))} ${esc(task.escalations || 0)}</span></div>
       <p class="cp-req"><span class="cp-label">${esc(L('request'))}</span> ${esc(req.length > 220 ? req.slice(0, 220) + '…' : req)}</p>
       <div><span class="cp-label">${esc(L('checklist'))}</span><div class="cp-items">${items.length ? items.slice(0, compact ? 12 : 60).map((i) => `<code class="cp-item">${esc(i)}</code>`).join('') : '<span class="cp-muted">—</span>'}${items.length > (compact ? 12 : 60) ? `<span class="cp-muted">+${items.length - (compact ? 12 : 60)}</span>` : ''}</div></div>
       ${timeline(task, events)}${tokens}</div>`;
@@ -511,8 +516,8 @@ const ContextPolicy = (() => {
   function recentView() {
     const rec = arr(data && data.recentTasks).slice(0, 8);
     const evs = arr(data && data.events).slice(-12).reverse();
-    const r = rec.length ? `<ul class="cp-list cp-compact">${rec.map((t) => `<li class="cp-recent">${plainChip(t.policy, 'cp-chip-id')}<span class="cp-grow cp-ellipsis">${esc(obj(t.goal).user_request || t.taskId)}</span>${chip(t.status || '', 'cp-chip-status')}</li>`).join('')}</ul>` : '';
-    const e = evs.length ? `<details class="cp-adv"><summary>${esc(L('events'))}</summary><ul class="cp-list cp-compact">${evs.map((x) => `<li class="cp-event"><code>${esc(x.kind)}</code> ${x.policy ? plainChip(x.policy, 'cp-chip-id') : ''} <span class="cp-muted">${esc(x.reason || '')}</span></li>`).join('')}</ul></details>` : '';
+    const r = rec.length ? `<ul class="cp-list cp-compact">${rec.map((t) => `<li class="cp-recent">${chip(t.policy, 'cp-chip-id')}<span class="cp-grow cp-ellipsis">${esc(obj(t.goal).user_request || t.taskId)}</span>${chip(t.status || '', 'cp-chip-status')}</li>`).join('')}</ul>` : '';
+    const e = evs.length ? `<details class="cp-adv"><summary>${esc(L('events'))}</summary><ul class="cp-list cp-compact">${evs.map((x) => `<li class="cp-event"><code>${esc(x.kind)}</code> ${x.policy ? chip(x.policy, 'cp-chip-id') : ''} <span class="cp-muted">${esc(x.reason || '')}</span></li>`).join('')}</ul></details>` : '';
     return r + e || '<p class="cp-empty">—</p>';
   }
 
@@ -530,20 +535,17 @@ const ContextPolicy = (() => {
   function render() {
     if (!available()) return '';
     if (!data) return `<div class="cp-root">${placeholder()}</div>`;
-    const proposals = arr(data.proposals).length > 0;
     return `<div class="cp-root">${errorPanel()}
       <p class="cp-lead">${esc(L('note'))}</p>
       ${data.rulesWarning ? `<p class="cp-warn" role="status">${esc(data.rulesWarning)}</p>` : ''}
-      ${section('mode', L('modeTitle'), modeControl() + pinControl())}
       ${section('overall', L('overall'), overallView(false))}
-      <h3 class="cp-h cp-advanced-h">${esc(L('advancedTitle'))}</h3>
-      <p class="cp-muted cp-small">${esc(L('advancedHint'))}</p>
-      ${accSection('task', L('task'), taskView(false))}
-      ${accSection('rules', L('rules'), rulesList(), !!draft || proposals)}
-      ${accSection('builder', L('builder'), builderView() + advanced(), !!(builder && builder.errors) || !!previewOut || jsonText != null || !!jsonCheck)}
-      ${accSection('exclusions', L('exclusions'), exclusionsView(), !!draft)}
-      ${accSection('presets', L('presets'), presets())}
-      ${accSection('recent', L('recent'), recentView())}</div>`;
+      ${section('mode', L('mode'), modeControl() + pinControl())}
+      ${section('task', L('task'), taskView(false))}
+      ${section('rules', L('rules'), rulesList())}
+      ${section('builder', L('builder'), builderView() + advanced())}
+      ${section('exclusions', L('exclusions'), exclusionsView())}
+      ${section('presets', L('presets'), presets())}
+      ${section('recent', L('recent'), recentView())}</div>`;
   }
 
   /** The compact Policy tab of the context card. */
@@ -603,12 +605,6 @@ const ContextPolicy = (() => {
     el.addEventListener('input', onInput);
     el.addEventListener('keydown', onKey);
     el.addEventListener('pointerdown', onDragStart);
-    // toggle does not bubble; capture it so an opened Advanced section stays
-    // open across paint()'s full rebuild.
-    el.addEventListener('toggle', (ev) => {
-      const d = ev.target;
-      if (d && d.dataset && d.dataset.cpAcc) { if (d.open) openSecs.add(d.dataset.cpAcc); else openSecs.delete(d.dataset.cpAcc); }
-    }, true);
   }
 
   // ------------------------------------------------------- rule drag & drop
@@ -809,7 +805,7 @@ const ContextPolicy = (() => {
       const p = sel ? sel.value : 'T7';
       once('pin', async () => { const r = await call('policy.pin', { policy: p }, 'pin'); if (r) refresh(); });
     } else if (a === 'unpin') once('pin', async () => { const r = await call('policy.unpin', {}, 'unpin'); if (r) refresh(); });
-    else if (a === 'use') { builder = newBuilder(t.dataset.policy); openSecs.add('builder'); paint(); focusIn('[data-cp-in="b-id"]'); }
+    else if (a === 'use') { builder = newBuilder(t.dataset.policy); paint(); focusIn('[data-cp-in="b-id"]'); }
     else if (a === 'rule-del') {
       const d = arr(rulesDoc().rules)[i];
       if (!d) return;
@@ -833,7 +829,6 @@ const ContextPolicy = (() => {
         return { field: m[1], op: m[2], value: v };
       }) };
       if (!builder.conds.length) builder.conds = newBuilder().conds;
-      openSecs.add('builder');
       paint(); focusIn('[data-cp-in="b-id"]');
     } else if (a === 'rules-save') once('save', () => saveDoc(rulesDoc(), L('confirmSave')));
     else if (a === 'rules-revert') {
@@ -1010,7 +1005,7 @@ const ContextPolicy = (() => {
     return { mode: data ? mode() : null, pin: (data && data.pin && data.pin.policy) || null, live, task: (data && data.activeTask) || null, metrics: mt, steps: recentSteps(), check: data ? checkLine() : null, registry: registry() };
   }
   const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-  const out = { install, mount, render, renderTab, paintTab, open, close, isOpen, onEvent, refresh, available, data: () => data, metrics: curMetrics, summary, subscribe, error: () => lastError, unsupported: () => unsupported, labels: LABEL, plainName };
+  const out = { install, mount, render, renderTab, paintTab, open, close, isOpen, onEvent, refresh, available, data: () => data, metrics: curMetrics, summary, subscribe, error: () => lastError, unsupported: () => unsupported, labels: LABEL };
   if (typeof window !== 'undefined') window.__contextPolicies = out;
   return out;
 })();
