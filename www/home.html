@@ -491,6 +491,86 @@ body { background: transparent; }
 .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: transform .18s; }
 .switch[aria-checked="true"] { background: var(--accent); border-color: transparent; }
 .switch[aria-checked="true"]::after { transform: translateX(18px); background: var(--accent-fg); }
+
+/* ==========================================================================
+   Command centre (defaults rev 3): compact rows instead of square cells, so
+   every card is filled by its content — header at the top, body distributed,
+   footer actions at the bottom. No bottom-anchored voids.
+   ========================================================================== */
+.grid { grid-auto-rows: calc(var(--cell) * .78); }
+@container (max-width: 360px) { .grid { grid-auto-rows: calc(var(--cell) * .98); } }
+.wrap { max-width: 980px; }
+@container (min-width: 680px) { .grid { grid-auto-rows: 142px; } }
+.w { padding: 14px 16px; border-radius: 18px; }
+.wb { justify-content: center; }
+.wh { min-height: 24px; margin-bottom: 6px; }
+.wt { text-transform: uppercase; letter-spacing: .07em; font-size: calc(11px * var(--fs)); font-weight: 650; color: var(--muted); }
+.chip { width: 24px; height: 24px; border-radius: 8px; }
+.btn { height: 40px; padding: 0 16px; border-radius: 999px; font-weight: 600; }
+.big { font-size: calc(30px * var(--fs)); }
+.huge { font-size: calc(40px * var(--fs)); }
+.sub { font-size: calc(12.5px * var(--fs)); line-height: 1.4; }
+/* Agent hero */
+.agent { background: linear-gradient(145deg, color-mix(in oklab, #8b5cf6 18%, var(--card)) 0%, var(--card) 72%); border-color: color-mix(in oklab, #8b5cf6 28%, var(--line)); }
+.agent .wb { justify-content: space-between; gap: 8px; }
+.agent .quote { font-size: calc(15px * var(--fs)); line-height: 1.42; font-weight: 500; }
+.agent.l .quote { -webkit-line-clamp: 4; font-size: calc(16px * var(--fs)); }
+.agent.m .session { display: none; }
+.agent.m .quote { font-size: calc(14px * var(--fs)); }
+.agent.m .wb { gap: 4px; } .agent.m .wh { margin-bottom: 2px; }
+.agent .session { font-size: calc(11px * var(--fs)); font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: color-mix(in oklab, #8b5cf6 75%, var(--muted)); margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ask-chip { display: inline-flex; align-items: center; height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: color-mix(in oklab, var(--card) 82%, transparent); font-size: calc(13px * var(--fs)); font-weight: 600; color: var(--text); text-decoration: none; }
+.ask-chip:active { transform: scale(.97); }
+.agent .meta { margin-left: auto; font-size: calc(12px * var(--fs)); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.agent .meta b { color: var(--text); font-weight: 700; }
+.stats { margin: 4px 0; }
+/* Calendar agenda */
+.calendar .wb { justify-content: space-between; gap: 6px; }
+.week b { height: 30px; }
+.ev { margin-top: 0; padding: 8px 10px; background: var(--card2); border-radius: 12px; }
+.ev::before { display: none; }
+.ev .ev-dot { width: 4px; align-self: stretch; border-radius: 2px; background: var(--hue); flex: none; }
+.ev-arrow { margin-left: auto; color: var(--faint); display: grid; place-items: center; }
+.cal-empty { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--card2); border-radius: 12px; font-size: calc(13px * var(--fs)); color: var(--muted); }
+.cal-empty b { color: var(--text); font-weight: 600; }
+/* Weather / device / alarm / focus compact pairs */
+.weather .wb, .battery .wb, .alarms .wb, .stopwatch .wb { justify-content: space-between; gap: 4px; }
+.weather .wx { font-size: calc(30px * var(--fs)); }
+.wx-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.wx-chips span { font-size: calc(11.5px * var(--fs)); font-weight: 600; padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.18); color: #fff; font-variant-numeric: tabular-nums; }
+.ring { width: 58px; height: 58px; } .ring::before { width: 46px; height: 46px; }
+.ring b { font-size: calc(15px * var(--fs)); }
+.dev-row { display: flex; align-items: center; gap: 12px; }
+.dev-lines { display: grid; gap: 3px; font-size: calc(12.5px * var(--fs)); color: var(--muted); min-width: 0; }
+.dev-lines b { color: var(--text); font-weight: 650; font-size: calc(14px * var(--fs)); white-space: nowrap; }
+.dev-lines .ico { vertical-align: -2px; }
+.alarms .big, .stopwatch .big { font-size: calc(28px * var(--fs)); font-variant-numeric: tabular-nums; }
+.sw-ctrl { gap: 6px; }
+.sw-ctrl .round { width: 42px; height: 42px; border-radius: 50%; }
+.empty-state { display: grid; gap: 2px; }
+.empty-state .big { font-size: calc(19px * var(--fs)); letter-spacing: -.01em; line-height: 1.15; }
+/* Apps strip */
+.apps .wb { justify-content: center; }
+.appgrid { margin-top: 2px; gap: 8px; }
+.app i { width: 48px; height: 48px; border-radius: 14px; font-size: 22px; }
+.app { gap: 6px; padding: 4px 0; min-height: 44px; }
+/* Notes / list / stat fill from the top */
+.notes .wb, .list .wb { justify-content: flex-start; }
+.check { min-height: 40px; }
+.note-empty { display: grid; gap: 8px; justify-items: start; }
+@media (max-width: 360px) {
+  .w { padding: 12px 13px; border-radius: 16px; }
+  .big { font-size: calc(25px * var(--fs)); } .huge { font-size: calc(33px * var(--fs)); }
+  .alarms .big, .stopwatch .big { font-size: calc(23px * var(--fs)); }
+  .ring { width: 50px; height: 50px; } .ring::before { width: 40px; height: 40px; } .ring b { font-size: calc(13px * var(--fs)); }
+  .app i { width: 42px; height: 42px; }
+  .ask-chip { padding: 0 11px; font-size: calc(12px * var(--fs)); }
+  .agent .meta { display: none; }
+  .dev-row { gap: 8px; } .dev-lines b { font-size: calc(12.5px * var(--fs)); }
+  .ring { width: 46px; height: 46px; } .ring::before { width: 36px; height: 36px; }
+  .week b { height: 25px; } .cal-empty, .ev { padding: 6px 9px; font-size: calc(12px * var(--fs)); }
+}
 </style>
 </head>
 <body>
@@ -601,18 +681,20 @@ const APPS = {
   more: { label: 'More', icon: 'grid', href: './more.html', bg: 'linear-gradient(135deg,#94a3b8,#64748b)' },
 };
 
+/* Default-set revision, mirrored in bridge/home-layout.ts (HOME_DEFAULTS_REV).
+   3 = agent command centre: no top Clock (the header shows greeting + date),
+   no placeholder notes, compact pairs instead of full-width stopwatch. */
+const DEFAULTS_REV = 3;
 function defaults() {
   const w = (id, type, size, config = {}) => ({ id, type, size, config });
-  return { version: 2, updatedAt: Date.now(), updatedBy: 'default', widgets: [
-    w('clock-main', 'clock', 'm'),
+  return { version: 2, updatedAt: Date.now(), updatedBy: 'default', defaultsRev: DEFAULTS_REV, widgets: [
+    w('agent-main', 'agent', 'l'),
+    w('calendar-main', 'calendar', 'm'),
     w('weather-main', 'weather', 's', { place: 'Dhaka', lat: 23.8103, lon: 90.4125 }),
     w('battery-main', 'battery', 's'),
-    w('agent-main', 'agent', 'm'),
-    w('calendar-main', 'calendar', 's'),
     w('alarms-main', 'alarms', 's'),
-    w('apps-main', 'apps', 'm'),
-    w('notes-main', 'notes', 'm', { items: [{ text: 'Long-press Home to edit widgets', done: false }, { text: 'Ask the agent to set up your Home', done: false }] }),
-    w('stopwatch-main', 'stopwatch', 'm'),
+    w('stopwatch-main', 'stopwatch', 's'),
+    w('apps-main', 'apps', 'm', { apps: ['calendar', 'notes', 'reminder', 'habits'] }),
   ] };
 }
 function fit(type, size) { const t = TYPES[type]; return t.sizes.includes(size) ? size : t.def; }
@@ -621,6 +703,15 @@ function load() {
   const l = parse(raw, null);
   if (!l || !Array.isArray(l.widgets)) return defaults();
   l.widgets = l.widgets.filter((x) => x && TYPES[x.type]).map((x) => ({ ...x, size: fit(x.type, x.size), config: x.config && typeof x.config === 'object' ? x.config : {} }));
+  /* One-time migration (mirror of migrateHomeLayout): drop only the old
+     default 'clock-main'. A clock added later has another id and stays;
+     once defaultsRev is current, nothing is removed again. Persist quietly
+     so the agent tools read the same layout Home shows. */
+  if ((Number(l.defaultsRev) || 0) < DEFAULTS_REV) {
+    l.widgets = l.widgets.filter((x) => !(x.id === 'clock-main' && x.type === 'clock'));
+    l.defaultsRev = DEFAULTS_REV;
+    try { localStorage.setItem(KEY, JSON.stringify(l)); } catch {}
+  }
   return l;
 }
 let layout = load();
@@ -733,12 +824,14 @@ function dial(c) {
 R.weather = (w, el) => {
   const c = w.config, k = `wx:${Number(c.lat ?? 23.8103).toFixed(2)},${Number(c.lon ?? 90.4125).toFixed(2)}:${c.unit || 'c'}`, e = cache[k];
   const place = c.place || 'Weather';
-  if (!e?.d) return head(w, place, 'sun') + `<div class="wb"><div class="sub">${e?.err ? 'Weather unavailable. Tap to retry.' : 'Loading weather…'}</div></div>`;
+  if (!e?.d) return head(w, place, 'sun') + `<div class="wb"><div class="empty-state"><div class="big">${e?.err ? 'No weather yet' : 'Loading…'}</div><div class="sub" style="color:rgba(255,255,255,.85)">${e?.err ? 'Tap to retry when you are online.' : 'Fetching the latest forecast.'}</div></div></div>`;
   const cur = e.d.current, day = e.d.daily, deg = '°';
   const now = wx(cur.weather_code, cur.is_day); el?.classList.toggle('night', !cur.is_day);
   let out = head(w, place, 'sun', w.size === 's' ? '' : esc(now.text)) + '<div class="wb">';
-  out += `<div class="row"><div class="big" style="font-size:calc(${w.size === 's' ? 28 : 36}px * var(--fs))">${Math.round(cur.temperature_2m)}${deg}</div><div class="wx">${now.icon}</div></div>`;
-  out += `<div class="sub">${w.size === 's' ? esc(now.text) + '<br>' : ''}H ${Math.round(day.temperature_2m_max[0])}${deg} · L ${Math.round(day.temperature_2m_min[0])}${deg}${w.size !== 's' ? ` · Feels ${Math.round(cur.apparent_temperature)}${deg} · ${Math.round(cur.relative_humidity_2m)}% humidity` : ''}</div>`;
+  out += `<div class="row" style="align-items:center"><div class="big" style="font-size:calc(${w.size === 's' ? 31 : 36}px * var(--fs))">${Math.round(cur.temperature_2m)}${deg}</div><div class="wx">${now.icon}</div></div>`;
+  out += w.size === 's'
+    ? `<div class="sub" style="color:rgba(255,255,255,.92);margin:0">${esc(now.text)}</div><div class="wx-chips"><span>H ${Math.round(day.temperature_2m_max[0])}${deg} · L ${Math.round(day.temperature_2m_min[0])}${deg}</span><span>Feels ${Math.round(cur.apparent_temperature)}${deg}</span></div>`
+    : `<div class="sub">H ${Math.round(day.temperature_2m_max[0])}${deg} · L ${Math.round(day.temperature_2m_min[0])}${deg} · Feels ${Math.round(cur.apparent_temperature)}${deg} · ${Math.round(cur.relative_humidity_2m)}% humidity</div>`;
   if (w.size !== 's') {
     const hi = e.d.hourly, start = Math.max(0, hi.time.findIndex((t) => new Date(t).getTime() > Date.now() - 3600e3));
     out += '<div class="hours">' + [1, 2, 3, 4, 5, 6].map((i) => { const j = start + i * (w.size === 'l' ? 2 : 1); if (!hi.time[j]) return ''; const hr = new Date(hi.time[j]).getHours(); return `<div>${hr % 12 || 12}${hr < 12 ? 'a' : 'p'}<span>${wx(hi.weather_code[j], hr >= 6 && hr < 18).icon}</span><b>${Math.round(hi.temperature_2m[j])}${deg}</b></div>`; }).join('') + '</div>';
@@ -754,12 +847,13 @@ R.calendar = (w) => {
   const now = new Date(), today = ymd(now);
   const events = (Array.isArray(w.config.events) ? w.config.events : []).filter((e) => e && e.date >= today).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
   const dates = new Set(events.map((e) => e.date));
-  const evHtml = (e) => `<div class="ev"><div>${esc(e.title)}<small>${e.date === today ? 'Today' : esc(fmtDate(new Date(e.date + 'T12:00'), { weekday: 'short', month: 'short', day: 'numeric' }))}${e.time ? ' · ' + esc(e.time) : ''}</small></div></div>`;
-  if (w.size === 's') return `<div class="cal-day">${esc(fmtDate(now, { weekday: 'long' }))}</div><div class="wb"><div class="huge">${now.getDate()}</div><div class="sub">${events[0] ? esc(events[0].title) : esc(fmtDate(now, { month: 'long', year: 'numeric' }))}</div></div>`;
+  const evHtml = (e) => `<div class="ev"><span class="ev-dot"></span><div>${esc(e.title)}<small>${e.date === today ? 'Today' : esc(fmtDate(new Date(e.date + 'T12:00'), { weekday: 'short', month: 'short', day: 'numeric' }))}${e.time ? ' · ' + esc(e.time) : ''}</small></div><span class="ev-arrow">${ic('arrow')}</span></div>`;
+  const emptyRow = `<div class="cal-empty"><span><b>Nothing scheduled</b></span><span class="ev-arrow">${ic('arrow')}</span></div>`;
+  if (w.size === 's') return head(w, fmtDate(now, { weekday: 'long' }), 'cal', esc(fmtDate(now, { month: 'short' }))) + `<div class="wb"><div class="row" style="align-items:center"><div class="huge">${now.getDate()}</div><div class="sub" style="text-align:right;margin:0">${events[0] ? `<b>${esc(events[0].title)}</b><br>${events[0].date === today ? 'Today' : esc(fmtDate(new Date(events[0].date + 'T12:00'), { weekday: 'short', month: 'short', day: 'numeric' }))}${events[0].time ? ' · ' + esc(events[0].time) : ''}` : 'Nothing<br>scheduled'}</div></div></div>`;
   if (w.size === 'm') {
     const s = new Date(now); s.setDate(now.getDate() - now.getDay());
-    let week = ''; for (let i = 0; i < 7; i++) { const d = new Date(s); d.setDate(s.getDate() + i); week += `<div style="display:grid;gap:4px"><span>${'SMTWTFS'[i]}</span><b class="${ymd(d) === today ? 'now' : ''} ${dates.has(ymd(d)) ? 'has' : ''}">${d.getDate()}</b></div>`; }
-    return head(w, fmtDate(now, { month: 'long', year: 'numeric' }), 'cal') + `<div class="wb"><div class="week">${week}</div>${events[0] ? evHtml(events[0]) : '<div class="sub">No upcoming events</div>'}</div>`;
+    let week = ''; for (let i = 0; i < 7; i++) { const d = new Date(s); d.setDate(s.getDate() + i); week += `<div style="display:grid;gap:3px"><span>${'SMTWTFS'[i]}</span><b class="${ymd(d) === today ? 'now' : ''} ${dates.has(ymd(d)) ? 'has' : ''}">${d.getDate()}</b></div>`; }
+    return head(w, 'Today', 'cal', esc(fmtDate(now, { month: 'long', year: 'numeric' }))) + `<div class="wb"><div class="week">${week}</div>${events[0] ? evHtml(events[0]) : emptyRow}</div>`;
   }
   const first = new Date(now.getFullYear(), now.getMonth(), 1), days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   let cells = 'SMTWTFS'.split('').map((d) => `<span>${d}</span>`).join('') + '<i></i>'.repeat(first.getDay());
@@ -768,19 +862,20 @@ R.calendar = (w) => {
 };
 R.battery = (w) => {
   const b = live.battery;
-  if (!b) return head(w, 'Battery', 'bat') + '<div class="wb"><div class="empty">Battery level shows in the app.</div></div>';
+  const net = `${ic('wifi')} ${live.online ? 'Online' : 'Offline'}`;
+  if (!b) return head(w, 'Device', 'bat') + `<div class="wb"><div class="empty-state"><div class="big">${live.online ? 'Online' : 'Offline'}</div><div class="sub">Battery level shows in the app.</div></div></div>`;
   const color = b.percent <= 15 ? 'var(--bad)' : b.percent <= 30 ? 'var(--warn)' : '#22c55e';
   const ring = `<div class="ring" style="--p:${b.percent};--hue:${color}"><b>${b.percent}%</b></div>`;
-  const state = `${b.charging ? ic('bolt') + ' Charging' : 'On battery'}`;
-  if (w.size === 's') return head(w, 'Battery', 'bat') + `<div class="wb" style="align-items:flex-start">${ring}<div class="sub">${state}</div></div>`;
-  return head(w, 'Battery', 'bat') + `<div class="wb"><div class="row" style="align-items:center"><div><div class="big">${b.percent}%</div><div class="sub">${state}</div><div class="sub">${ic('wifi')} ${live.online ? 'Online' : 'Offline'}</div></div>${ring}</div></div>`;
+  const state = b.charging ? `${ic('bolt')} Charging` : 'On battery';
+  if (w.size === 's') return head(w, 'Device', 'bat') + `<div class="wb"><div class="dev-row">${ring}<div class="dev-lines"><b>${state}</b><span>${net}</span></div></div></div>`;
+  return head(w, 'Device', 'bat') + `<div class="wb"><div class="row" style="align-items:center"><div><div class="big">${b.percent}%</div><div class="sub">${state} · ${net}</div></div>${ring}</div></div>`;
 };
 R.alarms = (w) => {
   const list = live.alarms;
-  if (!list) return head(w, 'Alarms', 'bell') + '<div class="wb"><div class="empty">Alarms show in the app.</div></div>';
-  if (!list.length) return head(w, 'Alarms', 'bell') + `<div class="wb"><div class="big">No alarms</div><div class="sub">Ask the agent: “wake me at 6:30”</div></div>`;
+  if (!list) return head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell') + '<div class="wb"><div class="empty-state"><div class="big">In the app</div><div class="sub">Your alarms show here on the phone.</div></div></div>';
+  if (!list.length) return head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell') + `<div class="wb"><div class="empty-state"><div class="big">No alarms</div><div class="sub">Ask the agent: “wake me at 6:30”</div></div></div>`;
   const n = list[0], t = new Date(n.scheduledAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).split(' ');
-  let out = head(w, 'Next alarm', 'bell', w.size === 's' ? '' : esc(rel(n.scheduledAt))) + `<div class="wb"><div class="${w.size === 's' ? 'big' : 'huge'}">${esc(t[0])}<span class="ampm" style="font-size:calc(14px * var(--fs));color:var(--muted);margin-left:4px;font-weight:500">${esc(t[1] || '')}</span></div><div class="sub">${esc(n.title || n.label || 'Alarm')}${w.size === 's' ? ' · ' + esc(rel(n.scheduledAt)) : ''}</div>`;
+  let out = head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell', w.size === 's' ? '' : esc(rel(n.scheduledAt))) + `<div class="wb"><div class="${w.size === 's' ? 'big' : 'huge'}">${esc(t[0])}<span class="ampm" style="font-size:calc(14px * var(--fs));color:var(--muted);margin-left:4px;font-weight:500">${esc(t[1] || '')}</span></div><div class="sub">${esc(n.title || n.label || 'Alarm')}${w.size === 's' ? ' · ' + esc(rel(n.scheduledAt)) : ''}</div>`;
   if (w.size === 'l') out += '<div class="alist">' + list.slice(1, 4).map((a) => `<div><b>${esc(fmtTime(a.scheduledAt))}</b><span>${esc(a.title || a.label || 'Alarm')} · ${esc(rel(a.scheduledAt))}</span></div>`).join('') + '</div>';
   return out + '</div>';
 };
@@ -791,7 +886,8 @@ R.notes = (w) => {
     const left = items.filter((i) => !i.done).length, max = w.size === 'l' ? 8 : w.size === 'm' ? 3 : 3;
     return head(w, 'Notes', 'note', `${left} left`) + `<div class="wb"><div class="checks">${items.slice(0, max).map((it, i) => `<button class="check ${it.done ? 'done' : ''}" data-check="${i}"><i>${it.done ? ic('check') : ''}</i><span>${esc(it.text)}</span></button>`).join('')}</div></div>`;
   }
-  return head(w, 'Notes', 'note') + `<div class="wb"><div class="note-text">${c.text ? esc(c.text) : '<span class="empty">Empty note. Ask the agent to write one here.</span>'}</div></div>`;
+  if (!c.text) return head(w, 'Notes', 'note') + `<div class="wb"><div class="note-empty"><div class="empty-state"><div class="big">Nothing pinned</div><div class="sub">Pin a note or checklist here.</div></div><a class="ask-chip" href="./agent.html?ask=${encodeURIComponent('Pin a checklist on my Home screen with: ')}">Ask the agent</a></div></div>`;
+  return head(w, 'Notes', 'note') + `<div class="wb"><div class="note-text">${esc(c.text)}</div></div>`;
 };
 const swAll = parse((() => { try { return localStorage.getItem(SW_KEY); } catch { return null; } })(), {}) || {};
 const swOf = (id) => (swAll[id] ||= { run: false, start: 0, acc: 0, laps: [], done: false });
@@ -807,17 +903,20 @@ R.stopwatch = (w) => {
   const s = swOf(w.id), timer = w.config.mode === 'timer' || Number(w.config.seconds) > 0;
   const ctrl = `<div class="sw-ctrl"><button class="round" data-sw="reset" aria-label="Reset">${ic('reset')}</button>${!timer && w.size !== 's' ? `<button class="round" data-sw="lap" aria-label="Lap">${ic('flag')}</button>` : ''}<button class="round go" data-sw="toggle" aria-label="${s.run ? 'Pause' : 'Start'}">${ic(s.run ? 'pause' : 'play')}</button></div>`;
   const laps = !timer && s.laps.length ? `<div class="laps">${s.laps.slice(-3).reverse().map((l, i) => `Lap ${s.laps.length - i} · ${fmtSw(l).replace(/<[^>]+>/g, '')}`).join('   ')}</div>` : '';
-  return head(w, timer ? 'Timer' : 'Stopwatch', 'timer', s.run ? 'Running' : '') + `<div class="wb"><div class="row" style="align-items:center"><div class="${w.size === 's' ? 'big' : 'huge'}" style="font-size:calc(${w.size === 's' ? 24 : 36}px * var(--fs))" data-tick="sw">${swText(w)}</div>${w.size === 's' ? '' : ctrl}</div>${w.size === 's' ? `<div style="margin-top:10px">${ctrl}</div>` : laps}</div>`;
+  if (w.size === 's') return head(w, timer ? 'Timer' : 'Focus', 'timer', s.run ? 'Running' : '') + `<div class="wb"><div class="big" data-tick="sw">${swText(w)}</div><div class="row" style="align-items:center">${ctrl}<span class="sub" style="margin:0">${s.laps.length ? `${s.laps.length} lap${s.laps.length > 1 ? 's' : ''}` : timer ? 'Countdown' : ''}</span></div></div>`;
+  return head(w, timer ? 'Timer' : 'Stopwatch', 'timer', s.run ? 'Running' : '') + `<div class="wb"><div class="row" style="align-items:center"><div class="huge" data-tick="sw">${swText(w)}</div>${ctrl}</div>${laps}</div>`;
 };
 R.agent = (w) => {
   const a = live.agent;
   const status = !kit() && !DEMO ? 'Preview' : a?.ready ? '<span class="dot live"></span>&nbsp;Online' : '<span class="dot"></span>&nbsp;Idle';
   const text = a?.text || 'Ask anything, or tell me how to arrange this Home screen.';
-  return head(w, 'Agent', 'spark', status) + `<div class="wb">${a?.session && w.size === 'l' ? `<div class="sub" style="margin:0 0 4px">${esc(a.session)}</div>` : ''}<div class="quote">${esc(text)}</div>${w.size === 'l' ? `<div class="stats">${a?.jobs != null ? `<div><b>${a.jobs}</b>Scheduled jobs</div>` : ''}${a?.memories != null ? `<div><b>${a.memories}</b>Memories</div>` : ''}</div>` : '<div style="height:12px"></div>'}<div class="row" style="align-items:center;margin-top:${w.size === 'l' ? 0 : 12}px"><a class="btn pri" href="./agent.html" style="text-decoration:none">Open Agent ${ic('arrow')}</a>${w.size !== 'l' && a?.jobs != null ? `<span class="sub" style="margin:0">${a.jobs} jobs${a.memories != null ? ` \u00b7 ${a.memories} memories` : ''}</span>` : ''}</div></div>`;
+  /* Quick actions prefill the Agent composer (?ask= never auto-sends). */
+  const ask = (q, label) => `<a class="ask-chip" href="./agent.html?ask=${encodeURIComponent(q)}">${label}</a>`;
+  return head(w, 'Agent', 'spark', status) + `<div class="wb"><div>${a?.session ? `<div class="session">${esc(a.session)}</div>` : ''}<div class="quote">${esc(text)}</div></div>${w.size === 'l' && (a?.jobs != null || a?.memories != null) ? `<div class="stats">${a?.jobs != null ? `<div><b>${a.jobs}</b>Scheduled jobs</div>` : ''}${a?.memories != null ? `<div><b>${a.memories}</b>Memories</div>` : ''}</div>` : ''}<div class="agent-foot"><a class="btn pri" href="./agent.html" style="text-decoration:none">Open Agent ${ic('arrow')}</a>${ask('Plan my day based on what you know about me.', 'Plan my day')}</div></div>`;
 };
 R.apps = (w) => {
   const ids = (Array.isArray(w.config.apps) && w.config.apps.length ? w.config.apps : ['agent', 'calendar', 'browser', 'notes', 'reminder', 'habits', 'academic', 'more']).filter((id) => APPS[id]).slice(0, w.size === 'l' ? 12 : 4);
-  return head(w, 'Apps', 'grid', '<a class="tag" href="./more.html">All apps</a>') + `<div class="appgrid">${ids.map((id) => `<a class="app" href="${APPS[id].href}"><i style="background:${APPS[id].bg}">${ic(APPS[id].icon)}</i><span>${esc(APPS[id].label)}</span></a>`).join('')}</div>`;
+  return head(w, 'Shortcuts', 'grid', '<a class="tag" href="./more.html">All apps</a>') + `<div class="wb"><div class="appgrid">${ids.map((id) => `<a class="app" href="${APPS[id].href}"><i style="background:${APPS[id].bg}">${ic(APPS[id].icon)}</i><span>${esc(APPS[id].label)}</span></a>`).join('')}</div></div>`;
 };
 R.stat = (w) => {
   const c = w.config, p = Number(c.progress), tr = c.trend ? String(c.trend) : '';

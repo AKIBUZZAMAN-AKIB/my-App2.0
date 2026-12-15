@@ -33,6 +33,8 @@ export interface HomeLayout {
   widgets: HomeWidget[];
   updatedAt: number;
   updatedBy: 'user' | 'agent' | 'default';
+  /** Default-set revision the layout has been migrated to (3 = no top clock). */
+  defaultsRev?: number;
 }
 
 export interface HomeWidgetTypeInfo {
@@ -179,23 +181,41 @@ export function normalizeWidget(raw: any, now = Date.now()): HomeWidget {
   return widget;
 }
 
+/** Current default-set revision. 3 removed the top Clock widget (the header
+ * already shows the greeting and date) for a denser agent command centre. */
+export const HOME_DEFAULTS_REV = 3;
+
 export function defaultHomeLayout(now = Date.now()): HomeLayout {
   const w = (id: string, type: HomeWidgetType, size: HomeWidgetSize, config: Record<string, unknown> = {}): HomeWidget => ({ id, type, size, config });
   return {
     version: 2,
     updatedAt: now,
     updatedBy: 'default',
+    defaultsRev: HOME_DEFAULTS_REV,
     widgets: [
-      w('clock-main', 'clock', 'm'),
+      w('agent-main', 'agent', 'l'),
+      w('calendar-main', 'calendar', 'm'),
       w('weather-main', 'weather', 's', { place: 'Dhaka', lat: 23.8103, lon: 90.4125 }),
       w('battery-main', 'battery', 's'),
-      w('agent-main', 'agent', 'm'),
-      w('calendar-main', 'calendar', 's'),
       w('alarms-main', 'alarms', 's'),
-      w('apps-main', 'apps', 'm'),
-      w('notes-main', 'notes', 'm', { items: [{ text: 'Long-press Home to edit widgets', done: false }, { text: 'Ask the agent to set up your Home', done: false }] }),
-      w('stopwatch-main', 'stopwatch', 'm'),
+      w('stopwatch-main', 'stopwatch', 's'),
+      w('apps-main', 'apps', 'm', { apps: ['calendar', 'notes', 'reminder', 'habits'] }),
     ],
+  };
+}
+
+/**
+ * One-time migration to the current default set: drop only the old default
+ * 'clock-main' widget. A clock the user or agent added later has another id
+ * and stays; once defaultsRev is current nothing is removed again, so
+ * re-adding a clock (even with that id, via the agent) is respected.
+ */
+export function migrateHomeLayout(layout: HomeLayout): HomeLayout {
+  if ((layout.defaultsRev ?? 0) >= HOME_DEFAULTS_REV) return layout;
+  return {
+    ...layout,
+    defaultsRev: HOME_DEFAULTS_REV,
+    widgets: layout.widgets.filter((w) => !(w.id === 'clock-main' && w.type === 'clock')),
   };
 }
 
@@ -215,7 +235,7 @@ export function parseHomeLayout(json: string | null | undefined, now = Date.now(
         widgets.push(widget);
       } catch { /* drop unreadable widget */ }
     }
-    return { version: 2, widgets: widgets.slice(0, HOME_MAX_WIDGETS), updatedAt: Number(raw.updatedAt) || now, updatedBy: raw.updatedBy === 'agent' ? 'agent' : raw.updatedBy === 'default' ? 'default' : 'user' };
+    return migrateHomeLayout({ version: 2, widgets: widgets.slice(0, HOME_MAX_WIDGETS), updatedAt: Number(raw.updatedAt) || now, updatedBy: raw.updatedBy === 'agent' ? 'agent' : raw.updatedBy === 'default' ? 'default' : 'user', defaultsRev: Number(raw.defaultsRev) || undefined });
   } catch {
     return defaultHomeLayout(now);
   }
@@ -318,7 +338,7 @@ export function describeLayout(layout: HomeLayout): Record<string, unknown> {
     widgets: layout.widgets.map((widget, position) => ({ position, ...widget })),
     updatedAt: new Date(layout.updatedAt).toISOString(),
     updatedBy: layout.updatedBy,
-    grid: 'Two columns on a phone. s = one square cell (half width), m = full width and one cell tall, l = full width and two cells tall. Widgets flow in order; small ones pair up side by side.',
+    grid: 'Two columns on a phone. s = half width, m = full width, l = full width and twice as tall as m. Rows are compact (about two-thirds of the column width). Widgets flow in order; small ones pair up side by side.',
   };
 }
 

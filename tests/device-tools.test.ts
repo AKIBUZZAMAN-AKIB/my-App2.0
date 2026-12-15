@@ -1517,7 +1517,8 @@ describe('home_* tools', () => {
     const result = await callTool(deps, 'home_get_layout');
     const text = textOf(result);
     const body = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-    expect(body.widgets[0]).toMatchObject({ position: 0, id: 'clock-main', type: 'clock' });
+    expect(body.widgets[0]).toMatchObject({ position: 0, id: 'agent-main', type: 'agent' });
+    expect(body.widgets.some((w: any) => w.id === 'clock-main')).toBe(false);
     expect(Object.keys(body.catalog)).toContain('stat');
   });
 
@@ -1553,7 +1554,7 @@ describe('home_* tools', () => {
     await callTool(deps, 'home_set_layout', { widgets: [{ type: 'clock', size: 'l' }, { type: 'list', config: { items: ['a', 'b'] } }] });
     expect(layout().widgets.map((w: any) => w.type)).toEqual(['clock', 'list']);
     await callTool(deps, 'home_set_layout', { reset: true });
-    expect(layout().widgets[0].id).toBe('clock-main');
+    expect(layout().widgets[0].id).toBe('agent-main');
   });
 
   it('home_control changes settings, runs the stopwatch, ticks items and queues page actions', async () => {
@@ -1582,8 +1583,9 @@ describe('home_* tools', () => {
     await callTool(deps, 'home_control', { action: 'stopwatch_pause', id: 'stopwatch-main' });
     expect(JSON.parse(kv.sw!)['stopwatch-main'].run).toBe(false);
 
+    await callTool(deps, 'home_add_widget', { type: 'notes', config: { items: [{ text: 'a', done: false }, { text: 'b', done: false }] } });
     await callTool(deps, 'home_control', { action: 'check_item', index: 1, done: true });
-    const notes = JSON.parse(stored!).widgets.find((w: any) => w.id === 'notes-main');
+    const notes = JSON.parse(stored!).widgets.find((w: any) => w.type === 'notes');
     expect(notes.config.items[1].done).toBe(true);
 
     await callTool(deps, 'home_control', { action: 'open_app', value: 'calendar' });
