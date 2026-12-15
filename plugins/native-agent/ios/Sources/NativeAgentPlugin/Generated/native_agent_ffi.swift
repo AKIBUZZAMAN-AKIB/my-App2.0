@@ -534,7 +534,11 @@ public protocol NativeAgentHandleProtocol: AnyObject {
     func deleteAuth(provider: String) throws
 
     /**
-     * End a skill session.
+     * End a skill session: abort every run of the skill (R-43 — a
+     * double-started skill has two, and both must stop). The entries
+     * stay registered, marked aborting, until each run actually
+     * finishes (`finish_skill_run`): unregistering here would let a
+     * same-session restart race the stopping run's final write.
      */
     func endSkill(skillId: String) throws
 
@@ -571,7 +575,10 @@ public protocol NativeAgentHandleProtocol: AnyObject {
     func getAuthStatus(provider: String) throws -> AuthStatusResult
 
     /**
-     * Get auth token for a provider.
+     * Auth presence for a provider, masked. The FFI signature is kept for
+     * ABI compatibility, but the raw key never crosses it: callers get the
+     * same masked form as `get_auth_status`. The engine reads the real key
+     * internally (`auth::get_auth_token`).
      */
     func getAuthToken(provider: String) throws -> AuthTokenResult
 
@@ -655,7 +662,8 @@ public protocol NativeAgentHandleProtocol: AnyObject {
     func purgeAttachment(specJson: String) throws -> String
 
     /**
-     * Refresh an OAuth token.
+     * Refresh an OAuth token. Status only: the refreshed token stays in
+     * the engine, masked in the result like `get_auth_token`.
      */
     func refreshToken(provider: String) throws -> AuthTokenResult
 
@@ -682,7 +690,8 @@ public protocol NativeAgentHandleProtocol: AnyObject {
     func resetToolPermissions() throws
 
     /**
-     * Respond to a tool approval request.
+     * Respond to a tool approval request. Kept for older UIs that only
+     * know the tool_call_id: resolves the oldest waiter on that id.
      */
     func respondToApproval(toolCallId: String, approved: Bool, reason: String?) throws
 
@@ -704,7 +713,17 @@ public protocol NativeAgentHandleProtocol: AnyObject {
     func respondToApprovalWithArgs(toolCallId: String, approved: Bool, reason: String?, modifiedArgsJson: String?) throws -> Bool
 
     /**
-     * Respond to a cron approval request.
+     * Respond to a cron approval request. Cron/heartbeat turns that need
+     * approval wait on the same pending map as every other run, keyed by
+     * tool_call_id, so `request_id` is that id. (This used to write to a
+     * sender slot nothing ever filled: a silent no-op that still returned
+     * Ok — R-42.) No pending waiter is an error, not a silent success.
+     *
+     * Session-filtered: only `cron-*` / `cron-shared` / `heartbeat`
+     * waiters may be resolved here, so a cron card can never approve a
+     * main-chat tool that happens to share the tool_call_id. A
+     * main-target cron runs in session `main` and is answered through
+     * the normal approval path instead.
      */
     func respondToCronApproval(requestId: String, approved: Bool) throws
 
@@ -904,10 +923,9 @@ open class NativeAgentHandle:
     /**
      * Abort the current agent turn.
      */
-    open func abort() throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_abort(self.uniffiClonePointer(), $0)
-        }
+    open func abort() throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_abort(self.uniffiClonePointer(), $0)
+    }
     }
 
     /**
@@ -935,10 +953,9 @@ open class NativeAgentHandle:
      * starts a fresh conversation.  The session row in SQLite is preserved
      * so it remains in the session index for later resume/switch.
      */
-    open func clearSession() throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_clear_session(self.uniffiClonePointer(), $0)
-        }
+    open func clearSession() throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_clear_session(self.uniffiClonePointer(), $0)
+    }
     }
 
     /**
@@ -962,21 +979,23 @@ open class NativeAgentHandle:
     /**
      * Delete auth for a provider.
      */
-    open func deleteAuth(provider: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_delete_auth(self.uniffiClonePointer(),
-                                                                            FfiConverterString.lower(provider), $0)
-        }
+    open func deleteAuth(provider: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_delete_auth(self.uniffiClonePointer(),
+                                                                        FfiConverterString.lower(provider), $0)
+    }
     }
 
     /**
-     * End a skill session.
+     * End a skill session: abort every run of the skill (R-43 — a
+     * double-started skill has two, and both must stop). The entries
+     * stay registered, marked aborting, until each run actually
+     * finishes (`finish_skill_run`): unregistering here would let a
+     * same-session restart race the stopping run's final write.
      */
-    open func endSkill(skillId: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_end_skill(self.uniffiClonePointer(),
-                                                                          FfiConverterString.lower(skillId), $0)
-        }
+    open func endSkill(skillId: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_end_skill(self.uniffiClonePointer(),
+                                                                      FfiConverterString.lower(skillId), $0)
+    }
     }
 
     /**
@@ -994,11 +1013,10 @@ open class NativeAgentHandle:
     /**
      * Follow up on the current conversation.
      */
-    open func followUp(prompt: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_follow_up(self.uniffiClonePointer(),
-                                                                          FfiConverterString.lower(prompt), $0)
-        }
+    open func followUp(prompt: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_follow_up(self.uniffiClonePointer(),
+                                                                      FfiConverterString.lower(prompt), $0)
+    }
     }
 
     /**
@@ -1006,12 +1024,11 @@ open class NativeAgentHandle:
      * text files). Same session rules as `follow_up`; the prompt may be empty
      * when at least one attachment is given.
      */
-    open func followUpWithAttachments(prompt: String, attachmentsJson: String?) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_follow_up_with_attachments(self.uniffiClonePointer(),
-                                                                                           FfiConverterString.lower(prompt),
-                                                                                           FfiConverterOptionString.lower(attachmentsJson), $0)
-        }
+    open func followUpWithAttachments(prompt: String, attachmentsJson: String?) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_follow_up_with_attachments(self.uniffiClonePointer(),
+                                                                                       FfiConverterString.lower(prompt),
+                                                                                       FfiConverterOptionString.lower(attachmentsJson), $0)
+    }
     }
 
     /**
@@ -1043,7 +1060,10 @@ open class NativeAgentHandle:
     }
 
     /**
-     * Get auth token for a provider.
+     * Auth presence for a provider, masked. The FFI signature is kept for
+     * ABI compatibility, but the raw key never crosses it: callers get the
+     * same masked form as `get_auth_status`. The engine reads the real key
+     * internally (`auth::get_auth_token`).
      */
     open func getAuthToken(provider: String) throws -> AuthTokenResult {
         return try FfiConverterTypeAuthTokenResult.lift(rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
@@ -1094,11 +1114,10 @@ open class NativeAgentHandle:
     /**
      * Handle a wake event (evaluate due cron jobs).
      */
-    open func handleWake(source: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_handle_wake(self.uniffiClonePointer(),
-                                                                            FfiConverterString.lower(source), $0)
-        }
+    open func handleWake(source: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_handle_wake(self.uniffiClonePointer(),
+                                                                        FfiConverterString.lower(source), $0)
+    }
     }
 
     /**
@@ -1181,10 +1200,9 @@ open class NativeAgentHandle:
         })
     }
 
-    open func persistConfig() throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_persist_config(self.uniffiClonePointer(), $0)
-        }
+    open func persistConfig() throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_persist_config(self.uniffiClonePointer(), $0)
+    }
     }
 
     /**
@@ -1201,7 +1219,8 @@ open class NativeAgentHandle:
     }
 
     /**
-     * Refresh an OAuth token.
+     * Refresh an OAuth token. Status only: the refreshed token stays in
+     * the engine, masked in the result like `get_auth_token`.
      */
     open func refreshToken(provider: String) throws -> AuthTokenResult {
         return try FfiConverterTypeAuthTokenResult.lift(rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
@@ -1213,11 +1232,10 @@ open class NativeAgentHandle:
     /**
      * Remove a cron job.
      */
-    open func removeCronJob(id: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_remove_cron_job(self.uniffiClonePointer(),
-                                                                                FfiConverterString.lower(id), $0)
-        }
+    open func removeCronJob(id: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_remove_cron_job(self.uniffiClonePointer(),
+                                                                            FfiConverterString.lower(id), $0)
+    }
     }
 
     /**
@@ -1235,32 +1253,30 @@ open class NativeAgentHandle:
     /**
      * Remove a cron skill.
      */
-    open func removeSkill(id: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_remove_skill(self.uniffiClonePointer(),
-                                                                             FfiConverterString.lower(id), $0)
-        }
+    open func removeSkill(id: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_remove_skill(self.uniffiClonePointer(),
+                                                                         FfiConverterString.lower(id), $0)
+    }
     }
 
     /**
      * Delete all tool permissions (reset to defaults on next seed).
      */
-    open func resetToolPermissions() throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_reset_tool_permissions(self.uniffiClonePointer(), $0)
-        }
+    open func resetToolPermissions() throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_reset_tool_permissions(self.uniffiClonePointer(), $0)
+    }
     }
 
     /**
-     * Respond to a tool approval request.
+     * Respond to a tool approval request. Kept for older UIs that only
+     * know the tool_call_id: resolves the oldest waiter on that id.
      */
-    open func respondToApproval(toolCallId: String, approved: Bool, reason: String?) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval(self.uniffiClonePointer(),
-                                                                                    FfiConverterString.lower(toolCallId),
-                                                                                    FfiConverterBool.lower(approved),
-                                                                                    FfiConverterOptionString.lower(reason), $0)
-        }
+    open func respondToApproval(toolCallId: String, approved: Bool, reason: String?) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval(self.uniffiClonePointer(),
+                                                                                FfiConverterString.lower(toolCallId),
+                                                                                FfiConverterBool.lower(approved),
+                                                                                FfiConverterOptionString.lower(reason), $0)
+    }
     }
 
     /**
@@ -1270,17 +1286,16 @@ open class NativeAgentHandle:
      * and no other; a stale request id resolves nobody. `None` keeps the
      * old behaviour (oldest waiter on the tool_call_id) for older UIs.
      */
-open func respondToApprovalRequest(requestId: String?, toolCallId: String, approved: Bool, reason: String?, modifiedArgsJson: String?) throws -> Bool {
-    return try FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-    uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval_request(self.uniffiClonePointer(),
-        FfiConverterOptionString.lower(requestId),
-        FfiConverterString.lower(toolCallId),
-        FfiConverterBool.lower(approved),
-        FfiConverterOptionString.lower(reason),
-        FfiConverterOptionString.lower(modifiedArgsJson),$0
-    )
-})
-}
+    open func respondToApprovalRequest(requestId: String?, toolCallId: String, approved: Bool, reason: String?, modifiedArgsJson: String?) throws -> Bool {
+        return try FfiConverterBool.lift(rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+            uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_approval_request(self.uniffiClonePointer(),
+                                                                                            FfiConverterOptionString.lower(requestId),
+                                                                                            FfiConverterString.lower(toolCallId),
+                                                                                            FfiConverterBool.lower(approved),
+                                                                                            FfiConverterOptionString.lower(reason),
+                                                                                            FfiConverterOptionString.lower(modifiedArgsJson), $0)
+        })
+    }
 
     /**
      * Approve (or deny) a pending tool call, optionally with arguments the
@@ -1299,26 +1314,34 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
     }
 
     /**
-     * Respond to a cron approval request.
+     * Respond to a cron approval request. Cron/heartbeat turns that need
+     * approval wait on the same pending map as every other run, keyed by
+     * tool_call_id, so `request_id` is that id. (This used to write to a
+     * sender slot nothing ever filled: a silent no-op that still returned
+     * Ok — R-42.) No pending waiter is an error, not a silent success.
+     *
+     * Session-filtered: only `cron-*` / `cron-shared` / `heartbeat`
+     * waiters may be resolved here, so a cron card can never approve a
+     * main-chat tool that happens to share the tool_call_id. A
+     * main-target cron runs in session `main` and is answered through
+     * the normal approval path instead.
      */
-    open func respondToCronApproval(requestId: String, approved: Bool) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_cron_approval(self.uniffiClonePointer(),
-                                                                                         FfiConverterString.lower(requestId),
-                                                                                         FfiConverterBool.lower(approved), $0)
-        }
+    open func respondToCronApproval(requestId: String, approved: Bool) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_cron_approval(self.uniffiClonePointer(),
+                                                                                     FfiConverterString.lower(requestId),
+                                                                                     FfiConverterBool.lower(approved), $0)
+    }
     }
 
     /**
      * Respond to a pending MCP tool call.
      */
-    open func respondToMcpTool(toolCallId: String, resultJson: String, isError: Bool) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_mcp_tool(self.uniffiClonePointer(),
-                                                                                    FfiConverterString.lower(toolCallId),
-                                                                                    FfiConverterString.lower(resultJson),
-                                                                                    FfiConverterBool.lower(isError), $0)
-        }
+    open func respondToMcpTool(toolCallId: String, resultJson: String, isError: Bool) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_mcp_tool(self.uniffiClonePointer(),
+                                                                                FfiConverterString.lower(toolCallId),
+                                                                                FfiConverterString.lower(resultJson),
+                                                                                FfiConverterBool.lower(isError), $0)
+    }
     }
 
     /**
@@ -1326,14 +1349,13 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
      * completion. Prompt/model execution remains in the WebView because the
      * WebGPU runtime cannot be called from native Rust.
      */
-    open func respondToProviderRequest(requestId: String, responseJson: String, isFinal: Bool, isError: Bool) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_provider_request(self.uniffiClonePointer(),
-                                                                                            FfiConverterString.lower(requestId),
-                                                                                            FfiConverterString.lower(responseJson),
-                                                                                            FfiConverterBool.lower(isFinal),
-                                                                                            FfiConverterBool.lower(isError), $0)
-        }
+    open func respondToProviderRequest(requestId: String, responseJson: String, isFinal: Bool, isError: Bool) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_respond_to_provider_request(self.uniffiClonePointer(),
+                                                                                        FfiConverterString.lower(requestId),
+                                                                                        FfiConverterString.lower(responseJson),
+                                                                                        FfiConverterBool.lower(isFinal),
+                                                                                        FfiConverterBool.lower(isError), $0)
+    }
     }
 
     /**
@@ -1349,15 +1371,14 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
     /**
      * Resume a session (load messages into agent context).
      */
-    open func resumeSession(sessionKey: String, agentId: String, messagesJson: String?, provider: String?, model: String?) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_resume_session(self.uniffiClonePointer(),
-                                                                               FfiConverterString.lower(sessionKey),
-                                                                               FfiConverterString.lower(agentId),
-                                                                               FfiConverterOptionString.lower(messagesJson),
-                                                                               FfiConverterOptionString.lower(provider),
-                                                                               FfiConverterOptionString.lower(model), $0)
-        }
+    open func resumeSession(sessionKey: String, agentId: String, messagesJson: String?, provider: String?, model: String?) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_resume_session(self.uniffiClonePointer(),
+                                                                           FfiConverterString.lower(sessionKey),
+                                                                           FfiConverterString.lower(agentId),
+                                                                           FfiConverterOptionString.lower(messagesJson),
+                                                                           FfiConverterOptionString.lower(provider),
+                                                                           FfiConverterOptionString.lower(model), $0)
+    }
     }
 
     /**
@@ -1387,11 +1408,10 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
     /**
      * Force-trigger a cron job.
      */
-    open func runCronJob(jobId: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_run_cron_job(self.uniffiClonePointer(),
-                                                                             FfiConverterString.lower(jobId), $0)
-        }
+    open func runCronJob(jobId: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_run_cron_job(self.uniffiClonePointer(),
+                                                                         FfiConverterString.lower(jobId), $0)
+    }
     }
 
     /**
@@ -1417,69 +1437,62 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
     /**
      * Set an auth key for a provider.
      */
-    open func setAuthKey(key: String, provider: String, authType: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_auth_key(self.uniffiClonePointer(),
-                                                                             FfiConverterString.lower(key),
-                                                                             FfiConverterString.lower(provider),
-                                                                             FfiConverterString.lower(authType), $0)
-        }
+    open func setAuthKey(key: String, provider: String, authType: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_auth_key(self.uniffiClonePointer(),
+                                                                         FfiConverterString.lower(key),
+                                                                         FfiConverterString.lower(provider),
+                                                                         FfiConverterString.lower(authType), $0)
+    }
     }
 
     /**
      * Set the event callback for receiving agent events.
      */
-    open func setEventCallback(callback: NativeEventCallback) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_event_callback(self.uniffiClonePointer(),
-                                                                                   FfiConverterCallbackInterfaceNativeEventCallback.lower(callback), $0)
-        }
+    open func setEventCallback(callback: NativeEventCallback) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_event_callback(self.uniffiClonePointer(),
+                                                                               FfiConverterCallbackInterfaceNativeEventCallback.lower(callback), $0)
+    }
     }
 
     /**
      * Set heartbeat config.
      */
-    open func setHeartbeatConfig(configJson: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_heartbeat_config(self.uniffiClonePointer(),
-                                                                                     FfiConverterString.lower(configJson), $0)
-        }
+    open func setHeartbeatConfig(configJson: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_heartbeat_config(self.uniffiClonePointer(),
+                                                                                 FfiConverterString.lower(configJson), $0)
+    }
     }
 
-    open func setMemoryProvider(provider: MemoryProvider) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_memory_provider(self.uniffiClonePointer(),
-                                                                                    FfiConverterCallbackInterfaceMemoryProvider.lower(provider), $0)
-        }
+    open func setMemoryProvider(provider: MemoryProvider) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_memory_provider(self.uniffiClonePointer(),
+                                                                                FfiConverterCallbackInterfaceMemoryProvider.lower(provider), $0)
+    }
     }
 
-    open func setNotifier(notifier: NativeNotifier) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_notifier(self.uniffiClonePointer(),
-                                                                             FfiConverterCallbackInterfaceNativeNotifier.lower(notifier), $0)
-        }
+    open func setNotifier(notifier: NativeNotifier) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_notifier(self.uniffiClonePointer(),
+                                                                         FfiConverterCallbackInterfaceNativeNotifier.lower(notifier), $0)
+    }
     }
 
     /**
      * Set scheduler config.
      */
-    open func setSchedulerConfig(configJson: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_scheduler_config(self.uniffiClonePointer(),
-                                                                                     FfiConverterString.lower(configJson), $0)
-        }
+    open func setSchedulerConfig(configJson: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_scheduler_config(self.uniffiClonePointer(),
+                                                                                 FfiConverterString.lower(configJson), $0)
+    }
     }
 
     /**
      * Set a single tool's permission (upsert).
      */
-    open func setToolPermission(toolName: String, permission: String, enabled: Bool) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_tool_permission(self.uniffiClonePointer(),
-                                                                                    FfiConverterString.lower(toolName),
-                                                                                    FfiConverterString.lower(permission),
-                                                                                    FfiConverterBool.lower(enabled), $0)
-        }
+    open func setToolPermission(toolName: String, permission: String, enabled: Bool) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_set_tool_permission(self.uniffiClonePointer(),
+                                                                                FfiConverterString.lower(toolName),
+                                                                                FfiConverterString.lower(permission),
+                                                                                FfiConverterBool.lower(enabled), $0)
+    }
     }
 
     /**
@@ -1519,11 +1532,10 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
     /**
      * Steer the running agent with additional context.
      */
-    open func steer(text: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_steer(self.uniffiClonePointer(),
-                                                                      FfiConverterString.lower(text), $0)
-        }
+    open func steer(text: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_steer(self.uniffiClonePointer(),
+                                                                  FfiConverterString.lower(text), $0)
+    }
     }
 
     /**
@@ -1549,23 +1561,21 @@ open func respondToApprovalRequest(requestId: String?, toolCallId: String, appro
     /**
      * Update a cron job.
      */
-    open func updateCronJob(id: String, patchJson: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_update_cron_job(self.uniffiClonePointer(),
-                                                                                FfiConverterString.lower(id),
-                                                                                FfiConverterString.lower(patchJson), $0)
-        }
+    open func updateCronJob(id: String, patchJson: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_update_cron_job(self.uniffiClonePointer(),
+                                                                            FfiConverterString.lower(id),
+                                                                            FfiConverterString.lower(patchJson), $0)
+    }
     }
 
     /**
      * Update a cron skill.
      */
-    open func updateSkill(id: String, patchJson: String) throws {
-        try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-            uniffi_native_agent_ffi_fn_method_nativeagenthandle_update_skill(self.uniffiClonePointer(),
-                                                                             FfiConverterString.lower(id),
-                                                                             FfiConverterString.lower(patchJson), $0)
-        }
+    open func updateSkill(id: String, patchJson: String) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+        uniffi_native_agent_ffi_fn_method_nativeagenthandle_update_skill(self.uniffiClonePointer(),
+                                                                         FfiConverterString.lower(id),
+                                                                         FfiConverterString.lower(patchJson), $0)
+    }
     }
 }
 
@@ -2696,12 +2706,11 @@ public func createHandleFromPersistedConfig(configPath: String) throws -> Native
 /**
  * Standalone workspace initialization for cold-start paths.
  */
-public func initWorkspace(config: InitConfig) throws {
-    try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
-        uniffi_native_agent_ffi_fn_func_init_workspace(
-            FfiConverterTypeInitConfig.lower(config), $0
-        )
-    }
+public func initWorkspace(config: InitConfig) throws { try rustCallWithError(FfiConverterTypeNativeAgentError.lift) {
+    uniffi_native_agent_ffi_fn_func_init_workspace(
+        FfiConverterTypeInitConfig.lower(config), $0
+    )
+}
 }
 
 private enum InitializationResult {
@@ -2744,7 +2753,7 @@ private var initializationResult: InitializationResult = {
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_delete_auth() != 2640 {
         return InitializationResult.apiChecksumMismatch
     }
-    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_end_skill() != 49984 {
+    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_end_skill() != 24524 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_exchange_oauth_code() != 22859 {
@@ -2762,7 +2771,7 @@ private var initializationResult: InitializationResult = {
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_auth_status() != 31550 {
         return InitializationResult.apiChecksumMismatch
     }
-    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_auth_token() != 58380 {
+    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_auth_token() != 58922 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_engine_features() != 62951 {
@@ -2810,7 +2819,7 @@ private var initializationResult: InitializationResult = {
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_purge_attachment() != 51669 {
         return InitializationResult.apiChecksumMismatch
     }
-    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_refresh_token() != 13290 {
+    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_refresh_token() != 15743 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_remove_cron_job() != 55519 {
@@ -2825,13 +2834,16 @@ private var initializationResult: InitializationResult = {
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_reset_tool_permissions() != 15060 {
         return InitializationResult.apiChecksumMismatch
     }
-    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval() != 3194 {
+    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval() != 53942 {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_request() != 7046 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_with_args() != 3047 {
         return InitializationResult.apiChecksumMismatch
     }
-    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_cron_approval() != 851 {
+    if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_cron_approval() != 45641 {
         return InitializationResult.apiChecksumMismatch
     }
     if uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_mcp_tool() != 10295 {
