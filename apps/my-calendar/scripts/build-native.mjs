@@ -122,6 +122,70 @@ const result = await esbuild.build({
 	plugins: [zodEnglishOnly],
 });
 
+// esbuild's [hash] is not a pure content hash: it also depends on the
+// absolute paths of the input files, so the same source built from a
+// different checkout directory (a CI runner, another machine) produces
+// different chunk names and the committed bundle can never match a CI
+// rebuild. Rename every JS/asset output to a hash of its own contents
+// instead — the CSS and font names above already work this way — and
+// rewrite the references between outputs to match. References are
+// normalized to the referenced file's hash and refined until the
+// grouping is stable, so shared chunks and import cycles still hash by
+// their transitive contents, not by where the build ran.
+{
+	const outKeys = Object.keys(result.metafile.outputs);
+	const byBase = new Map(outKeys.map((key) => [path.basename(key), key]));
+	const contents = new Map(outKeys.map((key) => [key, fs.readFileSync(path.resolve(key))]));
+	const bases = [...byBase.keys()].sort((a, b) => b.length - a.length);
+	const normalized = (key, tokenFor) => {
+		let text = contents.get(key).toString("utf8");
+		for (const base of bases) text = text.split(base).join(tokenFor(byBase.get(base)));
+		return text;
+	};
+	const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
+	let hashes = new Map(outKeys.map((key) => [key, key.endsWith(".js") ? sha(normalized(key, () => "@")) : sha(contents.get(key))]));
+	for (let round = 0; round < outKeys.length; round++) {
+		const next = new Map(outKeys.map((key) => [key, key.endsWith(".js") ? sha(normalized(key, (target) => `@${hashes.get(target)}@`)) : hashes.get(key)]));
+		const grouping = (map) => {
+			const groups = new Map();
+			for (const key of outKeys) groups.set(map.get(key), [...(groups.get(map.get(key)) || []), key].sort().join("\n"));
+			return [...groups.values()].sort().join("\n\n");
+		};
+		const stable = grouping(next) === grouping(hashes);
+		hashes = next;
+		if (stable) break;
+	}
+	const renamed = new Map();
+	for (const key of outKeys) {
+		const base = path.basename(key);
+		const stem = base.replace(/-[A-Z0-9]+(\.[^.]+)$/, "$1");
+		const dot = stem.lastIndexOf(".");
+		const newBase = `${stem.slice(0, dot)}-${hash(hashes.get(key))}${stem.slice(dot)}`;
+		renamed.set(key, key.slice(0, key.length - base.length) + newBase);
+	}
+	if (new Set(renamed.values()).size !== renamed.size) throw new Error("calendar bundle: content-hash name collision");
+	const newOutputs = {};
+	// Compute every rewritten file first, then swap names on disk: a new
+	// name may coincide with another output's old name.
+	const rewritten = new Map(outKeys.map((key) => {
+		if (!key.endsWith(".js")) return [key, contents.get(key)];
+		let text = normalized(key, (target) => `\0${outKeys.indexOf(target)}\0`);
+		for (const [index, target] of outKeys.entries()) text = text.split(`\0${index}\0`).join(path.basename(renamed.get(target)));
+		return [key, text];
+	}));
+	for (const key of outKeys) fs.rmSync(path.resolve(key));
+	for (const key of outKeys) {
+		const newKey = renamed.get(key);
+		fs.writeFileSync(path.resolve(newKey), rewritten.get(key));
+		const meta = result.metafile.outputs[key];
+		newOutputs[newKey] = {
+			...meta,
+			imports: meta.imports.map((i) => ({ ...i, path: renamed.get(i.path) || i.path })),
+		};
+	}
+	result.metafile.outputs = newOutputs;
+}
+
 if (process.env.CALENDAR_METAFILE) fs.writeFileSync(process.env.CALENDAR_METAFILE, JSON.stringify(result.metafile));
 const outputs = result.metafile.outputs;
 const rel = (abs) => path.relative(wwwDir, path.resolve(abs)).split(path.sep).join("/");

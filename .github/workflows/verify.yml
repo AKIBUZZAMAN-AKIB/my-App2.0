@@ -248,7 +248,10 @@ jobs:
       # silently rotted). Reuses the Playwright Chromium installed above.
       - name: App-browser CSP contract
         run: |
-          CHROME_PATH="$(find "$HOME/.cache/ms-playwright" -type f \( -name headless_shell -o -name chrome \) | head -1)"
+          # Playwright's headless shell binary is chrome-headless-shell
+          # (renamed from headless_shell); the suites in
+          # tools/agent-html-tests already look for that name.
+          CHROME_PATH="$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome-headless-shell -o -name headless_shell -o -name chrome \) | head -1)"
           test -n "$CHROME_PATH"
           CHROME_PATH="$CHROME_PATH" npm run test:browser:csp
 
@@ -261,7 +264,7 @@ jobs:
 
       - name: Upload suite output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: agent-html-tests
           path: ${{ runner.temp }}/agent-html-tests

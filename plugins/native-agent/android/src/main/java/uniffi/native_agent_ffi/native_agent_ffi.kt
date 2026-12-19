@@ -927,6 +927,8 @@ internal open class UniffiVTableCallbackInterfaceNativeNotifier(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1374,7 +1376,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_delete_auth() != 2640.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_end_skill() != 49984.toShort()) {
+    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_end_skill() != 24524.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_exchange_oauth_code() != 22859.toShort()) {
@@ -1392,7 +1394,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_auth_status() != 31550.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_auth_token() != 58380.toShort()) {
+    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_auth_token() != 58922.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_get_engine_features() != 62951.toShort()) {
@@ -1440,7 +1442,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_purge_attachment() != 51669.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_refresh_token() != 13290.toShort()) {
+    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_refresh_token() != 15743.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_remove_cron_job() != 55519.toShort()) {
@@ -1455,7 +1457,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_reset_tool_permissions() != 15060.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval() != 3194.toShort()) {
+    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval() != 53942.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_request() != 7046.toShort()) {
@@ -1464,7 +1466,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_approval_with_args() != 3047.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_cron_approval() != 851.toShort()) {
+    if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_cron_approval() != 45641.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_native_agent_ffi_checksum_method_nativeagenthandle_respond_to_mcp_tool() != 10295.toShort()) {
@@ -1935,7 +1937,11 @@ public interface NativeAgentHandleInterface {
     fun `deleteAuth`(`provider`: kotlin.String)
 
     /**
-     * End a skill session.
+     * End a skill session: abort every run of the skill (R-43 — a
+     * double-started skill has two, and both must stop). The entries
+     * stay registered, marked aborting, until each run actually
+     * finishes (`finish_skill_run`): unregistering here would let a
+     * same-session restart race the stopping run's final write.
      */
     fun `endSkill`(`skillId`: kotlin.String)
 
@@ -1972,7 +1978,10 @@ public interface NativeAgentHandleInterface {
     fun `getAuthStatus`(`provider`: kotlin.String): AuthStatusResult
 
     /**
-     * Get auth token for a provider.
+     * Auth presence for a provider, masked. The FFI signature is kept for
+     * ABI compatibility, but the raw key never crosses it: callers get the
+     * same masked form as `get_auth_status`. The engine reads the real key
+     * internally (`auth::get_auth_token`).
      */
     fun `getAuthToken`(`provider`: kotlin.String): AuthTokenResult
 
@@ -2056,7 +2065,8 @@ public interface NativeAgentHandleInterface {
     fun `purgeAttachment`(`specJson`: kotlin.String): kotlin.String
 
     /**
-     * Refresh an OAuth token.
+     * Refresh an OAuth token. Status only: the refreshed token stays in
+     * the engine, masked in the result like `get_auth_token`.
      */
     fun `refreshToken`(`provider`: kotlin.String): AuthTokenResult
 
@@ -2083,7 +2093,8 @@ public interface NativeAgentHandleInterface {
     fun `resetToolPermissions`()
 
     /**
-     * Respond to a tool approval request.
+     * Respond to a tool approval request. Kept for older UIs that only
+     * know the tool_call_id: resolves the oldest waiter on that id.
      */
     fun `respondToApproval`(`toolCallId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?)
 
@@ -2105,7 +2116,17 @@ public interface NativeAgentHandleInterface {
     fun `respondToApprovalWithArgs`(`toolCallId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?, `modifiedArgsJson`: kotlin.String?): kotlin.Boolean
 
     /**
-     * Respond to a cron approval request.
+     * Respond to a cron approval request. Cron/heartbeat turns that need
+     * approval wait on the same pending map as every other run, keyed by
+     * tool_call_id, so `request_id` is that id. (This used to write to a
+     * sender slot nothing ever filled: a silent no-op that still returned
+     * Ok — R-42.) No pending waiter is an error, not a silent success.
+     *
+     * Session-filtered: only `cron-*` / `cron-shared` / `heartbeat`
+     * waiters may be resolved here, so a cron card can never approve a
+     * main-chat tool that happens to share the tool_call_id. A
+     * main-target cron runs in session `main` and is answered through
+     * the normal approval path instead.
      */
     fun `respondToCronApproval`(`requestId`: kotlin.String, `approved`: kotlin.Boolean)
 
@@ -2437,7 +2458,11 @@ open class NativeAgentHandle: Disposable, AutoCloseable, NativeAgentHandleInterf
 
 
     /**
-     * End a skill session.
+     * End a skill session: abort every run of the skill (R-43 — a
+     * double-started skill has two, and both must stop). The entries
+     * stay registered, marked aborting, until each run actually
+     * finishes (`finish_skill_run`): unregistering here would let a
+     * same-session restart race the stopping run's final write.
      */
     @Throws(NativeAgentException::class)override fun `endSkill`(`skillId`: kotlin.String)
         =
@@ -2537,7 +2562,10 @@ open class NativeAgentHandle: Disposable, AutoCloseable, NativeAgentHandleInterf
 
 
     /**
-     * Get auth token for a provider.
+     * Auth presence for a provider, masked. The FFI signature is kept for
+     * ABI compatibility, but the raw key never crosses it: callers get the
+     * same masked form as `get_auth_status`. The engine reads the real key
+     * internally (`auth::get_auth_token`).
      */
     @Throws(NativeAgentException::class)override fun `getAuthToken`(`provider`: kotlin.String): AuthTokenResult {
             return FfiConverterTypeAuthTokenResult.lift(
@@ -2794,7 +2822,8 @@ open class NativeAgentHandle: Disposable, AutoCloseable, NativeAgentHandleInterf
 
 
     /**
-     * Refresh an OAuth token.
+     * Refresh an OAuth token. Status only: the refreshed token stays in
+     * the engine, masked in the result like `get_auth_token`.
      */
     @Throws(NativeAgentException::class)override fun `refreshToken`(`provider`: kotlin.String): AuthTokenResult {
             return FfiConverterTypeAuthTokenResult.lift(
@@ -2873,7 +2902,8 @@ open class NativeAgentHandle: Disposable, AutoCloseable, NativeAgentHandleInterf
 
 
     /**
-     * Respond to a tool approval request.
+     * Respond to a tool approval request. Kept for older UIs that only
+     * know the tool_call_id: resolves the oldest waiter on that id.
      */
     @Throws(NativeAgentException::class)override fun `respondToApproval`(`toolCallId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?)
         =
@@ -2927,7 +2957,17 @@ open class NativeAgentHandle: Disposable, AutoCloseable, NativeAgentHandleInterf
 
 
     /**
-     * Respond to a cron approval request.
+     * Respond to a cron approval request. Cron/heartbeat turns that need
+     * approval wait on the same pending map as every other run, keyed by
+     * tool_call_id, so `request_id` is that id. (This used to write to a
+     * sender slot nothing ever filled: a silent no-op that still returned
+     * Ok — R-42.) No pending waiter is an error, not a silent success.
+     *
+     * Session-filtered: only `cron-*` / `cron-shared` / `heartbeat`
+     * waiters may be resolved here, so a cron card can never approve a
+     * main-chat tool that happens to share the tool_call_id. A
+     * main-target cron runs in session `main` and is answered through
+     * the normal approval path instead.
      */
     @Throws(NativeAgentException::class)override fun `respondToCronApproval`(`requestId`: kotlin.String, `approved`: kotlin.Boolean)
         =
