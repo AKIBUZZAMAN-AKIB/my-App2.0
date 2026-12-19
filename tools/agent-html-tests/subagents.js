@@ -340,7 +340,9 @@ async function testDiagrams(browser) {
   await sa(p, () => { const s = window.__sa.make({ name: 'orphan' }); window.__sa.finish(s.id, 'ok'); window.__sa.fail(s.id, 'oops: bad'); });
   const seq2 = await p.evaluate(() => window.__subagents.sequenceSource());
   { const act = {}; let ok = true; for (const l of seq2.split('\n')) { let m = l.match(/->>\+(S\d+)/); if (m) act[m[1]] = (act[m[1]] || 0) + 1; m = l.match(/^\s*(S\d+)--(?:>>|x)-M/); if (m) { act[m[1]] = (act[m[1]] || 0) - 1; if (act[m[1]] < 0) ok = false; } } check('unpaired end events never deactivate an inactive participant', ok, seq2); }
-  await sleep(1200);
+  // The explorer debounces graph reloads by 1200ms; a fixed sleep(1200) lands
+  // exactly on the boundary, before the paint. Wait for the condition instead.
+  await p.waitForFunction(() => /orphan/.test(document.querySelector('.sa-dialog [data-slot="diagram-graph"]')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
   const tree2 = await p.evaluate(() => document.querySelector('.sa-dialog [data-slot="diagram-graph"]')?.textContent || '');
   const seqText = await p.evaluate(() => document.querySelector('.sa-dialog [data-slot="delegation-seq"] .sa-seq-head')?.textContent || '');
   check('diagrams still render after unpaired events', /orphan/.test(tree2) && /orphan/.test(seqText) && !!(await p.$('.sa-dialog [data-slot="delegation-seq"] [data-type="failed"]')), tree2.slice(0, 120) + ' | ' + seqText.slice(0, 120));

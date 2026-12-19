@@ -650,17 +650,18 @@ async function testPolish(browser) {
       // (fractional, e.g. 537.59 for a 540px panel), which skews the +96 expectation
       // by more than the tolerance. Poll until the width stops moving.
       const settledWidth = () => p.evaluate(async () => {
-        const el = document.querySelector('.dialog.sa-docked');
-        let last = el.getBoundingClientRect().width, stable = 0;
+        const width = () => document.querySelector('.dialog.sa-docked')?.getBoundingClientRect().width ?? 0;
+        let last = width(), stable = 0;
         for (let i = 0; i < 100 && stable < 3; i++) {
           await new Promise((r) => setTimeout(r, 100));
-          const w = el.getBoundingClientRect().width;
+          const w = width();
           stable = Math.abs(w - last) <= 0.5 ? stable + 1 : 0;
           last = w;
         }
         return last;
       });
       const base = await settledWidth();
+      check(`${tag} Shrink returns the panel to its original width`, Math.abs(base - w0) <= 6, `${w0} -> ${base}`);
       await p.locator('[data-slot=sa-dock-resize]').focus();
       for (let i = 0; i < 3; i++) await p.keyboard.press('ArrowLeft');
       const w2 = await settledWidth();

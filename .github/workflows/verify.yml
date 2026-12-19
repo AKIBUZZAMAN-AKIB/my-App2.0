@@ -243,6 +243,13 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright-core@1.65.1
           npx playwright-core install --with-deps chromium-headless-shell
 
+      # The suites assert layout with 1-2px tolerances at 320px and render
+      # Bengali seed text; Playwright's deps ship no Noto Sans/Bengali/CJK, so
+      # CI fell back to wider fonts than local runs and borderline layout
+      # flipped. Install the fonts the app's stack names.
+      - name: Install Noto fonts for layout parity
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-core fonts-noto-cjk
+
       # App-browser CSP + permission-broker contract in a real Chromium
       # (audit F7: this test existed but no workflow ran it, and it had
       # silently rotted). Reuses the Playwright Chromium installed above.
