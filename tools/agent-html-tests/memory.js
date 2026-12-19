@@ -369,9 +369,9 @@ async function testLayout(browser) {
     await tab(p, 'results');
     cues.un = (await p.evaluate(() => /Unavailable/.test(document.querySelector('[data-unavailable]')?.innerText || '')));
     check(`${tag} pending, superseded and unavailable all have text labels`, cues.pending && cues.sup && cues.un, JSON.stringify(cues));
-    if (process.env.SHOT !== '0') await p.screenshot({ path: `${SHOTS}/memory-${w}${dark ? '-dark' : ''}.png` });
+    if (process.env.SHOT === '1') await p.screenshot({ path: `${SHOTS}/memory-${w}${dark ? '-dark' : ''}.png` });
     await tab(p, 'history');
-    if (process.env.SHOT !== '0') await p.screenshot({ path: `${SHOTS}/memory-history-${w}${dark ? '-dark' : ''}.png` });
+    if (process.env.SHOT === '1') await p.screenshot({ path: `${SHOTS}/memory-history-${w}${dark ? '-dark' : ''}.png` });
     check(`${tag} no console errors`, !errs.length, errs.join(' / '));
     await ctx.close();
   }
@@ -511,7 +511,7 @@ async function testPhase7Layout(browser) {
       const small = await p.evaluate(() => [...document.querySelectorAll('.cm-dialog button, .cm-dialog summary, .cm-dialog input')].filter((b) => b.getClientRects().length && !b.disabled && !b.closest('.dialog-header') && !b.closest('.cm-tabs') && !b.classList.contains('dialog-close')).map((b) => { const r = b.getBoundingClientRect(); const isSwitch = b.classList.contains('switch'); const after = isSwitch ? getComputedStyle(b, '::before') : getComputedStyle(b, '::after'); const extra = after.content !== 'none' && after.position === 'absolute' ? -(parseFloat(after.top) || 0) - (parseFloat(after.bottom) || 0) : 0; return { c: (b.className || b.tagName).toString().slice(0, 40), t: b.textContent.trim().slice(0, 20), h: Math.round(r.height + extra) }; }).filter((x) => x.h < 43.5).slice(0, 4));
       check(`${tag} ${t}: tap targets ≥ 44px`, !small.length, JSON.stringify(small));
     }
-    if (process.env.SHOT !== '0') { await tab(p, 'summary'); await p.screenshot({ path: `${SHOTS}/memory-p7-${w}${dark ? '-dark' : ''}.png`, fullPage: true }); }
+    if (process.env.SHOT === '1') { await tab(p, 'summary'); await p.screenshot({ path: `${SHOTS}/memory-p7-${w}${dark ? '-dark' : ''}.png`, fullPage: true }); }
     check(`${tag} no console errors`, !errs.length, errs.join(' / '));
     await ctx.close();
   }
@@ -539,7 +539,7 @@ async function testCompare(browser) {
     const tabsFit = await p.evaluate(() => { const l = document.querySelector('.cm-tabs'); return l.scrollWidth <= l.clientWidth + 1 || getComputedStyle(l).overflowX !== 'visible'; });
     check(`${tag} there is no Context tab any more`, !(await p.$('.cm-tabs [data-tab="context"]')));
     check(`${tag} the tabs fit or scroll`, tabsFit);
-    if (process.env.SHOT !== '0') await p.screenshot({ path: `${SHOTS}/memory-compare-${w}.png`, fullPage: true });
+    if (process.env.SHOT === '1') await p.screenshot({ path: `${SHOTS}/memory-compare-${w}.png`, fullPage: true });
     check(`${tag} no console errors`, !errs.length, errs.join(' / '));
     await ctx.close();
   }
@@ -567,7 +567,7 @@ async function testGoals(browser) {
     await sw.click(); await sleep(300);
     const calls = await memCalls(p);
     check(`${tag} settings: turning it on saves autoPruneResults`, calls.some((c) => c.action === 'memory.settings' && c.settings?.autoPruneResults === true), JSON.stringify(calls.slice(-2)));
-    if (process.env.SHOT !== '0') { await tab(p, 'summary'); await p.screenshot({ path: `${SHOTS}/memory-goals-${w}.png`, fullPage: true }); }
+    if (process.env.SHOT === '1') { await tab(p, 'summary'); await p.screenshot({ path: `${SHOTS}/memory-goals-${w}.png`, fullPage: true }); }
     check(`${tag} no console errors`, !errs.length, errs.join(' / '));
     await ctx.close();
   }

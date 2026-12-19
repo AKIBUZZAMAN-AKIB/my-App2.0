@@ -106,7 +106,7 @@ async function testQueue(browser) {
   const box = await p.evaluate(() => { const b = document.querySelector('[data-slot="subagent-queue-box"]'); return b ? { text: b.innerText, role: b.getAttribute('role'), pri: b.querySelector('select')?.value, dis: b.querySelector('select')?.disabled } : null; });
   check('queue: detail shows the queue box (role=status)', box && box.role === 'status' && /Waiting in queue/.test(box.text), JSON.stringify(box));
   check('queue: priority select starts at Normal (0)', box?.pri === '0' && box?.dis === false, JSON.stringify(box));
-  if (process.env.SHOT !== '0') await p.screenshot({ path: `${SHOTS}/s1-queue-390.png` });
+  if (process.env.SHOT === '1') await p.screenshot({ path: `${SHOTS}/s1-queue-390.png` });
   await p.selectOption('[data-slot="subagent-queue-box"] select', '5');
   await sleep(300);
   const pr = await acts(p, 'priority');
@@ -181,7 +181,7 @@ async function testChatView(browser) {
   check('chat: replies render Markdown (heading, code, table)', v.md.h2 && v.md.code && v.md.table, JSON.stringify(v.md));
   check('chat: list has an accessible name', /Chat with researcher/.test(v.label || ''));
   check('chat: Regenerate only on the last reply', v.regen === 1);
-  if (process.env.SHOT !== '0') { await p.locator('.sa-chat-section').scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-subagent-chat-390.png` }); }
+  if (process.env.SHOT === '1') { await p.locator('.sa-chat-section').scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-subagent-chat-390.png` }); }
   // Copy one message and one reply.
   await p.click('.sa-chat-msg[data-role="user"] button[aria-label="Copy message"] >> nth=0');
   await sleep(150);
@@ -286,7 +286,7 @@ async function testPartial(browser) {
   check('select: long-press selects the reply and shows the bar', /1 selected/.test(await p.evaluate(() => document.querySelector('[data-slot="subagent-chat-section"] [data-slot="msel-count"]')?.textContent || '')));
   const labels = await p.evaluate(() => [...document.querySelectorAll('.sa-chat .msel-check')].every((c) => /Select message \d+ of \d+/.test(c.getAttribute('aria-label') || '')));
   check('select: each checkbox has an aria-label', labels);
-  if (process.env.SHOT !== '0') { await p.locator('[data-slot="subagent-chat-section"] [data-slot="msel-bar"]').scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-select-390.png` }); }
+  if (process.env.SHOT === '1') { await p.locator('[data-slot="subagent-chat-section"] [data-slot="msel-bar"]').scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-select-390.png` }); }
   await p.click('[data-slot="subagent-chat-section"] [data-slot="msel-copy"]');
   await sleep(150);
   const cp = await p.evaluate(() => window.__copied.at(-1) || '');
@@ -407,7 +407,7 @@ async function testDelete(browser) {
   const plan = await p.evaluate(() => { const b = document.querySelector('[data-slot="delete-plan"]'); return { text: b?.innerText || '', html: !!b?.querySelector('b') }; });
   check('delete: plan lists each part', /Chat: 6 messages/.test(plan.text) && /Memory/.test(plan.text) && /Files it created/.test(plan.text) && /Logs/.test(plan.text), plan.text);
   check('delete: file names in the plan are text, not HTML', !plan.html && /<b>x<\/b>/.test(plan.text), JSON.stringify(plan));
-  if (process.env.SHOT !== '0') await p.screenshot({ path: `${SHOTS}/s1-delete-data-390.png` });
+  if (process.env.SHOT === '1') await p.screenshot({ path: `${SHOTS}/s1-delete-data-390.png` });
   await p.uncheck('[data-slot="delete-sheet"] input[data-part="files"]');
   await p.uncheck('[data-slot="delete-sheet"] input[data-part="logs"]');
   await p.uncheck('[data-slot="delete-sheet"] input[data-part="memory"]');
@@ -540,7 +540,7 @@ async function testCrossSession(browser) {
   check('cross: approval card is titled Message another chat', /Message another chat/.test(ap?.text || ''), ap?.text);
   check('cross: approval names the chat and shows the message', /chat-other/.test(ap?.text || '') && /What did we decide about the exam\?/.test(ap?.text || ''), ap?.text);
   check('cross: always-allow is for this chat only', /Always allow “chat-other”/.test(ap?.always || ''), ap?.always);
-  if (process.env.SHOT !== '0') { await p.locator('[data-slot="approval-card"]').last().scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-cross-session-approval-390.png` }); }
+  if (process.env.SHOT === '1') { await p.locator('[data-slot="approval-card"]').last().scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-cross-session-approval-390.png` }); }
   await p.click('[data-slot="approval-card"] [data-slot="approval-card-always-allow"] >> nth=-1');
   await sleep(400);
   const rules = await calls(p, 'agent.setToolRules');
@@ -576,7 +576,7 @@ async function testCrossSession(browser) {
   const rc = await p.evaluate(() => { const t = document.querySelector('.aui-thread-viewport')?.innerText || ''; return { t, strong: [...document.querySelectorAll('.cs-reply strong')].some((s) => s.textContent === 'Exam') }; });
   check('cross: result card shows the reply as Markdown', /Reply from “chat-other”/.test(rc.t) && rc.strong, rc.t.slice(-400));
   check('cross: result card shows the question asked', /Exam date\?/.test(rc.t));
-  if (process.env.SHOT !== '0') { await p.locator('.cs-reply').last().scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-cross-session-result-390.png` }); }
+  if (process.env.SHOT === '1') { await p.locator('.cs-reply').last().scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/s1-cross-session-result-390.png` }); }
   await sa(p, () => { window.__mock.emit('tool_use', { toolCallId: 'r2', toolName: 'ask_session', args: { session_key: 'chat-other', message: 'Busy?' } }); window.__mock.emit('tool_result', { toolCallId: 'r2', toolName: 'ask_session', result: { output: 'The other chat is busy.', isError: true } }); });
   await sleep(300);
   check('cross: failed ask says it did not answer', /“chat-other” didn’t answer/.test(await p.evaluate(() => document.querySelector('.aui-thread-viewport')?.innerText || '')));

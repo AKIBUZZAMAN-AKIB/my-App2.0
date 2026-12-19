@@ -233,7 +233,7 @@ S.oldEngine = async (p, tag) => {
         if (only && !only.includes(name)) continue;
         const tag = `${w}x${hgt}${dark ? ' dark' : ''} ${name}`;
         const { p, ctx, errs } = await open(browser, w, hgt, mobile, dark, name !== 'oldEngine');
-        const shot = !!process.env.SHOT && (w === 360 || w === 390);
+        const shot = process.env.SHOT === '1' && (w === 360 || w === 390);
         try { await fn(p, tag, { w, dark, shot }); } catch (e) { ck(`${tag} ran`, false, e.message.split('\n')[0]); }
         const ov = await overflow(p);
         ck(`${tag} no page sideways scroll`, ov.ok, JSON.stringify(ov));

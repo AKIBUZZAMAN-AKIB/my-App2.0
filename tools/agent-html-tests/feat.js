@@ -124,7 +124,7 @@ SCENARIOS.queue = async (p, tag) => {
   await sleep(150);
   const q = await p.evaluate(() => [...document.querySelectorAll('.aui-queue-item .aui-queue-text')].map((e) => e.textContent));
   check(`${tag} two messages queued`, q.length === 2 && q[0] === 'Second question', JSON.stringify(q));
-  if (process.env.SHOT && (tag.startsWith('390px'))) await p.screenshot({ path: `${process.env.SHOTS || require('path').join(require('os').tmpdir(), 'agent-html-shots', 'impl-shots')}/queue-${tag.includes('dark') ? 'dark' : 'light'}.png` });
+  if (process.env.SHOT === '1' && (tag.startsWith('390px'))) await p.screenshot({ path: `${process.env.SHOTS || require('path').join(require('os').tmpdir(), 'agent-html-shots', 'impl-shots')}/queue-${tag.includes('dark') ? 'dark' : 'light'}.png` });
   check(`${tag} nothing sent while queued`, (await FU()).length === base);
   await emit(p, [['agent.completed', { sessionKey: k, displayMessagesJson: JSON.stringify([{ role: 'user', content: 'First question' }, { role: 'assistant', content: [{ type: 'text', text: 'Answer one' }] }]) }]]);
   await sleep(400);
@@ -231,7 +231,7 @@ if (require.main === module) (async () => {
         const ov = await overflow(p);
         check(`${tag} no page sideways scroll`, ov.ok, JSON.stringify(ov));
         check(`${tag} no console errors / network`, !errs.length, errs.slice(0, 3).join(' | '));
-        if (process.env.SHOT && (w === 390 || w === 1280)) await p.screenshot({ path: `${SHOTS}/${name}-${w}${dark ? '-dark' : ''}.png`, fullPage: false });
+        if (process.env.SHOT === '1' && (w === 390 || w === 1280)) await p.screenshot({ path: `${SHOTS}/${name}-${w}${dark ? '-dark' : ''}.png`, fullPage: false });
         await ctx.close();
       }
     }
@@ -240,4 +240,5 @@ if (require.main === module) (async () => {
   const fails = results.filter((r) => r.startsWith('FAIL'));
   console.log(fails.join('\n'));
   console.log(`${results.length - fails.length}/${results.length} passed`);
+  if (fails.length) process.exitCode = 1;
 })();

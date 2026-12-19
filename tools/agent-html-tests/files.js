@@ -141,7 +141,7 @@ async function run(browser, size, dark) {
   const [wh, m] = [size.replace('m', ''), size.endsWith('m')];
   const [w, hgt] = wh.split('x').map(Number);
   const tag = `[${w}${m ? ' mobile' : ''}${dark ? ' dark' : ''}]`;
-  const shot = process.env.SHOT && w === 390;
+  const shot = process.env.SHOT === '1' && w === 390;
   const { p, ctx, errs } = await open(browser, w, hgt, m, dark);
   await p.evaluate(() => { window.__app = window.__app || null; });
   // Remember a file the user attaches from the device (goes into the library and Recent).

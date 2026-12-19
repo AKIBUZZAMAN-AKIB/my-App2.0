@@ -646,19 +646,28 @@ async function testPolish(browser) {
       const after = await p.evaluate(() => document.querySelector('[data-slot=subagent-explorer]').dataset.zoom + '|' + document.querySelector('.sa-x-stage')?.getAttribute('transform'));
       check(`${tag} clicking the minimap moves the view`, before !== after, `${before} / ${after}`);
       await p.locator('[data-slot=sa-dock-expand]').click();
-      // The width transition (.18s) must finish before the arrow keys measure from w0;
-      // on a loaded runner a fixed nap can end mid-transition and skew the result.
-      await p.waitForFunction((w) => Math.abs(document.querySelector('.dialog.sa-docked').getBoundingClientRect().width - w) <= 2, w0, { timeout: 5000 }).catch(() => {});
+      // Measure from the SETTLED width, not w0: w0 itself can be read mid-transition
+      // (fractional, e.g. 537.59 for a 540px panel), which skews the +96 expectation
+      // by more than the tolerance. Poll until the width stops moving.
+      const settledWidth = () => p.evaluate(async () => {
+        const el = document.querySelector('.dialog.sa-docked');
+        let last = el.getBoundingClientRect().width, stable = 0;
+        for (let i = 0; i < 100 && stable < 3; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          const w = el.getBoundingClientRect().width;
+          stable = Math.abs(w - last) <= 0.5 ? stable + 1 : 0;
+          last = w;
+        }
+        return last;
+      });
+      const base = await settledWidth();
       await p.locator('[data-slot=sa-dock-resize]').focus();
       for (let i = 0; i < 3; i++) await p.keyboard.press('ArrowLeft');
-      await p.waitForFunction((w) => Math.abs(document.querySelector('.dialog.sa-docked').getBoundingClientRect().width - w) <= 2, w0 + 96, { timeout: 5000 }).catch(() => {});
-      await sleep(300); // read the settled width, not a mid-transition pass through the band
-      const w2 = await p.evaluate(() => document.querySelector('.dialog.sa-docked').getBoundingClientRect().width);
-      check(`${tag} ArrowLeft on the resize handle widens the panel by 96px`, Math.abs(w2 - (w0 + 96)) <= 2, `${w0} -> ${w2}`);
+      const w2 = await settledWidth();
+      check(`${tag} ArrowLeft on the resize handle widens the panel by 96px`, Math.abs(w2 - (base + 96)) <= 2, `${base} -> ${w2}`);
       check(`${tag} the resize handle is a labelled separator`, (await p.locator('[data-slot=sa-dock-resize]').getAttribute('role')) === 'separator' && !!(await p.locator('[data-slot=sa-dock-resize]').getAttribute('aria-valuenow')));
       await p.evaluate(() => window.__subagents.open(window.__app, { tab: 'explorer' }));
-      await sleep(400);
-      const w3 = await p.evaluate(() => document.querySelector('.dialog.sa-docked').getBoundingClientRect().width);
+      const w3 = await settledWidth();
       check(`${tag} the panel width is remembered`, Math.abs(w3 - w2) <= 2, `${w2} vs ${w3}`);
     } else {
       check(`${tag} a phone has no resize handle or expand button`, (await p.locator('[data-slot=sa-dock-resize]:visible, [data-slot=sa-dock-expand]:visible').count()) === 0);

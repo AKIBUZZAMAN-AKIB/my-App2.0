@@ -177,7 +177,7 @@ async function run(browser, w, hgt, mobile, dark) {
   ck(`${tag} table and code swipe on their own, the page does not`, (w > 700 || (sw.table && sw.code)) && sw.page === 0, JSON.stringify(sw));
   await p.evaluate(() => { const m = [...document.querySelectorAll('[data-role=assistant]')].pop(); for (const s of ['.aui-md-table-wrapper', '.aui-code-block pre']) m.querySelector(s).scrollLeft = 0; });
 
-  if (process.env.SHOT) {
+  if (process.env.SHOT === '1') {
     const name = `${w}${dark ? '-dark' : ''}`;
     const parts = [['top', 'h1'], ['table', '.aui-md-table-wrapper'], ['code', '.aui-code-block'], ['math', '.katex-display'], ['mermaid', '.aui-mermaid'], ['footer', '.aui-assistant-message-footer']];
     for (const [n, s] of parts) {
