@@ -14,8 +14,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <!-- F8: no USE_EXACT_ALARM (Play-sensitive, auto-grant). Alarms use setAlarmClock
-         (no permission) with SCHEDULE_EXACT_ALARM as the user-granted fallback. -->
+    <!-- Exact alarms: SCHEDULE_EXACT_ALARM is user-granted ("Alarms & reminders").
+         setAlarmClock/setExact/setExactAndAllowWhileIdle all throw SecurityException
+         without it (targetSdk 31+); Android 14+ denies it by default for new installs
+         targeting 13+. No USE_EXACT_ALARM: that auto-grant is Play-restricted to apps
+         whose core function is an alarm clock/calendar, and this is a super-app, so
+         the user-granted permission is the policy-safe route. Without the grant,
+         alarms fall back to inexact and are reported exact=false. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />

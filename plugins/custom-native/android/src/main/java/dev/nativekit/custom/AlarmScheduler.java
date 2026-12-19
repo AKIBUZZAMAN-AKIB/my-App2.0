@@ -26,6 +26,8 @@ final class AlarmScheduler {
     static final String KIND_REMINDER = "reminder";
     /** A reminder whose time passed while the phone was off is still shown after boot if it is this recent. */
     private static final long MISSED_REMINDER_WINDOW_MS = 6L * 60L * 60L * 1000L;
+    /** A one-shot alarm that came due while the phone was off gets a "missed alarm" notification if it is this recent; older ones are just dropped. */
+    private static final long MISSED_ALARM_WINDOW_MS = 24L * 60L * 60L * 1000L;
     private final Context context;
     private final AlarmManager alarmManager;
 
@@ -42,22 +44,33 @@ final class AlarmScheduler {
         String id = alarm.getString("id");
         long at = alarm.getLong("scheduledAt");
         if (at <= System.currentTimeMillis()) throw new IllegalArgumentException("Alarm time must be in the future");
-        // setAlarmClock() needs no exact-alarm permission, so it is always tried first. Gating it on
-        // canScheduleExactAlarms() used to push every alarm to an inexact (Doze-delayed) fallback
-        // whenever "Alarms & reminders" was off.
+        // Exact alarms need the user-granted SCHEDULE_EXACT_ALARM permission ("Alarms &
+        // reminders"): for targetSdk 31+, setAlarmClock(), setExact() and
+        // setExactAndAllowWhileIdle() ALL throw SecurityException without it, and Android 14+
+        // denies it by default for new installs targeting 13+. (An earlier version of this code
+        // wrongly claimed setAlarmClock() was exempt and relied on catching the throw.)
+        // USE_EXACT_ALARM would auto-grant, but Play policy restricts it to apps whose core
+        // function is an alarm clock/calendar; this is a super-app, so SCHEDULE_EXACT_ALARM is
+        // the policy-safe route and the user is asked via requestExactAlarmAccess. Without the
+        // grant the alarm is still placed, inexact (Doze may delay it), and reported as such.
+        boolean exactGranted = canScheduleExact();
         String kind = alarm.optString("kind", KIND_ALARM);
         // Alarms and reminders use exactly the same path; only the stored "kind" differs.
         PendingIntent fire = fireIntent(id, at);
-        String mode = armExact(at, fire, id);
+        String mode = exactGranted ? armExact(at, fire, id) : null;
         boolean exact = mode != null;
         if (!exact) mode = armInexact(at, fire);
-        // Backup: a second alarm (own request code + action) via setExactAndAllowWhileIdle, deduped in the receiver.
-        armBackup(at + BACKUP_DELAY_MS, backupIntent(id, at));
+        // Backup: a second alarm (own request code + action), exact when allowed, deduped in the receiver.
+        armBackup(at + BACKUP_DELAY_MS, backupIntent(id, at), exactGranted);
         alarm.put("exact", exact);
         alarm.put("platformMode", mode);
+        // Honest permission state: if the exact attempt failed anyway (permission revoked
+        // between the check and the call, or an OEM refusal), re-read it instead of reporting
+        // the stale value. exact=true is only ever reported when an exact alarm was placed.
+        alarm.put("exactPermissionGranted", exact ? exactGranted : canScheduleExact());
         if (persist) put(alarm);
         if (KIND_REMINDER.equals(kind)) ReminderNotifier.markScheduled(context, id, at, mode);
-        Log.i(TAG, "scheduled id=" + id + " kind=" + kind + " at=" + at + " inMs=" + (at - System.currentTimeMillis()) + " mode=" + mode);
+        Log.i(TAG, "scheduled id=" + id + " kind=" + kind + " at=" + at + " inMs=" + (at - System.currentTimeMillis()) + " mode=" + mode + " exactPermissionGranted=" + alarm.optBoolean("exactPermissionGranted"));
         return alarm;
     }
 
@@ -105,15 +118,29 @@ final class AlarmScheduler {
                 if (at > now) {
                     schedule(alarm, true);
                 } else {
-                    // A one-shot reminder that came due while the phone was off (or the app was
-                    // updated): show it now, late, instead of silently losing it.
+                    // A one-shot item that came due while the phone was off (or the app was
+                    // updated / exact-alarm access was off and Doze held the inexact fallback):
+                    // surface it late instead of silently losing it. claimFire dedupes against
+                    // a late primary/backup delivery and against restoreAll running twice
+                    // (boot + app start) before the removal below lands.
                     String id = alarm.getString("id");
-                    if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM)) && now - at <= MISSED_REMINDER_WINDOW_MS
-                            && ReminderNotifier.claimFire(context, id, at)) {
-                        Log.w(TAG, "missed reminder " + id + " (due " + (now - at) + " ms ago): showing it late");
-                        ReminderNotifier.post(context, id, alarm);
+                    if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM))) {
+                        if (now - at <= MISSED_REMINDER_WINDOW_MS && ReminderNotifier.claimFire(context, id, at)) {
+                            Log.w(TAG, "missed reminder " + id + " (due " + (now - at) + " ms ago): showing it late");
+                            ReminderNotifier.post(context, id, alarm);
+                        }
+                    } else if (now - at <= MISSED_ALARM_WINDOW_MS) {
+                        if (ReminderNotifier.claimFire(context, id, at)) {
+                            Log.w(TAG, "missed alarm " + id + " (due " + (now - at) + " ms ago): posting missed-alarm notification");
+                            AlarmReceiver.postMissedNotification(context, id, alarm, at);
+                        }
+                    } else {
+                        Log.w(TAG, "missed alarm " + id + " (due " + (now - at) + " ms ago): too old, dropping without notification");
                     }
-                    remove(id);
+                    // cancel(), not remove(): also disarm any primary/backup PendingIntent
+                    // still queued in AlarmManager (e.g. an inexact fallback Doze has not
+                    // delivered yet) so it cannot fire as a zombie later.
+                    cancel(id);
                 }
             } catch (Exception error) { Log.e(TAG, "restore failed", error); }
         }
@@ -173,6 +200,10 @@ final class AlarmScheduler {
      * broadcast may start the ringing foreground service from the background. Falls back to
      * setExactAndAllowWhileIdle() if the OEM build refuses it. Returns null when no exact
      * alarm could be set (permission revoked meanwhile).
+     *
+     * Like every exact-alarm API, setAlarmClock() requires SCHEDULE_EXACT_ALARM on
+     * targetSdk 31+ and throws SecurityException without it; callers must check
+     * canScheduleExact() first (schedule() does) rather than relying on the throw.
      */
     private String armExact(long at, PendingIntent fire, String id) {
         try {
@@ -198,14 +229,20 @@ final class AlarmScheduler {
         return "inexact-fallback";
     }
 
-    private void armBackup(long at, PendingIntent backup) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, backup);
-            else alarmManager.setExact(AlarmManager.RTC_WAKEUP, at, backup);
-        } catch (SecurityException e) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, backup);
-            else alarmManager.set(AlarmManager.RTC_WAKEUP, at, backup);
+    private void armBackup(long at, PendingIntent backup, boolean exactGranted) {
+        // Same permission rule as the primary: only attempt exact when granted (the catch
+        // covers the permission being revoked between the check and this call).
+        if (exactGranted) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, backup);
+                else alarmManager.setExact(AlarmManager.RTC_WAKEUP, at, backup);
+                return;
+            } catch (SecurityException e) {
+                Log.w(TAG, "exact backup alarm refused, placing inexact backup", e);
+            }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, backup);
+        else alarmManager.set(AlarmManager.RTC_WAKEUP, at, backup);
     }
 
     /** What opens when the user taps the alarm shown on the lock screen / in quick settings. */

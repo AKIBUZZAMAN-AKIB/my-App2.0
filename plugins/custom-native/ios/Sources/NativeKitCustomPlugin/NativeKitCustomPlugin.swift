@@ -85,19 +85,24 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
     }
 
     @objc func checkAlarmCapabilities(_ call: CAPPluginCall) {
-        call.resolve(alarmAdapter.capabilities())
+        alarmAdapter.capabilities { result in
+            DispatchQueue.main.async { call.resolve(result) }
+        }
     }
 
     @objc func requestExactAlarmAccess(_ call: CAPPluginCall) {
+        // Resolves with the post-request capabilities (exact/alarmKit say
+        // whether AlarmKit was really granted; denial falls back to
+        // notification access instead of rejecting).
         alarmAdapter.requestAuthorization { result in
-            DispatchQueue.main.async {
-                switch result { case .success: call.resolve(); case .failure(let error): call.reject(error.localizedDescription, nil, error) }
-            }
+            DispatchQueue.main.async { call.resolve(result) }
         }
     }
 
     @objc func requestFullScreenIntentAccess(_ call: CAPPluginCall) {
-        call.resolve() // iOS does not expose Android-style full-screen intent access.
+        // iOS does not expose Android-style full-screen intent access;
+        // AlarmKit's system alert is the equivalent on iOS 26+.
+        call.resolve(["fullScreen": false])
     }
 
     @objc func scheduleAlarm(_ call: CAPPluginCall) {
@@ -110,6 +115,9 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
             "repeatIntervalMinutes": call.getDouble("repeatIntervalMinutes") ?? 0,
             "fullScreen": call.getBool("fullScreen") ?? false,
             "sound": call.getString("sound") ?? "default",
+            // Kept in the stored record so list/reconcile can tell alarms
+            // from reminders, as on Android.
+            "kind": call.getString("kind") ?? "alarm",
         ]
         if let extra = call.getObject("extra") { options["extra"] = extra }
         alarmAdapter.schedule(options: options) { result in
@@ -125,7 +133,11 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         catch { call.reject(error.localizedDescription, nil, error) }
     }
 
-    @objc func listAlarms(_ call: CAPPluginCall) { call.resolve(["alarms": alarmAdapter.list()]) }
+    @objc func listAlarms(_ call: CAPPluginCall) {
+        alarmAdapter.list { alarms in
+            DispatchQueue.main.async { call.resolve(["alarms": alarms]) }
+        }
+    }
     @objc func stopRinging(_ call: CAPPluginCall) { alarmAdapter.stop(id: call.getString("id")); call.resolve() }
 
     @objc func startSSE(_ call: CAPPluginCall) {

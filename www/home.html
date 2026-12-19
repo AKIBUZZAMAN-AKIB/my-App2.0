@@ -747,7 +747,59 @@ function rel(ms) {
 }
 
 /* ---------- live data ---------- */
-const live = { alarms: null, battery: null, online: navigator.onLine, agent: null };
+const live = { alarms: null, alarmCaps: null, battery: null, online: navigator.onLine, agent: null };
+/* Alarm honesty (mirrors bridge/nativekit.ts): an alarm armed inexactly
+   (exact:false / inexact-fallback) may ring late and must say so here instead
+   of implying it is guaranteed. No mode is exempt from the Android
+   exact-alarm permission (setAlarmClock requires it too), and revoking it
+   deletes exact alarms already armed, so a record stored as exact is at
+   risk again while the permission is off.
+   Exception: an iOS reminder (platformMode 'local-notification') is a
+   notification by design with exact:false — nothing to fix, so no late
+   warning. Keyed on platformMode, not kind: an Android reminder uses the
+   exact AlarmManager path, so one armed inexactly ('inexact-fallback')
+   can genuinely arrive late and keeps its warning. */
+const isDeliberateNotificationReminder = (a) => !!a && a.platformMode === 'local-notification';
+const isInexactAlarm = (a) => !!a && !isDeliberateNotificationReminder(a) && (a.exact === false || a.platformMode === 'inexact-fallback' || a.platformMode === 'local-notification-fallback');
+function alarmMayRingLate(a) {
+  if (isDeliberateNotificationReminder(a)) return false;
+  if (isInexactAlarm(a)) return true;
+  const c = live.alarmCaps;
+  if (!c) return false;
+  if (typeof c.exactPermissionGranted === 'boolean') return !c.exactPermissionGranted;
+  return c.platform === 'android' && c.exact === false;
+}
+/* Next time an alarm fires. scheduledAt is the FIRST occurrence and stays in
+   the past for a recurring alarm (iOS records), so filtering/displaying by
+   it makes recurring alarms vanish. Mirror of nextAlarmOccurrence. */
+function nextOccurrence(a, now = Date.now()) {
+  if (!a) return null;
+  if (Number.isFinite(a.nextAt) && a.nextAt > now) return a.nextAt;
+  const start = Number(a.scheduledAt);
+  if (!Number.isFinite(start)) return null;
+  if (start > now) return start;
+  const minutes = Number(a.repeatIntervalMinutes) || 0;
+  if (!(minutes > 0) || a.repeatMode === 'none') return null;
+  const count = Number(a.repeatScheduledCount) > 0 ? Math.floor(a.repeatScheduledCount) : null;
+  const until = Number.isFinite(a.repeatUntil) ? a.repeatUntil : null;
+  const stepDays = a.repeatMode === 'daily' ? 1 : a.repeatMode === 'weekly' ? 7 : 0;
+  let index, candidate;
+  if (stepDays) {
+    const at = (k) => { const d = new Date(start); d.setDate(d.getDate() + k * stepDays); return d.getTime(); };
+    index = Math.max(1, Math.floor((now - start) / (stepDays * 864e5)));
+    while (at(index) <= now) index++;
+    while (index > 1 && at(index - 1) > now) index--;
+    candidate = at(index);
+  } else {
+    const step = minutes * 6e4;
+    index = Math.floor((now - start) / step) + 1;
+    candidate = start + index * step;
+  }
+  if (count !== null && index > count - 1) return null;
+  if (until !== null && candidate > until + 1000) return null;
+  return candidate > now ? candidate : null;
+}
+const alarmAt = (a) => nextOccurrence(a) ?? Number(a?.scheduledAt);
 if (DEMO) {
   const t = Date.now();
   live.alarms = [{ id: 'a1', title: 'Wake up', scheduledAt: t + 9.5 * 3600e3 }, { id: 'a2', title: 'Gym', scheduledAt: t + 20 * 3600e3 }, { id: 'a3', title: 'Standup', scheduledAt: t + 36 * 3600e3 }];
@@ -755,7 +807,16 @@ if (DEMO) {
   live.agent = { ready: true, text: 'Done. I set your alarm for 6:30 AM and added the London clock and today\'s top tasks to your Home screen.', session: 'Morning setup', jobs: 3, memories: 12 };
 }
 async function readAlarms() {
-  try { const r = await kit()?.alarms?.list?.(); if (r) live.alarms = (Array.isArray(r) ? r : r.alarms || []).filter((a) => Number(a.scheduledAt) > Date.now()).sort((a, b) => a.scheduledAt - b.scheduledAt); } catch { live.alarms = live.alarms || []; }
+  try {
+    const alarms = kit()?.alarms;
+    const call = (fn) => { try { return Promise.resolve(fn?.()).catch(() => null); } catch { return Promise.resolve(null); } };
+    const [r, caps] = await Promise.all([call(() => alarms?.list?.()), call(() => alarms?.capabilities?.())]);
+    if (caps) live.alarmCaps = caps;
+    if (r) live.alarms = (Array.isArray(r) ? r : r.alarms || [])
+      .map((a) => ({ ...a, nextAt: nextOccurrence(a) }))
+      .filter((a) => a.nextAt !== null)
+      .sort((a, b) => a.nextAt - b.nextAt);
+  } catch { live.alarms = live.alarms || []; }
 }
 async function readBattery() {
   try {
@@ -812,7 +873,7 @@ R.clock = (w) => {
   const date = fmtDate(now, { weekday: 'long', month: 'long', day: 'numeric' }, c.timezone);
   if (w.size === 'l' || c.style === 'analog') return head(w, c.label || 'Clock', 'clock', esc(date.split(',')[0])) + `<div class="wb" style="align-items:center;justify-content:center">${dial(c)}</div>`;
   const next = live.alarms?.[0];
-  const sub = w.size === 's' ? esc(c.label || fmtDate(now, { weekday: 'short', day: 'numeric' }, c.timezone)) : `${esc(c.label ? c.label + ' · ' : '')}${esc(date)}${next ? ` · ${ic('bell')} <b>${esc(fmtTime(next.scheduledAt))}</b>` : ''}`;
+  const sub = w.size === 's' ? esc(c.label || fmtDate(now, { weekday: 'short', day: 'numeric' }, c.timezone)) : `${esc(c.label ? c.label + ' · ' : '')}${esc(date)}${next ? ` · ${ic('bell')} <b>${esc(fmtTime(alarmAt(next)))}</b>${alarmMayRingLate(next) ? ' (may ring late)' : ''}` : ''}`;
   return head(w, c.label || 'Clock', 'clock') + `<div class="wb"><div class="${w.size === 's' ? 'big' : 'huge'}" data-tick="clock">${esc(t.hm)}<span class="ampm">${esc(t.ampm)}</span></div><div class="sub">${sub}</div></div>`;
 };
 function dial(c) {
@@ -874,9 +935,10 @@ R.alarms = (w) => {
   const list = live.alarms;
   if (!list) return head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell') + '<div class="wb"><div class="empty-state"><div class="big">In the app</div><div class="sub">Your alarms show here on the phone.</div></div></div>';
   if (!list.length) return head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell') + `<div class="wb"><div class="empty-state"><div class="big">No alarms</div><div class="sub">Ask the agent: “wake me at 6:30”</div></div></div>`;
-  const n = list[0], t = new Date(n.scheduledAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).split(' ');
-  let out = head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell', w.size === 's' ? '' : esc(rel(n.scheduledAt))) + `<div class="wb"><div class="${w.size === 's' ? 'big' : 'huge'}">${esc(t[0])}<span class="ampm" style="font-size:calc(14px * var(--fs));color:var(--muted);margin-left:4px;font-weight:500">${esc(t[1] || '')}</span></div><div class="sub">${esc(n.title || n.label || 'Alarm')}${w.size === 's' ? ' · ' + esc(rel(n.scheduledAt)) : ''}</div>`;
-  if (w.size === 'l') out += '<div class="alist">' + list.slice(1, 4).map((a) => `<div><b>${esc(fmtTime(a.scheduledAt))}</b><span>${esc(a.title || a.label || 'Alarm')} · ${esc(rel(a.scheduledAt))}</span></div>`).join('') + '</div>';
+  const n = list[0], nAt = alarmAt(n), t = new Date(nAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).split(' ');
+  const late = alarmMayRingLate(n);
+  let out = head(w, w.size === 's' ? 'Alarm' : 'Next alarm', 'bell', w.size === 's' ? '' : esc(rel(nAt))) + `<div class="wb"><div class="${w.size === 's' ? 'big' : 'huge'}">${esc(t[0])}<span class="ampm" style="font-size:calc(14px * var(--fs));color:var(--muted);margin-left:4px;font-weight:500">${esc(t[1] || '')}</span></div><div class="sub">${esc(n.title || n.label || 'Alarm')}${late ? ' · may ring late — tap to fix' : w.size === 's' ? ' · ' + esc(rel(nAt)) : ''}</div>`;
+  if (w.size === 'l') out += '<div class="alist">' + list.slice(1, 4).map((a) => `<div><b>${esc(fmtTime(alarmAt(a)))}</b><span>${esc(a.title || a.label || 'Alarm')} · ${esc(rel(alarmAt(a)))}${alarmMayRingLate(a) ? ' · may ring late' : ''}</span></div>`).join('') + '</div>';
   return out + '</div>';
 };
 R.notes = (w) => {
@@ -1008,7 +1070,15 @@ grid.addEventListener('click', (e) => {
   }
   if (w.type === 'weather') { const k = Object.keys(cache).filter((x) => x.startsWith('wx:')); k.forEach((x) => { cache[x].at = 0; }); readWeather(w); }
   if (w.type === 'calendar') location.href = './calendar.html';
-  if (w.type === 'alarms') location.href = './agent.html';
+  if (w.type === 'alarms') {
+    // "Tap to fix" must land somewhere the fix can be finished: opening
+    // Settings from here stranded the user (nothing re-checked on return),
+    // so a late-risk alarm goes to the Reminders page, which shows the
+    // warning with its Settings button and refreshes. Anything else keeps
+    // the usual route to the agent.
+    const next = live.alarms?.[0];
+    location.href = next && alarmMayRingLate(next) ? './reminder.html' : './agent.html';
+  }
 });
 /* Long-press anywhere on a widget enters edit mode (launcher convention). */
 let pressT = 0;

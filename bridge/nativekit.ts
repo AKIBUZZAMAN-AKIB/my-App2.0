@@ -860,6 +860,218 @@ function buildNativeFetch(): typeof fetch {
 }
 
 /**
+ * Alarm honesty: what the UI may claim about an alarm.
+ *
+ * Android 14+ denies "Alarms & reminders" to new installs, so an alarm can be
+ * stored yet armed inexactly and ring late. The native layer reports that per
+ * alarm (`exact`, `platformMode`) and per device (`exact`,
+ * `exactPermissionGranted`, `mode`, `batteryOptimized`). These pure helpers
+ * are the single reading of those fields; the pages mirror the same rules.
+ *
+ * There is no exemption from the permission: `setAlarmClock` requires
+ * SCHEDULE_EXACT_ALARM just like the other exact APIs (it throws
+ * SecurityException without it, and Android 14+ denies it by default), so
+ * `mode: 'alarm-clock'` with `exact: false` still means the permission is
+ * missing. Revoking the permission also deletes exact alarms Android has
+ * already armed, so a record that was exact when stored is at risk again
+ * once the permission is gone.
+ *
+ * One deliberate exception: an iOS `kind: 'reminder'` record reports
+ * `exact: false` with `platformMode: 'local-notification'` because a
+ * reminder is a notification by design, never an AlarmKit alarm — there is
+ * nothing to fix, so it must not carry a permanent "may ring late" warning.
+ * The exemption keys on that platformMode alone, NOT on `kind`: an Android
+ * reminder goes through the same exact AlarmManager path as an alarm
+ * (AlarmScheduler), so an Android reminder armed inexactly for lack of the
+ * permission (`platformMode: 'inexact-fallback'`) can genuinely arrive late
+ * and keeps its warning. `local-notification-fallback` (an iOS alarm that
+ * wanted AlarmKit) likewise still warns.
+ */
+export interface AlarmCapabilities {
+  platform?: string;
+  /** Whether a newly scheduled alarm will be armed exactly. */
+  exact: boolean;
+  fullScreen: boolean;
+  alarmKit: boolean;
+  /** Android "Alarms & reminders" grant; undefined when not reported (iOS, older native). */
+  exactPermissionGranted?: boolean;
+  /** Android battery optimisation may stop the app; undefined when not reported. */
+  batteryOptimized?: boolean;
+  /** e.g. 'alarm-clock' | 'exact-and-allow-while-idle' | 'inexact-fallback'. */
+  mode?: string;
+  fallback?: string;
+  [key: string]: unknown;
+}
+
+export interface ScheduledAlarm {
+  id?: string;
+  title?: string;
+  /** First occurrence; for a recurring alarm this stays in the past. Use {@link nextAlarmOccurrence}. */
+  scheduledAt?: number;
+  /** Next occurrence, when the native layer reports it (iOS). */
+  nextAt?: number;
+  repeatIntervalMinutes?: number;
+  /** iOS: 'none' | 'daily' | 'weekly' (true recurrence) | 'series' (bounded pre-scheduled run). */
+  repeatMode?: string;
+  /** iOS 'series' only: total occurrences armed, first one included (capped, 16 max). */
+  repeatScheduledCount?: number;
+  /** iOS 'series' only: epoch ms of the last armed occurrence; the repeat stops after it. */
+  repeatUntil?: number;
+  exact?: boolean;
+  platformMode?: string;
+  exactPermissionGranted?: boolean;
+  /** 'reminder' = notification-only by design; anything else rings. */
+  kind?: string;
+  [key: string]: unknown;
+}
+
+const INEXACT_MODES = new Set(['inexact-fallback', 'local-notification-fallback']);
+
+/**
+ * True for the deliberate iOS reminder path: a notification, not an alarm,
+ * so `exact: false` there is the design, not a degraded fallback. Keyed on
+ * platformMode only — an Android reminder (kind 'reminder', AlarmManager
+ * path) armed inexactly still warns; see the header note.
+ */
+export function isDeliberateNotificationReminder(alarm: ScheduledAlarm | null | undefined): boolean {
+  return !!alarm && typeof alarm === 'object' && alarm.platformMode === 'local-notification';
+}
+
+/** True when this alarm itself was armed inexactly and may ring late. */
+export function isInexactAlarm(alarm: ScheduledAlarm | null | undefined): boolean {
+  if (!alarm || typeof alarm !== 'object') return false;
+  if (isDeliberateNotificationReminder(alarm)) return false;
+  return alarm.exact === false || (typeof alarm.platformMode === 'string' && INEXACT_MODES.has(alarm.platformMode));
+}
+
+/**
+ * True when Android has not granted "Alarms & reminders" (older native
+ * builds: inferred from `exact`). No mode is exempt — alarm-clock mode
+ * needs the permission too, so `exact: false` on Android means it is
+ * missing whatever `mode` says.
+ */
+export function exactPermissionMissing(caps: AlarmCapabilities | null | undefined): boolean {
+  if (!caps || typeof caps !== 'object') return false;
+  if (typeof caps.exactPermissionGranted === 'boolean') return !caps.exactPermissionGranted;
+  return caps.platform === 'android' && caps.exact === false;
+}
+
+/**
+ * True when the next alarm must be shown as "may ring late": it was armed
+ * inexactly, or the exact permission is currently missing. The second half
+ * covers a record stored as exact before the permission was revoked —
+ * revoking deletes the exact alarms Android had armed, so it must not keep
+ * reading as guaranteed.
+ */
+export function alarmMayRingLate(
+  alarm: ScheduledAlarm | null | undefined,
+  caps?: AlarmCapabilities | null,
+): boolean {
+  // A deliberate iOS reminder notification has no exact-alarm permission to
+  // fix; never label it late, whatever the device capabilities say.
+  if (isDeliberateNotificationReminder(alarm)) return false;
+  if (isInexactAlarm(alarm)) return true;
+  return exactPermissionMissing(caps);
+}
+
+/**
+ * When this alarm next fires (epoch ms), or null when nothing is left.
+ * `scheduledAt` is the first occurrence and stays in the past for a
+ * recurring alarm (iOS keeps the record that way), so filtering or
+ * displaying by it makes recurring alarms vanish or read as overdue.
+ * Prefers the native `nextAt`; otherwise steps the repeat interval from
+ * `scheduledAt`, honouring the iOS series cap (`repeatScheduledCount` /
+ * `repeatUntil`). Daily/weekly modes step by calendar day so the clock
+ * time survives DST; a 'series' steps by fixed interval, as armed.
+ */
+export function nextAlarmOccurrence(
+  alarm: ScheduledAlarm | null | undefined,
+  now: number = Date.now(),
+): number | null {
+  if (!alarm || typeof alarm !== 'object') return null;
+  if (typeof alarm.nextAt === 'number' && Number.isFinite(alarm.nextAt) && alarm.nextAt > now) {
+    return alarm.nextAt;
+  }
+  const start = typeof alarm.scheduledAt === 'number' && Number.isFinite(alarm.scheduledAt) ? alarm.scheduledAt : null;
+  if (start === null) return null;
+  if (start > now) return start;
+  const minutes = typeof alarm.repeatIntervalMinutes === 'number' ? alarm.repeatIntervalMinutes : 0;
+  if (!(minutes > 0) || alarm.repeatMode === 'none') return null;
+  const count = typeof alarm.repeatScheduledCount === 'number' && alarm.repeatScheduledCount > 0
+    ? Math.floor(alarm.repeatScheduledCount)
+    : null;
+  const until = typeof alarm.repeatUntil === 'number' && Number.isFinite(alarm.repeatUntil) ? alarm.repeatUntil : null;
+  const stepDays = alarm.repeatMode === 'daily' ? 1 : alarm.repeatMode === 'weekly' ? 7 : 0;
+  let candidate: number;
+  let index: number; // 0-based occurrence number of `candidate`
+  if (stepDays > 0) {
+    index = Math.max(1, Math.floor((now - start) / (stepDays * 86_400_000)));
+    const at = (k: number) => {
+      const d = new Date(start);
+      d.setDate(d.getDate() + k * stepDays);
+      return d.getTime();
+    };
+    while (at(index) <= now) index += 1;
+    while (index > 1 && at(index - 1) > now) index -= 1;
+    candidate = at(index);
+  } else {
+    const step = minutes * 60_000;
+    index = Math.floor((now - start) / step) + 1;
+    candidate = start + index * step;
+  }
+  if (count !== null && index > count - 1) return null;
+  if (until !== null && candidate > until + 1000) return null;
+  return candidate > now ? candidate : null;
+}
+
+/**
+ * The iOS series cap to disclose, or null when the repeat is not capped
+ * (one-shot, daily/weekly recurrence, Android). A capped repeat must never
+ * be presented as endless: it stops after `count` occurrences, the last
+ * at `until`.
+ */
+export function alarmRepeatCap(
+  alarm: ScheduledAlarm | null | undefined,
+): { count: number | null; until: number | null } | null {
+  if (!alarm || typeof alarm !== 'object') return null;
+  if (alarm.repeatMode === 'daily' || alarm.repeatMode === 'weekly' || alarm.repeatMode === 'none') return null;
+  const count = typeof alarm.repeatScheduledCount === 'number' && alarm.repeatScheduledCount > 0
+    ? Math.floor(alarm.repeatScheduledCount)
+    : null;
+  const until = typeof alarm.repeatUntil === 'number' && Number.isFinite(alarm.repeatUntil) ? alarm.repeatUntil : null;
+  if (alarm.repeatMode !== 'series' && count === null && until === null) return null;
+  return { count, until };
+}
+
+/** Battery-exemption notice: only while optimised, alarms exist, and not dismissed this visit. */
+export function shouldShowBatteryNotice(state: {
+  optimized?: boolean | null;
+  alarmCount: number;
+  dismissed?: boolean;
+}): boolean {
+  return state.optimized === true && state.alarmCount > 0 && !state.dismissed;
+}
+
+/** Fill defaults without inventing facts: unreported fields stay undefined, never false. */
+export function normalizeAlarmCapabilities(raw: unknown): AlarmCapabilities {
+  const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const out: AlarmCapabilities = {
+    ...a,
+    exact: a.exact === true,
+    fullScreen: a.fullScreen === true,
+    alarmKit: a.alarmKit === true,
+  };
+  if (typeof a.platform === 'string') out.platform = a.platform; else delete out.platform;
+  if (typeof a.exactPermissionGranted === 'boolean') out.exactPermissionGranted = a.exactPermissionGranted;
+  else delete out.exactPermissionGranted;
+  if (typeof a.batteryOptimized === 'boolean') out.batteryOptimized = a.batteryOptimized;
+  else delete out.batteryOptimized;
+  if (typeof a.mode === 'string') out.mode = a.mode; else delete out.mode;
+  if (typeof a.fallback === 'string') out.fallback = a.fallback; else delete out.fallback;
+  return out;
+}
+
+/**
  * Every reminder and alarm remembers who set it and when, so the Reminders page can show it:
  *   nkSetAt      epoch ms when it was first scheduled (kept when an app edits it later)
  *   nkSourcePage the main-app page that scheduled it ("calendar.html"), unless an app already
@@ -922,7 +1134,7 @@ const NativeKit: any = {
       location: config.features.location ? await Geolocation.checkPermissions() : { location: 'disabled' },
       notifications: config.features.localNotifications ? await LocalNotifications.checkPermissions() : { display: 'disabled' },
       push: config.features.pushNotificationsReady ? await PushNotifications.checkPermissions() : { receive: 'disabled' },
-      alarms: config.features.advancedAlarms ? await NativeKitCustom.checkAlarmCapabilities() : { exact: false, fullScreen: false, alarmKit: false },
+      alarms: config.features.advancedAlarms ? normalizeAlarmCapabilities(await NativeKitCustom.checkAlarmCapabilities()) : { exact: false, fullScreen: false, alarmKit: false },
       backgroundLocation: config.features.backgroundLocation ? await NativeKitCustom.getBackgroundLocationStatus() : { running: false, permission: 'disabled' },
     }),
     requestCamera: async () => { feature('camera'); return Camera.requestPermissions(); },
@@ -995,10 +1207,30 @@ const NativeKit: any = {
     onAction: (callback: (action: any) => void): Promise<Remove> => { feature('localNotifications'); return LocalNotifications.addListener('localNotificationActionPerformed', callback); },
   },
   alarms: {
-    capabilities: () => { feature('advancedAlarms'); return NativeKitCustom.checkAlarmCapabilities(); },
-    requestExactAccess: async () => { feature('advancedAlarms'); return NativeKitCustom.requestExactAlarmAccess(); },
-    requestFullScreenAccess: async () => { feature('advancedAlarms'); return NativeKitCustom.requestFullScreenIntentAccess(); },
-    schedule: async (options: any) => {
+    /** Exact/full-screen/alarmKit plus exactPermissionGranted, batteryOptimized and mode when reported. */
+    capabilities: async (): Promise<AlarmCapabilities> => {
+      feature('advancedAlarms');
+      return normalizeAlarmCapabilities(await NativeKitCustom.checkAlarmCapabilities());
+    },
+    /**
+     * Ask for exact-alarm access, then resolve the capabilities as they now
+     * stand. Android's native call resolves void (it only opens Settings),
+     * iOS resolves capabilities; re-checking makes both answer the same
+     * shape the types promise. On Android the grant usually lands after
+     * the user returns from Settings, so this is the state at ask time.
+     */
+    requestExactAccess: async (): Promise<AlarmCapabilities> => {
+      feature('advancedAlarms');
+      await NativeKitCustom.requestExactAlarmAccess();
+      return normalizeAlarmCapabilities(await NativeKitCustom.checkAlarmCapabilities());
+    },
+    requestFullScreenAccess: async (): Promise<AlarmCapabilities> => {
+      feature('advancedAlarms');
+      await NativeKitCustom.requestFullScreenIntentAccess();
+      return normalizeAlarmCapabilities(await NativeKitCustom.checkAlarmCapabilities());
+    },
+    /** Resolves the stored alarm; check `exact`/`platformMode` before claiming it rings on time. */
+    schedule: async (options: any): Promise<ScheduledAlarm> => {
       feature('advancedAlarms');
       const at = typeof options.at === 'number' ? options.at : new Date(options.at).getTime();
       if (!Number.isFinite(at)) throw new Error('Alarm at must be a valid ISO date or epoch milliseconds');
@@ -1011,7 +1243,7 @@ const NativeKit: any = {
     requestNotificationAccess: async (options: { settingsFallback?: boolean } = {}) => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return; return NativeKitCustom.requestNotificationAccess({ settingsFallback: !!options.settingsFallback }); },
     /** Android: the app's notification settings (or the Event reminders channel page). */
     openNotificationSettings: async (options: { channel?: boolean } = {}) => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return; return NativeKitCustom.openNotificationSettings({ channel: !!options.channel }); },
-    list: () => { feature('advancedAlarms'); return NativeKitCustom.listAlarms(); },
+    list: (): Promise<{ alarms: ScheduledAlarm[] }> => { feature('advancedAlarms'); return NativeKitCustom.listAlarms(); },
     stop: (id?: string) => { feature('advancedAlarms'); return NativeKitCustom.stopRinging({ id }); },
     /** Android: { optimized } — true while Doze / the OEM battery saver may stop the app (and drop its alarms). */
     batteryStatus: async (): Promise<{ optimized: boolean; manufacturer?: string }> => {

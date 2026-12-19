@@ -1,15 +1,75 @@
 import type { Plugin, PluginListenerHandle } from '@capacitor/core';
 
+/**
+ * What the device can actually do with alarms right now.
+ * `exact` says whether a newly scheduled alarm will be armed exactly;
+ * `exactPermissionGranted` is the Android "Alarms & reminders" grant on its
+ * own (absent on iOS / older native builds). No arming mode is exempt from
+ * that grant: `setAlarmClock` requires SCHEDULE_EXACT_ALARM too (it throws
+ * SecurityException without it; Android 14+ denies it by default), so
+ * `exact: false` on Android means the permission is missing whatever
+ * `mode` says — and revoking it deletes exact alarms already armed.
+ */
+export interface AlarmCapabilities {
+  platform?: string;
+  exact: boolean;
+  fullScreen: boolean;
+  alarmKit: boolean;
+  /** Android only: "Alarms & reminders" (SCHEDULE_EXACT_ALARM) granted. */
+  exactPermissionGranted?: boolean;
+  /** Android only: true while battery optimisation may stop the app. */
+  batteryOptimized?: boolean;
+  /** How alarms are armed, e.g. 'alarm-clock' | 'exact-and-allow-while-idle' | 'inexact-fallback'. */
+  mode?: string;
+  fallback?: string;
+  manufacturer?: string;
+  sdk?: number;
+  notificationsEnabled?: boolean;
+  [key: string]: unknown;
+}
+
+/**
+ * One stored alarm as scheduleAlarm/listAlarms report it. `exact: false` (or
+ * `platformMode: 'inexact-fallback'`) means the OS may deliver it late;
+ * callers must not present such an alarm as set for the exact minute.
+ */
+export interface ScheduledAlarmRecord {
+  id: string;
+  title?: string;
+  body?: string;
+  /** First occurrence; stays in the past for a recurring alarm. Prefer `nextAt`. */
+  scheduledAt?: number;
+  /** Next occurrence, when the native layer reports it (iOS). */
+  nextAt?: number;
+  repeatIntervalMinutes?: number;
+  /** iOS: 'none' | 'daily' | 'weekly' (true recurrence) | 'series' (bounded run). */
+  repeatMode?: string;
+  /** iOS 'series' only: total occurrences armed, first included (16 max). */
+  repeatScheduledCount?: number;
+  /** iOS 'series' only: epoch ms of the last armed occurrence; the repeat stops after it. */
+  repeatUntil?: number;
+  fullScreen?: boolean;
+  kind?: string;
+  exact?: boolean;
+  platformMode?: string;
+  /** Android only, when the native layer reports it. */
+  exactPermissionGranted?: boolean;
+  armed?: boolean;
+  extra?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface NativeKitCustomPlugin extends Plugin {
-  checkAlarmCapabilities(): Promise<Record<string, any>>;
-  requestExactAlarmAccess(): Promise<void>;
+  checkAlarmCapabilities(): Promise<AlarmCapabilities>;
+  /** Android resolves void (opens Settings); iOS resolves the capabilities after its prompt. */
+  requestExactAlarmAccess(): Promise<AlarmCapabilities | void>;
   requestFullScreenIntentAccess(): Promise<void>;
-  scheduleAlarm(options: Record<string, any>): Promise<Record<string, any>>;
+  scheduleAlarm(options: Record<string, any>): Promise<ScheduledAlarmRecord>;
   cancelAlarm(options: { id: string }): Promise<void>;
   getReminderStatus(): Promise<Record<string, any>>;
   requestNotificationAccess(options?: { settingsFallback?: boolean }): Promise<void>;
   openNotificationSettings(options?: { channel?: boolean }): Promise<void>;
-  listAlarms(): Promise<{ alarms: any[] }>;
+  listAlarms(): Promise<{ alarms: ScheduledAlarmRecord[] }>;
   /** Android: is the app subject to battery optimisation (Doze / OEM sleep)? */
   checkBatteryOptimization(): Promise<{ optimized: boolean; manufacturer?: string }>;
   /** Android: asks to exempt the app from battery optimisation (system dialog or settings list). */

@@ -45,12 +45,20 @@ public class AlarmReceiver extends BroadcastReceiver {
             return;
         }
 
+        // Carry the full fired-occurrence alarm in the intent, not just id/title/body:
+        // scheduler.onFired(id) below deletes a one-shot from the store (or rewrites a
+        // repeat's scheduledAt to the next occurrence) before AlarmService.onStartCommand
+        // runs, so the service cannot re-read this occurrence from the store. If
+        // startForeground() throws inside the service, its fallback notification is built
+        // from these extras. The snapshot is taken now, before onFired mutates anything.
         Intent service = new Intent(context, AlarmService.class)
             .setAction(AlarmService.ACTION_START)
             .putExtra("alarmId", id)
             .putExtra("title", alarm.optString("title", "Alarm"))
             .putExtra("body", alarm.optString("body", ""))
-            .putExtra("fullScreen", alarm.optBoolean("fullScreen", false));
+            .putExtra("fullScreen", alarm.optBoolean("fullScreen", false))
+            .putExtra("at", storedAt)
+            .putExtra("alarmJson", alarm.toString());
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(service);
             else context.startService(service);
@@ -90,7 +98,10 @@ public class AlarmReceiver extends BroadcastReceiver {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 builder.setPriority(Notification.PRIORITY_MAX).setDefaults(Notification.DEFAULT_ALL);
             }
-            if (alarm.optBoolean("fullScreen", false)) builder.setFullScreenIntent(launchPending, true);
+            // Android 14+: USE_FULL_SCREEN_INTENT is only auto-granted to calling/alarm-clock
+            // apps; other apps must check canUseFullScreenIntent() (same check AlarmService
+            // makes) instead of attaching a full-screen intent the system will not honour.
+            if (alarm.optBoolean("fullScreen", false) && AlarmService.canUseFullScreenIntent(context)) builder.setFullScreenIntent(launchPending, true);
             Notification notification = builder.build();
             // Repeat the alarm sound until the user opens or dismisses it, like a real alarm.
             notification.flags |= Notification.FLAG_INSISTENT;
@@ -98,6 +109,63 @@ public class AlarmReceiver extends BroadcastReceiver {
             if (manager != null) manager.notify(AlarmScheduler.requestCode(id, 41), notification);
         } catch (RuntimeException ignored) {
             // Notifications blocked: nothing more a receiver can do.
+        }
+    }
+
+    /**
+     * A one-shot alarm whose time passed while the phone was off (found by
+     * AlarmScheduler.restoreAll on boot / app start / exact-alarm grant). It is too late to
+     * ring, so post an honest, dismissible "missed alarm" notification naming the original
+     * time and title, on its own channel (normal notification sound, no insistent ringing,
+     * no full-screen intent, no DND bypass). If notifications are denied for the app
+     * (POST_NOTIFICATIONS on Android 13+, or the app switch) or the channel is blocked, the
+     * notification cannot show: log it and let restoreAll drop the alarm as before.
+     */
+    static void postMissedNotification(Context context, String id, JSONObject alarm, long at) {
+        try {
+            if (!ReminderNotifier.notificationsAllowed(context)) {
+                Log.w(AlarmScheduler.TAG, "missed alarm " + id + ": notifications are off for this app, cannot show missed-alarm notification");
+                return;
+            }
+            String channelId = AlarmService.ensureMissedChannel(context);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationManager channels = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                android.app.NotificationChannel channel = channels == null ? null : channels.getNotificationChannel(channelId);
+                if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                    Log.w(AlarmScheduler.TAG, "missed alarm " + id + ": missed-alarms channel is blocked, cannot show missed-alarm notification");
+                    return;
+                }
+            }
+            String title = alarm.optString("title", "Alarm");
+            String body = alarm.optString("body", "");
+            String when = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                .format(new java.util.Date(at));
+            String text = "Was set for " + when + "." + (body.isEmpty() ? "" : " " + body);
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            if (launch == null) launch = new Intent(context, AlarmActivity.class).putExtra("alarmId", id).putExtra("title", title).putExtra("body", body);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent launchPending = PendingIntent.getActivity(context, AlarmScheduler.requestCode(id, 61), launch,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(context, channelId)
+                : new Notification.Builder(context);
+            builder.setSmallIcon(context.getApplicationInfo().icon)
+                .setContentTitle("Missed alarm: " + title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setShowWhen(true)
+                .setWhen(at)
+                .setContentIntent(launchPending);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                builder.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
+            }
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) manager.notify(AlarmScheduler.requestCode(id, 59), builder.build());
+        } catch (RuntimeException error) {
+            Log.w(AlarmScheduler.TAG, "missed alarm " + id + ": missed-alarm notification failed", error);
         }
     }
 }

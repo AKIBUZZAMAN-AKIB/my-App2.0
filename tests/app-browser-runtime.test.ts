@@ -329,16 +329,19 @@ describe('App Browser scheduling result boundary and quotas', () => {
     expect(nativeKit.notifications.schedule).toHaveBeenCalledTimes(1);
   });
 
-  it('returns only the logical alarm ID and rejects an exhausted app quota', async () => {
+  it('returns the logical alarm record (never native fields) and rejects an exhausted app quota', async () => {
     const appId = `test.alarms-${crypto.randomUUID()}`;
     const nativeKit = minimalNativeKit();
     nativeKit.alarms.schedule = vi.fn(async () => ({ nativeId: `${appId}:wake`, backend: 'exact-alarm' }));
     const methods = createAppBrowserMethodTable(nativeKit);
     const context = { app: { id: appId }, policy: {} } as any;
+    const at = Date.now() + 60_000;
 
+    // Sparse native answer: the record is rebuilt from the request, with no
+    // invented honesty fields and no native identifiers.
     await expect(methods['alarms.schedule'].run(context, [{
-      id: 'wake', title: 'Wake', body: 'Now', at: Date.now() + 60_000,
-    }])).resolves.toEqual({ id: 'wake', scheduled: true });
+      id: 'wake', title: 'Wake', body: 'Now', at,
+    }])).resolves.toEqual({ id: 'wake', title: 'Wake', body: 'Now', scheduledAt: at, repeatIntervalMinutes: 0 });
     expect(nativeKit.alarms.schedule).toHaveBeenCalledWith(expect.objectContaining({
       id: `${appId}:wake`,
       extra: { nativeKitAppBrowserId: appId, logicalId: 'wake' },
@@ -349,6 +352,79 @@ describe('App Browser scheduling result boundary and quotas', () => {
     });
     await expect(methods['alarms.schedule'].run(context, [{ id: 'overflow', title: 'x', body: 'x', at: Date.now() + 60_000 }])).rejects.toThrow(/alarm quota exceeded/);
     expect(nativeKit.alarms.schedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes sanitized alarm honesty fields through schedule, list, and capabilities', async () => {
+    const appId = `test.alarm-honesty-${crypto.randomUUID()}`;
+    const at = 1_800_000_000_000;
+    const honesty = {
+      nextAt: at + 86_400_000, repeatMode: 'series', repeatScheduledCount: 16,
+      repeatUntil: at + 15 * 86_400_000, exact: false,
+      platformMode: 'local-notification-fallback', exactPermissionGranted: false, armed: true,
+    };
+    const nativeKit = minimalNativeKit({
+      alarms: {
+        list: vi.fn(async () => ({ alarms: [{
+          id: `${appId}:wake`, title: 'Wake', body: 'Now', scheduledAt: at,
+          repeatIntervalMinutes: 1440, ...honesty,
+          extra: { nativeKitAppBrowserId: appId, logicalId: 'wake' }, nativePath: '/data/alarm',
+        }] })),
+        schedule: vi.fn(async () => ({
+          id: `${appId}:nap`, title: 'Nap', body: 'Rest', scheduledAt: at,
+          repeatIntervalMinutes: 60, ...honesty, platformMode: 'inexact-fallback',
+          extra: { nativeKitAppBrowserId: appId, logicalId: 'nap' }, nativePath: '/data/alarm',
+        })),
+        capabilities: vi.fn(async () => ({
+          platform: 'android', exact: false, fullScreen: true, alarmKit: false,
+          exactPermissionGranted: false, batteryOptimized: true, mode: 'inexact-fallback',
+          fallback: 'inexact', nativePath: '/data/alarm',
+        })),
+        requestExactAccess: vi.fn(async () => ({
+          platform: 'ios', exact: false, fullScreen: false, alarmKit: false, mode: 'local-notification-fallback',
+        })),
+        requestFullScreenAccess: vi.fn(async () => ({
+          platform: 'evil', exact: 'yes', fullScreen: 1, alarmKit: false,
+          exactPermissionGranted: 'no', batteryOptimized: 0, mode: 'pwned',
+        })),
+        cancel: vi.fn(async () => undefined),
+      },
+    });
+    const methods = createAppBrowserMethodTable(nativeKit);
+    const context = { app: { id: appId }, policy: {} } as any;
+
+    // schedule() resolves the stored record the types promise, not a bare ack.
+    await expect(methods['alarms.schedule'].run(context, [{
+      id: 'nap', title: 'Nap', body: 'Rest', at, repeatIntervalMinutes: 60,
+    }])).resolves.toEqual({
+      id: 'nap', title: 'Nap', body: 'Rest', scheduledAt: at, repeatIntervalMinutes: 60,
+      ...honesty, platformMode: 'inexact-fallback',
+    });
+    await expect(methods['alarms.list'].run(context, [])).resolves.toEqual({
+      alarms: [{ id: 'wake', title: 'Wake', body: 'Now', scheduledAt: at, repeatIntervalMinutes: 1440, ...honesty }],
+    });
+    await expect(methods['alarms.capabilities'].run(context, [])).resolves.toEqual({
+      exact: false, fullScreen: true, alarmKit: false, platform: 'android',
+      exactPermissionGranted: false, batteryOptimized: true, mode: 'inexact-fallback',
+    });
+    await expect(methods['alarms.requestExactAccess'].run(context, [])).resolves.toEqual({
+      exact: false, fullScreen: false, alarmKit: false, platform: 'ios', mode: 'local-notification-fallback',
+    });
+    // Malformed capability fields are dropped/coerced, never passed raw.
+    await expect(methods['alarms.requestFullScreenAccess'].run(context, [])).resolves.toEqual({
+      exact: false, fullScreen: false, alarmKit: false,
+    });
+
+    // Malformed honesty fields are omitted, not invented or passed raw.
+    nativeKit.alarms.schedule.mockResolvedValueOnce({
+      exact: 'false', platformMode: 'bogus', nextAt: Number.POSITIVE_INFINITY,
+      repeatMode: 'hourly', repeatScheduledCount: Number.NaN, repeatUntil: 'soon',
+      exactPermissionGranted: 0, armed: 'yes',
+    });
+    await expect(methods['alarms.schedule'].run(context, [{
+      id: 'nap', title: 'Nap', body: 'Rest', at, repeatIntervalMinutes: 60,
+    }])).resolves.toEqual({
+      id: 'nap', title: 'Nap', body: 'Rest', scheduledAt: at, repeatIntervalMinutes: 60,
+    });
   });
 });
 

@@ -637,7 +637,7 @@ describe('alarms', () => {
 
   it('tells the truth when Android armed the alarm as inexact and reports device-local time', async () => {
     const { deps, calls } = fakeDeps();
-    (deps as any).alarms.scheduleAlarm = async (options: any) => { calls.push({ method: 'scheduleAlarm', args: options }); return { exact: false }; };
+    (deps as any).alarms.scheduleAlarm = async (options: any) => { calls.push({ method: 'scheduleAlarm', args: options }); return { exact: false, platformMode: 'inexact-fallback', exactPermissionGranted: false }; };
     (deps as any).alarms.requestExactAlarmAccess = async () => { calls.push({ method: 'requestExactAlarmAccess', args: {} }); };
     const result = await callTool(deps, 'schedule_alarm', { id: 'late', title: 'T', inSeconds: 60 });
     expect(result.isError).toBeFalsy();
@@ -645,7 +645,58 @@ describe('alarms', () => {
     expect(calls.find((entry) => entry.method === 'requestExactAlarmAccess')).toBeTruthy();
     expect(calls.find((entry) => entry.method === 'notifications.requestPermissions')).toBeTruthy();
     expect((result.structuredContent as any).exact).toBe(false);
+    expect((result.structuredContent as any).platformMode).toBe('inexact-fallback');
+    expect((result.structuredContent as any).exactPermissionGranted).toBe(false);
     expect(String((result.structuredContent as any).atLocal)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}/);
+  });
+
+  it('uses iOS wording for the notification fallback, never Android Settings claims', async () => {
+    const { deps, calls } = fakeDeps();
+    (deps as any).alarms.scheduleAlarm = async (options: any) => {
+      calls.push({ method: 'scheduleAlarm', args: options });
+      return { exact: false, platformMode: 'local-notification-fallback', repeatMode: 'series', repeatScheduledCount: 16, repeatUntil: 1_000_000 + 15 * 3600e3 };
+    };
+    (deps as any).alarms.requestExactAlarmAccess = async () => { calls.push({ method: 'requestExactAlarmAccess', args: {} }); };
+    const result = await callTool(deps, 'schedule_alarm', { id: 'ios-late', title: 'T', inSeconds: 60, repeatIntervalMinutes: 60 });
+    expect(result.isError).toBeFalsy();
+    const text = textOf(result);
+    expect(text).toMatch(/iOS has not authorised AlarmKit/);
+    expect(text).toMatch(/normal notification/);
+    expect(text).toMatch(/Focus/);
+    expect(text).not.toMatch(/Android/);
+    expect(text).not.toMatch(/settings screen/i);
+    // Series cap disclosed in text and structured result.
+    expect(text).toMatch(/repeats 16 times in total, until .* then stops/);
+    expect((result.structuredContent as any).platformMode).toBe('local-notification-fallback');
+    expect((result.structuredContent as any).repeatMode).toBe('series');
+    expect((result.structuredContent as any).repeatScheduledCount).toBe(16);
+    expect((result.structuredContent as any).repeatUntil).toBe(1_000_000 + 15 * 3600e3);
+    expect(calls.find((entry) => entry.method === 'requestExactAlarmAccess')).toBeUndefined();
+  });
+
+  it('discloses a capped repeat even when the alarm is exact', async () => {
+    const { deps } = fakeDeps();
+    (deps as any).alarms.scheduleAlarm = async () => ({
+      exact: true, platformMode: 'alarmkit', repeatMode: 'series',
+      repeatScheduledCount: 16, repeatUntil: 1_000_000 + 15 * 3600e3, nextAt: 1_060_000,
+    });
+    const result = await callTool(deps, 'schedule_alarm', { id: 'capped', title: 'T', inSeconds: 60, repeatIntervalMinutes: 60 });
+    expect(textOf(result)).toMatch(/scheduled for/);
+    expect(textOf(result)).toMatch(/repeats 16 times in total, until .* then stops/);
+    expect((result.structuredContent as any).exact).toBe(true);
+    expect((result.structuredContent as any).repeatScheduledCount).toBe(16);
+    expect((result.structuredContent as any).nextAt).toBe(1_060_000);
+  });
+
+  it('does not claim plain scheduled when native reports no exact field', async () => {
+    const { deps } = fakeDeps();
+    (deps as any).alarms.scheduleAlarm = async () => ({});
+    const result = await callTool(deps, 'schedule_alarm', { id: 'unknown', title: 'T', inSeconds: 60 });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toMatch(/exactness is unconfirmed/);
+    expect(textOf(result)).not.toMatch(/scheduled for/);
+    expect((result.structuredContent as any).exact).toBeUndefined();
+    expect((result.structuredContent as any).exactnessConfirmed).toBe(false);
   });
 
   it('app_info reports the device clock and time zone', async () => {

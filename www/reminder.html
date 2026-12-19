@@ -10,8 +10,10 @@
   notifications.schedule([{id, title, body, schedule, extra?, channelId?}])   schedule = {at: Date | every | on, count?, allowWhileIdle?}
   notifications.cancel([id]) | removeDelivered([id]) | createChannel({id, name, importance, vibration, description})
   notifications.onReceived(cb) | onAction(cb)
-  alarms.capabilities() -> {platform, exact, fullScreen, alarmKit, fallback?} | requestExactAccess() | requestFullScreenAccess()
-  alarms.list() -> {alarms[]} | schedule({id, title, body, at, repeatIntervalMinutes, fullScreen, sound, extra?}) | cancel(id) | stop(id) | onFired(cb)
+  alarms.capabilities() -> {platform, exact, fullScreen, alarmKit, exactPermissionGranted?, batteryOptimized?, mode?, fallback?}
+  alarms.requestExactAccess() | requestFullScreenAccess() | batteryStatus() -> {optimized} | requestBatteryExemption()
+  alarms.list() -> {alarms[]} (scheduledAt = first occurrence, nextAt = next run; iOS repeatMode/repeatScheduledCount/repeatUntil cap) | schedule({id, title, body, at, repeatIntervalMinutes, fullScreen, sound, extra?}) | cancel(id) | stop(id) | onFired(cb)
+  An alarm with exact:false / platformMode:'inexact-fallback' may ring late and is never shown as set exactly.
   appBrowser.list() | setCapability(appId, capability, bool) | setMethodPermission(appId, method, bool | null)
   appBrowser.audit.list({appId, limit})
   preferences.getJSON(key) | setJSON(key, value)      (only for the channel records)
@@ -897,6 +899,7 @@ const S = {
   view: 'overview',
   pending: [], delivered: [], alarms: [], apps: [], channels: [],
   caps: { display: 'unknown', platform: 'unknown', exact: false, fullScreen: false, alarmKit: false },
+  batteryDismissed: false,   // per visit: the notice returns next visit while still optimised with alarms set
   ringing: null,
   filter: 'all', query: '',
   audit: {}, auditOpen: {},
@@ -949,13 +952,84 @@ const EVERY_LABEL = { year: 'year', month: 'month', 'two-weeks': 'fortnight', we
 const WEEKDAY = { 1: 'Sunday', 2: 'Monday', 3: 'Tuesday', 4: 'Wednesday', 5: 'Thursday', 6: 'Friday', 7: 'Saturday' };   // plugin: 1 = Sunday
 // platformMode values the native layers return (AlarmScheduler.java / AlarmAdapter.swift)
 const MODE_LABEL = {
+  'alarm-clock': 'system alarm clock',   // mode name only: exactness is the exact flag, this mode needs the permission too
   'exact-and-allow-while-idle': 'exact (Doze-proof)',
   'inexact-fallback': 'inexact fallback',
   alarmkit: 'iOS AlarmKit',
   'local-notification-fallback': 'iOS notification fallback',
+  'local-notification': 'iOS reminder notification',   // deliberate: a reminder is a notification, not a fallback
 };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']; // plugin: 0 = January
 const hm = (h, m) => fmtClock(new Date(2000, 0, 1, h, m || 0).getTime());
+
+/* Alarm honesty (mirrors the pure helpers in bridge/nativekit.ts).
+   Android 14+ denies "Alarms & reminders" to new installs, so an alarm can be
+   stored yet armed inexactly and ring late. No mode is exempt from that
+   permission: setAlarmClock requires it too (SecurityException without it),
+   so exact:false on Android means it is missing whatever the mode says.
+   Revoking it also deletes exact alarms already armed, so a record stored
+   as exact is at risk again while the permission is off.
+   Exception: an iOS reminder (platformMode 'local-notification') is a
+   notification by design with exact:false — nothing to fix, so no late
+   warning. Keyed on platformMode, not kind: an Android reminder uses the
+   exact AlarmManager path, so one armed inexactly ('inexact-fallback')
+   can genuinely arrive late and keeps its warning. */
+const INEXACT_MODES = ['inexact-fallback', 'local-notification-fallback'];
+const isDeliberateNotificationReminder = (a) => !!a && a.platformMode === 'local-notification';
+const isInexactAlarm = (a) => !!a && !isDeliberateNotificationReminder(a) && (a.exact === false || INEXACT_MODES.includes(a.platformMode));
+function exactPermissionMissing(c) {
+  if (!c) return false;
+  if (typeof c.exactPermissionGranted === 'boolean') return !c.exactPermissionGranted;
+  return c.platform === 'android' && c.exact === false;
+}
+const alarmMayRingLate = (a, c) => !isDeliberateNotificationReminder(a) && (isInexactAlarm(a) || exactPermissionMissing(c));
+/* New alarms on this device would be armed inexactly / not as system alarms. */
+const exactLateRisk = (c) => !!c && (c.platform === 'android' || c.platform === 'ios') && !c.exact;
+const shouldShowBatteryNotice = (optimized, alarmCount, dismissed) => optimized === true && alarmCount > 0 && !dismissed;
+/* Next time an alarm fires. scheduledAt is the FIRST occurrence and stays in
+   the past for a recurring alarm (iOS records), so filtering/displaying by
+   it makes recurring alarms vanish or read as overdue. Mirror of
+   nextAlarmOccurrence: native nextAt first, else step the repeat interval
+   (calendar days for daily/weekly), honouring the iOS series cap. */
+function nextOccurrence(a, now = Date.now()) {
+  if (!a) return null;
+  if (Number.isFinite(a.nextAt) && a.nextAt > now) return a.nextAt;
+  const start = Number(a.scheduledAt);
+  if (!Number.isFinite(start)) return null;
+  if (start > now) return start;
+  const minutes = Number(a.repeatIntervalMinutes) || 0;
+  if (!(minutes > 0) || a.repeatMode === 'none') return null;
+  const count = Number(a.repeatScheduledCount) > 0 ? Math.floor(a.repeatScheduledCount) : null;
+  const until = Number.isFinite(a.repeatUntil) ? a.repeatUntil : null;
+  const stepDays = a.repeatMode === 'daily' ? 1 : a.repeatMode === 'weekly' ? 7 : 0;
+  let index, candidate;
+  if (stepDays) {
+    const at = (k) => { const d = new Date(start); d.setDate(d.getDate() + k * stepDays); return d.getTime(); };
+    index = Math.max(1, Math.floor((now - start) / (stepDays * 864e5)));
+    while (at(index) <= now) index++;
+    while (index > 1 && at(index - 1) > now) index--;
+    candidate = at(index);
+  } else {
+    const step = minutes * 6e4;
+    index = Math.floor((now - start) / step) + 1;
+    candidate = start + index * step;
+  }
+  if (count !== null && index > count - 1) return null;
+  if (until !== null && candidate > until + 1000) return null;
+  return candidate > now ? candidate : null;
+}
+/* iOS series cap disclosure ("repeats 16 times until <date>, then stops"),
+   or '' when the repeat is not capped. A capped repeat is never endless. */
+function repeatCapText(a) {
+  if (!a || a.repeatMode === 'daily' || a.repeatMode === 'weekly' || a.repeatMode === 'none') return '';
+  const count = Number(a.repeatScheduledCount) > 0 ? Math.floor(a.repeatScheduledCount) : null;
+  const until = Number.isFinite(a.repeatUntil) ? a.repeatUntil : null;
+  if (a.repeatMode !== 'series' && count === null && until === null) return '';
+  if (count !== null && until !== null) return `Repeats ${count} times until ${fmtDateTime(until)}, then stops`;
+  if (count !== null) return `Repeats ${count} times, then stops`;
+  if (until !== null) return `Repeats until ${fmtDateTime(until)}, then stops`;
+  return 'Repeat is capped, then stops';
+}
 
 /* ==========================================================================
    3. Log, feed, toasts
@@ -974,8 +1048,12 @@ function toast(msg, kind, opts = {}) {
   const type = kind === 'err' || kind === 'error' ? 'error' : kind === 'ok' || kind === 'success' ? 'success' : 'info';
   const el = document.createElement('div');
   el.className = 'toast'; el.dataset.type = type; el.setAttribute('role', type === 'error' ? 'alert' : 'status');
-  el.innerHTML = `${ic(type === 'error' ? 'alert' : type === 'success' ? 'circle-check' : 'info')}<span>${esc(msg)}</span>`;
+  // opts.action = {label, act}: a real button (data-act, handled by onAct), e.g. "Open Settings"
+  // on the inexact-alarm warning, so the fix is one tap from the warning itself.
+  const action = opts.action ? `<button class="toast-action" data-act="${esc(opts.action.act)}">${esc(opts.action.label)}</button>` : '';
+  el.innerHTML = `${ic(type === 'error' ? 'alert' : type === 'success' ? 'circle-check' : 'info')}<span>${esc(msg)}${action}</span>`;
   const kill = () => { el.dataset.leaving = ''; setTimeout(() => el.remove(), 160); };
+  if (opts.action) el.querySelector('.toast-action').addEventListener('click', kill);
   $('toaster').appendChild(el);
   while ($('toaster').children.length > 3) $('toaster').firstChild.remove();
   setTimeout(kill, opts.ms || 3400);
@@ -1001,12 +1079,20 @@ const API = {
       out.fullScreen = a?.fullScreen === true;
       out.alarmKit = a?.alarmKit === true;
       out.fallback = a?.fallback;
+      // Unreported stays undefined: "not reported" must not read as "denied".
+      if (typeof a?.exactPermissionGranted === 'boolean') out.exactPermissionGranted = a.exactPermissionGranted;
+      if (typeof a?.batteryOptimized === 'boolean') out.batteryOptimized = a.batteryOptimized;
+      if (typeof a?.mode === 'string') out.mode = a.mode;
     } catch (e) { out.platform = 'unsupported'; }
+    if (out.platform === 'android' && out.batteryOptimized === undefined) {
+      try { const b = await feat('alarms').batteryStatus(); if (typeof b?.optimized === 'boolean') out.batteryOptimized = b.optimized; } catch {}
+    }
     return out;
   },
   requestNotifications: () => feat('notifications').request(),
   openExact: () => feat('alarms').requestExactAccess(),
   openFullScreen: () => feat('alarms').requestFullScreenAccess(),
+  openBattery: () => feat('alarms').requestBatteryExemption(),
   async listPending() { const r = await feat('notifications').pending(); return Array.isArray(r?.notifications) ? r.notifications : []; },
   async listDelivered() { const r = await feat('notifications').delivered(); return Array.isArray(r?.notifications) ? r.notifications : []; },
   async listAlarms() { const r = await feat('alarms').list(); return Array.isArray(r?.alarms) ? r.alarms : []; },
@@ -1306,12 +1392,17 @@ function reminderCard(p) {
 }
 function alarmCard(a) {
   const o = ownerOf(a, 'alarm'), id = esc(a.id), ringing = S.ringing === a.id;
-  // iOS keeps the record of a one-shot alarm after it fired (AlarmAdapter never clears it), Android removes it.
-  const stale = !(Number(a.scheduledAt) > Date.now()) && !(Number(a.repeatIntervalMinutes) > 0);
+  // scheduledAt is the first occurrence; a recurring alarm's next run is what
+  // matters. No next run left = the record is done (iOS keeps one-shot and
+  // finished-series records; Android removes fired one-shots).
+  const next = nextOccurrence(a), stale = next === null, cap = repeatCapText(a);
+  const repeatLabel = a.repeatMode === 'daily' ? 'Every day' : a.repeatMode === 'weekly' ? 'Every week'
+    : Number(a.repeatIntervalMinutes) > 0 ? 'Every ' + plural(Number(a.repeatIntervalMinutes), 'minute', 'minutes') : '';
   return `<article class="item" ${ringing ? 'data-ringing' : ''}>
     <div class="item-top"><div class="item-main"><h3 class="item-title">${ringing ? ic('bell', 'pulse', 'display:inline;vertical-align:-2px;margin-inline-end:.375rem') : ''}${esc(a.title || '(no title)')}</h3>${a.body ? `<p class="item-body">${esc(a.body)}</p>` : ''}</div><span class="item-id">${id}</span></div>
-    <div class="chips">${ownerChip(o)}${setChip(o)}${chip('clock', fmtDateTime(a.scheduledAt) + ' - ' + fmtIn(a.scheduledAt))}${a.fullScreen ? chip('', 'Full-screen') : ''}${Number(a.repeatIntervalMinutes) > 0 ? chip('repeat', 'Every ' + plural(Number(a.repeatIntervalMinutes), 'minute', 'minutes')) : ''}${a.exact === false ? chip('', 'Inexact', 'wait') : ''}${a.platformMode ? chip('', MODE_LABEL[a.platformMode] || a.platformMode) : ''}${stale ? chip('clock', 'Time has passed - record left behind', 'wait') : ''}</div>
+    <div class="chips">${ownerChip(o)}${setChip(o)}${chip('clock', (next !== null && next !== Number(a.scheduledAt) ? 'Next ' : '') + fmtDateTime(next ?? a.scheduledAt) + (next !== null ? ' - ' + fmtIn(next) : ''))}${a.fullScreen ? chip('', 'Full-screen') : ''}${repeatLabel ? chip('repeat', repeatLabel) : ''}${cap ? chip('repeat', cap, 'wait') : ''}${alarmMayRingLate(a, S.caps) && !stale ? chip('alert', 'May ring late', 'wait') : ''}${a.platformMode ? chip('', MODE_LABEL[a.platformMode] || a.platformMode) : ''}${stale ? chip('clock', 'Time has passed - record left behind', 'wait') : ''}</div>
     <div class="item-acts">
+      ${alarmMayRingLate(a, S.caps) && !stale ? `<button class="btn btn-default btn-sm" data-act="perm-exact">${S.caps.platform === 'ios' ? 'Ask iOS' : 'Allow exact alarms'}</button>` : ''}
       ${ringing ? `<button class="btn btn-destructive btn-sm" data-act="stop" data-id="${id}">${ic('square')}Stop ringing</button>` : ''}
       <button class="btn btn-outline btn-sm" data-act="edit" data-kind="alarm" data-id="${id}">${ic('pencil')}Edit</button>
       <button class="btn btn-ghost btn-sm" data-act="ring" data-id="${id}">${ic('play')}Ring in 2 s</button>
@@ -1343,18 +1434,18 @@ PAGES.overview = {
     // next things that will fire at a fixed time
     const next = [];
     for (const p of S.pending) { const at = scheduleOf(p).at; if (at && at > Date.now()) next.push({ at, title: p.title, kind: 'Reminder' }); }
-    for (const a of S.alarms) { if (a.scheduledAt > Date.now()) next.push({ at: a.scheduledAt, title: a.title, kind: 'Alarm' }); }
+    for (const a of S.alarms) { const at = nextOccurrence(a); if (at !== null) next.push({ at, title: a.title, kind: 'Alarm', late: alarmMayRingLate(a, c) }); }
     next.sort((a, b) => a.at - b.at);
     const nextOf = (k) => next.find((n) => n.kind === k);
     const tile = (view, label, icon, n, sub) => `<button class="stat" data-act="nav" data-view="${view}"><span class="stat-top">${ic(icon)}${label}</span><span class="stat-n">${n}</span><span class="stat-sub">${esc(sub)}</span></button>`;
     $('ovStats').innerHTML = [
       tile('reminders', 'Reminders', 'bell', S.pending.length, nextOf('Reminder') ? 'Next ' + fmtIn(nextOf('Reminder').at) : 'Nothing timed yet'),
-      tile('alarms', 'Alarms', 'alarm-clock', S.alarms.length, nextOf('Alarm') ? 'Next ' + fmtIn(nextOf('Alarm').at) : 'None scheduled'),
+      tile('alarms', 'Alarms', 'alarm-clock', S.alarms.length, nextOf('Alarm') ? 'Next ' + fmtIn(nextOf('Alarm').at) + (nextOf('Alarm').late ? ' - may ring late' : '') : 'None scheduled'),
       tile('delivered', 'Delivered', 'inbox', S.delivered.length, 'In the tray'),
       tile('apps', 'Mini apps', 'puzzle', S.apps.length, 'Installed'),
     ].join('');
     $('ovNext').innerHTML = next.length
-      ? `<div class="box">${next.slice(0, 5).map((n) => `<div class="cap-row"><div class="cap-text"><b>${esc(n.title || '(no title)')}</b><small>${esc(fmtDateTime(n.at))} - ${esc(fmtIn(n.at))}</small></div><div class="cap-act">${chip(n.kind === 'Alarm' ? 'alarm-clock' : 'bell', n.kind)}</div></div>`).join('')}</div>`
+      ? `<div class="box">${next.slice(0, 5).map((n) => `<div class="cap-row"><div class="cap-text"><b>${esc(n.title || '(no title)')}</b><small>${esc(fmtDateTime(n.at))} - ${esc(fmtIn(n.at))}${n.late ? ' - may ring late' : ''}</small></div><div class="cap-act">${n.late ? chip('alert', 'May ring late', 'wait') : ''}${chip(n.kind === 'Alarm' ? 'alarm-clock' : 'bell', n.kind)}</div></div>`).join('')}</div>`
       : emptyBox('clock', 'Nothing is scheduled to fire at a fixed time yet.');
     $('ovCaps').innerHTML = `
       <div class="cap-row"><div class="cap-text"><b>Notifications</b><small>Permission state: ${esc(c.display)}</small></div>
@@ -1363,8 +1454,12 @@ PAGES.overview = {
         ? 'Alarms are scheduled at the exact minute.'
         : c.platform === 'ios'
           ? 'iOS asks with a system prompt (AlarmKit on iOS 26+, otherwise a normal notification). Nothing opens in Settings.'
-          : 'Android 12+ needs a one-time grant in Settings. Without it alarms still fire, only a few minutes late (inexact fallback).'}</small></div>
+          : 'Android needs a one-time grant in Settings ("Alarms & reminders", off by default on Android 14+). Without it alarms may ring late, possibly well after the set time - the system alarm clock needs the same grant, so there is no mode that rings exactly without it.'}</small></div>
         <div class="cap-act">${c.exact ? ok(true) : `<button class="btn btn-default btn-sm" data-act="perm-exact">${c.platform === 'ios' ? 'Ask iOS' : 'Open Settings'}</button>`}</div></div>
+      ${typeof c.batteryOptimized === 'boolean' ? `<div class="cap-row"><div class="cap-text"><b>Battery optimisation</b><small>${c.batteryOptimized
+        ? 'On for this app: the phone may stop it in the background and delay or drop alarms. Allow background use to keep alarms reliable.'
+        : 'Off for this app: it can run in the background, so alarms are not held back by the battery saver.'}</small></div>
+        <div class="cap-act">${c.batteryOptimized ? '<button class="btn btn-default btn-sm" data-act="perm-battery">Allow background use</button>' : ok(true)}</div></div>` : ''}
       <div class="cap-row"><div class="cap-text"><b>Full-screen alarms</b><small>${c.fullScreen
         ? 'Alarms can appear over the lock screen.'
         : c.platform === 'ios'
@@ -1405,11 +1500,22 @@ PAGES.alarms = {
   build: () => `<div id="alCaps"></div><div class="list" id="alList"></div>`,
   update() {
     const c = S.caps, warn = [];
-    if (S.loaded && !c.exact) warn.push(['Exact alarms are off. Alarms may ring a few minutes late.', 'perm-exact']);
-    if (S.loaded && !c.fullScreen && c.platform === 'android') warn.push(['Full-screen alarms are off. They show as a normal notification.', 'perm-full']);
-    $('alCaps').innerHTML = warn.length ? `<div class="box warnbox">${warn.map(([t, act]) => `<div class="cap-row"><div class="cap-text"><small>${esc(t)}</small></div><div class="cap-act"><button class="btn btn-outline btn-sm" data-act="${act}">Open Settings</button></div></div>`).join('')}</div>` : '';
+    if (S.loaded && (exactLateRisk(c) || exactPermissionMissing(c))) warn.push({
+      text: c.platform === 'ios'
+        ? 'AlarmKit is not authorised, so alarms arrive as normal notifications and may not ring like system alarms.'
+        : 'Exact alarms are off ("Alarms & reminders" not allowed). Alarms may ring late, possibly well after the set time.',
+      act: 'perm-exact', label: c.platform === 'ios' ? 'Ask iOS' : 'Open Settings',
+    });
+    // Persistent while optimised with alarms set; dismiss hides it for this visit only,
+    // and it never appears when there are no alarms to protect.
+    if (S.loaded && shouldShowBatteryNotice(c.batteryOptimized, S.alarms.length, S.batteryDismissed)) warn.push({
+      text: 'Battery optimisation is on for this app, so the phone may delay or drop your alarms. Allow background use to keep them reliable.',
+      act: 'perm-battery', label: 'Allow background use', dismiss: 'battery-dismiss',
+    });
+    if (S.loaded && !c.fullScreen && c.platform === 'android') warn.push({ text: 'Full-screen alarms are off. They show as a normal notification.', act: 'perm-full', label: 'Open Settings' });
+    $('alCaps').innerHTML = warn.length ? `<div class="box warnbox">${warn.map((w) => `<div class="cap-row"><div class="cap-text"><small>${esc(w.text)}</small></div><div class="cap-act"><button class="btn btn-outline btn-sm" data-act="${w.act}">${esc(w.label)}</button>${w.dismiss ? `<button class="btn btn-ghost btn-sm" data-act="${w.dismiss}">Dismiss</button>` : ''}</div></div>`).join('')}</div>` : '';
     $('alList').innerHTML = S.alarms.length
-      ? S.alarms.slice().sort((a, b) => (a.scheduledAt ?? 0) - (b.scheduledAt ?? 0)).map(alarmCard).join('')
+      ? S.alarms.slice().sort((a, b) => (nextOccurrence(a) ?? Infinity) - (nextOccurrence(b) ?? Infinity)).map(alarmCard).join('')
       : (S.loaded ? emptyCta('alarm-clock', 'No alarms yet.', 'New alarm', 'new-alarm') : emptyBox('alarm-clock', 'Loading...'));
     hydrateIcons($('alList'));
   },
@@ -1466,7 +1572,7 @@ PAGES.apps = {
         ${S.auditOpen[id] ? `<div class="sec">${auditRows(id)}</div>` : ''}
         ${(myN.length || myA.length) ? `<div class="app-sub">
           ${myN.map((p) => `<div class="mini-row"><span>${ic('bell', '', 'display:inline;vertical-align:-2px;margin-inline-end:.375rem')}${esc(p.title || '')}</span><span>${esc(scheduleOf(p).text)}</span></div>`).join('')}
-          ${myA.map((a) => `<div class="mini-row"><span>${ic('alarm-clock', '', 'display:inline;vertical-align:-2px;margin-inline-end:.375rem')}${esc(a.title || '')}</span><span>${esc(fmtDateTime(a.scheduledAt))}</span></div>`).join('')}</div>
+          ${myA.map((a) => `<div class="mini-row"><span>${ic('alarm-clock', '', 'display:inline;vertical-align:-2px;margin-inline-end:.375rem')}${esc(a.title || '')}</span><span>${esc(fmtDateTime(nextOccurrence(a) ?? a.scheduledAt))}</span></div>`).join('')}</div>
           <div class="item-acts"><button class="btn btn-destructive-outline btn-sm" data-act="purge" data-app="${ea}">${ic('trash')}Cancel everything from this app</button></div>`
           : '<p class="sec-note">This app has nothing scheduled right now.</p>'}
       </article>`;
@@ -1536,11 +1642,12 @@ const API_ROWS = [
   ['notifications.removeDelivered([ids])', 'Remove from the tray'],
   ['notifications.createChannel({id, name, importance, ...})', 'Android 8+ only. id and name are required; iOS answers unimplemented'],
   ['notifications.onReceived / onAction', 'Live events. onReceived is foreground-only on iOS; onAction echoes the full schema'],
-  ['alarms.capabilities()', '{platform, exact, fullScreen, alarmKit, fallback}'],
-  ['alarms.requestExactAccess()', 'Android 12+: opens Settings. iOS: a system permission prompt that can fail. Android &lt; 12: resolves at once'],
+  ['alarms.capabilities()', '{platform, exact, fullScreen, alarmKit, exactPermissionGranted?, batteryOptimized?, mode?, fallback}'],
+  ['alarms.requestExactAccess()', 'Android 12+: opens Settings ("Alarms & reminders", off by default on Android 14+). iOS: a system permission prompt that can fail. Android &lt; 12: resolves at once'],
   ['alarms.requestFullScreenAccess()', 'Android 14+ only. On iOS it resolves and does nothing'],
-  ['alarms.list()', 'Persisted alarms. iOS keeps the record of an alarm that already fired'],
-  ['alarms.schedule({id, title, at, ...})', 'Create or edit. at is epoch milliseconds; answers the stored alarm plus exact and platformMode'],
+  ['alarms.batteryStatus() / requestBatteryExemption()', 'Android: whether battery optimisation may stop the app, and the prompt to exempt it'],
+  ['alarms.list()', 'Persisted alarms, each with exact, platformMode and nextAt (scheduledAt is the first occurrence). iOS keeps the record of an alarm that already fired'],
+  ['alarms.schedule({id, title, at, ...})', 'Create or edit. at is epoch milliseconds; answers the stored alarm plus exact, platformMode and exactPermissionGranted - exact:false means it may ring late. iOS capped repeats answer repeatMode/repeatScheduledCount/repeatUntil'],
   ['alarms.cancel(id)', 'Cancel an alarm (string id)'],
   ['alarms.stop(id)', 'Stop one that is ringing'],
   ['alarms.onFired(cb -&gt; {id})', 'Android only - the iOS side never emits nativeAlarmFired'],
@@ -1580,7 +1687,9 @@ PAGES.reference = {
 </section>
     <section class="sec"><div class="sec-head"><h2 class="sec-title">Platform notes</h2></div>
       <ul class="limits">
-        <li>On Android 12+ the user grants exact alarms once in Settings; without it alarms and reminders silently fall back to inexact timing.</li>
+        <li>On Android 12+ the user grants exact alarms once in Settings ("Alarms &amp; reminders", off by default for new installs on Android 14+). Without it, alarms may ring late; this page says so wherever such an alarm is shown and offers the Settings button next to the warning. The system alarm clock (<code>setAlarmClock</code>) needs the same grant - no mode rings exactly without it - and revoking the grant deletes exact alarms already armed.</li>
+        <li>On iOS a repeating alarm starts at the picked time. Daily/weekly repeats at a clock time recur for real; any other interval is pre-scheduled as a bounded series of at most 16 occurrences, then stops - the record carries <code>repeatMode</code>/<code>repeatScheduledCount</code>/<code>repeatUntil</code> and this page shows the cap. <code>scheduledAt</code> stays the first occurrence; <code>nextAt</code> is the next run.</li>
+        <li>Battery optimisation can delay or drop alarms even when they are exact. The Alarms page keeps a notice up while it is on and alarms are set, with a button to allow background use.</li>
         <li>iPhone has no full-screen alarms. iOS 26+ uses AlarmKit; older versions use a plain notification.</li>
         <li>Xiaomi, Oppo and Vivo battery savers can delay even exact alarms - an OS limit.</li>
         <li>Mini-app quotas (16 pending, 32 total) belong to the platform and can only be freed by cancelling.</li>
@@ -1994,11 +2103,9 @@ function whenFromSchedule(sch, now) {
   return dflt;
 }
 function whenFromAlarm(a, now) {
-  const dflt = now + 10 * 60000, at = Number(a?.scheduledAt);
-  if (!Number.isFinite(at)) return dflt;
-  if (at > now) return at;
-  const step = Number(a.repeatIntervalMinutes) * 60000;
-  return step > 0 ? at + Math.ceil((now - at) / step) * step : dflt;   // keep the repeat rhythm
+  // Next run of the existing repeat (keeps the rhythm); a finished series
+  // or fired one-shot starts fresh instead of seeding a past time.
+  return nextOccurrence(a, now) ?? now + 10 * 60000;
 }
 function fillChannelSelect(sel, current) {
   if (!sel) return;
@@ -2062,6 +2169,9 @@ function openEditor(kind, item, mode, seed) {
       d.el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); saveEditor(); } });
       ed.timer = setInterval(syncEditor, 15000);   // a time that slips into the past disables Save by itself
       syncEditor();
+      // Check capabilities at set time, not from a stale page load: the exact/battery
+      // warnings above must reflect the permission as it stands right now.
+      if (S.native) API.capabilities().then((c) => { S.caps = c; S.loaded = true; if (ed) syncEditor(); }).catch(() => {});
       g('edTitle').focus({ preventScroll: true });
     },
   });
@@ -2107,6 +2217,7 @@ function checkNotif(f) {
     if (f.mode === 'year' && f.when.getMonth() === 1 && f.when.getDate() === 29) warns.push('February 29 exists only in leap years. Android moves other years to March 1; iOS skips them.');
   }
   if (f.mode === 'every' && (f.unit === 'month' || f.unit === 'year')) warns.push('Android counts a month as 30 days and a year as 52 weeks, so the date drifts over time (iOS uses real calendar months/years). Use Every month or Every year to stay on the same date.');
+  if (S.loaded && S.caps.platform === 'android' && (exactLateRisk(S.caps) || exactPermissionMissing(S.caps))) warns.push({ text: 'Exact alarms are off ("Alarms & reminders" not allowed), so this reminder may arrive late.', act: 'perm-exact', label: 'Open Settings' });
   return { errs, warns };
 }
 function checkAlarm(f) {
@@ -2114,9 +2225,18 @@ function checkAlarm(f) {
   if (!validTs(f.when)) errs.push('Pick a date and time.');
   else if (!(f.at > Date.now())) errs.push('That time has already passed. Pick a time in the future.');
   if (!(Number.isInteger(f.interval) && f.interval >= 0 && f.interval <= 10080)) errs.push('Repeat every: enter a whole number of minutes from 0 to 10080.');
-  if (S.loaded && !S.caps.exact) warns.push(S.caps.platform === 'ios'
-    ? 'iOS has not authorised AlarmKit, so this alarm is delivered as a normal notification (and a repeating one starts one interval from now, not at the picked time).'
-    : 'Exact alarms are off, so this alarm may ring a few minutes late.');
+  if (S.loaded && (exactLateRisk(S.caps) || exactPermissionMissing(S.caps))) warns.push(S.caps.platform === 'ios'
+    ? { text: 'iOS has not authorised AlarmKit, so this alarm is delivered as a normal notification and may be held back by Focus or silent mode.', act: 'perm-exact', label: 'Ask iOS' }
+    : { text: 'Exact alarms are off ("Alarms & reminders" not allowed), so this alarm may ring late, possibly well after the time you picked.', act: 'perm-exact', label: 'Open Settings' });
+  // iOS repeat cap: the series starts at the picked time, but only a
+  // daily/weekly repeat whose first run is the next such clock time recurs
+  // for real; every other interval is capped at 16 occurrences.
+  if (S.loaded && S.caps.platform === 'ios' && f.interval > 0 && validTs(f.when)) {
+    const clockRepeat = (f.interval === 1440 || f.interval === 10080) && f.when.getSeconds() === 0
+      && f.at - Date.now() <= f.interval * 60000;
+    if (!clockRepeat) warns.push('On iOS this repeat starts at the picked time and is capped: it repeats 16 times in total, then stops. Only a daily or weekly repeat at a clock time keeps going.');
+  }
+  if (S.loaded && S.caps.batteryOptimized === true) warns.push({ text: 'Battery optimisation is on for this app, so the phone may delay or drop this alarm.', act: 'perm-battery', label: 'Allow background use' });
   if (f.fullScreen && S.loaded && !S.caps.fullScreen) warns.push('Full-screen is not allowed on this device, so it will show as a normal alarm notification.');
   return { errs, warns };
 }
@@ -2152,7 +2272,11 @@ function syncEditor() {
   }
   const pv = edv('edPreview'); pv.innerHTML = html; pv.hidden = !html;
   const er = edv('edErr'); er.textContent = res.errs.join(' '); er.hidden = !res.errs.length;
-  const wl = edv('edWarn'); wl.innerHTML = res.warns.map((w) => `<li>${esc(w)}</li>`).join(''); wl.hidden = !res.warns.length;
+  const wl = edv('edWarn');
+  wl.innerHTML = res.warns.map((w) => typeof w === 'string'
+    ? `<li>${esc(w)}</li>`
+    : `<li>${esc(w.text)} <button class="toast-action" data-act="${esc(w.act)}">${esc(w.label)}</button></li>`).join('');
+  wl.hidden = !res.warns.length;
   const save = d.querySelector('[data-r=save]'); if (save) save.disabled = res.errs.length > 0;
   const once = n ? f.mode === 'none' : true, w = edv('edWhen');
   if (w) { w.setAttribute('aria-invalid', String(once && res.errs.length > 0)); if (once) w.min = toLocalInput(Date.now()); else w.removeAttribute('min'); }
@@ -2218,9 +2342,16 @@ async function saveEditor() {
       // The native layer answers with the stored alarm plus `exact` and `platformMode`, so an inexact
       // fallback must never look like a clean success.
       const mode = r.v?.platformMode ? (MODE_LABEL[r.v.platformMode] || r.v.platformMode) : '';
-      logLine((item ? 'Edited alarm' : 'Created alarm') + ' - ' + f.title + ' - ' + id + (mode ? ' - ' + mode : ''), 'ok');
-      if (r.v && r.v.exact === false) toast('Alarm saved, but it runs ' + (mode || 'inexact') + ' - it may ring a few minutes late', 'err', { ms: 6000 });
-      else toast((item ? 'Alarm updated' : 'Alarm created') + (mode ? ' - ' + mode : ''), 'ok');
+      const inexact = isInexactAlarm(r.v), cap = repeatCapText(r.v);
+      logLine((item ? 'Edited alarm' : 'Created alarm') + ' - ' + f.title + ' - ' + id + (mode ? ' - ' + mode : '') + (cap ? ' - ' + cap : ''), inexact ? 'err' : 'ok');
+      if (inexact) toast((S.caps.platform === 'ios'
+        ? 'Alarm saved, but iOS has not authorised AlarmKit, so it arrives as a normal notification and may not ring at the exact time you picked.'
+        : 'Alarm saved, but exact alarms are not allowed, so it may ring late - not at the exact time you picked.')
+        + (cap ? ' ' + cap + '.' : ''), 'err', {
+        ms: 10000,
+        action: { label: S.caps.platform === 'ios' ? 'Ask iOS' : 'Open Settings', act: 'perm-exact' },
+      });
+      else toast((item ? 'Alarm updated' : 'Alarm created') + (mode ? ' - ' + mode : '') + (cap ? ' - ' + cap : ''), 'ok');
       out = { id, soon: f.at < Date.now() + 90000 };
     }
   }
@@ -2290,6 +2421,7 @@ async function onAct(t) {
           ? 'iOS asked for alarm/notification permission - if you decline, alarms fall back to plain notifications.'
           : 'Settings opened - turn on "Alarms & reminders", then come back.');
         await refreshAll(true);
+        if (ed) syncEditor();
       } else if (S.caps.platform === 'ios') {
         toast('iOS did not grant alarm permission, so alarms will use notifications.', 'err', { ms: 6000 });
       }
@@ -2299,7 +2431,23 @@ async function onAct(t) {
       if (!needNative()) break;
       if (S.caps.platform === 'ios') { toast('iOS has no full-screen intent permission - it is always off there.', 'err'); break; }
       const r = await run('Full-screen access', () => API.openFullScreen());
-      if (r.ok) toast('Settings opened - allow full-screen intents (Android 14+), then come back.'); break;
+      if (r.ok) { toast('Settings opened - allow full-screen intents (Android 14+), then come back.'); await refreshAll(true); if (ed) syncEditor(); }
+      break;
+    }
+    case 'perm-battery': {
+      if (!needNative()) break;
+      const r = await run('Battery exemption', () => API.openBattery());
+      if (r.ok) {
+        toast('Allow this app to run in the background, then come back - alarms stay reliable only while battery optimisation is off for it.');
+        await refreshAll(true);
+        if (ed) syncEditor();
+      }
+      break;
+    }
+    case 'battery-dismiss': {
+      S.batteryDismissed = true;   // this visit only; returns while still optimised with alarms set
+      if (S.view === 'alarms') PAGES.alarms.update();
+      break;
     }
     case 'cancel': {
       if (!needNative()) break;
@@ -2339,7 +2487,13 @@ async function onAct(t) {
         repeatIntervalMinutes: 0, fullScreen: item.fullScreen, sound: 'default',
         ...(item.extra ? { extra: item.extra } : {}),
       }));
-      if (r.ok) { toast('Ringing in 2 seconds', 'ok'); await refreshAll(true); }
+      if (r.ok) {
+        if (isInexactAlarm(r.v)) toast(S.caps.platform === 'ios'
+          ? 'Test alarm saved, but iOS has not authorised AlarmKit, so it arrives as a notification and may not ring in 2 seconds.'
+          : 'Test alarm saved, but exact alarms are not allowed, so it may not ring in 2 seconds.', 'err', { ms: 8000, action: { label: S.caps.platform === 'ios' ? 'Ask iOS' : 'Open Settings', act: 'perm-exact' } });
+        else toast('Ringing in 2 seconds', 'ok');
+        await refreshAll(true);
+      }
       break;
     }
     case 'purge': {

@@ -48,7 +48,17 @@ public class AlarmActivity extends Activity {
         Button stop = new Button(this);
         stop.setText(R.string.nativekit_alarm_stop);
         stop.setOnClickListener(view -> {
-            startService(new Intent(this, AlarmService.class).setAction(AlarmService.ACTION_STOP).putExtra("alarmId", getIntent().getStringExtra("alarmId")));
+            String id = getIntent().getStringExtra("alarmId");
+            // When the ringing service could not start, the alarm is an insistent fallback
+            // notification with no service behind it: stopping the (absent) service alone
+            // left that notification ringing. Cancel it too (same id AlarmActionReceiver
+            // cancels; harmless when the service owns the notification, since stopRinging
+            // removes the foreground notification as well).
+            if (id != null) {
+                android.app.NotificationManager manager = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (manager != null) manager.cancel(AlarmScheduler.requestCode(id, 41));
+            }
+            startService(new Intent(this, AlarmService.class).setAction(AlarmService.ACTION_STOP).putExtra("alarmId", id));
             finishAndRemoveTask();
         });
         layout.addView(stop, new LinearLayout.LayoutParams(-1, -2));

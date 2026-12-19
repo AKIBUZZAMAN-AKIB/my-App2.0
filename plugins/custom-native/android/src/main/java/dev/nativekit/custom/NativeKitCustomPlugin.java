@@ -228,16 +228,32 @@ public class NativeKitCustomPlugin extends Plugin {
     }
 
     @PluginMethod public void checkAlarmCapabilities(PluginCall call) {
+        call.resolve(alarmCapabilities());
+    }
+
+    /**
+     * The capabilities object checkAlarmCapabilities returns.
+     * requestExactAlarmAccess resolves the same object, so a caller
+     * never has to guess the grant state from a void resolution.
+     */
+    private JSObject alarmCapabilities() {
         AlarmScheduler scheduler = new AlarmScheduler(getContext());
-        boolean fullScreen = true;
-        if (Build.VERSION.SDK_INT >= 34) fullScreen = getContext().getSystemService(NotificationManager.class).canUseFullScreenIntent();
+        // Android 14+: USE_FULL_SCREEN_INTENT is not auto-granted to a super-app; report the
+        // real canUseFullScreenIntent() state (requestFullScreenIntentAccess opens Settings).
+        boolean fullScreen = AlarmService.canUseFullScreenIntent(getContext());
+        // SCHEDULE_EXACT_ALARM ("Alarms & reminders") gates every exact API, setAlarmClock()
+        // included (targetSdk 31+); Android 14+ denies it by default for new installs
+        // targeting 13+. Without it alarms are placed inexact and may be delayed by Doze.
+        boolean exactGranted = scheduler.canScheduleExact();
         JSObject result = new JSObject();
         result.put("platform", "android");
-        result.put("exact", scheduler.canScheduleExact());
+        result.put("exact", exactGranted);
+        result.put("exactPermissionGranted", exactGranted);
         result.put("fullScreen", fullScreen);
+        result.put("fullScreenPermissionGranted", fullScreen);
         result.put("alarmKit", false);
-        result.put("fallback", "none");
-        result.put("mode", "alarm-clock"); // setAlarmClock() needs no exact-alarm permission
+        result.put("fallback", exactGranted ? "none" : "inexact-fallback");
+        result.put("mode", exactGranted ? "alarm-clock" : "inexact-fallback");
         result.put("batteryOptimized", isBatteryOptimized());
         result.put("manufacturer", Build.MANUFACTURER);
         result.put("sdk", Build.VERSION.SDK_INT);
@@ -246,7 +262,7 @@ public class NativeKitCustomPlugin extends Plugin {
         result.put("notificationsEnabled", notificationsEnabled);
         result.put("systemAlarmApp", canSetSystemAlarm());
         result.put("nativeReminders", true); // scheduleAlarm({ kind: "reminder" }) is supported
-        call.resolve(result);
+        return result;
     }
 
     /** Notification permission, channel, exact-alarm and battery state plus the scheduled native reminders (read by calendar-store reconcile). */
@@ -260,6 +276,7 @@ public class NativeKitCustomPlugin extends Plugin {
             result.put("notificationsEnabled", ReminderNotifier.notificationsAllowed(context));
             result.put("channelEnabled", ReminderNotifier.channelEnabled(context));
             result.put("exact", scheduler.canScheduleExact());
+            result.put("exactPermissionGranted", scheduler.canScheduleExact());
             result.put("batteryOptimized", isBatteryOptimized());
             result.put("manufacturer", Build.MANUFACTURER);
             result.put("last", new JSObject(ReminderNotifier.lastResult(context).toString()));
@@ -271,6 +288,8 @@ public class NativeKitCustomPlugin extends Plugin {
                 row.put("title", item.optString("title"));
                 row.put("at", item.optLong("scheduledAt"));
                 row.put("mode", item.optString("platformMode"));
+                row.put("exact", item.optBoolean("exact"));
+                row.put("exactPermissionGranted", item.optBoolean("exactPermissionGranted"));
                 row.put("armed", scheduler.isArmed(item.optString("id")));
                 reminders.put(row);
             }
@@ -400,12 +419,29 @@ public class NativeKitCustomPlugin extends Plugin {
         } catch (Exception error) { call.reject("The clock app could not be opened", error); }
     }
 
+    /**
+     * Opens Settings > "Alarms & reminders" for this app (the SCHEDULE_EXACT_ALARM grant).
+     * When the user grants it, Android sends ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+     * which BootReceiver handles by re-arming stored alarms as exact. No-op before Android 12
+     * (exact alarms needed no permission) or when already granted.
+     *
+     * Resolves with the same capabilities object checkAlarmCapabilities
+     * returns, read at resolve time: after opening Settings that still
+     * says exact:false until the user actually grants it there (the
+     * grant itself arrives via BootReceiver, and callers re-check
+     * capabilities when they next need the state). Already-granted and
+     * pre-Android-12 resolve with exact:true, so the result is never a
+     * void callers must interpret.
+     */
     @PluginMethod public void requestExactAlarmAccess(PluginCall call) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || new AlarmScheduler(getContext()).canScheduleExact()) { call.resolve(); return; }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || new AlarmScheduler(getContext()).canScheduleExact()) {
+            call.resolve(alarmCapabilities());
+            return;
+        }
         try {
             Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getContext().getPackageName()));
             getActivity().startActivity(intent);
-            call.resolve();
+            call.resolve(alarmCapabilities());
         } catch (Exception error) { call.reject("Unable to open exact alarm settings", error); }
     }
 

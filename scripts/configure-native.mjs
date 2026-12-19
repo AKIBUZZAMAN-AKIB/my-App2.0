@@ -67,12 +67,15 @@ function androidPermissions() {
     permissions.add('android.permission.RECEIVE_BOOT_COMPLETED');
     permissions.add('android.permission.FOREGROUND_SERVICE');
     permissions.add('android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK');
-    // Exact alarms (audit F8): this app ships 'schedule' only. USE_EXACT_ALARM is
-    // Play-sensitive (auto-granted, core alarm/calendar apps only) and must not be
-    // declared; alarms ring via setAlarmClock (no permission) with
-    // SCHEDULE_EXACT_ALARM as the user-granted fallback. The 'use'/'both' modes
-    // stay available in the generator for a future core-alarm variant, but
-    // app.config.json must keep exactAlarmPermissionMode: "schedule".
+    // Exact alarms (audit F8): this app ships 'schedule' only. SCHEDULE_EXACT_ALARM is
+    // user-granted ("Alarms & reminders") and gates every exact API — setAlarmClock,
+    // setExact and setExactAndAllowWhileIdle all throw SecurityException without it
+    // (targetSdk 31+), and Android 14+ denies it by default for new installs targeting
+    // 13+. USE_EXACT_ALARM would auto-grant but is Play-restricted to apps whose core
+    // function is an alarm clock/calendar; this is a super-app, so it must not be
+    // declared. Without the grant, alarms fall back to inexact and report exact=false.
+    // The 'use'/'both' modes stay available in the generator for a future core-alarm
+    // variant, but app.config.json must keep exactAlarmPermissionMode: "schedule".
     if (a.exactAlarmPermissionMode === 'schedule' || a.exactAlarmPermissionMode === 'both') permissions.add('android.permission.SCHEDULE_EXACT_ALARM');
     if (a.exactAlarmPermissionMode === 'use' || a.exactAlarmPermissionMode === 'both') permissions.add('android.permission.USE_EXACT_ALARM');
     // "Allow the app to run in the background" prompt (battery optimisation exemption) and
@@ -123,12 +126,17 @@ function allHomeWidgetKinds() {
 function androidManifest() {
   let permissions = androidPermissions().map((name) => `    <uses-permission android:name="${name}" />`).join('\n');
   if (config.android.exactAlarmPermissionMode === 'schedule') {
-    // Keep the F8 rationale in the shipped manifest, not just in this file.
+    // Keep the exact-alarm rationale in the shipped manifest, not just in this file.
     permissions = permissions.replace(
       '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
       '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n'
-        + '    <!-- F8: no USE_EXACT_ALARM (Play-sensitive, auto-grant). Alarms use setAlarmClock\n'
-        + '         (no permission) with SCHEDULE_EXACT_ALARM as the user-granted fallback. -->',
+        + '    <!-- Exact alarms: SCHEDULE_EXACT_ALARM is user-granted ("Alarms & reminders").\n'
+        + '         setAlarmClock/setExact/setExactAndAllowWhileIdle all throw SecurityException\n'
+        + '         without it (targetSdk 31+); Android 14+ denies it by default for new installs\n'
+        + '         targeting 13+. No USE_EXACT_ALARM: that auto-grant is Play-restricted to apps\n'
+        + '         whose core function is an alarm clock/calendar, and this is a super-app, so\n'
+        + '         the user-granted permission is the policy-safe route. Without the grant,\n'
+        + '         alarms fall back to inexact and are reported exact=false. -->',
     );
   }
   // @capacitor/filesystem refuses public/external storage calls unless these are DECLARED

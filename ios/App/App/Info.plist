@@ -55,6 +55,8 @@
 	<string>Background location keeps a tracking session running while the app is not open.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>Background location keeps a tracking session running while the app is not open.</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>System alarm access is needed so your alarms ring at the exact minute you set.</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.myapp.suite.background</string>

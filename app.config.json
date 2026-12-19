@@ -81,7 +81,7 @@
   "ios": {
     "deploymentTarget": "15.0",
     "teamId": "",
-    "alarmKitOnIOS26": false,
+    "alarmKitOnIOS26": true,
     "backgroundFetch": true,
     "backgroundProcessing": true,
     "backgroundLocation": true,

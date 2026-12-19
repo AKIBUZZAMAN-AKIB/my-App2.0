@@ -960,8 +960,83 @@ function sanitizePermissionRecord(value: any, keys: string[]): Record<string, st
   return Object.fromEntries(keys.filter((key) => value?.[key] != null).map((key) => [key, sanitizePermissionState(value[key])]));
 }
 
-function sanitizeAlarmCapabilities(value: any): { exact: boolean; fullScreen: boolean; alarmKit: boolean } {
-  return { exact: value?.exact === true, fullScreen: value?.fullScreen === true, alarmKit: value?.alarmKit === true };
+// Alarm honesty fields the installed-app types advertise
+// (NativeKitInstalledAlarmCapabilities / NativeKitInstalledAlarmRecord) must
+// survive the broker, or a mini-app cannot tell an inexact fallback that may
+// ring late from an exact alarm. They are still sanitized on the way through:
+// booleans only when actually boolean, numbers only when finite, and mode /
+// platform / repeat strings only from the allowlists the native layers emit.
+// Unreported or malformed optional fields are omitted, never invented.
+const ALARM_PLATFORMS = new Set(['android', 'ios', 'web']);
+const ALARM_MODES = new Set([
+  'alarm-clock', 'exact-and-allow-while-idle', 'inexact-fallback',
+  'alarmkit', 'local-notification-fallback', 'local-notification',
+]);
+const ALARM_REPEAT_MODES = new Set(['none', 'daily', 'weekly', 'series']);
+
+function allowlistedAlarmString(value: unknown, allowed: Set<string>): string | undefined {
+  return typeof value === 'string' && allowed.has(value) ? value : undefined;
+}
+
+function optionalAlarmBoolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function optionalAlarmNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function sanitizeAlarmCapabilities(value: any): {
+  exact: boolean; fullScreen: boolean; alarmKit: boolean;
+  platform?: string; exactPermissionGranted?: boolean; batteryOptimized?: boolean; mode?: string;
+} {
+  const platform = allowlistedAlarmString(value?.platform, ALARM_PLATFORMS);
+  const exactPermissionGranted = optionalAlarmBoolean(value?.exactPermissionGranted);
+  const batteryOptimized = optionalAlarmBoolean(value?.batteryOptimized);
+  const mode = allowlistedAlarmString(value?.mode, ALARM_MODES);
+  return {
+    exact: value?.exact === true, fullScreen: value?.fullScreen === true, alarmKit: value?.alarmKit === true,
+    ...(platform === undefined ? {} : { platform }),
+    ...(exactPermissionGranted === undefined ? {} : { exactPermissionGranted }),
+    ...(batteryOptimized === undefined ? {} : { batteryOptimized }),
+    ...(mode === undefined ? {} : { mode }),
+  };
+}
+
+/**
+ * One installed-app alarm record: the logical id/title/body the app owns plus
+ * the native honesty fields (exact/platformMode/nextAt/repeat cap/...).
+ * `fallback` supplies the just-requested values for schedule(), whose native
+ * answer may be sparse; list() rows stand on their own.
+ */
+function sanitizeAlarmRecord(
+  item: any,
+  logicalId: string,
+  fallback: { title?: string; body?: string; at?: number; repeatIntervalMinutes?: number } = {},
+): Record<string, any> {
+  const nextAt = optionalAlarmNumber(item?.nextAt);
+  const repeatMode = allowlistedAlarmString(item?.repeatMode, ALARM_REPEAT_MODES);
+  const repeatScheduledCount = optionalAlarmNumber(item?.repeatScheduledCount);
+  const repeatUntil = optionalAlarmNumber(item?.repeatUntil);
+  const exact = optionalAlarmBoolean(item?.exact);
+  const platformMode = allowlistedAlarmString(item?.platformMode, ALARM_MODES);
+  const exactPermissionGranted = optionalAlarmBoolean(item?.exactPermissionGranted);
+  const armed = optionalAlarmBoolean(item?.armed);
+  return {
+    id: boundedString(logicalId, 80, 'Alarm id'),
+    title: boundedString(item?.title ?? fallback.title, 200, 'Alarm title'),
+    body: boundedString(item?.body ?? fallback.body, 2_000, 'Alarm body'),
+    scheduledAt: finiteNumber(item?.scheduledAt ?? item?.at ?? fallback.at, 'alarm scheduledAt'),
+    repeatIntervalMinutes: Math.max(0, finiteNumber(item?.repeatIntervalMinutes ?? fallback.repeatIntervalMinutes ?? 0, 'alarm repeat interval')),
+    ...(nextAt === undefined ? {} : { nextAt }),
+    ...(repeatMode === undefined ? {} : { repeatMode }),
+    ...(repeatScheduledCount === undefined ? {} : { repeatScheduledCount }),
+    ...(repeatUntil === undefined ? {} : { repeatUntil }),
+    ...(exact === undefined ? {} : { exact }),
+    ...(platformMode === undefined ? {} : { platformMode }),
+    ...(exactPermissionGranted === undefined ? {} : { exactPermissionGranted }),
+    ...(armed === undefined ? {} : { armed }),
+  };
 }
 
 function sanitizeBackgroundLocationStatus(value: any, ownedByApp = false): { running: boolean; permission: string; ownedByApp: boolean } {
@@ -1762,17 +1837,21 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
       if (!Number.isFinite(at)) throw new Error('Alarm at must be a valid date or epoch milliseconds');
       const repeatInput = Number(options?.repeatIntervalMinutes) || 0;
       const repeatIntervalMinutes = repeatInput > 0 ? Math.min(525_600, Math.max(15, repeatInput)) : 0;
-      await nativeKit.alarms.schedule({
+      const title = boundedString(options?.title, 200, 'Alarm title');
+      const body = boundedString(options?.body, 2_000, 'Alarm body');
+      const stored = await nativeKit.alarms.schedule({
         id: nativeId,
-        title: boundedString(options?.title, 200, 'Alarm title'),
-        body: boundedString(options?.body, 2_000, 'Alarm body'),
+        title,
+        body,
         at,
         repeatIntervalMinutes,
         fullScreen: !!options?.fullScreen,
         sound: options?.sound === 'default' ? 'default' : undefined,
         extra: { nativeKitAppBrowserId: ctx.app.id, logicalId: String(options?.id) },
       });
-      return { id: String(options.id), scheduled: true };
+      // The types promise the stored record, honesty fields included
+      // (exact:false / platformMode say it may ring late) — not a bare ack.
+      return sanitizeAlarmRecord(stored, String(options.id), { title, body, at, repeatIntervalMinutes });
     }),
   };
   table['alarms.cancel'] = {
@@ -1798,13 +1877,7 @@ export function createAppBrowserMethodTable(nativeKit: any, configuredDatabases:
     run: async (ctx) => {
       const response = await nativeKit.alarms.list();
       const owned = (Array.isArray(response?.alarms) ? response.alarms : []).filter((item: any) => item?.extra?.nativeKitAppBrowserId === ctx.app.id).slice(0, 16);
-      return { alarms: owned.map((item: any) => ({
-        id: boundedString(item?.extra?.logicalId, 80, 'Alarm id'),
-        title: boundedString(item?.title, 200, 'Alarm title'),
-        body: boundedString(item?.body, 2_000, 'Alarm body'),
-        scheduledAt: finiteNumber(item?.scheduledAt ?? item?.at, 'alarm scheduledAt'),
-        repeatIntervalMinutes: Math.max(0, finiteNumber(item?.repeatIntervalMinutes ?? 0, 'alarm repeat interval')),
-      })) };
+      return { alarms: owned.map((item: any) => sanitizeAlarmRecord(item, item?.extra?.logicalId)) };
     },
   };
   Object.assign(table, webApiMethods(nativeKit) as Record<string, MethodDefinition>);

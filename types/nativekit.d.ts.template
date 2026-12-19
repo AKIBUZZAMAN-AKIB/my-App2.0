@@ -662,10 +662,15 @@ interface NativeKitNotificationChannel {
 interface NativeKitLocalNotificationAction { actionId: string; inputValue?: string; notification: NativeKitLocalNotification }
 
 interface NativeKitAlarmCapabilities {
+  /** True only when an exact alarm can actually be placed now (Android "Alarms & reminders" granted / iOS AlarmKit authorized). */
   exact: boolean;
   fullScreen: boolean;
   alarmKit: boolean;
   platform?: string;
+  /** Android: SCHEDULE_EXACT_ALARM grant state. Without it alarms are inexact and may ring late. */
+  exactPermissionGranted?: boolean;
+  batteryOptimized?: boolean;
+  mode?: string;
   [key: string]: unknown;
 }
 interface NativeKitAlarmOptions {
@@ -678,7 +683,21 @@ interface NativeKitAlarmOptions {
   sound?: string;
   extra?: Record<string, unknown>;
 }
-interface NativeKitAlarmRecord extends Omit<NativeKitAlarmOptions, 'at'> { at?: number; scheduledAt?: number }
+interface NativeKitAlarmRecord extends Omit<NativeKitAlarmOptions, 'at'> {
+  at?: number;
+  /** First occurrence; stays in the past for a recurring alarm. Prefer nextAt. */
+  scheduledAt?: number;
+  /** Next occurrence, when the native layer reports it (iOS). */
+  nextAt?: number;
+  /** iOS: 'none' | 'daily' | 'weekly' (true recurrence) | 'series' (bounded run, 16 max). */
+  repeatMode?: string;
+  /** iOS 'series' only: total occurrences armed, first included. */
+  repeatScheduledCount?: number;
+  /** iOS 'series' only: epoch ms of the last armed occurrence; the repeat stops after it. */
+  repeatUntil?: number;
+  /** False means inexact fallback: may ring late. No mode (incl. alarm-clock) is exempt from the Android exact-alarm permission. Exception: platformMode 'local-notification' is a deliberate iOS reminder notification, not a fallback. */
+  exact?: boolean; platformMode?: string; exactPermissionGranted?: boolean; armed?: boolean; kind?: string;
+}
 
 interface NativeKitFilesystemOptions { path: string; directory?: NativeKitDirectory }
 interface NativeKitReadFileOptions extends NativeKitFilesystemOptions { encoding?: NativeKitEncoding }
@@ -1016,8 +1035,10 @@ interface NativeKitAPI {
   };
   alarms: {
     capabilities(): Promise<NativeKitAlarmCapabilities>;
-    requestExactAccess(): Promise<void>;
-    requestFullScreenAccess(): Promise<void>;
+    /** Resolves capabilities re-checked after the ask (Android: state when Settings opened). */
+    requestExactAccess(): Promise<NativeKitAlarmCapabilities>;
+    /** Resolves capabilities re-checked after the ask (Android: state when Settings opened). */
+    requestFullScreenAccess(): Promise<NativeKitAlarmCapabilities>;
     schedule(options: NativeKitAlarmOptions): Promise<Record<string, unknown>>;
     cancel(id: string): Promise<void>;
     list(): Promise<{ alarms: NativeKitAlarmRecord[] }>;
@@ -1159,7 +1180,7 @@ interface NativeKitInstalledPickedImage { data: string; encoding: 'base64'; form
 interface NativeKitInstalledPickImagesResult { photos: NativeKitInstalledPickedImage[] }
 interface NativeKitInstalledPositionOptions { enableHighAccuracy?: boolean; timeout?: number; maximumAge?: number }
 interface NativeKitInstalledBackgroundLocationStatus { running: boolean; permission: NativeKitPermissionState; ownedByApp: boolean }
-interface NativeKitInstalledAlarmCapabilities { exact: boolean; fullScreen: boolean; alarmKit: boolean }
+interface NativeKitInstalledAlarmCapabilities { exact: boolean; fullScreen: boolean; alarmKit: boolean; platform?: string; exactPermissionGranted?: boolean; batteryOptimized?: boolean; mode?: string }
 interface NativeKitInstalledSqliteChanges { changes: { changes: number; lastId?: number } }
 interface NativeKitInstalledFileInfo { name: string; type: 'file' | 'directory'; size: number; ctime?: number; mtime?: number }
 interface NativeKitInstalledStatResult { type: 'file' | 'directory'; size: number; ctime?: number; mtime?: number }
@@ -1200,6 +1221,19 @@ interface NativeKitInstalledAlarmRecord {
   body: string;
   scheduledAt: number;
   repeatIntervalMinutes: number;
+  /** Next occurrence, when the native layer reports it (iOS). scheduledAt is the first occurrence. */
+  nextAt?: number;
+  /** iOS: 'none' | 'daily' | 'weekly' (true recurrence) | 'series' (bounded run, 16 max). */
+  repeatMode?: string;
+  /** iOS 'series' only: total occurrences armed, first included. */
+  repeatScheduledCount?: number;
+  /** iOS 'series' only: epoch ms of the last armed occurrence; the repeat stops after it. */
+  repeatUntil?: number;
+  /** False means inexact fallback: may ring late. Never present as guaranteed. */
+  exact?: boolean;
+  platformMode?: string;
+  exactPermissionGranted?: boolean;
+  armed?: boolean;
 }
 interface NativeKitInstalledPermissionSnapshot {
   camera: Partial<Record<'camera' | 'photos', NativeKitPermissionState>>;
@@ -1292,7 +1326,7 @@ interface NativeKitInstalledAPI {
     capabilities(): Promise<NativeKitInstalledAlarmCapabilities>;
     requestExactAccess(): Promise<NativeKitInstalledAlarmCapabilities>;
     requestFullScreenAccess(): Promise<NativeKitInstalledAlarmCapabilities>;
-    schedule(options: NativeKitInstalledAlarmOptions): Promise<{ id: string; scheduled: true }>;
+    schedule(options: NativeKitInstalledAlarmOptions): Promise<NativeKitInstalledAlarmRecord>;
     cancel(id: string): Promise<void>;
     list(): Promise<{ alarms: NativeKitInstalledAlarmRecord[] }>;
     stop(id: string): Promise<void>;

@@ -18,7 +18,9 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.util.Log;
 import androidx.annotation.Nullable;
+import org.json.JSONObject;
 
 public class AlarmService extends Service {
     public static final String ACTION_START = "dev.nativekit.ALARM_START";
@@ -51,11 +53,16 @@ public class AlarmService extends Service {
         } catch (RuntimeException error) {
             // Android 12+ can refuse startForeground() here (ForegroundServiceStartNotAllowedException,
             // or a missing foreground-service permission). The receiver's try/catch cannot see this
-            // because it happens inside the service, so the alarm used to be silent. Ring from a
-            // high-priority alarm notification instead.
-            org.json.JSONObject alarm = new AlarmScheduler(this).get(activeId == null ? "" : activeId);
-            if (alarm != null) AlarmReceiver.postFallbackNotification(this, activeId, alarm);
-            stopSelf();
+            // because it happens inside the service. Ring from a high-priority alarm notification
+            // instead, built from the intent extras: the receiver has already run
+            // scheduler.onFired(id), which deletes a one-shot from the store (and rewrites a
+            // repeat to its next occurrence), so re-reading the store here found nothing for
+            // one-shots and the fallback notification never posted — the alarm was silent.
+            Log.e(AlarmScheduler.TAG, "startForeground refused for alarm " + activeId + ", posting fallback notification", error);
+            if (activeId != null) AlarmReceiver.postFallbackNotification(this, activeId, alarmFromExtras(intent, title, body, fullScreen));
+            // If another alarm is already ringing in this service, keep it ringing; only
+            // stop when this failed start is all there is.
+            if (player == null) stopSelf();
             return START_NOT_STICKY;
         }
         beginRinging();
@@ -84,14 +91,35 @@ public class AlarmService extends Service {
             .setAutoCancel(false)
             .setContentIntent(launchPending)
             .addAction(new Notification.Action.Builder(null, getString(R.string.nativekit_alarm_stop), stopPending).build());
-        if (fullScreen && canUseFullScreen()) builder.setFullScreenIntent(launchPending, true);
+        if (fullScreen && canUseFullScreenIntent(this)) builder.setFullScreenIntent(launchPending, true);
         return builder.build();
     }
 
-    private boolean canUseFullScreen() {
+    /** The fired occurrence as the receiver snapshotted it into the start intent (see onStartCommand). */
+    private static JSONObject alarmFromExtras(Intent intent, String title, String body, boolean fullScreen) {
+        String json = intent.getStringExtra("alarmJson");
+        if (json != null) {
+            try { return new JSONObject(json); } catch (Exception ignored) { /* fall through to the plain extras */ }
+        }
+        JSONObject alarm = new JSONObject();
+        try {
+            alarm.put("title", title == null ? "Alarm" : title);
+            alarm.put("body", body == null ? "" : body);
+            alarm.put("fullScreen", fullScreen);
+        } catch (Exception ignored) {}
+        return alarm;
+    }
+
+    /**
+     * Android 14+: USE_FULL_SCREEN_INTENT is auto-granted only to calling/alarm-clock apps;
+     * every other app must check canUseFullScreenIntent() and may need the user to grant it
+     * in Settings (requestFullScreenIntentAccess). Before Android 14 the declared permission
+     * is enough. Shared by the ringing notification and AlarmReceiver's fallback.
+     */
+    static boolean canUseFullScreenIntent(Context context) {
         if (Build.VERSION.SDK_INT < 34) return true;
-        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        return manager.canUseFullScreenIntent();
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        return manager != null && manager.canUseFullScreenIntent();
     }
 
     private void createChannel() {
@@ -133,6 +161,31 @@ public class AlarmService extends Service {
         if (sound == null) sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         channel.setSound(sound, new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build());
+        manager.createNotificationChannel(channel);
+        return id;
+    }
+
+    /**
+     * Channel for "missed alarm" notifications (AlarmReceiver.postMissedNotification): an
+     * alarm that came due while the phone was off. Deliberately separate from the ring
+     * channel — normal notification sound on the notification stream, no DND bypass — since
+     * it is late information, not a ringing alarm.
+     */
+    static String ensureMissedChannel(Context context) {
+        String id = NativeConfig.alarmChannel(context) + "_missed";
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || manager.getNotificationChannel(id) != null) return id;
+        NotificationChannel channel = new NotificationChannel(id, context.getString(R.string.nativekit_missed_alarm_channel_name), NotificationManager.IMPORTANCE_HIGH);
+        channel.setDescription("Alarms that came due while the phone was off");
+        channel.enableVibration(true);
+        channel.setVibrationPattern(new long[]{0, 250, 200, 250});
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        Uri sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        channel.setSound(sound, new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build());
         manager.createNotificationChannel(channel);

@@ -1031,7 +1031,9 @@ const TOOL_SPECS: DeviceToolSpec[] = [
       'Schedule an exact alarm on the device (survives reboots; may ring full-screen). Use for commitments the user must not miss. ' +
       'Give either atEpochMs (milliseconds since epoch) or inSeconds (from now), not both. For a clock time ("7 AM tomorrow"), ' +
       "call app_info first: it returns the device's current local time, epoch ms and time zone, so atEpochMs is computed from the real device clock. " +
-      'The result says whether Android armed it as exact; if it did not, tell the user to allow "Alarms & reminders" for the app.',
+      'The result says whether the device armed it as exact (exact/platformMode): on Android exact:false means "Alarms & reminders" is not allowed and it may ring late; ' +
+      'on iOS platformMode "local-notification-fallback" means it is only a notification. If exactness is unconfirmed, do not promise the exact minute. ' +
+      'A capped iOS repeat (repeatMode "series", repeatScheduledCount/repeatUntil) stops after that many occurrences — say so, never present it as endless.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1080,35 +1082,93 @@ const TOOL_SPECS: DeviceToolSpec[] = [
         at: Math.round(at),
         fullScreen,
         repeatIntervalMinutes: repeatIntervalMinutes ?? 0,
-      })) as { exact?: unknown } | undefined;
+      })) as {
+        exact?: unknown; platformMode?: unknown; exactPermissionGranted?: unknown;
+        nextAt?: unknown; repeatMode?: unknown; repeatScheduledCount?: unknown; repeatUntil?: unknown;
+      } | undefined;
       // Android 13+ hides the alarm's notification (its Stop button and the
       // full-screen screen) until notifications are allowed; ask once, never fatal.
       await deps.notifications.requestPermissions().catch(() => undefined);
       const when = describeDeviceTime(at);
       const repeatText = repeatIntervalMinutes ? `, repeating every ${repeatIntervalMinutes} min` : '';
       const structured = { id, atEpochMs: Math.round(at), atLocal: when, fullScreen, repeatIntervalMinutes: repeatIntervalMinutes ?? 0 };
-      // The native scheduler reports exact=false when Android 12+ has not
-      // granted "Alarms & reminders" (SCHEDULE_EXACT_ALARM; off by default on
-      // Android 14+). Then the alarm is only an inexact one that can ring many
-      // minutes late. Saying "scheduled" without that would be untrue.
+      const platformMode = typeof scheduled?.platformMode === 'string' ? scheduled.platformMode : undefined;
+      const repeatMode = typeof scheduled?.repeatMode === 'string' ? scheduled.repeatMode : undefined;
+      const repeatCount = typeof scheduled?.repeatScheduledCount === 'number' && scheduled.repeatScheduledCount > 0
+        ? Math.floor(scheduled.repeatScheduledCount) : undefined;
+      const repeatUntil = typeof scheduled?.repeatUntil === 'number' && Number.isFinite(scheduled.repeatUntil)
+        ? scheduled.repeatUntil : undefined;
+      // iOS pre-schedules non-daily/weekly repeats as a bounded series
+      // (16 occurrences max). Disclose the cap wherever the repeat is
+      // reported; "repeating every N min" alone promises an endless repeat.
+      const capped = repeatMode === 'series'
+        || (repeatMode !== 'daily' && repeatMode !== 'weekly' && repeatMode !== 'none'
+          && (repeatCount !== undefined || repeatUntil !== undefined));
+      const capText = !capped ? ''
+        : repeatCount !== undefined && repeatUntil !== undefined
+          ? ` It repeats ${repeatCount} times in total, until ${describeDeviceTime(repeatUntil)}, then stops.`
+          : repeatCount !== undefined
+            ? ` It repeats ${repeatCount} times in total, then stops.`
+            : repeatUntil !== undefined
+              ? ` It repeats until ${describeDeviceTime(repeatUntil)}, then stops.`
+              : ' Its repeat is capped and will stop after a bounded number of occurrences.';
+      const reported = {
+        ...(platformMode ? { platformMode } : {}),
+        ...(typeof scheduled?.exactPermissionGranted === 'boolean'
+          ? { exactPermissionGranted: scheduled.exactPermissionGranted }
+          : {}),
+        ...(typeof scheduled?.nextAt === 'number' && Number.isFinite(scheduled.nextAt) ? { nextAt: scheduled.nextAt } : {}),
+        ...(repeatMode ? { repeatMode } : {}),
+        ...(repeatCount !== undefined ? { repeatScheduledCount: repeatCount } : {}),
+        ...(repeatUntil !== undefined ? { repeatUntil } : {}),
+      };
+      // exact=false is not one fact across platforms. On Android it means
+      // "Alarms & reminders" (SCHEDULE_EXACT_ALARM; off by default on
+      // Android 14+, and required even for alarm-clock mode) is not
+      // granted, so the alarm is inexact and can ring many minutes late.
+      // On iOS ('local-notification-fallback') AlarmKit is not authorised
+      // and the alarm is only a notification. Saying plain "scheduled"
+      // for either would be untrue, and Android wording on iOS (Settings
+      // screen opened) would be false.
       if (scheduled?.exact === false) {
+        if (platformMode === 'local-notification-fallback') {
+          return textResult(
+            `Alarm '${id}' was saved for ${when}${repeatText}, but iOS has not authorised AlarmKit for this app, ` +
+              'so it will arrive as a normal notification, not a system alarm: it may be held back by Focus or silent mode ' +
+              `and may not ring at the exact minute. Tell the user to allow alarms/notifications for the app.${capText}`,
+            { ...structured, exact: false, exactnessConfirmed: true, ...reported },
+          );
+        }
         await deps.alarms.requestExactAlarmAccess?.().catch(() => undefined);
         return textResult(
           `Alarm '${id}' was saved for ${when}${repeatText}, but Android has NOT allowed exact alarms for this app, so it may ring late. ` +
             'The "Alarms & reminders" settings screen for this app has been opened: tell the user to switch it on. ' +
-            'Once it is on, the app re-arms this alarm as exact by itself; no need to schedule it again.',
-          { ...structured, exact: false },
+            `Once it is on, the app re-arms this alarm as exact by itself; no need to schedule it again.${capText}`,
+          { ...structured, exact: false, exactnessConfirmed: true, ...reported },
+        );
+      }
+      if (scheduled?.exact !== true) {
+        // Older native builds may not report exactness at all. Absence of
+        // exact:false is not confirmation it will ring on time.
+        return textResult(
+          `Alarm '${id}' was saved for ${when}${repeatText}, but the device did not confirm whether it was armed exactly, ` +
+            `so its exactness is unconfirmed: do not promise it will ring at the exact minute.${capText}`,
+          { ...structured, exactnessConfirmed: false, ...reported },
         );
       }
       return textResult(
-        `Alarm '${id}' scheduled for ${when}${repeatText}.`,
-        { ...structured, ...(scheduled?.exact === true ? { exact: true } : {}) },
+        `Alarm '${id}' scheduled for ${when}${repeatText}.${capText}`,
+        { ...structured, exact: true, exactnessConfirmed: true, ...reported },
       );
     },
   },
   {
     name: 'list_alarms',
-    description: 'List every alarm this app has scheduled on the device (id, title, time, repeat interval).',
+    description:
+      'List every alarm this app has scheduled on the device (id, title, time, repeat interval, exact/platformMode, nextAt, repeat cap). ' +
+      'scheduledAt is the first occurrence; use nextAt for when a recurring alarm next fires. ' +
+      'An alarm with exact:false may ring late; say so instead of presenting it as set for the exact minute. ' +
+      'repeatMode "series" with repeatScheduledCount/repeatUntil is a capped repeat that stops — disclose it.',
     inputSchema: { type: 'object', properties: {} },
     feature: 'advancedAlarms',
     run: async (_args, deps) => {
