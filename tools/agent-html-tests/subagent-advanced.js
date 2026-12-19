@@ -646,10 +646,13 @@ async function testPolish(browser) {
       const after = await p.evaluate(() => document.querySelector('[data-slot=subagent-explorer]').dataset.zoom + '|' + document.querySelector('.sa-x-stage')?.getAttribute('transform'));
       check(`${tag} clicking the minimap moves the view`, before !== after, `${before} / ${after}`);
       await p.locator('[data-slot=sa-dock-expand]').click();
-      await sleep(400);
+      // The width transition (.18s) must finish before the arrow keys measure from w0;
+      // on a loaded runner a fixed nap can end mid-transition and skew the result.
+      await p.waitForFunction((w) => Math.abs(document.querySelector('.dialog.sa-docked').getBoundingClientRect().width - w) <= 2, w0, { timeout: 5000 }).catch(() => {});
       await p.locator('[data-slot=sa-dock-resize]').focus();
       for (let i = 0; i < 3; i++) await p.keyboard.press('ArrowLeft');
-      await sleep(400);
+      await p.waitForFunction((w) => Math.abs(document.querySelector('.dialog.sa-docked').getBoundingClientRect().width - w) <= 2, w0 + 96, { timeout: 5000 }).catch(() => {});
+      await sleep(300); // read the settled width, not a mid-transition pass through the band
       const w2 = await p.evaluate(() => document.querySelector('.dialog.sa-docked').getBoundingClientRect().width);
       check(`${tag} ArrowLeft on the resize handle widens the panel by 96px`, Math.abs(w2 - (w0 + 96)) <= 2, `${w0} -> ${w2}`);
       check(`${tag} the resize handle is a labelled separator`, (await p.locator('[data-slot=sa-dock-resize]').getAttribute('role')) === 'separator' && !!(await p.locator('[data-slot=sa-dock-resize]').getAttribute('aria-valuenow')));

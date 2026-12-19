@@ -1,5 +1,5 @@
 // ProFit mini app (examples/profit-mini-app) in a real Chromium: real IndexedDB, the real
-// index.html, and a fake NativeKit whose filesystem keeps files in the page's localStorage
+// index.html, and a fake NativeKit whose filesystem keeps files in IndexedDB
 // (so they survive reloads, like the native sandbox does).
 // Covers: plain-browser IndexedDB fallback, IndexedDB -> native migration (verified, marker,
 // old data kept, runs once), failed migration keeps the old copy and retries, saves land in
@@ -29,29 +29,54 @@ function serve() {
 }
 
 // Installed before the page scripts when window.__withNK is set in sessionStorage.
+// Files live in IndexedDB, not localStorage: the large-history backup parts plus the
+// sharded store exceed the localStorage quota, which the real native sandbox does not
+// have, and the restore then failed for a reason that cannot happen on device.
 function fakeNativeKit() {
   if (sessionStorage.getItem('withNK') !== '1') return;
-  const KEY = 'fakeNativeFs';
-  const load = () => JSON.parse(localStorage.getItem(KEY) || '{}');
-  const store = (files) => localStorage.setItem(KEY, JSON.stringify(files));
   const failWrites = () => sessionStorage.getItem('failWrites') === '1';
   const LIMIT = 1835008;
   const listeners = [];
   window.__replies = [];
   window.__deliver = (env) => listeners.forEach((fn) => fn(env));
+  const idb = () => new Promise((resolve, reject) => {
+    const req = indexedDB.open('fakeNativeFsDb', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('files');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const tx = async (mode, run) => {
+    const db = await idb();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction('files', mode);
+      const out = run(t.objectStore('files'));
+      t.oncomplete = () => { db.close(); resolve(out.result); };
+      t.onerror = () => { db.close(); reject(t.error); };
+    });
+  };
+  const get = (path) => tx('readonly', (s) => s.get(path));
+  window.__fakeFsKeys = () => tx('readonly', (s) => s.getAllKeys());
   const nk = {
     filesystem: {
-      async readFile({ path }) { const f = load()[path]; if (!f) throw new Error('File does not exist'); return { data: f.text }; },
+      async readFile({ path }) { const f = await get(path); if (!f) throw new Error('File does not exist'); return { data: f.text }; },
       async writeFile({ path, data }) {
         if (failWrites()) throw new Error('Sandbox filesystem quota exceeded');
         if (new TextEncoder().encode(data).byteLength > LIMIT) throw new Error('write exceeds limit');
-        const files = load(); files[path] = { text: data, mtime: Date.now() }; store(files); return { path };
+        await tx('readwrite', (s) => s.put({ text: data, mtime: Date.now() }, path));
+        return { path };
       },
-      async deleteFile({ path }) { const files = load(); delete files[path]; store(files); },
-      async stat({ path }) { if (!load()[path]) throw new Error('missing'); return { type: 'file', size: 1 }; },
+      async deleteFile({ path }) { await tx('readwrite', (s) => s.delete(path)); },
+      async stat({ path }) { if (!(await get(path))) throw new Error('missing'); return { type: 'file', size: 1 }; },
       async readdir({ path }) {
         const prefix = path + '/';
-        return { files: Object.entries(load()).filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/')).map(([p, f]) => ({ name: p.slice(prefix.length), type: 'file', mtime: f.mtime })) };
+        const keys = await window.__fakeFsKeys();
+        const files = [];
+        for (const p of keys) {
+          if (p.startsWith(prefix) && !p.slice(prefix.length).includes('/')) {
+            files.push({ name: p.slice(prefix.length), type: 'file', mtime: (await get(p))?.mtime || 0 });
+          }
+        }
+        return { files };
       },
     },
     apps: {
@@ -79,7 +104,7 @@ const idbWrite = (p, value) => p.evaluate((v) => new Promise((resolve) => {
   req.onupgradeneeded = (e) => { const d = e.target.result; if (!d.objectStoreNames.contains('data')) d.createObjectStore('data'); };
   req.onsuccess = (e) => { const d = e.target.result; const tx = d.transaction(['data'], 'readwrite'); tx.objectStore('data').put(v, 'main'); tx.oncomplete = () => { d.close(); resolve(true); }; };
 }), value);
-const nativeFiles = (p) => p.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('fakeNativeFs') || '{}')));
+const nativeFiles = (p) => p.evaluate(() => window.__fakeFsKeys());
 const nativeDoc = (p) => p.evaluate(async () => {
   const nk = await window.NativeKit.ready();
   const fsx = window.ProFitStorage.nativeFs(nk);
@@ -109,7 +134,7 @@ const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;)
 
     // 2. Legacy IndexedDB data + NativeKit appears: migration with a failing native write first.
     await idbWrite(p, legacy);
-    await p.evaluate(() => { sessionStorage.setItem('withNK', '1'); sessionStorage.setItem('failWrites', '1'); localStorage.removeItem('fakeNativeFs'); });
+    await p.evaluate(async () => { sessionStorage.setItem('withNK', '1'); sessionStorage.setItem('failWrites', '1'); await new Promise((resolve) => { const req = indexedDB.deleteDatabase('fakeNativeFsDb'); req.onsuccess = req.onerror = req.onblocked = () => resolve(); }); });
     await p.reload();
     const shown = await waitFor(async () => (await appState(p))?.habits?.[0]?.id === 'hlegacy');
     check('failed migration still shows the old data', !!shown);
@@ -210,12 +235,14 @@ const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;)
     await p.evaluate(() => openMenu());
     await waitFor(() => p.evaluate(() => document.getElementById('btnRestoreApp').style.display !== 'none'));
     check('Restore Last In-App Backup button shown', await p.evaluate(() => document.getElementById('btnRestoreApp').style.display !== 'none'));
-    const nav2 = p.waitForEvent('framenavigated', { timeout: 10000 }).then(() => true, () => false);
     await p.click('#btnRestoreApp');
     await p.waitForSelector('#modalAlert.open #confYesBtn', { timeout: 5000 });
     check('restore asks with the app dialog', (await p.textContent('#confYesBtn')).trim() === 'Restore');
+    // Reading the backup parts and re-saving the large history can take a while on a
+    // slow runner; the reload is only scheduled after that save resolves.
+    const nav2 = p.waitForEvent('framenavigated', { timeout: 30000 }).then(() => true, () => false);
     await p.click('#confYesBtn');
-    check('in-app restore reloads the page', await nav2);
+    check('in-app restore reloads the page', await nav2, await p.evaluate(() => document.getElementById('modalAlert')?.className + ' :: ' + document.getElementById('modalAlert')?.innerText?.slice(0, 200)).catch((e) => String(e)));
     const restored = await waitFor(async () => { const st = await appState(p); return st && st.habits && st.habits[0] && st.habits[0].name === 'Imported Habit' && Object.keys(st.logs).length === 900 ? st : null; }, 8000);
     check('in-app restore brings back the backed-up data', !!restored);
 

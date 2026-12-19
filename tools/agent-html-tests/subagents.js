@@ -51,7 +51,10 @@ async function testFeatureMissing(browser) {
     await sleep(200);
     const note = await p.evaluate(() => document.querySelector('.sa-dialog .sa-panel')?.innerText || '');
     check(`[${tag}] screen explains the engine is too old`, /newer app engine/i.test(note), note);
-    check(`[${tag}] no subagents() call made`, (await calls(p)).length === 0);
+    // steer.inbox is the one ungated call on this channel (it catches "older engine"
+    // itself); every other action here would be a sub-agent management call.
+    const saCalls = (await calls(p)).filter((a) => a?.action !== 'steer.inbox');
+    check(`[${tag}] no sub-agent management call made`, saCalls.length === 0, JSON.stringify(saCalls));
     // A spawn_subagent tool card still renders (from args alone) without the feature.
     await p.evaluate(() => window.__mock.emit('tool_use', { toolCallId: 'x1', toolName: 'spawn_subagent', args: { name: 'scout', task: 'look around' } }));
     await sleep(200);

@@ -260,7 +260,8 @@ S.present = async (p, tag, env) => {
   // zoom
   const z0 = await p.evaluate(() => [...document.querySelectorAll('.gu-map-tiles img')].pop()?.src.match(/_all\/(\d+)\//)?.[1]);
   await p.locator('.gu-map [aria-label="Zoom in"]').last().click();
-  await sleep(150);
+  // Tiles are re-rendered on zoom; wait for the new zoom level instead of a fixed nap.
+  await p.waitForFunction((z) => [...document.querySelectorAll('.gu-map-tiles img')].pop()?.src.match(/_all\/(\d+)\//)?.[1] === String(Number(z) + 1), z0, { timeout: 5000 }).catch(() => {});
   const z1 = await p.evaluate(() => [...document.querySelectorAll('.gu-map-tiles img')].pop()?.src.match(/_all\/(\d+)\//)?.[1]);
   ck(`${tag} map zoom works`, Number(z1) === Number(z0) + 1, `${z0}->${z1}`);
 };

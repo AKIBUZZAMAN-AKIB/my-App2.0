@@ -69,7 +69,9 @@ async function testOwnSecrets(browser) {
   await openVault(p);
   check('empty state for own secrets', /No secrets yet/.test(await p.innerText('.vault-dialog')));
   check('provider rows show only the masked key from the engine', /sk-…a1b2/.test(await p.innerText('.vault-dialog')));
-  check('MCP server listed with a masked token', await p.evaluate(() => [...document.querySelectorAll('.vault-row[data-kind="mcp"]')].some((r) => /docs/.test(r.textContent) && /•{12}/.test(r.textContent) && !/tok_123/.test(r.textContent))));
+  // The seeded token predates the names-only index flag, so existence is honestly
+  // "not checked" (painting never reads the secret); the value must not appear.
+  check('MCP server listed, legacy token not read to paint', await p.evaluate(() => [...document.querySelectorAll('.vault-row[data-kind="mcp"]')].some((r) => /docs/.test(r.textContent) && /Token not checked/.test(r.textContent) && !/tok_123/.test(r.textContent))));
   // Validation.
   await p.click('.vault-dialog button:has-text("Add secret")');
   await p.waitForSelector('.vault-form');
@@ -206,6 +208,8 @@ async function testProviderAndMcp(browser) {
   await p.click('.dialog button:has-text("Save token")');
   await sleep(400);
   check('MCP token saved under the existing MCP key (backward compatible)', (await p.evaluate(() => window.__mock.secure['nativekit.agent.mcp.token.docs'])) === MCP_TOKEN);
+  await p.waitForFunction(() => [...document.querySelectorAll('.vault-row[data-kind="mcp"]')].some((r) => /docs/.test(r.textContent) && /•{12}/.test(r.textContent)), null, { timeout: 5000 }).catch(() => {});
+  check('MCP server listed with a masked token once saved here', await p.evaluate(() => [...document.querySelectorAll('.vault-row[data-kind="mcp"]')].some((r) => /docs/.test(r.textContent) && /•{12}/.test(r.textContent))));
   await p.click('.vault-row[data-kind="mcp"] button[aria-label="Remove docs token"]');
   await p.click('.dialog button:has-text("Remove") >> nth=-1');
   await sleep(400);

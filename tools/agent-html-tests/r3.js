@@ -18,6 +18,9 @@ const W = (o) => '```widget\n' + JSON.stringify(o) + '\n```';
 
 async function open(browser, w, hgt, mobile, dark, v2) {
   const ctx = await browser.newContext({ viewport: { width: w, height: hgt }, hasTouch: mobile, isMobile: mobile, deviceScaleFactor: 2, colorScheme: dark ? 'dark' : 'light' });
+  // The link-preview og:image is the one allowed external URL; serve it locally so
+  // the suite stays offline and a missing network cannot fail the console check.
+  await ctx.route('https://example.edu/og.png', (route) => route.fulfill({ contentType: 'image/png', body: Buffer.from(PNG, 'base64') }));
   await ctx.addInitScript(mock);
   if (v2) await ctx.addInitScript(mockV2);
   await ctx.addInitScript(schemaGuard);
