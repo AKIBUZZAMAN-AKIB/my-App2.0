@@ -4933,15 +4933,18 @@ async fn resolve_context_plan(
         // is smaller than the catalog's (the endpoint serves less).
         let learned_context_tokens =
             crate::context_limits::get(&ctx.config.workspace_path, &route.provider, &route.model);
-        let (context_tokens, limit_source) = match (catalog_context_tokens, learned_context_tokens)
-        {
-            (Some(catalog), Some(learned)) if learned < catalog => {
-                (Some(learned), "learned_from_provider_error")
-            }
-            (Some(catalog), _) => (Some(catalog), "provider_catalog"),
-            (None, Some(learned)) => (Some(learned), "learned_from_provider_error"),
-            (None, None) => (None, "not_reported"),
-        };
+        // Explicit user-supplied window (custom OpenAI-compatible endpoint
+        // whose catalog reports no context length). It satisfies the
+        // verified-limit check below for an explicitly selected route, but
+        // free-only routing still requires live catalog zero-cost evidence
+        // (`free_route_unverified` is unaffected).
+        let explicit_context_tokens =
+            provider_catalog::explicit_context_window(&route.provider, &route.model, runtime);
+        let (context_tokens, limit_source) = provider_catalog::choose_context_limit(
+            catalog_context_tokens,
+            learned_context_tokens,
+            explicit_context_tokens,
+        );
         let mut output_tokens = info
             .as_ref()
             .and_then(|item| item.max_output_tokens)
@@ -4995,6 +4998,7 @@ async fn resolve_context_plan(
             "model": route.model,
             "contextLengthTokens": context_tokens,
             "catalogContextLengthTokens": catalog_context_tokens,
+            "explicitContextLengthTokens": explicit_context_tokens,
             "learnedContextLengthTokens": learned_context_tokens,
             "maxOutputTokens": output_tokens,
             "isFree": info.as_ref().and_then(|item| item.is_free),

@@ -60,6 +60,13 @@ pub struct AgentRuntimeConfig {
     pub provider_model_auth_requirements: HashMap<String, HashMap<String, bool>>,
     /// Per-model streaming capability from the provider catalog. Absent uses provider defaults.
     pub provider_model_streaming_capabilities: HashMap<String, HashMap<String, bool>>,
+    /// Explicit user-supplied context window (tokens) per provider/model, for
+    /// custom OpenAI-compatible endpoints whose live catalog reports no
+    /// context length. Absent means "catalog or unknown" — never inferred.
+    /// An explicit value satisfies the verified-limit check for an explicitly
+    /// selected route; it does NOT make a route verified-free (free-only
+    /// routing still requires live catalog zero-cost evidence).
+    pub provider_model_context_windows: HashMap<String, HashMap<String, u64>>,
     /// Free-only cross-provider order and transient-only fallback controls for
     /// `defaultProvider: auto`. Automatic routing rejects any model that is not
     /// a provider-documented free route, even if this list was manually edited.
@@ -116,6 +123,7 @@ impl Default for AgentRuntimeConfig {
             provider_tool_capabilities: HashMap::new(),
             provider_model_auth_requirements: HashMap::new(),
             provider_model_streaming_capabilities: HashMap::new(),
+            provider_model_context_windows: HashMap::new(),
             auto_routing: AutoRoutingConfig::default(),
         }
     }
@@ -264,6 +272,19 @@ impl AgentRuntimeConfig {
             "providerModelStreamingCapabilities",
             providers,
             |_, _, _| Ok(()),
+        )?;
+        validate_model_map(
+            &self.provider_model_context_windows,
+            "providerModelContextWindows",
+            providers,
+            |provider, model, window| {
+                if !(4_096..=10_000_000).contains(window) {
+                    return Err(format!(
+                        "providerModelContextWindows.{provider}.{model} must be between 4096 and 10000000 tokens"
+                    ));
+                }
+                Ok(())
+            },
         )?;
         Ok(self)
     }
@@ -485,6 +506,27 @@ mod tests {
         config
             .provider_model_auth_requirements
             .insert("unlisted".into(), Default::default());
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validates_explicit_model_context_windows() {
+        let mut config = AgentRuntimeConfig::default();
+        config
+            .provider_model_context_windows
+            .entry("openrouter".into())
+            .or_default()
+            .insert("qwen/qwen-3.8-27b:free".into(), 131_072);
+        assert!(config.clone().validate().is_ok());
+        // JSON round-trip uses the camelCase field the bench writes.
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("providerModelContextWindows"), "{json}");
+
+        config
+            .provider_model_context_windows
+            .entry("openrouter".into())
+            .or_default()
+            .insert("tiny".into(), 100);
         assert!(config.validate().is_err());
     }
 

@@ -1321,6 +1321,48 @@ pub fn list_models_json(models: &[ProviderModelInfo]) -> String {
     serde_json::to_string(models).unwrap_or_else(|_| "[]".into())
 }
 
+/// Explicit user-supplied context window for a provider/model from runtime
+/// config (`providerModelContextWindows`), if configured and sane.
+pub fn explicit_context_window(
+    provider: &str,
+    model: &str,
+    runtime: &AgentRuntimeConfig,
+) -> Option<u64> {
+    runtime
+        .provider_model_context_windows
+        .get(provider)
+        .and_then(|models| models.get(model.trim()))
+        .copied()
+        .filter(|value| (4_096..=10_000_000).contains(value))
+}
+
+/// Choose the binding context limit from the available evidence. The
+/// smallest reported window wins (an endpoint serving less than the
+/// catalog claims must not be overfilled); the source names whichever
+/// evidence bound the result. `None` only when no evidence exists.
+pub fn choose_context_limit(
+    catalog: Option<u64>,
+    learned: Option<u64>,
+    explicit: Option<u64>,
+) -> (Option<u64>, &'static str) {
+    let mut best: Option<(u64, &'static str)> = None;
+    for (value, source) in [
+        (catalog, "provider_catalog"),
+        (explicit, "explicit_user_config"),
+        (learned, "learned_from_provider_error"),
+    ] {
+        if let Some(value) = value.filter(|v| *v > 0) {
+            if best.map(|(current, _)| value < current).unwrap_or(true) {
+                best = Some((value, source));
+            }
+        }
+    }
+    match best {
+        Some((value, source)) => (Some(value), source),
+        None => (None, "not_reported"),
+    }
+}
+
 /// A context/output limit read from the provider's current public model catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelContextInfo {
@@ -1428,6 +1470,39 @@ pub async fn model_context_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_context_window_and_limit_choice() {
+        let mut runtime = AgentRuntimeConfig::default();
+        assert_eq!(
+            explicit_context_window("openrouter", "qwen/x:free", &runtime),
+            None
+        );
+        runtime
+            .provider_model_context_windows
+            .entry("openrouter".into())
+            .or_default()
+            .insert("qwen/x:free".into(), 131_072);
+        assert_eq!(
+            explicit_context_window("openrouter", "qwen/x:free", &runtime),
+            Some(131_072)
+        );
+        // No catalog (generic endpoint): explicit value is the limit.
+        assert_eq!(
+            choose_context_limit(None, None, Some(131_072)),
+            (Some(131_072), "explicit_user_config")
+        );
+        // Smallest evidence wins; nothing reported stays unknown.
+        assert_eq!(
+            choose_context_limit(Some(262_144), None, Some(131_072)),
+            (Some(131_072), "explicit_user_config")
+        );
+        assert_eq!(
+            choose_context_limit(Some(262_144), Some(32_768), Some(131_072)),
+            (Some(32_768), "learned_from_provider_error")
+        );
+        assert_eq!(choose_context_limit(None, None, None), (None, "not_reported"));
+    }
 
     #[test]
     fn first_party_and_gateway_defaults_match_current_api_model_ids() {

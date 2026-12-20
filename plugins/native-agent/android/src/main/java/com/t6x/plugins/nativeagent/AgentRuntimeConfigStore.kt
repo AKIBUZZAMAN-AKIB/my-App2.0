@@ -23,6 +23,7 @@ internal object AgentRuntimeConfigStore {
     private val modelMapFields = setOf(
         "providerModelProtocols", "providerToolCapabilities",
         "providerModelAuthRequirements", "providerModelStreamingCapabilities",
+        "providerModelContextWindows",
     )
     private val routingFields = setOf("providerOrder", "failoverOnTransient", "maxFallbacks")
     private val allowedFields = setOf(
@@ -31,7 +32,8 @@ internal object AgentRuntimeConfigStore {
         "defaultCronMaxTurns", "defaultHeartbeatMaxTurns", "defaultCronTimeoutMs",
         "defaultHeartbeatTimeoutMs", "defaultProvider", "defaultModels", "providerBaseUrls",
         "providerModelProtocols", "providerToolCapabilities",
-        "providerModelAuthRequirements", "providerModelStreamingCapabilities", "autoRouting",
+        "providerModelAuthRequirements", "providerModelStreamingCapabilities",
+        "providerModelContextWindows", "autoRouting",
     )
     // `auto` is deliberately a free-only router: Kilo's live Free router runs
     // first, then OpenRouter's live Free Models Router.
@@ -173,6 +175,7 @@ internal object AgentRuntimeConfigStore {
         .put("providerToolCapabilities", JSONObject())
         .put("providerModelAuthRequirements", JSONObject())
         .put("providerModelStreamingCapabilities", JSONObject())
+        .put("providerModelContextWindows", JSONObject())
         .put("autoRouting", JSONObject()
             .put("providerOrder", JSONArray(defaultProviderOrder))
             .put("failoverOnTransient", true)
@@ -213,6 +216,7 @@ internal object AgentRuntimeConfigStore {
         normalized.put("providerToolCapabilities", validateModelMap(value, "providerToolCapabilities"))
         normalized.put("providerModelAuthRequirements", validateModelMap(value, "providerModelAuthRequirements"))
         normalized.put("providerModelStreamingCapabilities", validateModelMap(value, "providerModelStreamingCapabilities"))
+        normalized.put("providerModelContextWindows", validateModelMap(value, "providerModelContextWindows"))
         normalized.put("autoRouting", validateAutoRouting(value, defaultProvider))
         return normalized
     }
@@ -273,6 +277,14 @@ internal object AgentRuntimeConfigStore {
                     "$field.$provider model id must contain 1–512 bytes"
                 }
                 val raw = models.get(model)
+                if (field == "providerModelContextWindows") {
+                    require(raw is Number && raw.toDouble() == floor(raw.toDouble()) &&
+                        raw.toLong() in 4_096..10_000_000) {
+                        "$field.$provider.$model must be an integer between 4096 and 10000000"
+                    }
+                    normalizedModels.put(model, raw.toLong())
+                    continue
+                }
                 if (field == "providerModelProtocols") {
                     require(raw is String && protocolSupported(provider, raw)) {
                         "$field.$provider.$model uses an incompatible protocol"

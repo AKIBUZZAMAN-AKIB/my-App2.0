@@ -19,6 +19,7 @@ enum AgentRuntimeConfigStore {
     private static let modelMapFields: Set<String> = [
         "providerModelProtocols", "providerToolCapabilities",
         "providerModelAuthRequirements", "providerModelStreamingCapabilities",
+        "providerModelContextWindows",
     ]
     private static let allowedFields: Set<String> = [
         "temperature", "maxTokens", "defaultMaxTurns", "contextCharBudget", "contextTokenBudget",
@@ -26,7 +27,8 @@ enum AgentRuntimeConfigStore {
         "defaultCronMaxTurns", "defaultHeartbeatMaxTurns", "defaultCronTimeoutMs",
         "defaultHeartbeatTimeoutMs", "defaultProvider", "defaultModels", "providerBaseUrls",
         "providerModelProtocols", "providerToolCapabilities",
-        "providerModelAuthRequirements", "providerModelStreamingCapabilities", "autoRouting",
+        "providerModelAuthRequirements", "providerModelStreamingCapabilities",
+        "providerModelContextWindows", "autoRouting",
     ]
 
     private static var defaults: [String: Any] {
@@ -54,6 +56,7 @@ enum AgentRuntimeConfigStore {
             "providerToolCapabilities": [String: [String: Bool]](),
             "providerModelAuthRequirements": [String: [String: Bool]](),
             "providerModelStreamingCapabilities": [String: [String: Bool]](),
+            "providerModelContextWindows": [String: [String: Int]](),
             "autoRouting": [
                 "providerOrder": defaultProviderOrder,
                 "failoverOnTransient": true,
@@ -223,6 +226,7 @@ enum AgentRuntimeConfigStore {
         result["providerToolCapabilities"] = try validateModelMap(value, field: "providerToolCapabilities")
         result["providerModelAuthRequirements"] = try validateModelMap(value, field: "providerModelAuthRequirements")
         result["providerModelStreamingCapabilities"] = try validateModelMap(value, field: "providerModelStreamingCapabilities")
+        result["providerModelContextWindows"] = try validateModelMap(value, field: "providerModelContextWindows")
         result["autoRouting"] = try validateAutoRouting(value, defaultProvider: defaultProvider)
         return result
     }
@@ -277,7 +281,15 @@ enum AgentRuntimeConfigStore {
                 guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, model.utf8.count <= 512 else {
                     throw configError("\(field).\(provider) model id must contain 1–512 bytes")
                 }
-                if field == "providerModelProtocols" {
+                if field == "providerModelContextWindows" {
+                    guard let number = rawValue as? NSNumber,
+                          CFGetTypeID(number) != CFBooleanGetTypeID(),
+                          number.doubleValue == floor(number.doubleValue),
+                          (4_096...10_000_000).contains(number.int64Value) else {
+                        throw configError("\(field).\(provider).\(model) must be an integer between 4096 and 10000000")
+                    }
+                    normalized[model] = number.int64Value
+                } else if field == "providerModelProtocols" {
                     guard let protocolName = rawValue as? String, protocolSupported(provider: provider, protocolName: protocolName) else {
                         throw configError("\(field).\(provider).\(model) uses an incompatible protocol")
                     }

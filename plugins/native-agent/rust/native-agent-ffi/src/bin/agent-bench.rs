@@ -11,8 +11,15 @@
 //!   { "task_id", "history": [{"role","content"}], "request",
 //!     "workspace_files": {"rel/path": "content"},
 //!     "policy_mode": "auto"|"off", "model", "provider_id" (default
-//!     "openrouter"), "base_url", "max_turns", "timeout_s",
+//!     "openrouter"), "base_url", "context_window", "max_turns", "timeout_s",
 //!     "system_prompt" (optional), "mock": bool, "mock_answer" }
+//!
+//! Context window: spec `context_window` or env `BENCH_CONTEXT_WINDOW`
+//! (default 131072). It is written as an explicit user-supplied
+//! `providerModelContextWindows` entry so a generic OpenAI-compatible
+//! endpoint (whose /models catalog reports no context length) passes the
+//! engine's verified-limit check without weakening app behaviour: normal
+//! app users never get this value unless they configure it themselves.
 //!
 //! Provider key: environment only (`BENCH_PROVIDER_API_KEY`), written to
 //! the temp auth-profiles.json via the engine's own `set_auth_key`, never
@@ -174,6 +181,13 @@ fn main() {
     let provider_id = get("provider_id").as_str().unwrap_or("openrouter").to_string();
     let mock = get("mock").as_bool().unwrap_or(false);
     let timeout_s = get("timeout_s").as_u64().unwrap_or(300);
+    let context_window = get("context_window").as_u64()
+        .or_else(|| std::env::var("BENCH_CONTEXT_WINDOW").ok()
+            .and_then(|v| v.trim().parse::<u64>().ok()))
+        .unwrap_or(131_072);
+    if !(4_096..=10_000_000).contains(&context_window) {
+        fail(format!("context_window must be 4096..=10000000, got {context_window}"));
+    }
     let max_turns = get("max_turns").as_u64().unwrap_or(12) as u32;
 
     let base_url = if mock {
@@ -254,9 +268,10 @@ fn main() {
         "maxRetries": 5,
         "baseRetryDelayMs": 15000,
         "maxRetryDelayMs": 120000,
-        "contextTokenBudget": 262144,
+        "contextTokenBudget": context_window,
         "providerBaseUrls": { provider_id.clone(): base_url },
         "providerToolCapabilities": { provider_id.clone(): { model.clone(): true } },
+        "providerModelContextWindows": { provider_id.clone(): { model.clone(): context_window } },
     }).to_string()).unwrap_or_else(|e| fail(format!("runtime config: {e}")));
     handle.set_auth_key(api_key, provider_id.clone(), "api_key".into())
         .unwrap_or_else(|e| fail(format!("auth: {e}")));
@@ -415,6 +430,8 @@ fn main() {
         "policy_mode": policy_mode,
         "model": model,
         "provider_id": provider_id,
+        "context_window": context_window,
+        "context_window_source": "explicit_user_config (bench BENCH_CONTEXT_WINDOW/spec, default 131072)",
         "answer_text": answer,
         "error": error,
         "latency_ms": latency_ms,
