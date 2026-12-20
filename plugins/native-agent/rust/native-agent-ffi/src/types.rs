@@ -56,16 +56,39 @@ pub struct AuthStatusResult {
 }
 
 /// Token usage from an agent turn.
+///
+/// `cache_read_tokens` / `cache_write_tokens` are the provider-reported
+/// prompt-cache breakdown, kept apart from `input_tokens` because providers
+/// disagree on whether it is included there: Anthropic's `input_tokens`
+/// EXCLUDES cache read/creation tokens (uncached input is `input_tokens`
+/// itself), while OpenAI's `prompt_tokens` INCLUDES `cached_tokens`
+/// (uncached input is `input_tokens - cache_read_tokens`). `total_tokens`
+/// keeps its historical meaning (`input + output`, or the provider's own
+/// total) and is NOT redefined to add cache tokens, so existing totals stay
+/// comparable; billed-cost math must price the cache fields separately.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, uniffi::Record)]
 pub struct TokenUsage {
     pub input_tokens: u32,
     pub output_tokens: u32,
     pub total_tokens: u32,
+    /// Prompt tokens served from the provider's cache (0 when unreported).
+    /// `serde(default)` so usage JSON written before this field existed
+    /// still deserializes.
+    #[serde(default)]
+    pub cache_read_tokens: u32,
+    /// Prompt tokens written into the provider's cache (0 when unreported;
+    /// OpenAI-style APIs usually do not report writes).
+    #[serde(default)]
+    pub cache_write_tokens: u32,
 }
 
 impl TokenUsage {
     pub fn is_zero(&self) -> bool {
-        self.input_tokens == 0 && self.output_tokens == 0 && self.total_tokens == 0
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.total_tokens == 0
+            && self.cache_read_tokens == 0
+            && self.cache_write_tokens == 0
     }
 
     /// Saturating accumulate (R-10: a gateway reporting absurd usage must
@@ -74,6 +97,10 @@ impl TokenUsage {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
     }
 }
 
@@ -702,6 +729,7 @@ mod round_trip_tests {
             input_tokens: 10,
             output_tokens: 4,
             total_tokens: 14,
+            ..Default::default()
         };
         let display = DisplayMessage::from_messages(&messages, Some("test-model"), Some(&usage), 1);
         assert_eq!(display.len(), 3);
@@ -711,6 +739,36 @@ mod round_trip_tests {
             display[2].usage.as_ref().map(|value| value.total_tokens),
             Some(14)
         );
+    }
+
+    #[test]
+    fn usage_json_without_cache_fields_still_deserializes_and_add_accumulates_cache() {
+        // Usage persisted by a build predating the cache fields.
+        let old: TokenUsage =
+            serde_json::from_str(r#"{"input_tokens":10,"output_tokens":4,"total_tokens":14}"#)
+                .unwrap();
+        assert_eq!((old.cache_read_tokens, old.cache_write_tokens), (0, 0));
+        let mut total = old;
+        total.add(&TokenUsage {
+            input_tokens: 1,
+            output_tokens: 2,
+            total_tokens: 3,
+            cache_read_tokens: 900,
+            cache_write_tokens: 100,
+        });
+        assert_eq!(
+            (
+                total.input_tokens,
+                total.cache_read_tokens,
+                total.cache_write_tokens
+            ),
+            (11, 900, 100)
+        );
+        assert!(!TokenUsage {
+            cache_read_tokens: 1,
+            ..Default::default()
+        }
+        .is_zero());
     }
 
     #[test]

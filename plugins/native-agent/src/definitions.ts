@@ -489,6 +489,9 @@ export interface TokenUsage {
   inputTokens: number
   outputTokens: number
   totalTokens: number
+  /** Prompt tokens served from / written to the provider cache, when reported. */
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
 }
 
 // ── Events ───────────────────────────────────────────────────────────────────

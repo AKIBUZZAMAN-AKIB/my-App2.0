@@ -2080,18 +2080,44 @@ public func FfiConverterTypeSendMessageParams_lower(_ value: SendMessageParams) 
 
 /**
  * Token usage from an agent turn.
+ *
+ * `cache_read_tokens` / `cache_write_tokens` are the provider-reported
+ * prompt-cache breakdown, kept apart from `input_tokens` because providers
+ * disagree on whether it is included there: Anthropic's `input_tokens`
+ * EXCLUDES cache read/creation tokens (uncached input is `input_tokens`
+ * itself), while OpenAI's `prompt_tokens` INCLUDES `cached_tokens`
+ * (uncached input is `input_tokens - cache_read_tokens`). `total_tokens`
+ * keeps its historical meaning (`input + output`, or the provider's own
+ * total) and is NOT redefined to add cache tokens, so existing totals stay
+ * comparable; billed-cost math must price the cache fields separately.
  */
 public struct TokenUsage {
     public var inputTokens: UInt32
     public var outputTokens: UInt32
     public var totalTokens: UInt32
+    /**
+     * Prompt tokens served from the provider's cache (0 when unreported).
+     * `serde(default)` so usage JSON written before this field existed
+     * still deserializes.
+     */
+    public var cacheReadTokens: UInt32
+    /**
+     * Prompt tokens written into the provider's cache (0 when unreported;
+     * OpenAI-style APIs usually do not report writes).
+     */
+    public var cacheWriteTokens: UInt32
 
     /// Default memberwise initializers are never public by default, so we
     /// declare one manually.
-    public init(inputTokens: UInt32, outputTokens: UInt32, totalTokens: UInt32) {
+    public init(
+        inputTokens: UInt32, outputTokens: UInt32, totalTokens: UInt32,
+        cacheReadTokens: UInt32, cacheWriteTokens: UInt32
+    ) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.totalTokens = totalTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
     }
 }
 
@@ -2106,6 +2132,12 @@ extension TokenUsage: Equatable, Hashable {
         if lhs.totalTokens != rhs.totalTokens {
             return false
         }
+        if lhs.cacheReadTokens != rhs.cacheReadTokens {
+            return false
+        }
+        if lhs.cacheWriteTokens != rhs.cacheWriteTokens {
+            return false
+        }
         return true
     }
 
@@ -2113,6 +2145,8 @@ extension TokenUsage: Equatable, Hashable {
         hasher.combine(inputTokens)
         hasher.combine(outputTokens)
         hasher.combine(totalTokens)
+        hasher.combine(cacheReadTokens)
+        hasher.combine(cacheWriteTokens)
     }
 }
 
@@ -2125,7 +2159,9 @@ public struct FfiConverterTypeTokenUsage: FfiConverterRustBuffer {
             try TokenUsage(
                 inputTokens: FfiConverterUInt32.read(from: &buf),
                 outputTokens: FfiConverterUInt32.read(from: &buf),
-                totalTokens: FfiConverterUInt32.read(from: &buf)
+                totalTokens: FfiConverterUInt32.read(from: &buf),
+                cacheReadTokens: FfiConverterUInt32.read(from: &buf),
+                cacheWriteTokens: FfiConverterUInt32.read(from: &buf)
             )
     }
 
@@ -2133,6 +2169,8 @@ public struct FfiConverterTypeTokenUsage: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.inputTokens, into: &buf)
         FfiConverterUInt32.write(value.outputTokens, into: &buf)
         FfiConverterUInt32.write(value.totalTokens, into: &buf)
+        FfiConverterUInt32.write(value.cacheReadTokens, into: &buf)
+        FfiConverterUInt32.write(value.cacheWriteTokens, into: &buf)
     }
 }
 

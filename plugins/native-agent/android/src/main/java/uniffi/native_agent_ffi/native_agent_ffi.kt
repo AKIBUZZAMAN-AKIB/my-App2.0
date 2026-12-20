@@ -3617,11 +3617,32 @@ public object FfiConverterTypeSendMessageParams: FfiConverterRustBuffer<SendMess
 
 /**
  * Token usage from an agent turn.
+ *
+ * `cache_read_tokens` / `cache_write_tokens` are the provider-reported
+ * prompt-cache breakdown, kept apart from `input_tokens` because providers
+ * disagree on whether it is included there: Anthropic's `input_tokens`
+ * EXCLUDES cache read/creation tokens (uncached input is `input_tokens`
+ * itself), while OpenAI's `prompt_tokens` INCLUDES `cached_tokens`
+ * (uncached input is `input_tokens - cache_read_tokens`). `total_tokens`
+ * keeps its historical meaning (`input + output`, or the provider's own
+ * total) and is NOT redefined to add cache tokens, so existing totals stay
+ * comparable; billed-cost math must price the cache fields separately.
  */
 data class TokenUsage (
     var `inputTokens`: kotlin.UInt,
     var `outputTokens`: kotlin.UInt,
-    var `totalTokens`: kotlin.UInt
+    var `totalTokens`: kotlin.UInt,
+    /**
+     * Prompt tokens served from the provider's cache (0 when unreported).
+     * `serde(default)` so usage JSON written before this field existed
+     * still deserializes.
+     */
+    var `cacheReadTokens`: kotlin.UInt,
+    /**
+     * Prompt tokens written into the provider's cache (0 when unreported;
+     * OpenAI-style APIs usually do not report writes).
+     */
+    var `cacheWriteTokens`: kotlin.UInt
 ) {
 
     companion object
@@ -3636,19 +3657,25 @@ public object FfiConverterTypeTokenUsage: FfiConverterRustBuffer<TokenUsage> {
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
     override fun allocationSize(value: TokenUsage) = (
             FfiConverterUInt.allocationSize(value.`inputTokens`) +
             FfiConverterUInt.allocationSize(value.`outputTokens`) +
-            FfiConverterUInt.allocationSize(value.`totalTokens`)
+            FfiConverterUInt.allocationSize(value.`totalTokens`) +
+            FfiConverterUInt.allocationSize(value.`cacheReadTokens`) +
+            FfiConverterUInt.allocationSize(value.`cacheWriteTokens`)
     )
 
     override fun write(value: TokenUsage, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`inputTokens`, buf)
             FfiConverterUInt.write(value.`outputTokens`, buf)
             FfiConverterUInt.write(value.`totalTokens`, buf)
+            FfiConverterUInt.write(value.`cacheReadTokens`, buf)
+            FfiConverterUInt.write(value.`cacheWriteTokens`, buf)
     }
 }
 

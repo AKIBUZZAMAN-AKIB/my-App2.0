@@ -1115,6 +1115,24 @@ impl OpenAiDriver {
     fn usage_from(value: &serde_json::Value) -> TokenUsage {
         let input = clamp_u32(value["prompt_tokens"].as_u64().unwrap_or(0));
         let output = clamp_u32(value["completion_tokens"].as_u64().unwrap_or(0));
+        // Prompt-cache breakdown. OpenAI reports reads as
+        // `prompt_tokens_details.cached_tokens` (a subset of prompt_tokens)
+        // and writes, where reported at all, as `cache_write_tokens` in the
+        // same details object; Anthropic-shaped gateways behind an
+        // OpenAI-compatible endpoint use the top-level
+        // `cache_read_input_tokens` / `cache_creation_input_tokens` names.
+        // Accept both spellings so billed-cost accounting sees the cache
+        // whichever dialect answered.
+        let details = &value["prompt_tokens_details"];
+        let cache_read = details["cached_tokens"]
+            .as_u64()
+            .or_else(|| value["cache_read_input_tokens"].as_u64())
+            .unwrap_or(0);
+        let cache_write = details["cache_write_tokens"]
+            .as_u64()
+            .or_else(|| details["cache_creation_tokens"].as_u64())
+            .or_else(|| value["cache_creation_input_tokens"].as_u64())
+            .unwrap_or(0);
         TokenUsage {
             input_tokens: input,
             output_tokens: output,
@@ -1122,6 +1140,8 @@ impl OpenAiDriver {
                 .as_u64()
                 .map(clamp_u32)
                 .unwrap_or_else(|| input.saturating_add(output)),
+            cache_read_tokens: clamp_u32(cache_read),
+            cache_write_tokens: clamp_u32(cache_write),
         }
     }
 }
@@ -1731,6 +1751,8 @@ struct StreamAccumulator {
     explicit_stop_reason: bool,
     input_tokens: u32,
     output_tokens: u32,
+    cache_read_tokens: u32,
+    cache_write_tokens: u32,
     model: Option<String>,
     accumulated_chars: usize,
 }
@@ -1745,6 +1767,8 @@ impl StreamAccumulator {
             explicit_stop_reason: false,
             input_tokens: 0,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             model: None,
             accumulated_chars: 0,
         }
@@ -1755,6 +1779,8 @@ impl StreamAccumulator {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             total_tokens: self.input_tokens.saturating_add(self.output_tokens),
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
         }
     }
 
@@ -1782,6 +1808,19 @@ impl StreamAccumulator {
                 // message_delta value supersedes it via `max` above.
                 self.output_tokens = clamp_u32(
                     json["message"]["usage"]["output_tokens"].as_u64().unwrap_or(0),
+                );
+                // Anthropic reports the prompt-cache split here, apart from
+                // input_tokens (which counts only uncached input). Dropping
+                // these made billed cost unmeasurable.
+                self.cache_read_tokens = clamp_u32(
+                    json["message"]["usage"]["cache_read_input_tokens"]
+                        .as_u64()
+                        .unwrap_or(0),
+                );
+                self.cache_write_tokens = clamp_u32(
+                    json["message"]["usage"]["cache_creation_input_tokens"]
+                        .as_u64()
+                        .unwrap_or(0),
                 );
             }
 
@@ -1969,6 +2008,15 @@ impl StreamAccumulator {
                 if let Some(tokens) = json["usage"]["output_tokens"].as_u64() {
                     self.output_tokens = self.output_tokens.max(clamp_u32(tokens));
                 }
+                // Newer Anthropic streams repeat the cumulative cache split
+                // on message_delta too; adopt it the same way (max, never
+                // sum) so a value only present here is not lost.
+                if let Some(tokens) = json["usage"]["cache_read_input_tokens"].as_u64() {
+                    self.cache_read_tokens = self.cache_read_tokens.max(clamp_u32(tokens));
+                }
+                if let Some(tokens) = json["usage"]["cache_creation_input_tokens"].as_u64() {
+                    self.cache_write_tokens = self.cache_write_tokens.max(clamp_u32(tokens));
+                }
             }
 
             "message_stop" => {
@@ -2115,7 +2163,9 @@ impl StreamAccumulator {
             usage: TokenUsage {
                 input_tokens: self.input_tokens,
                 output_tokens: self.output_tokens,
-                total_tokens: self.input_tokens + self.output_tokens,
+                total_tokens: self.input_tokens.saturating_add(self.output_tokens),
+                cache_read_tokens: self.cache_read_tokens,
+                cache_write_tokens: self.cache_write_tokens,
             },
             model: self.model,
         })
@@ -2181,6 +2231,11 @@ struct ApiResponse {
 struct ApiUsage {
     input_tokens: u32,
     output_tokens: u32,
+    /// Prompt-cache split, reported apart from `input_tokens`.
+    #[serde(default)]
+    cache_read_input_tokens: u32,
+    #[serde(default)]
+    cache_creation_input_tokens: u32,
 }
 
 #[derive(Deserialize)]
@@ -2379,6 +2434,8 @@ fn parse_api_response(resp: ApiResponse) -> Result<CompletionResponse, LlmError>
             input_tokens: resp.usage.input_tokens,
             output_tokens: resp.usage.output_tokens,
             total_tokens: resp.usage.input_tokens.saturating_add(resp.usage.output_tokens),
+            cache_read_tokens: resp.usage.cache_read_input_tokens,
+            cache_write_tokens: resp.usage.cache_creation_input_tokens,
         },
         model: resp
             .model
@@ -2397,6 +2454,64 @@ mod anthropic_stream_tests {
     fn feed(accum: &mut StreamAccumulator, raw: &str) {
         let json: serde_json::Value = serde_json::from_str(raw).unwrap();
         accum.process_sse(&json, &noop()).unwrap();
+    }
+
+    #[test]
+    fn anthropic_cache_tokens_are_captured_from_message_start_and_delta() {
+        let mut accum = StreamAccumulator::new();
+        feed(
+            &mut accum,
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":120,"output_tokens":3,"cache_read_input_tokens":8000,"cache_creation_input_tokens":500}}}"#,
+        );
+        feed(
+            &mut accum,
+            r#"{"type":"content_block_start","content_block":{"type":"text","text":""}}"#,
+        );
+        feed(
+            &mut accum,
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}"#,
+        );
+        feed(&mut accum, r#"{"type":"content_block_stop"}"#);
+        // Cumulative repeat on message_delta must not double-count.
+        feed(
+            &mut accum,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42,"cache_read_input_tokens":8000,"cache_creation_input_tokens":500}}"#,
+        );
+        feed(&mut accum, r#"{"type":"message_stop"}"#);
+        let done = accum.finish().unwrap();
+        assert_eq!(done.usage.input_tokens, 120);
+        assert_eq!(done.usage.output_tokens, 42);
+        assert_eq!(done.usage.cache_read_tokens, 8000);
+        assert_eq!(done.usage.cache_write_tokens, 500);
+    }
+
+    #[test]
+    fn anthropic_non_streaming_cache_tokens_are_captured() {
+        let resp: ApiResponse = serde_json::from_str(
+            r#"{"model":"m","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":120,"output_tokens":42,"cache_read_input_tokens":8000,"cache_creation_input_tokens":500}}"#,
+        )
+        .unwrap();
+        let done = parse_api_response(resp).unwrap();
+        assert_eq!(
+            (
+                done.usage.cache_read_tokens,
+                done.usage.cache_write_tokens
+            ),
+            (8000, 500)
+        );
+        // Providers that report no cache split still parse, as zeros.
+        let resp: ApiResponse = serde_json::from_str(
+            r#"{"content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}"#,
+        )
+        .unwrap();
+        let done = parse_api_response(resp).unwrap();
+        assert_eq!(
+            (
+                done.usage.cache_read_tokens,
+                done.usage.cache_write_tokens
+            ),
+            (0, 0)
+        );
     }
 
     /// Anthropic documents message_delta usage as cumulative. Summing it
@@ -2504,6 +2619,7 @@ mod anthropic_stream_tests {
             input_tokens: 3,
             output_tokens: 2,
             total_tokens: 5,
+            ..Default::default()
         });
         let usage = err.usage().unwrap();
         assert_eq!((usage.input_tokens, usage.output_tokens), (13, 11));
@@ -2977,6 +3093,36 @@ mod openai_wire_tests {
         let usage = OpenAiDriver::usage_from(&chunk["usage"]);
         assert_eq!(usage.input_tokens, 41);
         assert_eq!(usage.output_tokens, 17);
+        assert_eq!(
+            (usage.cache_read_tokens, usage.cache_write_tokens),
+            (0, 0),
+            "no cache details reported means zeros, not a parse failure"
+        );
+    }
+
+    #[test]
+    fn openai_cache_tokens_are_captured_from_usage_details() {
+        // OpenAI shape: cached_tokens is a subset of prompt_tokens.
+        let usage = OpenAiDriver::usage_from(&serde_json::json!({
+            "prompt_tokens": 10000,
+            "completion_tokens": 42,
+            "total_tokens": 10042,
+            "prompt_tokens_details": {"cached_tokens": 8192, "cache_write_tokens": 1024}
+        }));
+        assert_eq!(usage.input_tokens, 10000);
+        assert_eq!(usage.cache_read_tokens, 8192);
+        assert_eq!(usage.cache_write_tokens, 1024);
+        // Anthropic-shaped gateway behind an OpenAI-compatible endpoint.
+        let usage = OpenAiDriver::usage_from(&serde_json::json!({
+            "prompt_tokens": 120,
+            "completion_tokens": 42,
+            "cache_read_input_tokens": 8000,
+            "cache_creation_input_tokens": 500
+        }));
+        assert_eq!(
+            (usage.cache_read_tokens, usage.cache_write_tokens),
+            (8000, 500)
+        );
     }
 }
 

@@ -474,7 +474,17 @@ fn save_key_for(messages_json: &str, usage: Option<&crate::types::TokenUsage>) -
     let canonical = serde_json::to_string(&messages).unwrap_or_default();
     let mut h1 = std::collections::hash_map::DefaultHasher::new();
     canonical.hash(&mut h1);
-    usage.map(|u| (u.input_tokens, u.output_tokens, u.total_tokens)).hash(&mut h1);
+    usage
+        .map(|u| {
+            (
+                u.input_tokens,
+                u.output_tokens,
+                u.total_tokens,
+                u.cache_read_tokens,
+                u.cache_write_tokens,
+            )
+        })
+        .hash(&mut h1);
     let mut h2: u64 = 0xcbf29ce484222325;
     for b in canonical.bytes() {
         h2 ^= b as u64;
@@ -1099,6 +1109,9 @@ pub fn load_session_messages(
             input_tokens: input.clamp(0, u32::MAX as i64) as u32,
             output_tokens: output.clamp(0, u32::MAX as i64) as u32,
             total_tokens: total.clamp(0, u32::MAX as i64) as u32,
+            // The messages table stores no cache split; the per-request
+            // ledger (ctx_request_log) is where cache tokens are kept.
+            ..Default::default()
         });
 
     let now = chrono::Utc::now().timestamp_millis();
@@ -4398,6 +4411,7 @@ mod session_persistence_tests {
                 input_tokens: 10,
                 output_tokens: 3,
                 total_tokens: 13,
+                ..Default::default()
             }),
         )
         .unwrap();
@@ -4428,6 +4442,7 @@ mod session_persistence_tests {
                 input_tokens: 7,
                 output_tokens: 2,
                 total_tokens: 9,
+                ..Default::default()
             }),
         )
         .unwrap();
@@ -4461,7 +4476,7 @@ mod session_persistence_tests {
     #[test]
     fn session_save_is_idempotent_and_preserves_message_metadata() {
         let (path, conn) = open_test_db();
-        let usage1 = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage1 = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let turn1 = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),
@@ -4493,7 +4508,7 @@ mod session_persistence_tests {
             Message::assistant_text("answer two"),
         ])
         .unwrap();
-        let usage2 = TokenUsage { input_tokens: 20, output_tokens: 7, total_tokens: 27 };
+        let usage2 = TokenUsage { input_tokens: 20, output_tokens: 7, total_tokens: 27, ..Default::default() };
         save_session(&conn, "s", "main", &turn2, Some("model-b"), Some("p"), 200, Some(&usage2)).unwrap();
         let (ts1b, model1b, usage_total1b): (i64, String, Option<i64>) = conn
             .query_row(
@@ -4524,7 +4539,7 @@ mod session_persistence_tests {
     #[test]
     fn cas_save_retry_prefix_and_divergent() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let turn1 = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),
@@ -4589,7 +4604,7 @@ mod session_persistence_tests {
     #[test]
     fn cas_prefix_retry_refuses_after_transcript_truncation() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let full = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),
@@ -4631,7 +4646,7 @@ mod session_persistence_tests {
     #[test]
     fn cas_save_after_clear_does_not_resurrect_chat() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let turn1 = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),
@@ -4696,7 +4711,7 @@ mod session_persistence_tests {
     #[test]
     fn save_path_interleaved_snapshots_do_not_double_count_usage() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let snap_a = serde_json::to_string(&vec![
             Message::user("alpha"),
             Message::assistant_text("answer alpha"),
@@ -4732,7 +4747,7 @@ mod session_persistence_tests {
     /// in RefusedStale with the usage added exactly once.
     #[test]
     fn cas_retry_race_re_evaluates_and_never_loses_usage() {
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let turn1 = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),
@@ -4816,7 +4831,7 @@ mod session_persistence_tests {
     #[test]
     fn add_session_usage_idempotent_across_interleaved_keys() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         for key in ["a", "b", "a", "b", "a"] {
             add_session_usage(&conn, "s", "main", &usage, key).unwrap();
         }
@@ -4897,7 +4912,7 @@ mod session_persistence_tests {
     #[test]
     fn refused_cas_save_does_not_overwrite_constraints() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let turn1 = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),
@@ -4952,7 +4967,7 @@ mod session_persistence_tests {
     #[test]
     fn failed_turn_row_does_not_revive_cleared_chat() {
         let (path, conn) = open_test_db();
-        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+        let usage = TokenUsage { input_tokens: 10, output_tokens: 5, total_tokens: 15, ..Default::default() };
         let turn1 = serde_json::to_string(&vec![
             Message::user("first"),
             Message::assistant_text("answer one"),

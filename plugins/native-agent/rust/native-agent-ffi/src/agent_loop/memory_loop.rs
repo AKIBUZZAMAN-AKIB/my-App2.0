@@ -285,6 +285,8 @@ impl RouteTextModel {
             sent_tokens: usage.input_tokens as u64,
             input_tokens: usage.input_tokens as u64,
             output_tokens: usage.output_tokens as u64,
+            cache_read_tokens: usage.cache_read_tokens as u64,
+            cache_write_tokens: usage.cache_write_tokens as u64,
             latency_ms,
             ..Default::default()
         };
@@ -302,6 +304,8 @@ impl RouteTextModel {
                     "model": row.model,
                     "inputTokens": row.input_tokens,
                     "outputTokens": row.output_tokens,
+                    "cacheReadTokens": row.cache_read_tokens,
+                    "cacheWriteTokens": row.cache_write_tokens,
                     "latencyMs": latency_ms,
                 }),
             );

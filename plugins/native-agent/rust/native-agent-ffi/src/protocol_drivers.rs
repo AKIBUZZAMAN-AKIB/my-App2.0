@@ -147,10 +147,33 @@ fn response_usage(value: &Value) -> TokenUsage {
         .and_then(Value::as_u64)
         .map(crate::llm_driver::clamp_u32)
         .unwrap_or_else(|| input.saturating_add(output));
+    // Responses API reports cache reads as
+    // `input_tokens_details.cached_tokens` (a subset of input_tokens);
+    // accept the Anthropic-shaped top-level names too, as in llm_driver.
+    let details = value.get("input_tokens_details");
+    let cache_read = details
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .or_else(|| value.get("cache_read_input_tokens").and_then(Value::as_u64))
+        .unwrap_or(0);
+    let cache_write = details
+        .and_then(|d| {
+            d.get("cache_write_tokens")
+                .or_else(|| d.get("cache_creation_tokens"))
+        })
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            value
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
     TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: total,
+        cache_read_tokens: crate::llm_driver::clamp_u32(cache_read),
+        cache_write_tokens: crate::llm_driver::clamp_u32(cache_write),
     }
 }
 
@@ -1051,6 +1074,15 @@ fn gemini_usage(value: &Value) -> TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: total,
+        // Gemini reports cached prompt tokens as a subset of
+        // promptTokenCount; it does not report cache writes.
+        cache_read_tokens: crate::llm_driver::clamp_u32(
+            value
+                .get("cachedContentTokenCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        ),
+        cache_write_tokens: 0,
     }
 }
 
@@ -1708,6 +1740,32 @@ mod protocol_tests {
         // second accumulator when it cares about finish-time events.
         let _ = &seen;
         (accum, seen)
+    }
+
+    #[test]
+    fn responses_and_gemini_cache_tokens_are_captured() {
+        let usage = response_usage(&json!({
+            "input_tokens": 10000, "output_tokens": 42, "total_tokens": 10042,
+            "input_tokens_details": {"cached_tokens": 8192, "cache_write_tokens": 1024}
+        }));
+        assert_eq!(
+            (usage.cache_read_tokens, usage.cache_write_tokens),
+            (8192, 1024)
+        );
+        let usage = gemini_usage(&json!({
+            "promptTokenCount": 10000, "candidatesTokenCount": 42,
+            "totalTokenCount": 10042, "cachedContentTokenCount": 8192
+        }));
+        assert_eq!(
+            (usage.cache_read_tokens, usage.cache_write_tokens),
+            (8192, 0)
+        );
+        // Absent details parse as zeros.
+        let usage = response_usage(&json!({"input_tokens": 10, "output_tokens": 2}));
+        assert_eq!(
+            (usage.cache_read_tokens, usage.cache_write_tokens),
+            (0, 0)
+        );
     }
 
     /// R-01: `response.incomplete` after a complete function call must not

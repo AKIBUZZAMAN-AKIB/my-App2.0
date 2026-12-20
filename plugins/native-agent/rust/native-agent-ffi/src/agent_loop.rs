@@ -1942,6 +1942,10 @@ async fn run_agent_turn_inner(
                             as u64,
                         input_tokens: limits.prompt_tokens.unwrap_or(0) as u64,
                         output_tokens: 0,
+                        // The provider rejected the request; no usage (and so
+                        // no cache split) was reported for it.
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                         latency_ms: request_started.elapsed().as_millis() as u64,
                         prompt: ledger_prompt.clone(),
                         policy: policy_step_task.as_ref().map(|_| step_policy_name.clone()),
@@ -2049,6 +2053,8 @@ async fn run_agent_turn_inner(
                 sent_tokens: final_context_tokens.saturating_add(reserved_input_tokens) as u64,
                 input_tokens: response.usage.input_tokens as u64,
                 output_tokens: response.usage.output_tokens as u64,
+                cache_read_tokens: response.usage.cache_read_tokens as u64,
+                cache_write_tokens: response.usage.cache_write_tokens as u64,
                 latency_ms: request_started.elapsed().as_millis() as u64,
                 prompt: ledger_prompt.clone(),
                 policy: policy_step_task.as_ref().map(|_| step_policy_name.clone()),
@@ -2076,6 +2082,8 @@ async fn run_agent_turn_inner(
             "estimatedInputTokens": estimated_request,
             "inputTokens": response.usage.input_tokens,
             "outputTokens": response.usage.output_tokens,
+            "cacheReadTokens": response.usage.cache_read_tokens,
+            "cacheWriteTokens": response.usage.cache_write_tokens,
             "contextLimitTokens": context_plan.context_length_tokens,
             "contextBudgetTokens": context_budget,
             "compactAtTokens": compact_at,
