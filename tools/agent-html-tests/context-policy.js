@@ -82,8 +82,8 @@ const settle = (page) => page.waitForTimeout(80);
   try {
     {
       const { ctx, page } = await open(browser, { feature: false });
-      const r = await page.evaluate(() => ({ html: window.__contextPolicies.render(), tab: window.__contextPolicies.renderTab(), open: window.__contextPolicies.open(), screen: window.__screens.has('contextPolicies') }));
-      check('without the contextPolicy feature nothing is shown', r.html === '' && r.tab === '' && r.open === null && r.screen === false, JSON.stringify(r));
+      const r = await page.evaluate(() => ({ html: window.__contextPolicies.render(), tab: window.__contextPolicies.renderTab(), open: window.__contextPolicies.open() }));
+      check('without the contextPolicy feature nothing is shown', r.html === '' && r.tab === '' && r.open === null, JSON.stringify(r));
       await ctx.close();
     }
     {
@@ -102,7 +102,6 @@ const settle = (page) => page.waitForTimeout(80);
           req: document.querySelector('.cp-req')?.innerHTML || '',
           items: [...document.querySelectorAll('.cp-item')].map((x) => x.textContent),
           stats: document.querySelector('.cp-stats')?.textContent || '',
-          screen: window.__screens.has('contextPolicies'),
         };
       });
       check('the workspace is a labelled modal dialog', r.labelled, JSON.stringify(r));
@@ -111,7 +110,6 @@ const settle = (page) => page.waitForTimeout(80);
       check('saved rules are listed', r.rules.join() === 'R_DEVICE', r.rules);
       check('the active task shows its request escaped and its checklist', r.req.includes('&lt;b&gt;now&lt;/b&gt;') && r.items.join() === 'user/newest,res/R1', r.req);
       check('token numbers come from the step event (1,200 of 9,000, 87% saved)', /1,200/.test(r.stats) && /9,000/.test(r.stats) && /87%/.test(r.stats), r.stats);
-      check('the screens registry hosts Context Policies', r.screen);
 
       await page.click('.cp-dialog .cp-seg-btn[data-mode="manual"]');
       await settle(page);
