@@ -27,7 +27,6 @@ const WEB_API_CAPABILITY_SET: ReadonlySet<string> = new Set(MINI_APP_WEB_API_CAP
 import { createSharedDataStore, parseManifestSharing, sharingError, SHARING_STORAGE_PREFIX, type ManifestSharing } from './mini-app-data-sharing';
 import { createSharedStorage, STORE_STORAGE_PREFIX, type StoreCaller } from './mini-app-shared-storage';
 import { createMessageRouter, declaredPolicyKeys, parseManifestMessaging, parseSendOptions, type ManifestMessaging, type MessageEnvelope, type MessageSender, type MessageTarget, type MessagingLimits } from './mini-app-messaging';
-import { ensureBundledMiniApps } from './bundled-mini-apps';
 import { BUILTIN_PAGE_PROVIDERS, browserHiddenFrame, browserTransport, createBuiltinPageTools, withBuiltinPages } from './builtin-page-tools';
 import { createStorePublisher, storeErrorResult, STORE_REGISTRY_KEY, type StorePublisher } from './store-publish';
 import { registerStoreTools } from './store-agent-tools';
@@ -2298,20 +2297,6 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
     },
   }, builtinPages));
   let unregisterAgentTools: (() => Promise<void>) | undefined;
-  let bundledAppsOnce: Promise<unknown> | undefined;
-  function ensureBundledApps(fetchFile?: (url: string) => Promise<Uint8Array>) {
-    if (!config.enabled) return Promise.resolve([]);
-    const fetcher = fetchFile ?? (config as any).bundledAppsFetch;
-    bundledAppsOnce ??= ensureBundledMiniApps({
-      isInstalled: async (appId) => !!(await idbGet<StoredInstalledApp>('apps', appId)),
-      install: (files) => installPackage(files.map((file) => ({ path: file.path, bytes: file.bytes, type: mimeType(file.path) })), {}),
-    }, fetcher).then((results) => {
-      for (const r of results) if (r.status === 'failed') console.warn(`[app-browser] bundled ${r.appId}: ${r.error}`);
-      if (results.some((r) => r.status === 'failed')) bundledAppsOnce = undefined; // retry next time
-      return results;
-    });
-    return bundledAppsOnce;
-  }
   let registeringAgentTools: Promise<void> | undefined;
 
   const identityConfig = normalizeIdentityConfig(config.identity);
@@ -3951,9 +3936,6 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
       registerWithAgent: async () => {
         if (unregisterAgentTools) return { registered: true };
         if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
-        // Mini apps shipped inside the app (www/bundled-apps) are installed first, so the
-        // agent has their tools even before the user installs anything in App Browser.
-        await ensureBundledApps().catch((error) => console.warn('[app-browser] bundled mini apps:', serializeError(error).message));
         if (!registeringAgentTools) {
           if (typeof nativeKit.agent?.registerUiTool !== 'function') throw new Error('The native agent is not available');
           registeringAgentTools = registerAgentTools({ register: (tool) => nativeKit.agent.registerUiTool(tool) }, agentTools)
@@ -3973,7 +3955,6 @@ export function createAppBrowser(nativeKit: any, config: AppBrowserConfig): any 
         return { registered: true };
       },
       isRegisteredWithAgent: () => !!unregisterAgentTools,
-      ensureBundledApps: () => ensureBundledApps(),
       unregisterFromAgent: async () => { if (registeringAgentTools) await registeringAgentTools.catch(() => undefined); if (registeringStoreTools) await registeringStoreTools.catch(() => undefined); const off = unregisterAgentTools; unregisterAgentTools = undefined; if (off) await off(); const offStore = unregisterStoreTools; unregisterStoreTools = undefined; if (offStore) await offStore(); return { registered: false }; },
     }),
     install: async (packageValue: { files: Array<{ path: string; data: string | Uint8Array; type?: string }>; manifest?: Record<string, any> }) => installPackage(packageValue.files.map((file) => ({ path: file.path, bytes: typeof file.data === 'string' ? textEncoder.encode(file.data) : file.data, type: file.type ?? mimeType(file.path) })), packageValue.manifest ?? {}),

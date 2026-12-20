@@ -51,8 +51,7 @@ describe('mini-app tools when nothing is installed', () => {
     await freshDb();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools } = kit();
-    const failingFetch = async () => { throw new Error('offline'); };
-    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: failingFetch, builtinPageProviders: [] }));
+    const host = createAppBrowser(nativeKit, config({ builtinPageProviders: [] }));
     await host.agentTools.registerWithAgent();
     const listed = await uiTools.get('miniapp_tools').execute({}, {});
     expect(listed.tools).toEqual([]);
@@ -65,10 +64,8 @@ describe('mini-app tools when nothing is installed', () => {
     await freshDb();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools } = kit();
-    const fetched: string[] = [];
-    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: async (path: string) => { fetched.push(path); throw new Error('offline'); } }));
+    const host = createAppBrowser(nativeKit, config({}));
     await host.agentTools.registerWithAgent();
-    expect(fetched).toEqual([]); // no bundled mini app any more
     const listed = await uiTools.get('miniapp_tools').execute({}, {});
     expect(listed.tools.filter((t: any) => t.appId === 'com.akib.profit').map((t: any) => t.tool)).toEqual(['profit.read', 'profit.logHabit', 'profit.removeLog', 'profit.addHabit', 'profit.analytics']);
     expect(listed.tools.every((t: any) => t.source === 'builtin' && typeof t.page === 'string')).toBe(true);
@@ -82,7 +79,7 @@ describe('mini-app tools when nothing is installed', () => {
     await freshDb();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: vi.fn(), dispatchEvent: vi.fn(), open: vi.fn() } });
     const { nativeKit, uiTools } = kit();
-    const host = createAppBrowser(nativeKit, config({ bundledAppsFetch: async () => { throw new Error('offline'); }, builtinPageProviders: [] }));
+    const host = createAppBrowser(nativeKit, config({ builtinPageProviders: [] }));
     await host.install({ files: [
       { path: 'nativekit.manifest.json', data: JSON.stringify({ id: 'com.test.plain', name: 'Plain', version: '1.0.0', entry: 'index.html', requestedCapabilities: [] }) },
       { path: 'index.html', data: '<!doctype html><p>hi</p>' },
