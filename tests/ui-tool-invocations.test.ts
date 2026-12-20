@@ -113,10 +113,12 @@ describe('UI-side built-in tool calls against the real schemas', () => {
 
   it('finds the call sites of every screen that calls tools directly', () => {
     const files = new Set(sites.map((s) => s.file));
-    for (const f of ['www/agent.html', 'www/agent-workspace.js']) expect(files, f).toContain(f);
+    for (const f of ['www/agent.html']) expect(files, f).toContain(f);
     const tools = new Set(sites.map((s) => s.tool));
     for (const t of ['write_file', 'list_files', 'delete_file', 'memory_list', 'memory_store', 'memory_search']) expect(tools, t).toContain(t);
-    expect(sites.length).toBeGreaterThanOrEqual(15);
+    // 8 live call sites since the dead agent-workspace UI was removed
+    // (it contributed the rest); guard against the scan silently finding none.
+    expect(sites.length).toBeGreaterThanOrEqual(8);
   });
 
   it('every call names a built-in tool and passes its schema and byte limits', () => {
@@ -165,6 +167,15 @@ describe('UI-side built-in tool calls against the real schemas', () => {
     // The model-facing cap is unchanged.
     expect(schemas.read_file.properties.limit_bytes.maximum).toBe(50000);
     expect(Number(/const MAX_OUTPUT_BYTES: usize = ([0-9_]+);/.exec(rust)![1].replace(/_/g, ''))).toBe(50000);
+  });
+
+  it('agent.html keys inline tool cards by requestId, not toolCallId alone', () => {
+    // _patchTool matches/creates by requestId when one is present, so two
+    // approvals sharing a provider toolCallId get separate cards.
+    const agentHtml = readFileSync(join(ROOT, 'www/agent.html'), 'utf8');
+    expect(agentHtml).toContain('c.approval?.requestId === requestId');
+    expect(agentHtml).toContain('part.approval?.requestId || part.toolCallId');
+    expect(agentHtml).toContain('part.approval.requestId || part.approval.id');
   });
 
   it('the schema snapshot covers every built-in tool name in tool_runner.rs', () => {
