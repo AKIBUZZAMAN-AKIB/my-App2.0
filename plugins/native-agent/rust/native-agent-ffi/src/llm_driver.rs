@@ -322,13 +322,19 @@ pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Opti
 fn llm_client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
+        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(std::time::Duration::from_secs(15))
         // R-04: idle (per-read) timeout, not a total deadline — a healthy
         // long generation that keeps streaming must not be killed at 120s
         // and retried (and billed) from scratch.
         .read_timeout(std::time::Duration::from_secs(180))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .unwrap_or_else(|_| {
+            reqwest::Client::builder()
+                .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
 }
 
 // ── Anthropic Driver ────────────────────────────────────────────────────────
@@ -3149,6 +3155,48 @@ mod retry_classification_tests {
         let mapped = super::map_transport_error(error);
         assert!(matches!(mapped, LlmError::Network(_)));
         assert!(mapped.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn provider_client_sends_user_agent_for_cloudflare_gateways() {
+        // Cloudflare-fronted gateways (e.g. Litol) 403 requests with no
+        // User-Agent (error 1010); reqwest sends none by default.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let has_ua = request.contains("user-agent: myapp/1.0 (native-agent)");
+                seen.push(has_ua);
+                let response = if has_ua {
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+                } else {
+                    "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                };
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+        let bare = reqwest::Client::new()
+            .get(format!("http://{address}/v1/chat/completions"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bare.status().as_u16(), 403);
+        let with_ua = super::llm_client()
+            .get(format!("http://{address}/v1/chat/completions"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_ua.status().as_u16(), 200);
+        assert_eq!(server.await.unwrap(), vec![false, true]);
     }
 
     #[test]

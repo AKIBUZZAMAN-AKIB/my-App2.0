@@ -84,13 +84,20 @@ fn spawn_mock(model: String, mock_answer: String) -> String {
                                 let body = if len > 0 {
                                     serde_json::from_slice::<Value>(&raw[end + 4..end + 4 + len]).ok()
                                 } else { None };
-                                break Some((line, body));
+                                break Some((line, body, headers));
                             }
                         }
                     }
                 }
             };
-            let Some((line, body)) = request else { continue };
+            let Some((line, body, headers)) = request else { continue };
+            // Cloudflare-fronted gateways (Litol) 403 requests with no
+            // User-Agent (error 1010). Mirror that so dry runs prove the
+            // engine sends one on catalog and chat calls alike.
+            if !headers.to_ascii_lowercase().contains("user-agent:") {
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
             let mut parts = line.split_whitespace();
             let method = parts.next().unwrap_or_default().to_string();
             let path = parts.next().unwrap_or_default().to_string();
@@ -259,15 +266,22 @@ fn main() {
     let handle = NativeAgentHandle::new(config.clone())
         .unwrap_or_else(|e| fail(format!("handle: {e}")));
     // Runtime config: point the provider at the benchmark gateway, confirm
-    // tool capability for the (possibly uncatalogued) model, temperature 0,
-    // generous 429 retries (free tiers rate-limit by minute, not by day).
+    // tool capability for the (possibly uncatalogued) model, temperature 0.
+    // Retry budget is bench-only (app defaults unchanged): enough for
+    // free-tier minute rate limits, but a hard network failure must not
+    // burn ~6 minutes per row (5 retries x 15s..120s backoff did).
+    // Override with BENCH_MAX_RETRIES / BENCH_BASE_RETRY_DELAY_MS /
+    // BENCH_MAX_RETRY_DELAY_MS.
+    let env_u64 = |name: &str, default: u64| {
+        std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    };
     let runtime_path = runtime_config::runtime_config_path(&config.workspace_path);
     std::fs::write(&runtime_path, json!({
         "temperature": 0.0,
         "maxTokens": 4096,
-        "maxRetries": 5,
-        "baseRetryDelayMs": 15000,
-        "maxRetryDelayMs": 120000,
+        "maxRetries": env_u64("BENCH_MAX_RETRIES", 3),
+        "baseRetryDelayMs": env_u64("BENCH_BASE_RETRY_DELAY_MS", 10000),
+        "maxRetryDelayMs": env_u64("BENCH_MAX_RETRY_DELAY_MS", 60000),
         "contextTokenBudget": context_window,
         "providerBaseUrls": { provider_id.clone(): base_url },
         "providerToolCapabilities": { provider_id.clone(): { model.clone(): true } },
@@ -422,6 +436,41 @@ fn main() {
             Some("tool_use") | Some("tool_call") | Some("tool_result")))
         .cloned().collect();
 
+    // Analysis/Activity tab evidence, computed exactly as www/agent.html
+    // renders it: requests strip from ctx_request_log (turns, requests,
+    // sent/full tokens, savedPct) + Overall tiles from policy.metrics
+    // (requests, saved, tokens sent vs T7, avg latency, fallbacks,
+    // byPolicy, bySource). Same tables the app reads, dumped verbatim.
+    let sum = |key: &str| requests.iter()
+        .map(|r| r[key].as_i64().unwrap_or(0)).sum::<i64>();
+    let (sent_tokens, full_tokens) = (sum("sent_tokens"), sum("full_tokens"));
+    let turns = requests.iter()
+        .filter_map(|r| r["turn"].as_i64())
+        .collect::<std::collections::BTreeSet<_>>().len();
+    let analysis_tab = json!({
+        "policy_mode": policy_mode,
+        "requests_strip": {
+            "turns": turns,
+            "requests": requests.len(),
+            "requestsPerTurn": if turns > 0 {
+                json!((requests.len() as f64 / turns as f64 * 10.0).round() / 10.0)
+            } else { json!(null) },
+            "sentTokens": sent_tokens,
+            "fullTokens": full_tokens,
+            "savedTokens": (full_tokens - sent_tokens).max(0),
+            "savedPct": if full_tokens > 0 {
+                json!(((1.0 - sent_tokens as f64 / full_tokens as f64) * 1000.0).round() / 10.0)
+            } else { json!(null) },
+            "inputTokens": sum("input_tokens"),
+            "outputTokens": sum("output_tokens"),
+            "cacheReadTokens": sum("cache_read_tokens"),
+            "cacheWriteTokens": sum("cache_write_tokens"),
+        },
+        "overall": metrics["total"].clone(),
+        "byPolicy": metrics["byPolicy"].clone(),
+        "bySource": metrics["bySource"].clone(),
+    });
+
     println!("{}", json!({
         "ok": error.is_none(),
         "engine": true,
@@ -438,6 +487,7 @@ fn main() {
         "approvals_granted": approvals,
         "requests": requests,
         "policy_metrics": metrics,
+        "analysis_tab": analysis_tab,
         "tool_events": tool_calls,
         "events": events,
         "usage": completed_payload.as_ref().map(|d| d["usage"].clone()),
@@ -462,12 +512,20 @@ mod tests {
                 None => ("GET", String::new()),
             };
             write!(stream, "{method} {path} HTTP/1.1\r\nHost: {host}\r\n\
+                User-Agent: MyApp/1.0 (native-agent)\r\n\
                 Content-Type: application/json\r\nContent-Length: {}\r\n\
                 Connection: close\r\n\r\n{payload}", payload.len()).unwrap();
             let mut out = String::new();
             stream.read_to_string(&mut out).unwrap();
             out
         };
+        // No User-Agent -> 403, like a Cloudflare-fronted gateway.
+        let mut bare = std::net::TcpStream::connect(host).unwrap();
+        write!(bare, "GET /v1/models HTTP/1.1\r\nHost: {host}\r\n\
+            Connection: close\r\n\r\n").unwrap();
+        let mut bare_out = String::new();
+        bare.read_to_string(&mut bare_out).unwrap();
+        assert!(bare_out.contains("403"), "{bare_out}");
         let models = get("/v1/models", None);
         assert!(models.contains("mock/model"), "{models}");
         let chat = get("/v1/chat/completions",

@@ -361,6 +361,11 @@ pub fn redirect_allowed(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
         && !(previous.scheme() == "https" && next.scheme() == "http")
 }
 
+/// User-Agent sent on every provider HTTP request. Cloudflare-fronted
+/// OpenAI-compatible gateways (e.g. Litol) reject requests with no
+/// User-Agent (HTTP 403, error 1010); reqwest sends none by default.
+pub const PROVIDER_USER_AGENT: &str = "MyApp/1.0 (native-agent)";
+
 /// Redirect policy for every client that sends a provider key.
 pub fn credential_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {

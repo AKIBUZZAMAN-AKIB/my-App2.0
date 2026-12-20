@@ -1136,6 +1136,7 @@ async fn enrich_ovh_model_capabilities(
     // the source of truth for availability and function_calling metadata.
     let client = reqwest::Client::builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
+        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()
@@ -1242,6 +1243,7 @@ pub async fn list_models(
     })?;
     let client = reqwest::Client::builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
+        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()
