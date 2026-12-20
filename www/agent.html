@@ -7800,9 +7800,62 @@ const AGENT_PROVIDERS = [
   { id: 'kilo', label: 'Kilo', mark: 'K', needsKey: true },
   { id: 'pollinations', label: 'Pollinations', mark: 'P', needsKey: true },
   { id: 'aihorde', label: 'AI Horde', mark: 'AH', needsKey: true },
+  { id: 'custom', label: 'Custom provider', mark: 'C', needsKey: true },
   { id: 'webllm', label: 'WebLLM (on device)', mark: 'W', needsKey: false, local: true },
 ];
-const agentProvider = (id) => AGENT_PROVIDERS.find((p) => p.id === id) || AGENT_PROVIDERS[0];
+
+/**
+ * The one custom (OpenAI-compatible) provider slot. Only its name, base URL,
+ * model IDs and context window live in local storage; the API key goes to the
+ * engine's key store via setAuthKey('custom') and is never stored here.
+ */
+const CUSTOM_PROVIDER_KEY = 'nativekit.agent.custom-provider.v1';
+function customProviderSaved() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CUSTOM_PROVIDER_KEY) || 'null');
+    if (!v || typeof v !== 'object') return null;
+    const name = typeof v.name === 'string' ? v.name.trim().slice(0, 60) : '';
+    const models = Array.isArray(v.models)
+      ? [...new Set(v.models.filter((m) => typeof m === 'string' && m.trim()).map((m) => m.trim().slice(0, 200)))].slice(0, 50)
+      : [];
+    if (!name && !models.length) return null;
+    const baseUrl = typeof v.baseUrl === 'string' ? v.baseUrl.trim().slice(0, 2048) : '';
+    const contextWindow = Number.isInteger(v.contextWindow) && v.contextWindow >= 4096 && v.contextWindow <= 10000000 ? v.contextWindow : 0;
+    return { name: name || 'Custom provider', baseUrl, models, contextWindow };
+  } catch { return null; }
+}
+/** Validates a custom base URL the way the engine does; returns it without trailing slashes. */
+function validateCustomBaseUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) throw new Error('Enter the base URL, for example https://api.example.com/v1.');
+  if (/\s/.test(text)) throw new Error('The base URL can’t contain spaces.');
+  let url;
+  try { url = new URL(text); } catch { throw new Error('That base URL is not a valid URL. Use the full address, for example https://api.example.com/v1.'); }
+  if (url.username || url.password) throw new Error('The base URL must not contain a username or password. Put the key in the API key field instead.');
+  if (url.search || url.hash) throw new Error('The base URL must not contain a ?query or #fragment.');
+  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+  if (url.protocol === 'http:' && !local) throw new Error('Use an https:// base URL. http:// is only allowed for localhost.');
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('The base URL must start with https:// (or http:// for localhost).');
+  if (!url.hostname) throw new Error('The base URL needs a host name, for example https://api.example.com/v1.');
+  return text.replace(/\/+$/, '');
+}
+/** Model IDs from the form: comma or newline separated, at least one, no duplicates. */
+function parseCustomModels(raw) {
+  const models = [...new Set(String(raw || '').split(/[\n,]+/).map((m) => m.trim()).filter(Boolean))];
+  if (!models.length) throw new Error('Enter at least one model ID.');
+  if (models.length > 50) throw new Error('Enter at most 50 model IDs.');
+  const bad = models.find((m) => /\s/.test(m) || m.length > 200);
+  if (bad) throw new Error(`“${bad.slice(0, 60)}” is not a valid model ID. Model IDs can’t contain spaces.`);
+  return models;
+}
+
+/** The custom provider shows the name the user saved for it, everywhere. */
+const agentProvider = (id) => {
+  const p = AGENT_PROVIDERS.find((x) => x.id === id) || AGENT_PROVIDERS[0];
+  if (p.id !== 'custom') return p;
+  const saved = customProviderSaved();
+  return saved && saved.name !== p.label ? { ...p, label: saved.name } : p;
+};
 /** Providers that take a key through setAuthKey (everything but the router and WebLLM). */
 const KEY_PROVIDERS = AGENT_PROVIDERS.filter((p) => p.needsKey);
 
@@ -9021,7 +9074,8 @@ class Settings extends Emitter {
   orderedProviders() {
     const order = this.values.providerOrder || [];
     const rank = (p) => { const i = order.indexOf(p.id); return i < 0 ? order.length + AGENT_PROVIDERS.indexOf(p) : i; };
-    return [...AGENT_PROVIDERS].sort((a, b) => (a.needsKey && b.needsKey ? rank(a) - rank(b) : AGENT_PROVIDERS.indexOf(a) - AGENT_PROVIDERS.indexOf(b)));
+    // agentProvider() so the custom provider carries its saved name.
+    return [...AGENT_PROVIDERS].sort((a, b) => (a.needsKey && b.needsKey ? rank(a) - rank(b) : AGENT_PROVIDERS.indexOf(a) - AGENT_PROVIDERS.indexOf(b))).map((p) => agentProvider(p.id));
   }
 
   /** Key status for every key provider, from getAuthStatus. */
@@ -9043,10 +9097,22 @@ class Settings extends Emitter {
     this.emit('change', { models: true });
     return this.models[id];
   }
-  modelsFor(id) { return this.models[id] || (id === 'auto' ? FREE_ROUTES.map((r) => ({ id: r.model, name: r.label, isFree: true })) : []); }
+  modelsFor(id) {
+    if (id === 'custom') {
+      // The saved model IDs always show, even before (or without) a /models
+      // listing from the endpoint; a loaded listing only adds to them.
+      const loaded = new Map((this.models.custom || []).map((m) => [m.id, m]));
+      const saved = (customProviderSaved()?.models || []).map((mid) => loaded.get(mid) || { id: mid, name: mid });
+      const seen = new Set(saved.map((m) => m.id));
+      return [...saved, ...(this.models.custom || []).filter((m) => !seen.has(m.id))];
+    }
+    return this.models[id] || (id === 'auto' ? FREE_ROUTES.map((r) => ({ id: r.model, name: r.label, isFree: true })) : []);
+  }
   status(id) {
     const p = agentProvider(id);
     if (!bridge.available) return 'off';
+    // A saved custom provider is usable even with no key (local endpoints).
+    if (p.id === 'custom' && customProviderSaved()) return 'connected';
     if (!p.needsKey) return 'connected';
     const a = this.auth[id];
     if (a?.error) return 'error';
@@ -9057,6 +9123,10 @@ class Settings extends Emitter {
     if (!bridge.available) return 'App only';
     if (p.id === 'auto') return 'No key needed';
     if (p.local) return 'On device';
+    if (p.id === 'custom') {
+      if (!customProviderSaved()) return 'Not set up';
+      return this.auth[id]?.masked ? `Key ${this.auth[id].masked}` : this.auth[id]?.hasKey ? 'Key saved' : 'Saved, no key';
+    }
     switch (this.status(id)) {
       case 'connected': return this.auth[id]?.masked ? `Key ${this.auth[id].masked}` : 'Key saved';
       case 'error': return 'Status unknown';
@@ -12250,6 +12320,7 @@ class App {
       return n;
     };
     const openDetail = (id) => { detail = id; show('providers'); panel.querySelector('.provider-back')?.focus(); };
+    const closeDetail = (id) => { detail = null; show('providers'); panel.querySelector(`[data-id="${id}"] .provider-row-main`)?.focus(); };
 
     /* ----- Providers ----- */
     const providerRow = (p, sortable) => {
@@ -12273,7 +12344,7 @@ class App {
         h('ul', { class: 'provider-list', role: 'list' }, providerRow(route, false))));
       const labelId = `pg-keys-${uid(4)}`;
       const ul = h('ul', { class: 'provider-list', role: 'list', 'aria-labelledby': labelId });
-      const ids = () => settings.orderedProviders().filter((p) => p.needsKey).map((p) => p.id);
+      const ids = () => settings.orderedProviders().filter((p) => p.needsKey && p.id !== 'custom').map((p) => p.id);
       const render = () => ul.replaceChildren(...ids().map((id) => providerRow(agentProvider(id), true)));
       render();
       makeSortable(ul, {
@@ -12286,6 +12357,18 @@ class App {
         },
       });
       out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label', id: labelId }, 'With your API key'), ul));
+      // The one custom slot: an add row until saved, then its saved name.
+      const savedCustom = customProviderSaved();
+      out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label' }, 'Custom'),
+        h('ul', { class: 'provider-list', role: 'list' }, savedCustom ? providerRow(agentProvider('custom'), false)
+          : h('li', { class: 'provider-row', 'data-id': 'custom' },
+            h('span', { class: 'drag-handle is-placeholder', 'aria-hidden': 'true' }),
+            h('button', { type: 'button', class: 'provider-row-main', 'aria-label': 'Add custom provider', onclick: () => openDetail('custom') },
+              h('span', { class: 'provider-mark', 'aria-hidden': 'true' }, icon('plus')),
+              h('span', { class: 'provider-text' },
+                h('span', { class: 'provider-name' }, h('span', { class: 'truncate' }, 'Add custom provider')),
+                h('span', { class: 'provider-sub truncate' }, 'Any OpenAI-compatible endpoint')),
+              icon('chevron-right', 'chevron-end'))))));
       out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label' }, 'On device'),
         h('ul', { class: 'provider-list', role: 'list' }, providerRow(agentProvider('webllm'), false))));
       return h('div', { class: 'settings-section' }, out);
@@ -12300,9 +12383,11 @@ class App {
         panel.querySelector(`[data-id="${id}"] .provider-row-main`)?.focus();
       } }, icon('chevron-left'), 'All providers');
       const headStatus = h('span', { class: 'provider-sub' });
-      const useBtn = h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { settings.set({ provider: id, model: id === settings.get('provider') ? settings.get('model') : '' }); sync(); } });
+      const useBtn = h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { settings.set({ provider: id, model: id === settings.get('provider') ? settings.get('model') : id === 'custom' ? (customProviderSaved()?.models[0] || '') : '' }); sync(); } });
       const sync = () => {
         const active = settings.get('provider') === id;
+        // An unsaved custom provider can't be used yet; Save switches to it.
+        useBtn.hidden = id === 'custom' && !customProviderSaved();
         useBtn.className = `btn btn-sm ${active ? 'btn-outline' : 'btn-default'}`;
         useBtn.disabled = active;
         useBtn.replaceChildren(...(active ? [icon('check'), 'In use'] : ['Use']));
@@ -12350,6 +12435,163 @@ class App {
 
       if (p.local) {
         out.push(note('WebLLM runs a model on the phone itself. The app does not offer a key or a model list for it, so there is nothing to set here.'));
+        return h('div', { class: 'settings-section' }, out);
+      }
+
+      if (p.id === 'custom') {
+        // One custom OpenAI-compatible slot. Name/models/window are kept in
+        // local storage; the base URL, default model and windows go to the
+        // engine runtime config, and the key to its key store.
+        const saved = customProviderSaved();
+        const auth = settings.auth.custom || {};
+        const nameInput = h('input', { class: 'input', type: 'text', placeholder: 'e.g. My provider', autocomplete: 'off', maxlength: '60', value: saved?.name || '' });
+        const urlInput = h('input', { class: 'input', type: 'url', inputmode: 'url', placeholder: 'https://api.example.com/v1', autocomplete: 'off', spellcheck: false, value: saved?.baseUrl || '' });
+        const keyInput = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: false, placeholder: auth.hasKey ? `Saved: ${auth.masked || '••••'}` : 'Paste your API key' });
+        const showKey = iconButton('Show key', icon('eye'), () => { keyInput.type = keyInput.type === 'password' ? 'text' : 'password'; });
+        const modelsInput = h('textarea', { class: 'textarea', rows: '3', placeholder: 'model-id-1\nmodel-id-2', autocomplete: 'off', spellcheck: false, value: (saved?.models || []).join('\n') });
+        const windowInput = numberInput(saved?.contextWindow || '', { min: '4096', max: '10000000', step: '1', 'data-label': 'Context window', placeholder: 'Optional, e.g. 128000' });
+        const result = h('p', { class: 'settings-note', role: 'status', hidden: true });
+        const showResult = (text, type = 'info') => {
+          result.hidden = false;
+          result.dataset.type = type;
+          result.replaceChildren(icon(type === 'error' ? 'circle-exclamation-point' : type === 'success' ? 'check' : 'info'), h('span', null, text));
+        };
+        // What "saved" currently means, for the test button's dirty check.
+        // The runtime-config prefill below moves the baseline with it.
+        const baseline = { name: nameInput.value.trim(), url: urlInput.value.trim(), models: modelsInput.value, window: windowInput.value };
+        const isDirty = () => !!keyInput.value.trim()
+          || nameInput.value.trim() !== baseline.name
+          || urlInput.value.trim().replace(/\/+$/, '') !== baseline.url.replace(/\/+$/, '')
+          || modelsInput.value.split(/[\n,]+/).map((m) => m.trim()).filter(Boolean).join('\n')
+            !== baseline.models.split(/[\n,]+/).map((m) => m.trim()).filter(Boolean).join('\n')
+          || windowInput.value !== baseline.window;
+        // Prefill anything local storage doesn't have from the engine config
+        // (base URL / default model / context window), without overwriting typing.
+        bridge.getRuntimeConfig().then((cfg) => {
+          const url = cfg?.providerBaseUrls?.custom;
+          if (typeof url === 'string' && url && urlInput.value === baseline.url) { urlInput.value = url; baseline.url = url; }
+          const def = cfg?.defaultModels?.custom;
+          if (typeof def === 'string' && def && !modelsInput.value.trim()) { modelsInput.value = def; baseline.models = def; }
+          const windows = cfg?.providerModelContextWindows?.custom;
+          const win = windows && typeof windows === 'object' ? (windows[saved?.models?.[0]] ?? Object.values(windows)[0]) : 0;
+          if (Number.isInteger(win) && win >= 4096 && win <= 10000000 && windowInput.value === baseline.window) { windowInput.value = String(win); baseline.window = String(win); }
+        }).catch(() => { /* local prefill already shown */ });
+
+        const fail = (input, message) => { input.setAttribute('aria-invalid', 'true'); showResult(message, 'error'); input.focus(); };
+        const saveBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: async () => {
+          [nameInput, urlInput, keyInput, modelsInput, windowInput].forEach((i) => i.removeAttribute('aria-invalid'));
+          const name = nameInput.value.trim();
+          if (!name) { fail(nameInput, 'Give the provider a name.'); return; }
+          let url; let models; let contextWindow;
+          try { url = validateCustomBaseUrl(urlInput.value); } catch (e) { fail(urlInput, e.message); return; }
+          try { models = parseCustomModels(modelsInput.value); } catch (e) { fail(modelsInput, e.message); return; }
+          try { contextWindow = readNumber(windowInput); } catch (e) { fail(windowInput, e.message); return; }
+          if (contextWindow !== undefined && !Number.isInteger(contextWindow)) { fail(windowInput, 'Context window must be a whole number of tokens.'); return; }
+          const key = keyInput.value.trim();
+          if (key && /\s/.test(key)) { fail(keyInput, 'An API key can’t contain spaces.'); return; }
+          saveBtn.disabled = true; testBtn.disabled = true; if (deleteBtn) deleteBtn.disabled = true;
+          try {
+            if (key) await bridge.setAuthKey(key, 'custom');
+            await bridge.setRuntimeConfig({
+              providerBaseUrls: { custom: url },
+              defaultModels: { custom: models[0] },
+              // null clears windows saved earlier when the field is emptied.
+              providerModelContextWindows: { custom: contextWindow ? Object.fromEntries(models.map((m) => [m, contextWindow])) : null },
+              defaultProvider: 'custom',
+            });
+          } catch (e) {
+            saveBtn.disabled = false; testBtn.disabled = false; if (deleteBtn) deleteBtn.disabled = false;
+            showResult(errorText(e), 'error');
+            toast(errorText(e), { type: 'error' });
+            return;
+          }
+          keyInput.value = '';
+          try {
+            localStorage.setItem(CUSTOM_PROVIDER_KEY, JSON.stringify({ name, baseUrl: url, models, ...(contextWindow ? { contextWindow } : {}) }));
+          } catch { /* name/models still live in the engine config */ }
+          settings.set({ provider: 'custom', model: models[0] });
+          await settings.refreshFromNative();
+          toast(`${name} saved.`, { type: 'success' });
+          openDetail('custom'); // re-render prefilled, with the saved name and Delete
+        } }, icon('check'), saved ? 'Save changes' : 'Save provider');
+        const testBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async () => {
+          if (!saved) { showResult('Save the provider first, then test the connection.', 'error'); saveBtn.focus(); return; }
+          if (isDirty()) { showResult('You have unsaved changes. Save first, then test the connection.', 'error'); saveBtn.focus(); return; }
+          testBtn.disabled = true; saveBtn.disabled = true;
+          showResult('Testing the connection…');
+          try {
+            const list = await bridge.getModels('custom');
+            const models = (Array.isArray(list) ? list : []).filter((m) => m && m.id);
+            settings.models.custom = models;
+            renderModelChips();
+            showResult(models.length
+              ? `Connected. The endpoint listed ${models.length} model${models.length === 1 ? '' : 's'}: ${models.slice(0, 5).map((m) => m.id).join(', ')}${models.length > 5 ? ', …' : ''}`
+              : 'Connected, but the endpoint listed no models. Your saved model IDs will still be used.', 'success');
+          } catch (e) {
+            showResult(`Could not connect: ${errorText(e)}`, 'error');
+          }
+          testBtn.disabled = false; saveBtn.disabled = false;
+        } }, icon('plug'), 'Test connection');
+        const deleteBtn = saved ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => confirmDialog({
+          title: `Delete ${saved.name}?`,
+          description: 'This removes the custom provider, its API key and its model settings from this app. Your chats are not deleted.',
+          confirmLabel: 'Delete provider', destructive: true,
+          onConfirm: async () => {
+            const wasActive = settings.get('provider') === 'custom';
+            let failure = null;
+            try {
+              await bridge.setRuntimeConfig({
+                providerBaseUrls: { custom: null },
+                defaultModels: { custom: null },
+                providerModelContextWindows: { custom: null },
+                ...(wasActive ? { defaultProvider: 'auto' } : {}),
+              });
+            } catch (e) { failure = e; }
+            try { await bridge.deleteAuth('custom'); } catch (e) { failure = failure || e; }
+            try { localStorage.removeItem(CUSTOM_PROVIDER_KEY); } catch { /* storage blocked */ }
+            delete settings.models.custom;
+            if (wasActive) settings.set({ provider: 'auto', model: '' });
+            await settings.refreshFromNative();
+            if (failure) toast(errorText(failure), { type: 'error' });
+            else toast('Custom provider deleted.', { type: 'success' });
+            closeDetail('custom');
+          },
+        }) }, icon('trash'), 'Delete provider') : null;
+
+        // Saved (and, after a test, endpoint-listed) models, tap to use.
+        const modelChips = h('div', { class: 'model-choice-list' });
+        const renderModelChips = () => {
+          const models = settings.modelsFor('custom');
+          modelChips.replaceChildren(...models.map((m) => {
+            const selected = settings.get('provider') === 'custom' && settings.get('model') === m.id;
+            return h('button', { type: 'button', class: 'model-choice', 'aria-pressed': String(selected), onclick: () => {
+              settings.set({ provider: 'custom', model: m.id }); sync(); renderModelChips();
+              toast(`${agentProvider('custom').label} · ${m.id} selected.`, { type: 'success' });
+            } },
+            h('span', { class: 'truncate' }, m.id),
+            saved?.models.includes(m.id) && saved.contextWindow ? h('span', { class: 'chip chip-muted chip-window', title: `${saved.contextWindow.toLocaleString('en-US')} token window` }, `${Math.round(saved.contextWindow / 1000)}k`) : null,
+            selected && icon('check'));
+          }));
+        };
+
+        out.push(h('p', { class: 'field-hint' }, saved
+          ? 'This is your one custom provider. Edit it and save to replace it, or delete it to add a different one.'
+          : 'Connect any OpenAI-compatible endpoint — a hosted API or a local server such as LM Studio or Ollama. You can save one custom provider.'));
+        out.push(field('Provider name', nameInput, 'Shown in the provider list and model picker.'));
+        out.push(field('Base URL', urlInput, 'The API root, usually ending in /v1. https:// only, except http://localhost for a local server.'));
+        out.push(field('API key', h('div', { class: 'input-group' }, keyInput, showKey),
+          auth.hasKey ? 'A key is saved. Leave this empty to keep it, or paste a new one to replace it. The page never reads it back.'
+            : 'Leave empty if the endpoint needs no key. Saved by the app in its key store, never in this page.', keyInput));
+        out.push(field('Model ID(s)', modelsInput, 'One per line, or separated by commas. The first one is used after saving.'));
+        out.push(field('Context window (tokens)', windowInput, 'Optional, 4096 to 10000000. How much text the model can hold; applied to every model ID above. Leave empty if you don’t know.'));
+        out.push(result);
+        out.push(h('div', { class: 'row-actions' }, saveBtn, testBtn, deleteBtn));
+        if (saved) {
+          renderModelChips();
+          out.push(h('div', { class: 'divider' }));
+          out.push(h('div', { class: 'field' }, h('p', { class: 'field-label' }, 'Models'), modelChips,
+            h('p', { class: 'field-hint' }, 'Tap a model to use it. Test connection adds any models the endpoint lists.')));
+        }
         return h('div', { class: 'settings-section' }, out);
       }
 
@@ -17763,7 +18005,8 @@ const Vault = (() => {
       return h('section', { class: 'sa-section', 'aria-label': 'Provider keys' },
         h('h4', null, 'AI provider keys'),
         h('p', { class: 'field-hint' }, 'Kept by the app engine. It only ever shows the masked key, so these can be replaced or removed but not copied.'),
-        h('ul', { class: 'vault-list' }, ...KEY_PROVIDERS.map((p) => {
+        // The custom provider appears once it is set up in Settings, under its saved name.
+        h('ul', { class: 'vault-list' }, ...KEY_PROVIDERS.filter((p) => p.id !== 'custom' || customProviderSaved()).map((p) => agentProvider(p.id)).map((p) => {
           const a = auth[p.id] || {};
           return row({
             kind: 'provider', title: p.label, sub: a.error ? `Couldn\u2019t check: ${redactSecrets(a.error, 80)}` : a.hasKey ? 'Key saved' : 'No key', value: a.hasKey ? (a.masked || mask()) : '',
@@ -33993,7 +34236,7 @@ const SubagentModelPicker = (() => {
   const appOf = () => (typeof window !== 'undefined' ? window.__app : null);
   const settingsOf = () => appOf()?.settings || null;
   const provOf = (id) => (typeof AGENT_PROVIDERS !== 'undefined' ? AGENT_PROVIDERS.find((p) => p.id === id) : null) || null;
-  const provLabel = (id) => provOf(id)?.label || id;
+  const provLabel = (id) => (provOf(id) && typeof agentProvider === 'function' ? agentProvider(id).label : provOf(id)?.label) || id;
   /** The main agent's provider and model (what "Default" means). */
   function mainChoice() {
     const s = settingsOf();
@@ -34098,7 +34341,8 @@ const SubagentModelPicker = (() => {
       const children = [];
       if (hit(q, 'default', 'main agent', provLabel(main.provider))) children.push(group('Default', null, null, opt({ label: 'Default', sub: `Same as the main agent \u00b7 ${provLabel(main.provider)}`, checked: !cur, onSelect: () => pick('') }, close)));
       const ready = all.filter((p) => !p.local && usable(p.id) && hit(q, p.id, p.label));
-      const keyless = all.filter((p) => !p.local && !usable(p.id) && hit(q, p.id, p.label));
+      // An unsaved custom provider needs the Settings form, not just a key.
+      const keyless = all.filter((p) => !p.local && !usable(p.id) && !(p.id === 'custom' && !(typeof customProviderSaved === 'function' && customProviderSaved())) && hit(q, p.id, p.label));
       if (ready.length) children.push(group('Ready to use', null, null, ...ready.map((p) => opt({ label: p.label, sub: p.id === 'auto' ? 'Free models only, no key' : `${p.id} \u00b7 key connected`, checked: cur === p.id, attrs: { 'data-provider': p.id }, onSelect: () => pick(p.id) }, close))));
       if (cur && !provOf(cur) && hit(q, cur)) children.push(group('Saved value', null, null, opt({ label: cur, sub: 'Custom provider id', checked: true, onSelect: () => pick(cur) }, close)));
       if (keyless.length) children.push(group('Needs an API key', null, null, ...keyless.map((p) => opt({ label: p.label, sub: 'Add its key in Settings \u203a Providers', checked: cur === p.id, disabled: true, attrs: { 'data-provider': p.id } }, () => {})),
