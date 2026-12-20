@@ -5,7 +5,9 @@ edition = "2021"
 publish = false
 
 [lib]
-crate-type = ["cdylib", "staticlib"]
+# rlib lets the in-crate `agent-bench` binary link the engine headlessly;
+# mobile builds still select cdylib/staticlib explicitly.
+crate-type = ["cdylib", "staticlib", "rlib"]
 name = "native_agent_ffi"
 
 [[bin]]
