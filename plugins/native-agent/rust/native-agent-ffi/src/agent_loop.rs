@@ -4806,7 +4806,8 @@ fn resolved_model_id(provider: &str, model: &str) -> Option<String> {
     // Provider responses can legitimately omit the `:free` suffix for a model
     // selected by a verified virtual free router. Free eligibility is checked
     // against the live catalog before such an ID is persisted or pinned.
-    if !matches!(provider, "kilo" | "openrouter") && model.contains('/') {
+    // Custom OpenAI-compatible endpoints commonly use vendor/model ids too.
+    if !matches!(provider, "kilo" | "openrouter" | "custom") && model.contains('/') {
         return None;
     }
     Some(model.to_string())
@@ -5747,6 +5748,11 @@ mod context_budget_tests {
             Some("gpt-example")
         );
         assert!(resolved_model_id("openai", "vendor/model").is_none());
+        // A custom endpoint may report vendor/model ids; they are its own ids.
+        assert_eq!(
+            resolved_model_id("custom", "vendor/model").as_deref(),
+            Some("vendor/model")
+        );
         let free_catalog_info = provider_catalog::ModelContextInfo {
             context_length: Some(1_000_000),
             max_output_tokens: Some(65_536),

@@ -69,7 +69,7 @@ pub struct ProviderSpec {
     pub default_model: Option<&'static str>,
 }
 
-const PROVIDERS: [ProviderSpec; 11] = [
+const PROVIDERS: [ProviderSpec; 12] = [
     ProviderSpec {
         id: "anthropic",
         name: "Anthropic",
@@ -201,6 +201,24 @@ const PROVIDERS: [ProviderSpec; 11] = [
         default_model: None,
     },
     ProviderSpec {
+        // User-configured OpenAI-compatible endpoint (own gateway, proxy, or
+        // self-hosted server). There is no built-in base URL: the endpoint
+        // must come from `providerBaseUrls.custom` (or openclaw.json), and
+        // `resolved_base_url` returns that override before the empty
+        // built-in URL is consulted, so an unconfigured custom provider
+        // resolves to no endpoint instead of a wrong default.
+        id: "custom",
+        name: "Custom",
+        base_url: "",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: None,
+    },
+    ProviderSpec {
         id: "webllm",
         name: "WebLLM (local WebGPU)",
         base_url: "",
@@ -226,6 +244,7 @@ pub fn provider_ids() -> &'static [&'static str] {
         "opencode_zen",
         "kilo",
         "pollinations",
+        "custom",
         "webllm",
     ]
 }
@@ -238,7 +257,7 @@ pub fn protocol_supported_for_provider(provider: &str, protocol: ProviderProtoco
             ProviderProtocol::OpenAiChatCompletions | ProviderProtocol::OpenAiResponses
         ),
         "gemini" => protocol == ProviderProtocol::GeminiGenerateContent,
-        "openrouter" | "aihorde" | "llm7" | "kilo" | "pollinations" => {
+        "openrouter" | "aihorde" | "llm7" | "kilo" | "pollinations" | "custom" => {
             protocol == ProviderProtocol::OpenAiChatCompletions
         }
         "ovhcloud" => matches!(
@@ -414,6 +433,15 @@ pub fn tool_capability(
     };
     if spec.tools_supported_by_api == Some(false) {
         return (Some(false), "provider_api_schema");
+    }
+    if provider == "custom" {
+        // The endpoint is the user's own OpenAI-compatible server, chosen and
+        // configured by them; its /models catalog usually reports no tool
+        // metadata, so "unknown" would make every custom route unusable for
+        // tool turns. Assume the OpenAI tools field works — an explicit
+        // per-model `providerToolCapabilities.custom` entry above still wins,
+        // so a model known not to support tools can be marked false.
+        return (Some(true), "user_configured_endpoint");
     }
     let id = model
         .rsplit('/')
@@ -1524,6 +1552,117 @@ mod tests {
         assert_eq!(
             models_url("pollinations", spec.base_url, spec).as_deref(),
             Some("https://gen.pollinations.ai/v1/models")
+        );
+    }
+
+    #[test]
+    fn custom_provider_is_a_user_configured_openai_compatible_endpoint() {
+        let spec = provider_spec("custom").unwrap();
+        assert_eq!(spec.name, "Custom");
+        assert_eq!(spec.base_url, "");
+        assert_eq!(
+            spec.default_protocol,
+            ProviderProtocol::OpenAiChatCompletions
+        );
+        assert_eq!(spec.auth_scheme, AuthScheme::Bearer);
+        assert!(spec.chat_requires_auth);
+        assert!(spec.models_require_auth);
+        assert_eq!(spec.models_path, Some("models"));
+        assert_eq!(spec.tools_supported_by_api, Some(true));
+        assert_eq!(spec.default_model, None);
+        assert_eq!(default_model("custom"), None);
+        assert!(provider_ids().contains(&"custom"));
+        // Every registered spec is reachable through provider_ids().
+        assert_eq!(provider_ids().len(), PROVIDERS.len());
+        for id in provider_ids() {
+            assert!(provider_spec(id).is_some(), "missing spec for {id}");
+        }
+
+        assert!(protocol_supported_for_provider(
+            "custom",
+            ProviderProtocol::OpenAiChatCompletions
+        ));
+        for other in [
+            ProviderProtocol::AnthropicMessages,
+            ProviderProtocol::OpenAiResponses,
+            ProviderProtocol::GeminiGenerateContent,
+            ProviderProtocol::WebLlmChatCompletions,
+        ] {
+            assert!(!protocol_supported_for_provider("custom", other));
+        }
+
+        let runtime = AgentRuntimeConfig::default();
+        assert_eq!(
+            protocol_for_model("custom", "vendor/model", &runtime),
+            Some(ProviderProtocol::OpenAiChatCompletions)
+        );
+        // No built-in endpoint and no override: no base URL, never a guess.
+        assert_eq!(resolved_base_url("custom", &runtime, "/nonexistent/ws"), None);
+        // The providerBaseUrls.custom override is returned before the empty
+        // built-in URL is consulted.
+        let mut configured = runtime.clone();
+        configured.provider_base_urls.insert(
+            "custom".into(),
+            "https://gateway.example/v1/".into(),
+        );
+        assert_eq!(
+            resolved_base_url("custom", &configured, "/nonexistent/ws").as_deref(),
+            Some("https://gateway.example/v1")
+        );
+        assert_eq!(
+            models_url("custom", "https://gateway.example/v1", spec).as_deref(),
+            Some("https://gateway.example/v1/models")
+        );
+
+        // Tool calling is assumed for the user's own endpoint, but an
+        // explicit per-model false still wins.
+        assert_eq!(
+            tool_capability("custom", "vendor/model", &runtime),
+            (Some(true), "user_configured_endpoint")
+        );
+        let mut no_tools = runtime.clone();
+        no_tools
+            .provider_tool_capabilities
+            .entry("custom".into())
+            .or_default()
+            .insert("vendor/model".into(), false);
+        assert_eq!(
+            tool_capability("custom", "vendor/model", &no_tools).0,
+            Some(false)
+        );
+        assert!(model_auth_required("custom", "vendor/model", &runtime));
+        // Custom is never a verified free route, whatever the model id says.
+        assert!(!is_verified_free_route("custom", "vendor/model:free"));
+        assert!(!is_verified_free_route("custom", "openrouter/free"));
+
+        // A plain OpenAI-shaped /models catalog parses, with the explicit
+        // context window available when the catalog reports none.
+        let catalog = serde_json::json!({"data":[
+            {"id":"vendor/model","context_length":131072},
+            {"id":"plain-model"}
+        ]});
+        let models = parse_model_catalog("custom", &catalog, &runtime);
+        assert_eq!(models.len(), 2);
+        let vendor = models.iter().find(|m| m.id == "vendor/model").unwrap();
+        assert_eq!(vendor.context_length, Some(131_072));
+        assert_eq!(vendor.tool_calling, Some(true));
+        assert_eq!(vendor.auth_required, Some(true));
+        assert_eq!(vendor.is_free, None);
+        assert_eq!(
+            vendor.protocol,
+            Some(ProviderProtocol::OpenAiChatCompletions)
+        );
+        let plain = models.iter().find(|m| m.id == "plain-model").unwrap();
+        assert_eq!(plain.context_length, None);
+        let mut with_window = runtime.clone();
+        with_window
+            .provider_model_context_windows
+            .entry("custom".into())
+            .or_default()
+            .insert("plain-model".into(), 65_536);
+        assert_eq!(
+            explicit_context_window("custom", "plain-model", &with_window),
+            Some(65_536)
         );
     }
 

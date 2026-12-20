@@ -34,7 +34,7 @@ export interface InitConfig {
     /** Path to auth-profiles.json (`files://agent/...`, see dbPath) */
     authProfilesPath: string;
 }
-export type AgentProvider = 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ovhcloud' | 'aihorde' | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'webllm';
+export type AgentProvider = 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ovhcloud' | 'aihorde' | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'custom' | 'webllm';
 export type AgentProviderChoice = AgentProvider | 'auto';
 export type AgentProviderProtocol = 'anthropic_messages' | 'openai_chat_completions' | 'openai_responses' | 'gemini_generate_content' | 'webllm_chat_completions';
 export interface AgentAutoRoutingConfig {
@@ -81,16 +81,23 @@ export interface AgentRuntimeConfig {
     providerModelAuthRequirements: Partial<Record<AgentProvider, Record<string, boolean>>>;
     /** Live per-model streaming support; absent means use the provider/API default. */
     providerModelStreamingCapabilities: Partial<Record<AgentProvider, Record<string, boolean>>>;
+    /**
+     * Explicit user-supplied context window (tokens) per provider/model, for
+     * custom OpenAI-compatible endpoints whose catalog reports no context
+     * length. Absent = catalog/unknown; never inferred by the engine.
+     */
+    providerModelContextWindows?: Partial<Record<AgentProvider, Record<string, number>>>;
     autoRouting: AgentAutoRoutingConfig;
 }
 /** Partial updates merge into persisted settings; null clears provider-model or endpoint overrides. */
-export type AgentRuntimeConfigPatch = Partial<Omit<AgentRuntimeConfig, 'providerBaseUrls' | 'defaultModels' | 'providerModelProtocols' | 'providerToolCapabilities' | 'providerModelAuthRequirements' | 'providerModelStreamingCapabilities'>> & {
+export type AgentRuntimeConfigPatch = Partial<Omit<AgentRuntimeConfig, 'providerBaseUrls' | 'defaultModels' | 'providerModelProtocols' | 'providerToolCapabilities' | 'providerModelAuthRequirements' | 'providerModelStreamingCapabilities' | 'providerModelContextWindows'>> & {
     defaultModels?: Partial<Record<AgentProvider, string | null>> | null;
     providerBaseUrls?: Partial<Record<AgentProvider, string | null>> | null;
     providerModelProtocols?: Partial<Record<AgentProvider, Record<string, AgentProviderProtocol | null> | null>> | null;
     providerToolCapabilities?: Partial<Record<AgentProvider, Record<string, boolean | null> | null>> | null;
     providerModelAuthRequirements?: Partial<Record<AgentProvider, Record<string, boolean | null> | null>> | null;
     providerModelStreamingCapabilities?: Partial<Record<AgentProvider, Record<string, boolean | null> | null>> | null;
+    providerModelContextWindows?: Partial<Record<AgentProvider, Record<string, number | null> | null>> | null;
 };
 /**
  * Tool approval policy understood by the engine.

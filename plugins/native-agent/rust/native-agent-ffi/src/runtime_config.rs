@@ -507,13 +507,66 @@ mod tests {
         );
 
         let mut config = AgentRuntimeConfig::default();
-        config.default_provider = "custom".into();
+        config.default_provider = "unlisted-provider".into();
         assert!(config.validate().is_err());
 
         let mut config = AgentRuntimeConfig::default();
         config
             .default_models
-            .insert("custom".into(), "model".into());
+            .insert("unlisted-provider".into(), "model".into());
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn custom_provider_accepts_https_endpoint_and_context_window() {
+        let mut config = AgentRuntimeConfig::default();
+        config.default_provider = "custom".into();
+        config
+            .default_models
+            .insert("custom".into(), "vendor/model".into());
+        config.provider_base_urls.insert(
+            "custom".into(),
+            "https://gateway.example/v1".into(),
+        );
+        config
+            .provider_model_context_windows
+            .entry("custom".into())
+            .or_default()
+            .insert("vendor/model".into(), 131_072);
+        config
+            .provider_model_protocols
+            .entry("custom".into())
+            .or_default()
+            .insert(
+                "vendor/model".into(),
+                crate::provider_catalog::ProviderProtocol::OpenAiChatCompletions,
+            );
+        assert!(config.clone().validate().is_ok());
+
+        // A local http endpoint (Ollama-style) is allowed for custom too.
+        config
+            .provider_base_urls
+            .insert("custom".into(), "http://localhost:11434/v1".into());
+        assert!(config.clone().validate().is_ok());
+
+        // Public http would send the custom key in cleartext: rejected.
+        config
+            .provider_base_urls
+            .insert("custom".into(), "http://gateway.example/v1".into());
+        assert!(config.clone().validate().is_err());
+
+        // Only the OpenAI Chat Completions protocol is compatible.
+        config
+            .provider_base_urls
+            .insert("custom".into(), "https://gateway.example/v1".into());
+        config
+            .provider_model_protocols
+            .entry("custom".into())
+            .or_default()
+            .insert(
+                "vendor/model".into(),
+                crate::provider_catalog::ProviderProtocol::OpenAiResponses,
+            );
         assert!(config.validate().is_err());
     }
 

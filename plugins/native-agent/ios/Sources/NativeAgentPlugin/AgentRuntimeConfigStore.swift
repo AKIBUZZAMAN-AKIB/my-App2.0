@@ -10,7 +10,7 @@ enum AgentRuntimeConfigStore {
     private static let maxConfigBytes = 32 * 1024
     private static let providers: Set<String> = [
         "anthropic", "openai", "gemini", "openrouter", "ovhcloud", "aihorde",
-        "llm7", "opencode_zen", "kilo", "pollinations", "webllm",
+        "llm7", "opencode_zen", "kilo", "pollinations", "custom", "webllm",
     ]
     // `auto` is deliberately a free-only router: Kilo's live Free router runs
     // first, then OpenRouter's live Free Models Router.
@@ -314,7 +314,7 @@ enum AgentRuntimeConfigStore {
         case "anthropic": return protocolName == "anthropic_messages"
         case "openai": return ["openai_chat_completions", "openai_responses"].contains(protocolName)
         case "gemini": return protocolName == "gemini_generate_content"
-        case "openrouter", "aihorde", "llm7", "kilo", "pollinations": return protocolName == "openai_chat_completions"
+        case "openrouter", "aihorde", "llm7", "kilo", "pollinations", "custom": return protocolName == "openai_chat_completions"
         case "ovhcloud": return ["openai_chat_completions", "openai_responses"].contains(protocolName)
         case "opencode_zen": return ["anthropic_messages", "openai_chat_completions", "openai_responses", "gemini_generate_content"].contains(protocolName)
         case "webllm": return protocolName == "webllm_chat_completions"

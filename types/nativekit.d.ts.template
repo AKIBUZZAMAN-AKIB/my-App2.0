@@ -61,7 +61,7 @@ interface NativeKitAgentConfig {
 
 type NativeKitAgentProvider =
   | 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ovhcloud' | 'aihorde'
-  | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'webllm';
+  | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'custom' | 'webllm';
 type NativeKitAgentProviderChoice = NativeKitAgentProvider | 'auto';
 type NativeKitAgentProviderProtocol =
   | 'anthropic_messages' | 'openai_chat_completions' | 'openai_responses'
