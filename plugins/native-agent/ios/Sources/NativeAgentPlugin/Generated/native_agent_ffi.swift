@@ -2109,10 +2109,17 @@ public struct TokenUsage {
 
     /// Default memberwise initializers are never public by default, so we
     /// declare one manually.
-    public init(
-        inputTokens: UInt32, outputTokens: UInt32, totalTokens: UInt32,
-        cacheReadTokens: UInt32, cacheWriteTokens: UInt32
-    ) {
+    public init(inputTokens: UInt32, outputTokens: UInt32, totalTokens: UInt32,
+                /*
+                    * Prompt tokens served from the provider's cache (0 when unreported).
+                    * `serde(default)` so usage JSON written before this field existed
+                    * still deserializes.
+                    */ cacheReadTokens: UInt32,
+                /*
+                    * Prompt tokens written into the provider's cache (0 when unreported;
+                    * OpenAI-style APIs usually do not report writes).
+                    */ cacheWriteTokens: UInt32)
+    {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.totalTokens = totalTokens
