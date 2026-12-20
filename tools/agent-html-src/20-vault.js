@@ -167,7 +167,8 @@ const Vault = (() => {
       return h('section', { class: 'sa-section', 'aria-label': 'Provider keys' },
         h('h4', null, 'AI provider keys'),
         h('p', { class: 'field-hint' }, 'Kept by the app engine. It only ever shows the masked key, so these can be replaced or removed but not copied.'),
-        h('ul', { class: 'vault-list' }, ...KEY_PROVIDERS.map((p) => {
+        // The custom provider appears once it is set up in Settings, under its saved name.
+        h('ul', { class: 'vault-list' }, ...KEY_PROVIDERS.filter((p) => p.id !== 'custom' || customProviderSaved()).map((p) => agentProvider(p.id)).map((p) => {
           const a = auth[p.id] || {};
           return row({
             kind: 'provider', title: p.label, sub: a.error ? `Couldn\u2019t check: ${redactSecrets(a.error, 80)}` : a.hasKey ? 'Key saved' : 'No key', value: a.hasKey ? (a.masked || mask()) : '',
