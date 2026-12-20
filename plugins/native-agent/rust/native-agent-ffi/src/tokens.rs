@@ -393,9 +393,8 @@ pub async fn count_with_provider(
     api_key: &str,
     input: &CountInput,
 ) -> Result<Option<u64>, String> {
-    let client = reqwest::Client::builder()
+    let client = crate::runtime_config::provider_client_builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;

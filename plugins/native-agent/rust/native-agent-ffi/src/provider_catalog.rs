@@ -1134,9 +1134,8 @@ async fn enrich_ovh_model_capabilities(
     // OVHcloud's OpenAI-compatible /v1/models endpoint carries exact model
     // IDs but not tool-capability flags. Their separate public Catalog API is
     // the source of truth for availability and function_calling metadata.
-    let client = reqwest::Client::builder()
+    let client = crate::runtime_config::provider_client_builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()
@@ -1241,9 +1240,8 @@ pub async fn list_models(
     let url = models_url(provider, &base, spec).ok_or_else(|| NativeAgentError::Agent {
         msg: format!("{} does not expose a remote model catalog", spec.name),
     })?;
-    let client = reqwest::Client::builder()
+    let client = crate::runtime_config::provider_client_builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
         .build()

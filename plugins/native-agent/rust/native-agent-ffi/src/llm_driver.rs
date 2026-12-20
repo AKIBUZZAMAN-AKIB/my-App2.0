@@ -320,9 +320,8 @@ pub(crate) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Opti
 }
 
 fn llm_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::runtime_config::provider_client_builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(std::time::Duration::from_secs(15))
         // R-04: idle (per-read) timeout, not a total deadline — a healthy
         // long generation that keeps streaming must not be killed at 120s
@@ -330,8 +329,7 @@ fn llm_client() -> reqwest::Client {
         .read_timeout(std::time::Duration::from_secs(180))
         .build()
         .unwrap_or_else(|_| {
-            reqwest::Client::builder()
-                .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
+            crate::runtime_config::provider_client_builder()
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         })

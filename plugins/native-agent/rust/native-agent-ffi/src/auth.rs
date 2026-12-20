@@ -378,9 +378,8 @@ pub async fn exchange_oauth_code(
     validate_token_url(token_url)?;
     // No redirects: a token endpoint that redirects would carry the code and
     // client secret to wherever it points.
-    let client = reqwest::Client::builder()
+    let client = crate::runtime_config::provider_client_builder()
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .build()
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let ct = content_type.unwrap_or("application/json");
@@ -478,9 +477,8 @@ pub async fn refresh_oauth_token(
     ];
 
     // No redirects: the body carries the refresh token.
-    let client = reqwest::Client::builder()
+    let client = crate::runtime_config::provider_client_builder()
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .build()
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let response = client

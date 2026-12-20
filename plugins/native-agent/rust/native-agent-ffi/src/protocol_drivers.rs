@@ -20,16 +20,14 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::runtime_config::provider_client_builder()
         .redirect(crate::runtime_config::credential_redirect_policy())
-        .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
         // R-04: idle timeout, not a total deadline (see llm_driver).
         .read_timeout(Duration::from_secs(180))
         .build()
         .unwrap_or_else(|_| {
-            reqwest::Client::builder()
-                .user_agent(crate::runtime_config::PROVIDER_USER_AGENT)
+            crate::runtime_config::provider_client_builder()
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         })

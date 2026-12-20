@@ -366,6 +366,30 @@ pub fn redirect_allowed(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
 /// User-Agent (HTTP 403, error 1010); reqwest sends none by default.
 pub const PROVIDER_USER_AGENT: &str = "MyApp/1.0 (native-agent)";
 
+/// Base builder for every provider HTTP client: User-Agent plus any extra
+/// CA bundle named by the standard `SSL_CERT_FILE` environment variable
+/// (the same variable curl/OpenSSL/Python honour). Corporate and sandbox
+/// egress proxies terminate TLS with a private CA and publish it there;
+/// reqwest's bundled webpki roots alone reject those certificates
+/// (UnknownIssuer) and the request never leaves the machine. On mobile
+/// the variable is unset, so behaviour is unchanged. A missing or
+/// unparsable file is ignored rather than failing every request.
+pub fn provider_client_builder() -> reqwest::ClientBuilder {
+    use std::sync::OnceLock;
+    static EXTRA_ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
+    let roots = EXTRA_ROOTS.get_or_init(|| {
+        std::env::var_os("SSL_CERT_FILE")
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
+            .unwrap_or_default()
+    });
+    let mut builder = reqwest::Client::builder().user_agent(PROVIDER_USER_AGENT);
+    for root in roots {
+        builder = builder.add_root_certificate(root.clone());
+    }
+    builder
+}
+
 /// Redirect policy for every client that sends a provider key.
 pub fn credential_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
