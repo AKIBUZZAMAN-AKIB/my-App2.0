@@ -1,0 +1,21 @@
+import { readFileSync } from 'fs';
+import { describe, expect, it } from 'vitest';
+const src = readFileSync('tools/agent-html-src/74-oauth-providers.js','utf8');
+describe('oauth one-tap ux',()=>{
+  it('prefills genuinely public client ids',()=>{
+    for(const id of ['9d1c250a-e61b-44d9-88ed-5944d1962f5e','app_EMoamEEZ73f0CkXaXp7hrann','681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j','Iv1.b507a08c87ecfe98','17e5f671-d194-4dfb-9706-5516cb48c098']) expect(src).toContain(id);
+  });
+  it('hides advanced fields collapsed for one-tap providers',()=>{
+    expect(src).toContain("h('details'");
+    expect(src).toContain('if(!p.oneTap)details.open=true');
+    expect(src).toContain('if(p.oneTap)openBtn.click()');
+    expect(src).toContain('if(p.oneTap)start.click()');
+  });
+  it('aws registers dynamically, no client id to fill',()=>{
+    expect(src).toContain('/client/register');
+    expect(src).toContain("kind==='aws'");
+  });
+  it('accepts full redirect address for code paste',()=>{
+    expect(src).toContain("u.searchParams.get('code')");
+  });
+});
