@@ -942,6 +942,16 @@ impl NativeAgentHandle {
                             "anthropic"
                         } else if token_url.contains("openai") {
                             "openai"
+                        } else if token_url.contains("googleapis") || token_url.contains("google.com") {
+                            "gemini"
+                        } else if token_url.contains("github") {
+                            "github-copilot"
+                        } else if token_url.contains("gitlab") {
+                            "gitlab-duo"
+                        } else if token_url.contains("x.ai") {
+                            "xai-oauth"
+                        } else if token_url.contains("amazonaws") {
+                            "amazon-q"
                         } else if token_url.contains("openrouter") {
                             "openrouter"
                         } else {
