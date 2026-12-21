@@ -18,6 +18,7 @@ pub mod error_taxonomy;
 pub mod event_bus;
 pub mod json_store;
 pub mod llm_driver;
+pub mod oauth_providers;
 pub mod protocol_drivers;
 pub mod provider_catalog;
 pub mod read_budget;
