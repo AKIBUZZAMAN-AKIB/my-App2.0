@@ -2,7 +2,8 @@
 //! reference generated 2026-12-05, read 2026-12-21).
 //!
 //! Honesty rule: `ExecutorReady` only where this app actually implements
-//! the web protocol (DeepSeek Web, incl. native PoW). Every other entry
+//! the web protocol (DeepSeek Web incl. native PoW, plus the executors
+//! in `web_cookie_exec.rs`). Every other entry
 //! stores the user-pasted session credential in the engine key store and
 //! is marked `CredentialOnly` — connecting saves the credential, it does
 //! not fake a working chat route. Using a web session outside the site
@@ -33,7 +34,7 @@ pub const WEB_COOKIE_PROVIDERS: &[WebCookieProvider] = &[
     w("chatgpt-web","ChatGPT Web (Clean Room)","https://chatgpt.com","storage-state JSON","Paste Playwright-compatible storage-state JSON exported from a logged-in chatgpt.com browser context. Cookie headers alone are not accepted by OmniRoute.",CredentialOnly),
     w("chatgpt-web-codex","ChatGPT Web (Codex)","https://chatgpt.com","full Cookie header","Paste the full ChatGPT Cookie header from a logged-in chatgpt.com request.",CredentialOnly),
     w("chatplayground","ChatPlayground","https://web.chatplayground.ai","Clerk session token / cookies","Paste Clerk session token or full cookie export containing __client and __session from web.chatplayground.ai.",CredentialOnly),
-    w("claude-web","Claude Web","https://claude.ai","sessionKey cookie","DevTools > Application > Cookies > claude.ai: copy the sessionKey value.",CredentialOnly),
+    w("claude-web","Claude Web","https://claude.ai","sessionKey cookie","DevTools > Application > Cookies > claude.ai: copy the sessionKey value.",ExecutorReady),
     w("conol-web","Conol (Experimental)","https://conol.ai","full Cookie header","Paste full Cookie header from conol.ai; __Secure-better-auth.session_token is required.",CredentialOnly),
     w("copilot-m365-web","Microsoft 365 Copilot","https://m365.cloud.microsoft","Chathub session credential","Sign in at m365.cloud.microsoft/chat; capture the Chathub WebSocket access_token and account path from DevTools > Network > WS.",CredentialOnly),
     w("copilot-web","Microsoft Copilot Web","https://copilot.microsoft.com","access_token","Copy access_token from an authenticated copilot.microsoft.com request (DevTools > Network > Authorization), or export a HAR while logged in.",CredentialOnly),
@@ -41,16 +42,16 @@ pub const WEB_COOKIE_PROVIDERS: &[WebCookieProvider] = &[
     w("doubao-web","Dola Web (ByteDance)","https://www.dola.com","full Cookie header","Paste full Cookie header from www.dola.com including sessionid, ttwid and s_v_web_id.",CredentialOnly),
     w("gemini-web","Gemini Web (Free)","https://gemini.google.com","cookie header / __Secure-1PSID","Paste full cookie header, __Secure-1PSID value, or JSON cookie export from gemini.google.com; include __Secure-1PSIDTS/__Secure-1PSIDCC when available.",CredentialOnly),
     w("grok-web","Grok Web (Subscription)","https://grok.com","sso + sso-rw cookies","Paste full grok.com cookie line including both sso and sso-rw; sso alone is rejected by anti-bot.",CredentialOnly),
-    w("huggingchat","HuggingChat (Free)","https://huggingface.co/chat","full Cookie header","Paste full Cookie header from huggingface.co/chat including hf-chat.",CredentialOnly),
+    w("huggingchat","HuggingChat (Free)","https://huggingface.co/chat","full Cookie header","Paste full Cookie header from huggingface.co/chat including hf-chat.",ExecutorReady),
     w("hyperagent","HyperAgent (Experimental)","https://hyperagent.com","full Cookie header","Paste full Cookie header from hyperagent.com (DevTools > Network > any request > Cookie).",CredentialOnly),
     w("inner-ai","Inner.ai (Subscription)","https://app.innerai.com","token cookie + email","DevTools > Application > Cookies > .innerai.com: copy token value, append a space and your Inner.ai login email.",CredentialOnly),
-    w("kimi-web","Kimi Web","https://www.kimi.ai","access_token","Paste access_token from www.kimi.ai DevTools > Application > Local Storage; legacy kimi-auth cookie also accepted.",CredentialOnly),
+    w("kimi-web","Kimi Web","https://www.kimi.ai","access_token","Paste access_token from www.kimi.ai DevTools > Application > Local Storage; legacy kimi-auth cookie also accepted.",ExecutorReady),
     w("lmarena","Arena (Free)","https://arena.ai","full Cookie header","Paste full Cookie header from arena.ai including arena-auth-prod-v1.0/.1 and cf_clearance when present.",CredentialOnly),
     w("maxai","MaxAI","https://www.maxai.co","access token","Sign in once (email code or browser) to mint a MaxAI access token, then paste it.",CredentialOnly),
     w("muse-spark-web","Muse Spark Web (Meta AI)","https://www.meta.ai","ecto_1_sess + ecto1 token","Paste ecto_1_sess cookie AND ecto1:... WS auth token from meta.ai (DevTools > Network > WS > clippy Authorization).",CredentialOnly),
     w("notion-web","Notion AI Web (Experimental)","https://www.notion.so","token_v2 value","Paste only token_v2 cookie VALUE from app.notion.com, not token_v2= or full header.",CredentialOnly),
     w("notrack-web","NoTrack Web (Free)","https://notrack.ai","full Cookie header","Log in to notrack.ai, paste full Cookie header containing uid, si_usr_id, si_ses_id.",CredentialOnly),
-    w("perplexity-web","Perplexity Web (Pro/Max)","https://www.perplexity.ai","session cookie header","Paste Perplexity session cookie header (__Secure-pplx.session. and pplx.session-id) or legacy __Secure-next-auth.session-token.",CredentialOnly),
+    w("perplexity-web","Perplexity Web (Pro/Max)","https://www.perplexity.ai","session cookie header","Paste Perplexity session cookie header (__Secure-pplx.session. and pplx.session-id) or legacy __Secure-next-auth.session-token.",ExecutorReady),
     w("poe-web","Poe Web (Subscription)","https://poe.com","p-b cookie","DevTools > Application > Cookies > poe.com: copy p-b value.",CredentialOnly),
     w("promptql","PromptQL (Experimental)","https://prompt.ql.app","Bearer token","Copy Bearer token from prompt.ql.app DevTools > Network > graphql > Authorization (token only).",CredentialOnly),
     w("syntx","SYNTX.ai (Experimental)","https://syntx.ai","Bearer token","Copy Authorization Bearer token from syntx.ai DevTools > Network > api.syntx.ai.",CredentialOnly),
@@ -76,8 +77,10 @@ mod tests{
         assert_eq!(WEB_COOKIE_PROVIDERS.len(),37);
         for id in ["deepseek-web","chatgpt-web","claude-web","gemini-web","grok-web","kimi-web","lmarena","zai-web","muse-spark-web","blackbox-web","doubao-web"]{assert!(web_cookie_provider(id).is_some(),"missing {id}");}
         for p in WEB_COOKIE_PROVIDERS{assert!(!p.how_to_get.is_empty()&&p.site.starts_with("https://"),"{}",p.id);}
-        // Only DeepSeek has a real executor; nothing else may claim ready.
-        let ready:Vec<_>=WEB_COOKIE_PROVIDERS.iter().filter(|p|p.status==ExecutorReady).map(|p|p.id).collect();
-        assert_eq!(ready,vec!["deepseek-web"]);
+        // Only providers with a real executor may claim ready.
+        let mut ready:Vec<_>=WEB_COOKIE_PROVIDERS.iter().filter(|p|p.status==ExecutorReady).map(|p|p.id).collect();
+        ready.sort();
+        assert_eq!(ready,vec!["claude-web","deepseek-web","huggingchat","kimi-web","perplexity-web"]);
+        for id in ready{assert!(id=="deepseek-web"||crate::web_cookie_exec::is_executor_ready(id),"{id} ready in catalog but no executor");}
     }
 }

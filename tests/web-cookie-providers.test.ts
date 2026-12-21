@@ -19,9 +19,10 @@ describe('web cookie providers', () => {
     expect(src).toContain("'web_cookie'");
   });
 
-  it('only DeepSeek claims a ready chat route; the rest are honest credential-only', () => {
-    expect((src.match(/"ready": true/g) || []).length).toBe(1);
-    expect(src).toContain('Chat route not implemented yet');
+  it('only providers with a real executor claim a ready chat route', () => {
+    // DeepSeek + Batch A (Claude, Kimi, HuggingChat, Perplexity).
+    expect((src.match(/"ready": true/g) || []).length).toBe(5);
+    expect(src).toContain('chat route not implemented yet');
     expect(rust).toContain('ExecutorReady');
     expect(rust).toContain('CredentialOnly');
   });

@@ -32,6 +32,7 @@ pub mod tool_scheduler;
 pub mod steer;
 pub mod turn_memory;
 pub mod types;
+pub mod web_cookie_exec;
 pub mod web_cookie_providers;
 pub mod workspace;
 

@@ -5077,6 +5077,13 @@ fn create_driver(
                     route.identity.clone(),
                 )));
             }
+            if crate::web_cookie_exec::is_executor_ready(&route.provider) {
+                return Ok(Box::new(crate::web_cookie_exec::WebCookieDriver::with_identity(
+                    route.provider.clone(),
+                    route.api_key.clone(),
+                    route.identity.clone(),
+                )));
+            }
             let openai_first_party = route.provider == "openai";
             if openai_first_party {
                 Box::new(
