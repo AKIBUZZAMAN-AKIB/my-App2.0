@@ -36,7 +36,8 @@ describe('analysis graphs upgrade', () => {
       expect(out).toContain(s);
     }
     expect(out).not.toContain('<script> task');
-    expect(out).toContain('Est. cost</dt><dd>—</dd>');
+    expect(out).toContain('Known cost</dt><dd>—</dd>');
+    expect(out).toContain('price unknown — not counted as free');
   });
 
   it('filters by range and model, empty filter state is designed', () => {
@@ -72,4 +73,27 @@ describe('analysis graphs upgrade', () => {
     expect(html).toContain('Activity heatmap (day × hour)');
     expect(html).toContain('ag-heat-cell');
   });
+  it('shows known/unknown cost, per-provider cost and route group/algorithm breakdown', () => {
+    const api = load();
+    const routed = { turns: [{ turn: 1, prompt: 'x', list: [
+      { at: now, model: 'demo/coder-1', provider: 'openrouter', accountId: 'a1',
+        routeGroup: 'cheapest', routeAlgorithm: 'cheapest', costUsd: 0.0123, costSource: 'server',
+        inputTokens: 20000, outputTokens: 2000, savedTokens: 0, fullTokens: 22000, latencyMs: 1000, status: 'ok' },
+      { at: now, model: 'web-demo', provider: 'claude-web', routeGroup: 'cheapest',
+        routeAlgorithm: 'cheapest', costUsd: null, costSource: 'unknown',
+        inputTokens: 8000, outputTokens: 1500, savedTokens: 0, fullTokens: 9500, latencyMs: 1000, status: 'ok' },
+    ] }], total: { requests: 2, costUsd: 0.0123, costKnownRequests: 1, byProvider: [] } };
+    const out = api.render(routed, null, { range: 'all', model: '' });
+    expect(out).toContain('Known cost');
+    expect(out).toContain('1 priced · 1 unknown');
+    expect(out).toContain('price unknown — not counted as free');
+    expect(out).toContain('Routing groups &amp; algorithms');
+    expect(out).toContain('cheapest · cheapest');
+    expect(out).toContain('Whole chat:');
+    const a = api.aggregate(api.rows(routed));
+    expect(a.costKnown).toBe(1); expect(a.costUnknown).toBe(1);
+    expect(a.byRoute[0].requests).toBe(2);
+    expect(a.byProvider.find((x: any) => x.provider === 'openrouter').costUsd).toBeCloseTo(0.0123);
+  });
+
 });

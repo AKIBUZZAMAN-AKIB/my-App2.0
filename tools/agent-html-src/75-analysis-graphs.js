@@ -1,8 +1,11 @@
 /* Token Analysis graphs: every number comes from the engine request
    ledger (ctx.requests) of the open chat. No static or invented data;
-   with no ledger rows a designed empty state shows. Cost is an estimate
-   from user-entered prices, labelled as such; saved % is transcript-only.
-   Provider is derived from the model id prefix (ledger stores model). */
+   with no ledger rows a designed empty state shows. Cost is the ledger's
+   real cost (reported usage x catalog price) summed only over requests
+   whose price was known; unknown-price requests are counted apart, never
+   treated as free. Saved % is transcript-only. Provider/account/route
+   group/algorithm come from the ledger row when present (older rows fall
+   back to the model id prefix, labelled as such). */
 const AnalysisGraphs = (() => {
   let appRef = null;
   let renderCache = { data: null, key: '', html: '' }; // cached aggregates+HTML per ledger/filter
@@ -12,6 +15,7 @@ const AnalysisGraphs = (() => {
   const parse = (r) => { try { return typeof r === 'string' ? JSON.parse(r) : (r || {}); } catch (e) { return {}; } };
   const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   const tok = (r) => (r.inputTokens || 0) + (r.outputTokens || 0);
+  const money = (n) => '$' + (Math.abs(n) >= 0.01 || n === 0 ? n.toFixed(2) : n.toFixed(4));
   const providerOf = (m) => { const s = String(m || 'unknown'); return s.includes('/') ? s.split('/')[0] : 'unknown provider'; };
 
   function sender() {
@@ -46,8 +50,9 @@ const AnalysisGraphs = (() => {
   }
 
   function aggregate(rs) {
-    const byDay = new Map(), byModel = new Map(), byPolicy = new Map(), byProvider = new Map(), heat = new Map(), byHour = new Array(24).fill(0);
+    const byDay = new Map(), byModel = new Map(), byPolicy = new Map(), byProvider = new Map(), byRoute = new Map(), heat = new Map(), byHour = new Array(24).fill(0);
     let input = 0, output = 0, cacheR = 0, cacheW = 0, saved = 0, full = 0, latency = 0, ok = 0, err = 0;
+    let costUsd = 0, costKnown = 0; const costSources = new Set(); let providerFromLedger = false;
     for (const r of rs) {
       const d = new Date(r.at || Date.now());
       const day = dayKey(d), t = tok(r);
@@ -60,9 +65,24 @@ const AnalysisGraphs = (() => {
       const m = r.model || 'unknown';
       const mm = byModel.get(m) || { model: m, tokens: 0, requests: 0 };
       mm.tokens += t; mm.requests += 1; byModel.set(m, mm);
-      const pv = providerOf(m);
-      const pp = byProvider.get(pv) || { provider: pv, tokens: 0, requests: 0 };
-      pp.tokens += t; pp.requests += 1; byProvider.set(pv, pp);
+      const pv = r.provider || providerOf(m);
+      if (r.provider) providerFromLedger = true;
+      const pp = byProvider.get(pv) || { provider: pv, tokens: 0, requests: 0, costUsd: 0, costKnown: 0 };
+      pp.tokens += t; pp.requests += 1;
+      if (typeof r.costUsd === 'number') { pp.costUsd += r.costUsd; pp.costKnown += 1; }
+      byProvider.set(pv, pp);
+      if (typeof r.costUsd === 'number') {
+        costUsd += r.costUsd; costKnown += 1;
+        if (r.costSource) costSources.add(r.costSource);
+      }
+      if (r.routeGroup || r.routeAlgorithm) {
+        const key = (r.routeGroup || 'pinned/direct') + ' · ' + (r.routeAlgorithm || 'no algorithm');
+        const rr = byRoute.get(key) || { route: key, group: r.routeGroup || null,
+          algorithm: r.routeAlgorithm || null, requests: 0, tokens: 0, costUsd: 0, costKnown: 0 };
+        rr.requests += 1; rr.tokens += t;
+        if (typeof r.costUsd === 'number') { rr.costUsd += r.costUsd; rr.costKnown += 1; }
+        byRoute.set(key, rr);
+      }
       if (r.policy) {
         const p = byPolicy.get(r.policy) || { policy: r.policy, requests: 0, saved: 0, full: 0 };
         p.requests += 1; p.saved += r.savedTokens || 0; p.full += r.fullTokens || 0; byPolicy.set(r.policy, p);
@@ -82,6 +102,9 @@ const AnalysisGraphs = (() => {
       days, heat, byHour,
       byModel: [...byModel.values()].sort((a, b) => b.tokens - a.tokens),
       byProvider: [...byProvider.values()].sort((a, b) => b.tokens - a.tokens),
+      byRoute: [...byRoute.values()].sort((a, b) => b.requests - a.requests),
+      costUsd, costKnown, costUnknown: rs.length - costKnown,
+      costSources: [...costSources].sort(), providerFromLedger,
       byPolicy: [...byPolicy.values()].sort((a, b) => a.policy.localeCompare(b.policy)),
       topTasks: [...byTurn.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 5),
       input, output, cacheR, cacheW, saved, full, ok, err,
@@ -181,22 +204,30 @@ const AnalysisGraphs = (() => {
     const total = a.input + a.output;
     const savedPct = a.full > 0 ? Math.round(a.saved / a.full * 100) : 0;
     const pIn = prices && prices.input || 0, pOut = prices && prices.output || 0;
-    const cost = (a.input / 1e6) * pIn + (a.output / 1e6) * pOut;
+    const estCost = (a.input / 1e6) * pIn + (a.output / 1e6) * pOut;
+    const ledgerTotal = data && data.total;
+    const wholeChat = ledgerTotal && typeof ledgerTotal.costUsd === 'number'
+      ? ' Whole chat: ' + money(ledgerTotal.costUsd) + ' known over ' + (ledgerTotal.costKnownRequests || 0)
+        + ' of ' + (ledgerTotal.requests || 0) + ' requests (engine ledger total).' : '';
     const busiest = total > 0 ? String(a.byHour.indexOf(Math.max(...a.byHour))).padStart(2, '0') + ':00' : '—';
     const top = a.byModel[0];
-    const summary = `<p class="ag-summary">Biggest model: <b>${esc(top ? top.model : '—')}</b> (${top && total ? Math.round(top.tokens / total * 100) : 0}% of tokens). Busiest hour: <b>${busiest}</b>. Policy saved <b>${savedPct}%</b> of transcript tokens. ${a.ok} ok, ${a.err} failed.</p>`;
+    const summary = `<p class="ag-summary">Biggest model: <b>${esc(top ? top.model : '—')}</b> (${top && total ? Math.round(top.tokens / total * 100) : 0}% of tokens). Busiest hour: <b>${busiest}</b>. Policy saved <b>${savedPct}%</b> of transcript tokens. ${a.ok} ok, ${a.err} failed. Known cost <b>${a.costKnown ? money(a.costUsd) : 'unknown'}</b> (${a.costKnown} priced, ${a.costUnknown} price unknown — not counted as free).${esc(wholeChat)}</p>`;
     const tiles = `<dl class="ag-tiles">
       <div><dt>Total tokens</dt><dd>${fmt(total)}</dd><span>${a.requests} requests</span></div>
       <div><dt>Saved by policy</dt><dd>${savedPct}%</dd><span>${fmt(a.saved)} transcript tokens</span></div>
       <div><dt>Avg latency</dt><dd>${a.avgLatency >= 10000 ? (a.avgLatency / 1000).toFixed(1) + ' s' : Math.round(a.avgLatency) + ' ms'}</dd><span>${a.ok} ok · ${a.err} failed</span></div>
-      <div><dt>Est. cost</dt><dd>${pIn || pOut ? '$' + cost.toFixed(4) : '—'}</dd><span>estimate, your prices</span></div></dl>`;
+      <div><dt>Known cost</dt><dd>${a.costKnown ? money(a.costUsd) : '—'}</dd><span>${a.costKnown} priced · ${a.costUnknown} unknown${a.costSources.length ? ' · price: ' + esc(a.costSources.join('/')) : ''}${pIn || pOut ? ' · est. ' + money(estCost) + ' at your prices' : ''}</span></div></dl>`;
     const barDays = a.days.slice(-14);
     const dayMax = Math.max(...barDays.map((d) => d.tokens), 1);
     const trendBars = `<ul class="ag-bars" aria-label="Tokens per day">${barDays.map((d) => bar(d.day.slice(5), d.tokens, dayMax, d.requests + ' req')).join('')}</ul>`;
     const modelMax = Math.max(...a.byModel.map((m) => m.tokens), 1);
     const models = `<ol class="ag-bars" aria-label="Models by tokens">${a.byModel.map((m, i) => bar('#' + (i + 1) + ' ' + m.model, m.tokens, modelMax, m.requests + ' req')).join('')}</ol>`;
     const provMax = Math.max(...a.byProvider.map((p) => p.tokens), 1);
-    const providers = `<ul class="ag-bars" aria-label="Providers by tokens">${a.byProvider.map((p) => bar(p.provider, p.tokens, provMax, p.requests + ' req')).join('')}</ul><p class="ag-note">Provider is read from the model id prefix in the ledger.</p>`;
+    const costText = (x) => x.costKnown ? money(x.costUsd) + ' known (' + x.costKnown + '/' + x.requests + ' priced)'
+      : 'cost unknown';
+    const providers = `<ul class="ag-bars" aria-label="Providers by tokens">${a.byProvider.map((p) => bar(p.provider, p.tokens, provMax, p.requests + ' req · ' + costText(p))).join('')}</ul><p class="ag-note">${a.providerFromLedger ? 'Provider and cost come from the ledger row (usage × catalog price).' : 'Older ledger rows: provider is read from the model id prefix.'} Unknown-price requests are never counted as free.</p>`;
+    const routeMax = Math.max(...a.byRoute.map((r) => r.requests), 1);
+    const routes = a.byRoute.length ? `<ul class="ag-bars" aria-label="Requests by routing group and algorithm">${a.byRoute.map((r) => bar(r.route, r.requests, routeMax, fmt(r.tokens) + ' tok · ' + costText(r))).join('')}</ul><p class="ag-note">Route group and algorithm are recorded per request by the engine.</p>` : '';
     const polMax = Math.max(...a.byPolicy.map((p) => p.saved), 1);
     const policies = a.byPolicy.length ? `<ul class="ag-bars" aria-label="Saved by policy">${a.byPolicy.map((p) => bar(p.policy, p.saved, polMax, p.requests + ' req · ' + (p.full > 0 ? Math.round(p.saved / p.full * 100) : 0) + '%')).join('')}</ul><p class="ag-note">Saved % is transcript-only, not billed tokens.</p>` : '<p class="ag-note">No policy requests yet.</p>';
     const taskMax = Math.max(...a.topTasks.map((t) => t.tokens), 1);
@@ -219,6 +250,7 @@ const AnalysisGraphs = (() => {
       ${section('Tokens per day, last 14 days (bars)', trendBars)}
       ${section('Models (leaderboard)', models)}
       ${section('Providers (bars)', providers)}
+      ${routes ? section('Routing groups & algorithms (bars)', routes) : ''}
       ${section('Saved by policy T1–T7 (bars)', policies)}
       ${section('Success / failure (pie)', donut([
         { label: 'OK', value: a.ok, color: COLORS[1] },
