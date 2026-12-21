@@ -677,6 +677,32 @@ pub struct ProviderModelInfo {
     pub max_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<String>,
+    /// Server-reported USD price per 1M input tokens. `None` = not reported;
+    /// never inferred from a model name or another provider's price list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_price_per_million_usd: Option<f64>,
+    /// Server-reported USD price per 1M output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_price_per_million_usd: Option<f64>,
+    /// Where the price came from: `server` (the provider's own /models
+    /// response), `catalog` (a separate public catalog API) or `fallback`
+    /// (predefined, price unknown). Absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_source: Option<String>,
+    /// Image input support when the catalog states it; `None` = unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    /// Reasoning/thinking support when the catalog states it; `None` = unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    /// Provenance of this row: `server` (live /models), `catalog` (separate
+    /// public catalog) or `fallback` (predefined list, not server-verified).
+    #[serde(default = "default_metadata_source")]
+    pub metadata_source: String,
+}
+
+fn default_metadata_source() -> String {
+    "server".to_string()
 }
 
 /// Resolve chat authentication at model granularity where a provider's catalog
@@ -1094,10 +1120,17 @@ fn model_context_length(entry: &Value) -> Option<u64> {
     [
         entry.get("context_length").and_then(Value::as_u64),
         entry.pointer("/context_window/tokens").and_then(Value::as_u64),
+        entry.get("context_window").and_then(Value::as_u64),
         entry
             .pointer("/top_provider/context_length")
             .and_then(Value::as_u64),
         entry.get("inputTokenLimit").and_then(Value::as_u64),
+        // Anthropic /models: max_input_tokens; vLLM-style gateways:
+        // max_model_len; assorted OpenAI-compatible servers: the rest.
+        entry.get("max_input_tokens").and_then(Value::as_u64),
+        entry.get("max_model_len").and_then(Value::as_u64),
+        entry.get("max_context_length").and_then(Value::as_u64),
+        entry.get("input_token_limit").and_then(Value::as_u64),
     ]
     .into_iter()
     .flatten()
@@ -1111,7 +1144,101 @@ fn model_max_output_tokens(entry: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
         .or_else(|| entry.get("max_completion_tokens").and_then(Value::as_u64))
         .or_else(|| entry.get("max_output_tokens").and_then(Value::as_u64))
+        .or_else(|| entry.get("outputTokenLimit").and_then(Value::as_u64))
         .or_else(|| entry.get("max_tokens").and_then(Value::as_u64))
+}
+
+fn price_number(value: Option<&Value>) -> Option<f64> {
+    let raw = value.and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    })?;
+    if !raw.is_finite() || raw < 0.0 {
+        return None;
+    }
+    // Gateways disagree on units: OpenRouter/Kilo report USD per token
+    // (~1e-6..1e-4), catalog APIs report USD per 1M tokens (>= ~0.01 for any
+    // real model). Normalize both to per-1M; a value in between is taken as
+    // already per-1M rather than multiplied into absurdity.
+    Some(if raw > 0.0 && raw < 0.01 {
+        raw * 1_000_000.0
+    } else {
+        raw
+    })
+}
+
+/// (input, output) USD per 1M tokens from a catalog entry, when the server
+/// reports pricing. Shapes covered: OpenRouter/Kilo `pricing.prompt` /
+/// `pricing.completion` (per-token strings), `pricing.input`/`pricing.output`,
+/// and flat `input_price`/`output_price`-style fields. Absent stays absent.
+fn catalog_pricing(entry: &Value) -> (Option<f64>, Option<f64>) {
+    let pricing = entry.get("pricing");
+    let input = price_number(pricing.and_then(|p| p.get("prompt")))
+        .or_else(|| price_number(pricing.and_then(|p| p.get("input"))))
+        .or_else(|| price_number(entry.get("input_price_per_million")))
+        .or_else(|| price_number(entry.get("input_price")))
+        .or_else(|| price_number(entry.get("inputPrice")))
+        .or_else(|| price_number(entry.get("prompt_price")));
+    let output = price_number(pricing.and_then(|p| p.get("completion")))
+        .or_else(|| price_number(pricing.and_then(|p| p.get("output"))))
+        .or_else(|| price_number(entry.get("output_price_per_million")))
+        .or_else(|| price_number(entry.get("output_price")))
+        .or_else(|| price_number(entry.get("outputPrice")))
+        .or_else(|| price_number(entry.get("completion_price")));
+    (input, output)
+}
+
+fn modality_list(entry: &Value) -> Option<&Vec<Value>> {
+    entry
+        .pointer("/architecture/input_modalities")
+        .and_then(Value::as_array)
+        .or_else(|| entry.pointer("/modalities/input").and_then(Value::as_array))
+        .or_else(|| entry.get("input_modalities").and_then(Value::as_array))
+}
+
+/// Image-input support exactly as the catalog states it; unknown stays `None`.
+fn catalog_vision(entry: &Value) -> Option<bool> {
+    if let Some(modalities) = modality_list(entry) {
+        return Some(
+            modalities
+                .iter()
+                .any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image"))),
+        );
+    }
+    for pointer in [
+        "/capabilities/vision",
+        "/capabilities/image_input/supported",
+        "/capabilities/image/supported",
+    ] {
+        if let Some(value) = entry.pointer(pointer).and_then(Value::as_bool) {
+            return Some(value);
+        }
+    }
+    entry.get("vision").and_then(Value::as_bool)
+}
+
+/// Reasoning/thinking support exactly as the catalog states it.
+fn catalog_reasoning(entry: &Value) -> Option<bool> {
+    if let Some(parameters) = entry.get("supported_parameters").and_then(Value::as_array) {
+        // OpenRouter lists every accepted parameter; absence of `reasoning`
+        // in a present list is evidence the model does not take it.
+        return Some(
+            parameters
+                .iter()
+                .any(|p| matches!(p.as_str(), Some("reasoning" | "include_reasoning"))),
+        );
+    }
+    for pointer in [
+        "/capabilities/reasoning",
+        "/capabilities/reasoning/supported",
+        "/capabilities/thinking/supported",
+        "/capabilities/extended_thinking/supported",
+    ] {
+        if let Some(value) = entry.pointer(pointer).and_then(Value::as_bool) {
+            return Some(value);
+        }
+    }
+    entry.get("reasoning").and_then(Value::as_bool)
 }
 
 pub fn parse_model_catalog(
@@ -1179,6 +1306,15 @@ pub fn parse_model_catalog(
             .and_then(Value::as_str)
             .or_else(|| entry.get("status").and_then(Value::as_str))
             .map(str::to_string);
+        let (mut input_price, mut output_price) = catalog_pricing(entry);
+        if free_price == Some(true) {
+            // A catalog-verified free route costs zero even when the entry
+            // carries no numeric pricing block (Kilo `isFree`).
+            input_price.get_or_insert(0.0);
+            output_price.get_or_insert(0.0);
+        }
+        let price_source =
+            (input_price.is_some() || output_price.is_some()).then(|| "server".to_string());
         result.push(ProviderModelInfo {
             is_default: runtime
                 .default_models
@@ -1202,6 +1338,12 @@ pub fn parse_model_catalog(
             context_length: model_context_length(entry),
             max_output_tokens: model_max_output_tokens(entry),
             health,
+            input_price_per_million_usd: input_price,
+            output_price_per_million_usd: output_price,
+            price_source,
+            vision: catalog_vision(entry),
+            reasoning: catalog_reasoning(entry),
+            metadata_source: "server".to_string(),
         });
     }
     result.sort_by(|a, b| {
@@ -1253,6 +1395,12 @@ fn webllm_models(runtime: &AgentRuntimeConfig) -> Vec<ProviderModelInfo> {
                 context_length: None,
                 max_output_tokens: None,
                 health: None,
+                input_price_per_million_usd: None,
+                output_price_per_million_usd: None,
+                price_source: None,
+                vision: None,
+                reasoning: None,
+                metadata_source: "fallback".to_string(),
             }
         })
         .collect()
@@ -1296,6 +1444,12 @@ fn deepseek_web_models() -> Vec<ProviderModelInfo> {
         context_length: Some(131_072),
         max_output_tokens: None,
         health: None,
+        input_price_per_million_usd: None,
+        output_price_per_million_usd: None,
+        price_source: None,
+        vision: None,
+        reasoning: None,
+        metadata_source: "fallback".to_string(),
     })
     .collect()
 }
@@ -1326,6 +1480,12 @@ fn web_cookie_models(provider: &str) -> Vec<ProviderModelInfo> {
             context_length: Some(context),
             max_output_tokens: None,
             health: None,
+            input_price_per_million_usd: None,
+            output_price_per_million_usd: None,
+            price_source: None,
+            vision: None,
+            reasoning: None,
+            metadata_source: "fallback".to_string(),
         })
         .collect()
 }
@@ -1553,6 +1713,133 @@ pub async fn list_models(
     Ok(models)
 }
 
+/// How long a fetched /models catalog stays usable for routing decisions.
+/// Routing must not refetch every provider catalog on every turn; the model
+/// picker (`get_models`) still fetches fresh.
+pub const MODEL_CATALOG_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+static MODEL_CATALOG_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<ProviderModelInfo>)>>> =
+    OnceLock::new();
+
+fn catalog_cache_key(
+    provider: &str,
+    api_key: Option<&str>,
+    runtime: &AgentRuntimeConfig,
+    workspace_path: &str,
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    api_key.hash(&mut h);
+    let base = resolved_base_url(provider, runtime, workspace_path).unwrap_or_default();
+    format!("{provider}|{base}|{:x}", h.finish())
+}
+
+/// `list_models` through the TTL cache. `force_refresh` bypasses (and then
+/// replaces) the cached copy. A failed refresh returns the error; callers
+/// that can degrade use [`list_models_or_fallback`].
+pub async fn list_models_cached(
+    provider: &str,
+    api_key: Option<&str>,
+    runtime: &AgentRuntimeConfig,
+    workspace_path: &str,
+    force_refresh: bool,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    let key = catalog_cache_key(provider, api_key, runtime, workspace_path);
+    let cache = MODEL_CATALOG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if !force_refresh {
+        if let Ok(entries) = cache.lock() {
+            if let Some((fetched_at, models)) = entries.get(&key) {
+                if fetched_at.elapsed() < MODEL_CATALOG_CACHE_TTL {
+                    return Ok(models.clone());
+                }
+            }
+        }
+    }
+    let models = list_models(provider, api_key, runtime, workspace_path).await?;
+    if let Ok(mut entries) = cache.lock() {
+        entries.retain(|_, (fetched_at, _)| fetched_at.elapsed() < MODEL_CATALOG_CACHE_TTL);
+        if entries.len() > 64 {
+            entries.clear();
+        }
+        entries.insert(key, (Instant::now(), models.clone()));
+    }
+    Ok(models)
+}
+
+/// Predefined model rows for when no server catalog is reachable (or the
+/// provider has none): the provider's documented default model, labelled
+/// `fallback`, with unknown price/capabilities rather than invented ones.
+/// WebLLM and the web-cookie executors already ship predefined lists.
+pub fn fallback_models(provider: &str, runtime: &AgentRuntimeConfig) -> Vec<ProviderModelInfo> {
+    if provider == "webllm" {
+        return webllm_models(runtime);
+    }
+    if provider == "deepseek-web" {
+        return deepseek_web_models();
+    }
+    if crate::web_cookie_exec::is_executor_ready(provider) {
+        return web_cookie_models(provider);
+    }
+    let Some(spec) = provider_spec(provider) else {
+        return Vec::new();
+    };
+    let Some(model) = runtime
+        .default_models
+        .get(provider)
+        .map(String::as_str)
+        .or(spec.default_model)
+    else {
+        return Vec::new();
+    };
+    let (tools, tools_source) = tool_capability(provider, model, runtime);
+    vec![ProviderModelInfo {
+        id: model.to_string(),
+        name: model.to_string(),
+        description: Some(
+            "Predefined fallback; the provider catalog was not fetched or reported no models."
+                .into(),
+        ),
+        is_default: true,
+        tool_calling: tools,
+        tool_calling_source: tools_source.to_string(),
+        auth_required: Some(model_auth_required(provider, model, runtime)),
+        auth_requirement_source: Some("provider_default".into()),
+        streaming_supported: Some(model_streaming_supported(provider, model, runtime)),
+        streaming_capability_source: Some("provider_default".into()),
+        // A `:free`-shaped id alone is not zero-cost evidence; only a live
+        // catalog row verifies that. Fallback price stays unknown.
+        is_free: None,
+        free_price_source: None,
+        may_train_on_your_prompts: None,
+        protocol: protocol_for_model(provider, model, runtime),
+        protocol_source: Some("provider_default".into()),
+        context_length: explicit_context_window(provider, model, runtime),
+        max_output_tokens: None,
+        health: None,
+        input_price_per_million_usd: None,
+        output_price_per_million_usd: None,
+        price_source: None,
+        vision: None,
+        reasoning: None,
+        metadata_source: "fallback".to_string(),
+    }]
+}
+
+/// Dynamic catalog with honest degradation: server rows when the fetch
+/// works, predefined `fallback` rows (plus the fetch error) when it does
+/// not. Routing uses this so one unreachable provider cannot kill a group.
+pub async fn list_models_or_fallback(
+    provider: &str,
+    api_key: Option<&str>,
+    runtime: &AgentRuntimeConfig,
+    workspace_path: &str,
+    force_refresh: bool,
+) -> (Vec<ProviderModelInfo>, Option<String>) {
+    match list_models_cached(provider, api_key, runtime, workspace_path, force_refresh).await {
+        Ok(models) => (models, None),
+        Err(error) => (fallback_models(provider, runtime), Some(error.to_string())),
+    }
+}
+
 pub fn list_models_json(models: &[ProviderModelInfo]) -> String {
     serde_json::to_string(models).unwrap_or_else(|_| "[]".into())
 }
@@ -1738,6 +2025,98 @@ mod tests {
             (Some(32_768), "learned_from_provider_error")
         );
         assert_eq!(choose_context_limit(None, None, None), (None, "not_reported"));
+    }
+
+    #[test]
+    fn catalog_parsing_reads_pricing_vision_reasoning_and_context() {
+        let runtime = AgentRuntimeConfig::default();
+        // OpenRouter shape: per-token string pricing, modalities, parameters.
+        let root = serde_json::json!({"data": [{
+            "id": "vendor/model-x",
+            "name": "Model X",
+            "context_length": 200000,
+            "top_provider": {"context_length": 128000, "max_completion_tokens": 8192},
+            "pricing": {"prompt": "0.000003", "completion": "0.000015", "request": "0"},
+            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            "supported_parameters": ["tools", "reasoning", "temperature"]
+        }, {
+            "id": "vendor/free-y:free",
+            "context_length": 131072,
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "supported_parameters": ["tools"]
+        }]});
+        let models = parse_model_catalog("openrouter", &root, &runtime);
+        let x = models.iter().find(|m| m.id == "vendor/model-x").unwrap();
+        assert_eq!(x.input_price_per_million_usd, Some(3.0));
+        assert_eq!(x.output_price_per_million_usd, Some(15.0));
+        assert_eq!(x.price_source.as_deref(), Some("server"));
+        assert_eq!(x.metadata_source, "server");
+        assert_eq!(x.vision, Some(true));
+        assert_eq!(x.reasoning, Some(true));
+        assert_eq!(x.tool_calling, Some(true));
+        // Smallest stated context wins (top_provider cap).
+        assert_eq!(x.context_length, Some(128_000));
+        assert_eq!(x.max_output_tokens, Some(8192));
+        assert_eq!(x.is_free, Some(false));
+        let y = models.iter().find(|m| m.id == "vendor/free-y:free").unwrap();
+        assert_eq!(y.input_price_per_million_usd, Some(0.0));
+        assert_eq!(y.vision, Some(false));
+        assert_eq!(y.reasoning, Some(false));
+        assert_eq!(y.is_free, Some(true));
+
+        // Kilo shape: isFree without numeric pricing still prices at zero,
+        // labelled server; a paid entry without pricing stays unknown.
+        let kilo = serde_json::json!({"data": [
+            {"id": "vendor/free-z:free", "isFree": true, "context_length": 64000},
+            {"id": "vendor/paid-z", "isFree": false, "context_length": 64000}
+        ]});
+        let models = parse_model_catalog("kilo", &kilo, &runtime);
+        let free = models.iter().find(|m| m.id.ends_with(":free")).unwrap();
+        assert_eq!(free.input_price_per_million_usd, Some(0.0));
+        assert_eq!(free.price_source.as_deref(), Some("server"));
+        let paid = models.iter().find(|m| m.id == "vendor/paid-z").unwrap();
+        assert_eq!(paid.input_price_per_million_usd, None);
+        assert_eq!(paid.price_source, None);
+        assert_eq!(paid.vision, None);
+        assert_eq!(paid.reasoning, None);
+
+        // Anthropic shape: max_input_tokens + capabilities object, no pricing.
+        let anthropic = serde_json::json!({"data": [{
+            "id": "claude-sonnet-5-5", "display_name": "Claude Sonnet",
+            "max_input_tokens": 1000000, "max_tokens": 64000,
+            "capabilities": {"image_input": {"supported": true}, "thinking": {"supported": true}}
+        }]});
+        let models = parse_model_catalog("anthropic", &anthropic, &runtime);
+        assert_eq!(models[0].context_length, Some(1_000_000));
+        assert_eq!(models[0].max_output_tokens, Some(64_000));
+        assert_eq!(models[0].vision, Some(true));
+        assert_eq!(models[0].reasoning, Some(true));
+        assert_eq!(models[0].input_price_per_million_usd, None);
+
+        // Gemini shape: models/ prefix + inputTokenLimit, no pricing/caps.
+        let gemini = serde_json::json!({"models": [{
+            "name": "models/gemini-3.8-flash", "displayName": "Gemini Flash",
+            "inputTokenLimit": 1048576, "outputTokenLimit": 65536,
+            "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]
+        }]});
+        let models = parse_model_catalog("gemini", &gemini, &runtime);
+        assert_eq!(models[0].id, "gemini-3.8-flash");
+        assert_eq!(models[0].context_length, Some(1_048_576));
+        assert_eq!(models[0].vision, None);
+    }
+
+    #[test]
+    fn fallback_models_are_labelled_and_price_unknown() {
+        let runtime = AgentRuntimeConfig::default();
+        let models = fallback_models("anthropic", &runtime);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].metadata_source, "fallback");
+        assert_eq!(models[0].input_price_per_million_usd, None);
+        assert_eq!(models[0].is_free, None);
+        // No default model and no catalog: honestly empty, not invented.
+        assert!(fallback_models("pollinations", &runtime).is_empty());
+        assert!(fallback_models("nope", &runtime).is_empty());
     }
 
     #[test]
