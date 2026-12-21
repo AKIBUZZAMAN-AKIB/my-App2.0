@@ -366,6 +366,12 @@ pub fn redirect_allowed(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
 /// User-Agent (HTTP 403, error 1010); reqwest sends none by default.
 pub const PROVIDER_USER_AGENT: &str = "MyApp/1.0 (native-agent)";
 
+tokio::task_local! {
+    /// Per-account User-Agent for the request currently running, so each
+    /// account presents a stable, distinct device profile.
+    pub static ACCOUNT_USER_AGENT: String;
+}
+
 /// Base builder for every provider HTTP client: User-Agent plus any extra
 /// CA bundle named by the standard `SSL_CERT_FILE` environment variable
 /// (the same variable curl/OpenSSL/Python honour). Corporate and sandbox
@@ -383,7 +389,8 @@ pub fn provider_client_builder() -> reqwest::ClientBuilder {
             .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
             .unwrap_or_default()
     });
-    let mut builder = reqwest::Client::builder().user_agent(PROVIDER_USER_AGENT);
+    let ua = ACCOUNT_USER_AGENT.try_with(|u| u.clone()).unwrap_or_else(|_| PROVIDER_USER_AGENT.to_string());
+    let mut builder = reqwest::Client::builder().user_agent(ua);
     for root in roots {
         builder = builder.add_root_certificate(root.clone());
     }

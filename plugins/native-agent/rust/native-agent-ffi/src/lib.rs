@@ -933,7 +933,19 @@ impl NativeAgentHandle {
             let mut body: serde_json::Value = serde_json::from_str(&body_json).unwrap_or(serde_json::json!({}));
             let tagged_provider = body.get("__provider").and_then(|v| v.as_str()).map(str::to_string);
             let persist_only = body.get("__persist").cloned();
-            if let Some(obj) = body.as_object_mut() { obj.remove("__provider"); obj.remove("__persist"); }
+            // Multiple-account management rides this existing JSON channel
+            // (no FFI/ABI change): {__account_action:{action,provider,...}}
+            if let Some(cmd) = body.get("__account_action").cloned() {
+                let out = auth::account_action(&auth_path, &cmd)?;
+                return Ok(out.to_string());
+            }
+            let add_account = body.get("__add_account").cloned();
+            let account_label = body.get("__account_label").cloned();
+            let account_id_tag = body.get("__account_id").cloned();
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("__provider"); obj.remove("__persist");
+                obj.remove("__add_account"); obj.remove("__account_label"); obj.remove("__account_id");
+            }
             let client_id = body.get("client_id").and_then(|v| v.as_str())
                 .or_else(|| body.get("clientId").and_then(|v| v.as_str())).map(str::to_string);
             let client_secret = body.get("client_secret").and_then(|v| v.as_str())
@@ -942,6 +954,9 @@ impl NativeAgentHandle {
                 // Cursor poll returns tokens to JS; store them (incl. refresh)
                 // in the engine instead of dropping the refresh token.
                 let provider = tagged_provider.clone().unwrap_or_else(|| "cursor".into());
+                let mut tokens = tokens;
+                if let Some(v) = &add_account { tokens["__add_account"] = v.clone(); }
+                if let Some(v) = &account_label { tokens["__account_label"] = v.clone(); }
                 auth::persist_oauth_tokens(&auth_path, &provider, &tokens)?;
                 return Ok(serde_json::json!({"success": true, "status": 200}).to_string());
             }
@@ -970,6 +985,9 @@ impl NativeAgentHandle {
                             if let Some(obj) = to_store.as_object_mut() {
                                 if let Some(cid) = &client_id { obj.insert("oauth_client_id".into(), serde_json::json!(cid)); }
                                 if let Some(csec) = &client_secret { obj.insert("oauth_client_secret".into(), serde_json::json!(csec)); }
+                                if let Some(v) = &add_account { obj.insert("__add_account".into(), v.clone()); }
+                                if let Some(v) = &account_label { obj.insert("__account_label".into(), v.clone()); }
+                                if let Some(v) = &account_id_tag { obj.insert("__account_id".into(), v.clone()); }
                             }
                             if let Err(e) = auth::persist_oauth_tokens(&auth_path, &provider, &to_store) {
                                 tracing::warn!(error = %e, "could not persist exchanged OAuth tokens");

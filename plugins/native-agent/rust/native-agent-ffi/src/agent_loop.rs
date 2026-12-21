@@ -66,6 +66,8 @@ struct ProviderRoute {
     model: String,
     protocol: ProviderProtocol,
     api_key: String,
+    account_id: Option<String>,
+    identity: crate::auth::AccountIdentity,
     base_url: Option<String>,
     streaming_supported: bool,
 }
@@ -1861,6 +1863,7 @@ async fn run_agent_turn_inner(
             &ctx.session_key,
             &runtime_config,
             ctx.webllm_pending.clone(),
+            &ctx.config.auth_profiles_path,
         )
         .await;
         if let Some(tid) = policy_step_task.as_deref() {
@@ -4751,8 +4754,10 @@ fn build_route_candidate(
         }
     }
 
-    let auth = crate::auth::get_auth_token(&ctx.config.auth_profiles_path, provider)
-        .map_err(|error| error.to_string())?;
+    let (auth_key, _is_oauth, account_id, identity) =
+        crate::auth::select_auth_token(&ctx.config.auth_profiles_path, provider)
+            .map_err(|error| error.to_string())?;
+    let auth = crate::types::AuthTokenResult { api_key: auth_key, is_oauth: _is_oauth };
     let mut model_auth_required = provider_catalog::model_auth_required(provider, model, runtime);
     if free_router_resolved && provider == "kilo" && model_auth_required {
         // A concrete model the Kilo Free Router resolved was just verified
@@ -4798,6 +4803,8 @@ fn build_route_candidate(
         model: model.to_string(),
         protocol,
         api_key,
+        account_id,
+        identity,
         base_url,
         streaming_supported: provider_catalog::model_streaming_supported(provider, model, runtime),
     })
@@ -5065,8 +5072,9 @@ fn create_driver(
         }
         ProviderProtocol::OpenAiChatCompletions => {
             if route.provider == "deepseek-web" {
-                return Ok(Box::new(crate::deepseek_web::DeepSeekWebDriver::new(
+                return Ok(Box::new(crate::deepseek_web::DeepSeekWebDriver::with_identity(
                     route.api_key.clone(),
+                    route.identity.clone(),
                 )));
             }
             let openai_first_party = route.provider == "openai";
@@ -5150,6 +5158,7 @@ async fn call_with_routing(
     session_key: &str,
     runtime_config: &AgentRuntimeConfig,
     webllm_pending: WebLlmPending,
+    auth_profiles_path: &str,
 ) -> Result<
     (crate::llm_driver::CompletionResponse, ProviderRoute, TokenUsage),
     TurnFailure,
@@ -5165,8 +5174,13 @@ async fn call_with_routing(
     };
     let sk = session_key.to_string();
     let mut failed_usage = TokenUsage::default();
-
-    for (index, route) in route_plan.candidates.iter().take(max_attempts).enumerate() {
+    // Account fallback may append same-provider routes with the next account.
+    let mut candidates: Vec<ProviderRoute> = route_plan.candidates.clone();
+    let mut tried_accounts: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < candidates.len() && index < max_attempts + tried_accounts.len() {
+        let route = candidates[index].clone();
+        let route = &route;
         if let Err(error) = ensure_not_aborted(abort_flag).await {
             return Err(TurnFailure { error, usage: failed_usage });
         }
@@ -5190,14 +5204,17 @@ async fn call_with_routing(
         let mut req = request.clone();
         req.model = route.model.clone();
 
-        match call_with_retry(
+        let ua = if route.identity.user_agent.is_empty() {
+            crate::runtime_config::PROVIDER_USER_AGENT.to_string()
+        } else { route.identity.user_agent.clone() };
+        match crate::runtime_config::ACCOUNT_USER_AGENT.scope(ua, call_with_retry(
             &*driver,
             &req,
             callback.as_deref(),
             abort_flag,
             &sk,
             runtime_config,
-        )
+        ))
         .await
         {
             Ok((response, attempt_failed_usage)) => {
@@ -5219,6 +5236,9 @@ async fn call_with_routing(
                         "sessionKey": sk,
                     }),
                 );
+                if let Some(aid) = &route.account_id {
+                    crate::auth::mark_account_success(auth_profiles_path, &route.provider, aid);
+                }
                 return Ok((response, route.clone(), failed_usage));
             }
             Err(CallFailure::Cancelled { usage }) => {
@@ -5235,11 +5255,49 @@ async fn call_with_routing(
                 usage,
             }) => {
                 failed_usage.add(&usage);
+                // Multiple accounts: auth/quota failure cools this account
+                // down and retries the same provider/model on the next
+                // enabled account (OmniRoute account fallback), even when
+                // cross-provider automatic routing is off.
+                let msg = error.to_string().to_ascii_lowercase();
+                let account_error = matches!(error.root(), crate::llm_driver::LlmError::RateLimited { .. })
+                    || msg.contains("(401)") || msg.contains("(403)") || msg.contains("(429)")
+                    || msg.contains("quota") || msg.contains("invalid api key")
+                    || msg.contains("unauthorized") || msg.contains("authentication");
+                if account_error && !partial_output {
+                    if let Some(aid) = route.account_id.clone() {
+                        if !tried_accounts.contains(&aid) {
+                            tried_accounts.push(aid.clone());
+                            let cooldown = if msg.contains("quota") || msg.contains("(429)") { 300 } else { 3600 };
+                            crate::auth::mark_account_failure(auth_profiles_path, &route.provider, &aid, cooldown);
+                            if let Ok((Some(next_key), _, Some(next_id), next_identity)) =
+                                crate::auth::select_auth_token(auth_profiles_path, &route.provider)
+                            {
+                                if next_id != aid && !tried_accounts.contains(&next_id) {
+                                    let mut next_route = route.clone();
+                                    next_route.api_key = next_key;
+                                    next_route.account_id = Some(next_id);
+                                    next_route.identity = next_identity;
+                                    candidates.insert(index + 1, next_route);
+                                    if streamed_text {
+                                        emit_stream_reset(callback.as_deref(), &sk, "account-fallback", &error);
+                                    }
+                                    event_bus::emit(callback.as_deref(), "provider.account_fallback",
+                                        &serde_json::json!({"provider": route.provider, "model": route.model,
+                                            "reason": error.to_string(), "sessionKey": sk}));
+                                    index += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
                 let can_failover = route_plan.automatic
                     && runtime_config.auto_routing.failover_on_transient
                     && error.is_retryable()
                     && !partial_output
-                    && index + 1 < max_attempts;
+                    && index + 1 < candidates.len()
+                    && index + 1 < max_attempts + tried_accounts.len();
                 if !can_failover {
                     return Err(TurnFailure {
                         error: NativeAgentError::Llm {
@@ -5255,7 +5313,7 @@ async fn call_with_routing(
                     // The next route's reply replaces the discarded partial one.
                     emit_stream_reset(callback.as_deref(), &sk, "fallback", &error);
                 }
-                let next = &route_plan.candidates[index + 1];
+                let next = &candidates[index + 1];
                 event_bus::emit(
                     callback.as_deref(),
                     "provider.fallback",
@@ -5270,6 +5328,7 @@ async fn call_with_routing(
                 );
             }
         }
+        index += 1;
     }
 
     Err(TurnFailure {

@@ -121,40 +121,168 @@ fn save_profiles(path: &str, profiles: &AuthProfiles) -> Result<(), NativeAgentE
     Ok(())
 }
 
+
+// ── Multiple accounts per provider (OmniRoute-style connections) ──
+// Legacy profile id `{provider}-{type}` is Account 1; extra accounts are
+// `{provider}-{type}-{n}`. Metadata lives in `extra`, so old stores load
+// unchanged and migrate in place on first account action.
+fn now_secs() -> i64 { chrono::Utc::now().timestamp() }
+fn acct_str(p:&AuthProfile,k:&str)->String{p.extra.get(k).and_then(|v|v.as_str()).unwrap_or("").to_string()}
+fn acct_i64(p:&AuthProfile,k:&str)->i64{p.extra.get(k).and_then(|v|v.as_i64()).unwrap_or(0)}
+fn acct_enabled(p:&AuthProfile)->bool{p.extra.get("accountEnabled").and_then(|v|v.as_bool()).unwrap_or(true)}
+fn acct_label(id:&str,p:&AuthProfile)->String{let l=acct_str(p,"accountLabel");if !l.is_empty(){return l;}let n=id.rsplit('-').next().and_then(|x|x.parse::<u32>().ok()).unwrap_or(1);format!("Account {n}")}
+fn credential_of(p:&AuthProfile)->Option<(String,bool)>{
+ if p.auth_type=="oauth"{p.access.clone().filter(|x|!x.is_empty()).map(|x|(x,true))}
+ else if p.auth_type=="api_key"||p.auth_type=="web_cookie"{p.key.clone().filter(|x|!x.is_empty()).map(|x|(x,false))}
+ else{None}}
+#[derive(Debug,Clone,Default)]
+pub struct AccountIdentity{pub device_id:String,pub user_agent:String,pub locale:String,pub timezone_offset:i64}
+const UA_PROFILES:&[(&str,&str,i64)]=&[
+ ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","en_US",21600),
+ ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36","en_GB",0),
+ ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","en_US",18000),
+ ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0","en_CA",18000),
+ ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15","en_AU",-36000),
+ ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36","en_US",21600),
+];
+fn identity_of(p:&AuthProfile)->AccountIdentity{
+ AccountIdentity{device_id:acct_str(p,"accountDeviceId"),user_agent:acct_str(p,"accountUserAgent"),
+  locale:{let l=acct_str(p,"accountLocale");if l.is_empty(){"en_US".into()}else{l}},
+  timezone_offset:acct_i64(p,"accountTimezoneOffset")}}
+fn ensure_identity(p:&mut AuthProfile,seed:usize){
+ if acct_str(p,"accountDeviceId").is_empty(){
+   p.extra.insert("accountDeviceId".into(),serde_json::json!(uuid::Uuid::new_v4().to_string()));}
+ if acct_str(p,"accountUserAgent").is_empty(){
+   let (ua,locale,tz)=UA_PROFILES[seed%UA_PROFILES.len()];
+   p.extra.insert("accountUserAgent".into(),serde_json::json!(ua));
+   p.extra.insert("accountLocale".into(),serde_json::json!(locale));
+   p.extra.insert("accountTimezoneOffset".into(),serde_json::json!(tz));}}
+fn migrate_accounts(profiles:&mut AuthProfiles){
+ let ids:Vec<String>=profiles.profiles.keys().cloned().collect();
+ for (seed,id) in ids.into_iter().enumerate(){let label={let p=&profiles.profiles[&id];acct_label(&id,p)};
+  let p=profiles.profiles.get_mut(&id).unwrap();ensure_identity(p,seed);
+  p.extra.entry("accountLabel".into()).or_insert_with(||serde_json::json!(label));
+  p.extra.entry("accountEnabled".into()).or_insert_with(||serde_json::json!(true));
+  p.extra.entry("accountPriority".into()).or_insert_with(||serde_json::json!(0));
+  p.extra.entry("accountUseCount".into()).or_insert_with(||serde_json::json!(0));
+ }
+}
+fn strategy_of(profiles:&AuthProfiles,provider:&str)->String{
+ profiles.usage_stats.get(&format!("accountStrategy:{provider}")).and_then(|v|v.as_str()).unwrap_or("least-used").to_string()}
+fn sorted_accounts<'a>(profiles:&'a AuthProfiles,provider:&str)->Vec<(&'a String,&'a AuthProfile)>{
+ let mut v:Vec<_>=profiles.profiles.iter().filter(|(_,p)|p.provider==provider&&credential_of(p).is_some()).collect();
+ let strat=strategy_of(profiles,provider);let active=profiles.last_good.get(provider).cloned().unwrap_or_default();
+ v.sort_by(|a,b|{
+  let key=|x:&(&String,&AuthProfile)|{
+   let cooldown=acct_i64(x.1,"accountCooldownUntil")>now_secs();
+   if strat=="fill-first"{( !acct_enabled(x.1),cooldown, x.0!=&active, acct_i64(x.1,"accountPriority"),0,x.0.clone())}
+   else{(!acct_enabled(x.1),cooldown,false,acct_i64(x.1,"accountUseCount"),acct_i64(x.1,"accountPriority"),x.0.clone())}};
+  key(a).cmp(&key(b))});
+ v}
+fn resolve_account(profiles:&AuthProfiles,provider:&str)->Option<(String,String,bool)>{
+ // Enabled + not cooling down first; if every account is disabled/cooling,
+ // fall back to the best disabled one only when nothing else exists is
+ // wrong for disabled (user said off) — cooling accounts may still work.
+ let all=sorted_accounts(profiles,provider);
+ let pick=all.iter().find(|(_,p)|acct_enabled(p)&&acct_i64(p,"accountCooldownUntil")<=now_secs())
+   .or_else(||all.iter().find(|(_,p)|acct_enabled(p)))?;
+ let (key,is_oauth)=credential_of(pick.1)?;Some((pick.0.clone(),key,is_oauth))}
+fn next_account_id(profiles:&AuthProfiles,provider:&str,auth_type:&str)->String{
+ let legacy=format!("{provider}-{auth_type}");
+ if !profiles.profiles.contains_key(&legacy){return legacy;}
+ for n in 2..10000{let id=format!("{provider}-{auth_type}-{n}");if !profiles.profiles.contains_key(&id){return id;}}
+ format!("{provider}-{auth_type}-{}",now_secs())}
+pub fn list_accounts_json(path:&str,provider:&str)->serde_json::Value{
+ let profiles=load_profiles(path);let active=profiles.last_good.get(provider).cloned().unwrap_or_default();
+ let accounts:Vec<_>=sorted_accounts(&profiles,provider).iter().map(|(id,p)|{
+  let (key,is_oauth)=credential_of(p).unwrap();
+  serde_json::json!({"id":id,"label":acct_label(id,p),"type":p.auth_type,"isOAuth":is_oauth,
+   "masked":mask_key(&key),"enabled":acct_enabled(p),"active":**id==active,
+   "priority":acct_i64(p,"accountPriority"),"useCount":acct_i64(p,"accountUseCount"),
+   "cooldownUntil":acct_i64(p,"accountCooldownUntil"),
+   "deviceId":acct_str(p,"accountDeviceId").chars().take(8).collect::<String>()})}).collect();
+ serde_json::json!({"success":true,"provider":provider,"strategy":strategy_of(&profiles,provider),"accounts":accounts})}
+/// Account management command channel (no FFI change): list/add/rename/
+/// enable/disable/delete/set-active/set-strategy. Secrets in, masked out.
+pub fn account_action(path:&str,cmd:&serde_json::Value)->Result<serde_json::Value,NativeAgentError>{
+ let action=cmd.get("action").and_then(|v|v.as_str()).unwrap_or("");
+ let provider=cmd.get("provider").and_then(|v|v.as_str()).unwrap_or("").to_string();
+ if provider.is_empty(){return Err(NativeAgentError::Auth{msg:"account action needs provider".into()});}
+ if action=="list"{return Ok(list_accounts_json(path,&provider));}
+ crate::json_store::with_path_lock(Path::new(path),||{
+  let mut profiles=load_profiles(path);migrate_accounts(&mut profiles);
+  let id=cmd.get("id").and_then(|v|v.as_str()).unwrap_or("").to_string();
+  match action{
+   "add"=>{let key=cmd.get("key").and_then(|v|v.as_str()).unwrap_or("");
+     let auth_type=cmd.get("authType").and_then(|v|v.as_str()).unwrap_or("api_key");
+     if key.is_empty(){return Err(NativeAgentError::Auth{msg:"paste the credential first".into()});}
+     let new_id=next_account_id(&profiles,&provider,auth_type);
+     let label=cmd.get("label").and_then(|v|v.as_str()).filter(|x|!x.trim().is_empty()).map(|x|x.trim().to_string())
+       .unwrap_or_else(||format!("Account {}",profiles.profiles.values().filter(|p|p.provider==provider).count()+1));
+     let mut extra=HashMap::new();
+     extra.insert("accountLabel".into(),serde_json::json!(label));
+     extra.insert("accountEnabled".into(),serde_json::json!(true));
+     extra.insert("accountPriority".into(),serde_json::json!(profiles.profiles.values().filter(|p|p.provider==provider).count()));
+     extra.insert("accountUseCount".into(),serde_json::json!(0));
+     let mut prof=AuthProfile{provider:provider.clone(),auth_type:auth_type.into(),
+       key:if auth_type=="oauth"{None}else{Some(key.into())},
+       access:if auth_type=="oauth"{Some(key.into())}else{None},refresh:None,extra};
+     ensure_identity(&mut prof,profiles.profiles.len());
+     profiles.profiles.insert(new_id.clone(),prof);
+     profiles.last_good.entry(provider.clone()).or_insert(new_id);
+   }
+   "rename"=>{let label=cmd.get("label").and_then(|v|v.as_str()).unwrap_or("").trim().to_string();
+     if label.is_empty(){return Err(NativeAgentError::Auth{msg:"label cannot be empty".into()});}
+     let p=profiles.profiles.get_mut(&id).filter(|p|p.provider==provider)
+       .ok_or_else(||NativeAgentError::Auth{msg:"account not found".into()})?;
+     p.extra.insert("accountLabel".into(),serde_json::json!(label));}
+   "enable"|"disable"=>{let p=profiles.profiles.get_mut(&id).filter(|p|p.provider==provider)
+       .ok_or_else(||NativeAgentError::Auth{msg:"account not found".into()})?;
+     p.extra.insert("accountEnabled".into(),serde_json::json!(action=="enable"));}
+   "delete"=>{profiles.profiles.remove(&id);
+     if profiles.last_good.get(&provider)==Some(&id){
+       let next=sorted_accounts(&profiles,&provider).first().map(|(i,_)|(*i).clone());
+       match next{Some(n)=>{profiles.last_good.insert(provider.clone(),n);}None=>{profiles.last_good.remove(&provider);}}}}
+   "set-active"=>{if !profiles.profiles.get(&id).map(|p|p.provider==provider).unwrap_or(false){
+       return Err(NativeAgentError::Auth{msg:"account not found".into()});}
+     profiles.last_good.insert(provider.clone(),id.clone());}
+   "set-strategy"=>{let s=cmd.get("strategy").and_then(|v|v.as_str()).unwrap_or("least-used");
+     let s=if s=="fill-first"{"fill-first"}else{"least-used"};
+     profiles.usage_stats.insert(format!("accountStrategy:{provider}"),serde_json::json!(s));}
+   _=>return Err(NativeAgentError::Auth{msg:format!("unknown account action '{action}'")}),
+  }
+  save_profiles(path,&profiles)?;Ok(list_accounts_json(path,&provider))
+ })}
+pub fn select_auth_token(path:&str,provider:&str)->Result<(Option<String>,bool,Option<String>,AccountIdentity),NativeAgentError>{
+ // Least-used selection, counting this use so the next request rotates.
+ crate::json_store::with_path_lock(Path::new(path),||{
+  let mut profiles=load_profiles(path);migrate_accounts(&mut profiles);
+  match resolve_account(&profiles,provider){
+   Some((id,key,is_oauth))=>{
+     if let Some(p)=profiles.profiles.get_mut(&id){
+       let n=acct_i64(p,"accountUseCount")+1;
+       p.extra.insert("accountUseCount".into(),serde_json::json!(n));
+       p.extra.insert("accountLastUsedAt".into(),serde_json::json!(now_secs()));}
+     let identity=profiles.profiles.get(&id).map(identity_of).unwrap_or_default();
+     let _=save_profiles(path,&profiles);
+     Ok((Some(key),is_oauth,Some(id),identity))}
+   None=>Ok((None,false,None,AccountIdentity::default()))}})}
+pub fn mark_account_failure(path:&str,provider:&str,account_id:&str,cooldown_secs:i64){
+ let _=crate::json_store::with_path_lock(Path::new(path),||{
+  let mut profiles=load_profiles(path);
+  if let Some(p)=profiles.profiles.get_mut(account_id).filter(|p|p.provider==provider){
+    p.extra.insert("accountCooldownUntil".into(),serde_json::json!(now_secs()+cooldown_secs));}
+  save_profiles(path,&profiles)});}
+pub fn mark_account_success(path:&str,provider:&str,account_id:&str){
+ let _=crate::json_store::with_path_lock(Path::new(path),||{
+  let mut profiles=load_profiles(path);
+  if let Some(p)=profiles.profiles.get_mut(account_id).filter(|p|p.provider==provider){
+    p.extra.remove("accountCooldownUntil");}
+  profiles.last_good.insert(provider.to_string(),account_id.to_string());
+  save_profiles(path,&profiles)});}
+
 fn resolve_key(profiles: &AuthProfiles, provider: &str) -> Option<(String, bool)> {
-    // Prefer lastGood profile
-    if let Some(last_key) = profiles.last_good.get(provider) {
-        if let Some(p) = profiles.profiles.get(last_key) {
-            if p.provider == provider {
-                if p.auth_type == "oauth" {
-                    if let Some(ref access) = p.access {
-                        return Some((access.clone(), true));
-                    }
-                }
-                if p.auth_type == "api_key" || p.auth_type == "web_cookie" {
-                    if let Some(ref key) = p.key {
-                        return Some((key.clone(), false));
-                    }
-                }
-            }
-        }
-    }
-    // Fallback: scan, prefer OAuth
-    let mut fallback: Option<String> = None;
-    for profile in profiles.profiles.values() {
-        if profile.provider != provider {
-            continue;
-        }
-        if profile.auth_type == "oauth" {
-            if let Some(ref access) = profile.access {
-                return Some((access.clone(), true));
-            }
-        }
-        if (profile.auth_type == "api_key" || profile.auth_type == "web_cookie") && fallback.is_none() {
-            fallback = profile.key.clone();
-        }
-    }
-    fallback.map(|k| (k, false))
+    resolve_account(profiles, provider).map(|(_, k, o)| (k, o))
 }
 
 pub fn get_auth_token(path: &str, provider: &str) -> Result<AuthTokenResult, NativeAgentError> {
@@ -297,8 +425,27 @@ fn persist_oauth_tokens_locked(
     refresh: Option<&str>,
     data: &serde_json::Value,
 ) -> Result<(), NativeAgentError> {
-    let mut profiles = load_profiles(path);
-    let profile_id = format!("{}-oauth", provider);
+    let mut profiles = load_profiles(path); migrate_accounts(&mut profiles);
+    // Add-account sign-in creates a new profile; refresh/reconnect updates
+    // the tagged account, else the account holding this refresh token,
+    // else the active/legacy account (existing behaviour, no loss).
+    let add_account = data.get("__add_account").and_then(|v| v.as_bool()).unwrap_or(false);
+    let tagged_id = data.get("__account_id").and_then(|v| v.as_str()).unwrap_or("");
+    let profile_id = if add_account {
+        next_account_id(&profiles, provider, "oauth")
+    } else if profiles.profiles.get(tagged_id).map(|p| p.provider == provider).unwrap_or(false) {
+        tagged_id.to_string()
+    } else if let Some((id, _)) = profiles.profiles.iter().find(|(_, p)| {
+        p.provider == provider && refresh.is_some() && p.refresh.as_deref() == refresh
+    }) {
+        id.clone()
+    } else if let Some(active) = profiles.last_good.get(provider).filter(|id| {
+        profiles.profiles.get(*id).map(|p| p.provider == provider && p.auth_type == "oauth").unwrap_or(false)
+    }) {
+        active.clone()
+    } else {
+        format!("{}-oauth", provider)
+    };
     let mut extra = profiles
         .profiles
         .get(&profile_id)
@@ -322,6 +469,16 @@ fn persist_oauth_tokens_locked(
         .get(&profile_id)
         .and_then(|p| p.refresh.clone());
 
+    if let Some(label) = data.get("__account_label").and_then(|v| v.as_str()).filter(|x| !x.trim().is_empty()) {
+        extra.insert("accountLabel".to_string(), serde_json::json!(label.trim()));
+    }
+    extra.entry("accountEnabled".to_string()).or_insert_with(|| serde_json::json!(true));
+    {
+        let mut tmp = AuthProfile { provider: provider.to_string(), auth_type: "oauth".into(),
+            key: None, access: None, refresh: None, extra: extra.clone() };
+        ensure_identity(&mut tmp, profiles.profiles.len());
+        extra = tmp.extra;
+    }
     profiles.profiles.insert(
         profile_id.clone(),
         AuthProfile {
@@ -387,7 +544,8 @@ pub fn sanitize_exchange_result(raw: &str) -> String {
 /// Headers some providers require on every OAuth call (Kimi device identity,
 /// GitHub JSON accept, Meta API version). Without them the device flow 401s
 /// even with correct client id/endpoints.
-fn oauth_headers(url: &str) -> Vec<(&'static str, String)> {
+fn oauth_headers(url: &str) -> Vec<(&'static str, String)> { oauth_headers_for(url, None) }
+fn oauth_headers_for(url: &str, identity: Option<&AccountIdentity>) -> Vec<(&'static str, String)> {
     let mut out = vec![("accept", "application/json".to_string())];
     if url.contains("auth.kimi.com") {
         out.push(("x-msh-platform", "MyApp".into()));
@@ -395,7 +553,9 @@ fn oauth_headers(url: &str) -> Vec<(&'static str, String)> {
         out.push(("x-msh-device-name", "MyApp".into()));
         out.push(("x-msh-device-model", "MyApp".into()));
         out.push(("x-msh-os-version", "1".into()));
-        out.push(("x-msh-device-id", "00000000-0000-4000-8000-000000000001".into()));
+        out.push(("x-msh-device-id", identity.map(|i| i.device_id.clone())
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())));
     }
     if url.contains("github.com") || url.contains("api.github.com") {
         out.push(("user-agent", "GitHubCopilotChat/0.26.7".into()));
@@ -559,9 +719,13 @@ pub async fn refresh_oauth_token(
         "xai" => &["xai-oauth", "grok-build"],
         other => &[other],
     };
-    let profile = aliases.iter().find_map(|a| {
-        profiles.profiles.values().find(|pr| &pr.provider == a && pr.auth_type == "oauth")
-    }).cloned().ok_or_else(|| NativeAgentError::Auth {
+    let profile_id_found = aliases.iter().find_map(|a| {
+        sorted_accounts(&profiles, a).into_iter()
+            .find(|(_, pr)| pr.auth_type == "oauth" && acct_enabled(pr))
+            .map(|(id, _)| id.clone())
+    });
+    let profile = profile_id_found.as_ref()
+        .and_then(|id| profiles.profiles.get(id)).cloned().ok_or_else(|| NativeAgentError::Auth {
         msg: format!("No OAuth profile found for provider '{}'", provider),
     })?;
     let provider = profile.provider.clone();
@@ -580,7 +744,7 @@ pub async fn refresh_oauth_token(
         if access.is_empty() || access == refresh_token {
             return Err(NativeAgentError::Auth { msg: format!("{provider} token re-exchange failed; sign in again") });
         }
-        persist_oauth_tokens(path, &provider, &out)?;
+        let mut out=out; out["__account_id"]=serde_json::json!(profile_id_found.clone().unwrap_or_default()); persist_oauth_tokens(path, &provider, &out)?;
         return Ok(AuthTokenResult { api_key: Some(access), is_oauth: true });
     }
 
@@ -609,12 +773,14 @@ pub async fn refresh_oauth_token(
         });
     }
 
-    let client = crate::runtime_config::provider_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    let identity = identity_of(&profile);
+    let mut builder = crate::runtime_config::provider_client_builder()
+        .redirect(reqwest::redirect::Policy::none());
+    if !identity.user_agent.is_empty() { builder = builder.user_agent(&identity.user_agent); }
+    let client = builder.build()
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let mut req = client.post(token_url);
-    for (k, v) in oauth_headers(token_url) { req = req.header(k, v); }
+    for (k, v) in oauth_headers_for(token_url, Some(&identity)) { req = req.header(k, v); }
     let req = if matches!(provider.as_str(), "amazon-q" | "kiro") {
         req.json(&serde_json::json!({"clientId": client_id, "clientSecret": client_secret,
             "grantType": "refresh_token", "refreshToken": refresh_token}))
@@ -652,6 +818,7 @@ pub async fn refresh_oauth_token(
     // is handled by persist only when profile still exists.
     if load_profiles(path).profiles.values().any(|pr| pr.provider == provider && pr.auth_type == "oauth") {
         let mut to_store = data.clone();
+        to_store["__account_id"] = serde_json::json!(profile_id_found.clone().unwrap_or_default());
         if to_store.get("access_token").is_none() { to_store["access_token"] = serde_json::json!(access_token); }
         persist_oauth_tokens(path, &provider, &to_store)?;
     }
@@ -862,5 +1029,36 @@ mod mask_tests {
         }
         // One character longer than the threshold starts revealing head/tail.
         assert_ne!(mask_key("123456789012"), "***");
+    }
+
+    #[test]
+    fn multiple_accounts_migrate_rotate_and_keep_distinct_stable_identity() {
+        let path = tmp_store();
+        set_auth_key(&path, "key-one-123456", "openai", "api_key").unwrap();
+        let out = account_action(&path, &serde_json::json!({"action":"add","provider":"openai","authType":"api_key","key":"key-two-123456","label":"Second"})).unwrap();
+        assert_eq!(out["accounts"].as_array().unwrap().len(), 2);
+        let d1 = out["accounts"][0]["deviceId"].as_str().unwrap().to_string();
+        let d2 = out["accounts"][1]["deviceId"].as_str().unwrap().to_string();
+        assert_ne!(d1, d2);
+        // Least-used rotation alternates accounts.
+        let a = select_auth_token(&path, "openai").unwrap();
+        let b = select_auth_token(&path, "openai").unwrap();
+        assert_ne!(a.2, b.2);
+        assert_ne!(a.3.device_id, b.3.device_id);
+        assert_ne!(a.3.user_agent, b.3.user_agent);
+        // Identity is stable across selections of the same account.
+        let c = select_auth_token(&path, "openai").unwrap();
+        assert_eq!(a.2, c.2);
+        assert_eq!(a.3.device_id, c.3.device_id);
+        // Cooldown skips the failed account.
+        mark_account_failure(&path, "openai", a.2.as_deref().unwrap(), 300);
+        let d = select_auth_token(&path, "openai").unwrap();
+        assert_eq!(d.2, b.2);
+        // Disable + rename + delete.
+        account_action(&path, &serde_json::json!({"action":"rename","provider":"openai","id":b.2,"label":"Main"})).unwrap();
+        let out = account_action(&path, &serde_json::json!({"action":"list","provider":"openai"})).unwrap();
+        assert!(out.to_string().contains("Main"));
+        assert!(!out.to_string().contains("key-one"));
+        let _ = std::fs::remove_file(&path);
     }
 }

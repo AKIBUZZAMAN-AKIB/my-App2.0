@@ -324,11 +324,15 @@ impl SseParser {
 
 pub struct DeepSeekWebDriver {
     token: String,
+    identity: crate::auth::AccountIdentity,
 }
 
 impl DeepSeekWebDriver {
     pub fn new(credential: String) -> Self {
-        Self { token: unwrap_token(&credential) }
+        Self::with_identity(credential, crate::auth::AccountIdentity::default())
+    }
+    pub fn with_identity(credential: String, identity: crate::auth::AccountIdentity) -> Self {
+        Self { token: unwrap_token(&credential), identity }
     }
 
     fn client() -> reqwest::Client {
@@ -358,7 +362,14 @@ impl DeepSeekWebDriver {
             .header("x-client-bundle-id", "com.deepseek.chat")
             .header("x-client-platform", "web")
             .header("x-client-version", "2.4.0")
-            .header("x-client-locale", "en_US");
+            .header("x-client-locale", if self.identity.locale.is_empty() { "en_US" } else { &self.identity.locale })
+            .header("x-client-timezone-offset", self.identity.timezone_offset.to_string());
+        if !self.identity.user_agent.is_empty() {
+            req = req.header("User-Agent", &self.identity.user_agent);
+        }
+        if !self.identity.device_id.is_empty() {
+            req = req.header("x-device-id", &self.identity.device_id);
+        }
         if let Some(pow) = pow {
             req = req.header("x-ds-pow-response", pow);
         }
