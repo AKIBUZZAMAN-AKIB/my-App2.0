@@ -69,7 +69,7 @@ pub struct ProviderSpec {
     pub default_model: Option<&'static str>,
 }
 
-const PROVIDERS: [ProviderSpec; 12] = [
+const PROVIDERS: [ProviderSpec; 13] = [
     ProviderSpec {
         id: "anthropic",
         name: "Anthropic",
@@ -230,6 +230,22 @@ const PROVIDERS: [ProviderSpec; 12] = [
         tools_supported_by_api: None,
         default_model: Some("Llama-3.2-1B-Instruct-q4f16_1-MLC"),
     },
+    ProviderSpec {
+        // Web-cookie provider: chat.deepseek.com web session (userToken),
+        // executed natively incl. DeepSeekHashV1 proof-of-work. Protocol
+        // field is the internal route shape; create_driver selects the
+        // DeepSeek Web driver by provider id.
+        id: "deepseek-web",
+        name: "DeepSeek Web",
+        base_url: "https://chat.deepseek.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(false),
+        default_model: Some("deepseek-web"),
+    },
 ];
 
 pub fn provider_ids() -> &'static [&'static str] {
@@ -246,6 +262,7 @@ pub fn provider_ids() -> &'static [&'static str] {
         "pollinations",
         "custom",
         "webllm",
+        "deepseek-web",
     ]
 }
 
@@ -257,7 +274,7 @@ pub fn protocol_supported_for_provider(provider: &str, protocol: ProviderProtoco
             ProviderProtocol::OpenAiChatCompletions | ProviderProtocol::OpenAiResponses
         ),
         "gemini" => protocol == ProviderProtocol::GeminiGenerateContent,
-        "openrouter" | "aihorde" | "llm7" | "kilo" | "pollinations" | "custom" => {
+        "openrouter" | "aihorde" | "llm7" | "kilo" | "pollinations" | "custom" | "deepseek-web" => {
             protocol == ProviderProtocol::OpenAiChatCompletions
         }
         "ovhcloud" => matches!(
@@ -1128,6 +1145,40 @@ fn provider_url(base: &str, path: &str) -> String {
     )
 }
 
+fn deepseek_web_models() -> Vec<ProviderModelInfo> {
+    // Web options encoded in the model id (OmniRoute mapping): pro/expert,
+    // think, search. Context is the web chat window, conservatively 128k;
+    // the endpoint reports no usage, so nothing here claims billed tokens.
+    [
+        ("deepseek-web", "DeepSeek Web (default)"),
+        ("deepseek-web-think", "DeepSeek Web (DeepThink)"),
+        ("deepseek-web-search", "DeepSeek Web (Search)"),
+        ("deepseek-web-pro-think-search", "DeepSeek Web (Expert + DeepThink + Search)"),
+    ]
+    .iter()
+    .map(|(id, name)| ProviderModelInfo {
+        id: (*id).to_string(),
+        name: (*name).to_string(),
+        description: Some("chat.deepseek.com web session; no native tool calling, usage unreported.".into()),
+        is_default: *id == "deepseek-web",
+        tool_calling: Some(false),
+        tool_calling_source: "web_endpoint_no_tools".into(),
+        auth_required: Some(true),
+        auth_requirement_source: Some("provider_default".into()),
+        streaming_supported: Some(true),
+        streaming_capability_source: Some("provider_default".into()),
+        is_free: None,
+        free_price_source: None,
+        may_train_on_your_prompts: None,
+        protocol: Some(ProviderProtocol::OpenAiChatCompletions),
+        protocol_source: Some("deepseek_web_executor".into()),
+        context_length: Some(131_072),
+        max_output_tokens: None,
+        health: None,
+    })
+    .collect()
+}
+
 fn models_url(provider: &str, base: &str, spec: &ProviderSpec) -> Option<String> {
     let path = spec.models_path?;
     if provider == "anthropic" && !base.trim_end_matches('/').ends_with("/v1") {
@@ -1254,6 +1305,9 @@ pub async fn list_models(
     })?;
     if provider == "webllm" {
         return Ok(webllm_models(runtime));
+    }
+    if provider == "deepseek-web" {
+        return Ok(deepseek_web_models());
     }
     if spec.models_require_auth && api_key.filter(|key| !key.trim().is_empty()).is_none() {
         return Err(NativeAgentError::Auth {

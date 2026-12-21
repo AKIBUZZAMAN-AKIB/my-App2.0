@@ -17,7 +17,7 @@ internal object AgentRuntimeConfigStore {
 
     private val providers = setOf(
         "anthropic", "openai", "gemini", "openrouter", "ovhcloud", "aihorde",
-        "llm7", "opencode_zen", "kilo", "pollinations", "custom", "webllm",
+        "llm7", "opencode_zen", "kilo", "pollinations", "custom", "webllm", "deepseek-web",
     )
     private val stringMapFields = setOf("defaultModels", "providerBaseUrls")
     private val modelMapFields = setOf(
@@ -308,7 +308,7 @@ internal object AgentRuntimeConfigStore {
         "anthropic" -> protocol == "anthropic_messages"
         "openai" -> protocol == "openai_chat_completions" || protocol == "openai_responses"
         "gemini" -> protocol == "gemini_generate_content"
-        "openrouter", "aihorde", "llm7", "kilo", "pollinations", "custom" -> protocol == "openai_chat_completions"
+        "openrouter", "aihorde", "llm7", "kilo", "pollinations", "custom", "deepseek-web" -> protocol == "openai_chat_completions"
         "ovhcloud" -> protocol == "openai_chat_completions" || protocol == "openai_responses"
         "opencode_zen" -> protocol in setOf("anthropic_messages", "openai_chat_completions", "openai_responses", "gemini_generate_content")
         "webllm" -> protocol == "webllm_chat_completions"

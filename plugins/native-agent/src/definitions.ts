@@ -43,7 +43,7 @@ export interface InitConfig {
 
 export type AgentProvider =
   | 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ovhcloud' | 'aihorde'
-  | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'custom' | 'webllm'
+  | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'custom' | 'webllm' | 'deepseek-web'
 export type AgentProviderChoice = AgentProvider | 'auto'
 export type AgentProviderProtocol =
   | 'anthropic_messages'

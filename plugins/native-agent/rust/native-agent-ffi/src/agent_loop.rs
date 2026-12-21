@@ -5059,6 +5059,11 @@ fn create_driver(
             )
         }
         ProviderProtocol::OpenAiChatCompletions => {
+            if route.provider == "deepseek-web" {
+                return Ok(Box::new(crate::deepseek_web::DeepSeekWebDriver::new(
+                    route.api_key.clone(),
+                )));
+            }
             let openai_first_party = route.provider == "openai";
             if openai_first_party {
                 Box::new(
