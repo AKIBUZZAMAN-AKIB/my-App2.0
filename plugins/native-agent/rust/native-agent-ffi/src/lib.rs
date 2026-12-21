@@ -952,6 +952,12 @@ impl NativeAgentHandle {
                             "xai-oauth"
                         } else if token_url.contains("amazonaws") {
                             "amazon-q"
+                        } else if token_url.contains("kimi.com") {
+                            "kimi-coding"
+                        } else if token_url.contains("meta.com") {
+                            "muse-code"
+                        } else if token_url.contains("kiloapps") {
+                            "kilocode"
                         } else if token_url.contains("openrouter") {
                             "openrouter"
                         } else {

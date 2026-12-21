@@ -360,6 +360,12 @@ pub fn sanitize_exchange_result(raw: &str) -> String {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let mut out = serde_json::json!({ "success": success });
+    // Device-flow fields the user must see/enter; never access/refresh tokens.
+    if let Some(data) = parsed.as_ref().and_then(|v| v.get("data")) {
+        for key in ["device_code","user_code","verification_uri","verification_uri_complete","verificationUrl","code","expires_in","expiresIn","interval","error"] {
+            if let Some(val) = data.get(key) { out[key] = val.clone(); }
+        }
+    }
     if let Some(status) = parsed
         .as_ref()
         .and_then(|v| v.get("status"))
@@ -443,6 +449,10 @@ pub async fn refresh_oauth_token(
         "gitlab-duo" => "https://gitlab.com/oauth/token",
         "xai-oauth" => "https://auth.x.ai/oauth2/token",
         "amazon-q" => "https://oidc.us-east-1.amazonaws.com/token",
+        "kimi-coding" => "https://auth.kimi.com/api/oauth/token",
+        "muse-code" => "https://auth.meta.com/oidc/device/token/",
+        "grok-build" => "https://auth.x.ai/oauth2/token",
+        "kilocode" => "https://uts.kiloapps.io/token",
         _ => {
             return Err(NativeAgentError::Auth {
                 msg: format!("OAuth refresh is not supported for provider '{}'", provider),
