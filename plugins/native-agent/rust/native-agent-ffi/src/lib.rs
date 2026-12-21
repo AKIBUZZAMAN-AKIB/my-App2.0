@@ -23,6 +23,7 @@ pub mod oauth_providers;
 pub mod protocol_drivers;
 pub mod provider_catalog;
 pub mod read_budget;
+pub mod routing;
 pub mod runtime_config;
 pub mod subagents;
 pub mod tokens;
@@ -927,6 +928,8 @@ impl NativeAgentHandle {
         content_type: Option<String>,
     ) -> Result<String, NativeAgentError> {
         let auth_path = self.config.auth_profiles_path.clone();
+        let workspace_path = self.config.workspace_path.clone();
+        let db_path = self.config.db_path.clone();
         self.runtime.block_on(async move {
             // The connect UI tags the exact provider id (endpoint inference
             // merged Gemini/Antigravity, Kiro/Amazon Q, Grok/xAI and stored
@@ -938,6 +941,12 @@ impl NativeAgentHandle {
             // (no FFI/ABI change): {__account_action:{action,provider,...}}
             if let Some(cmd) = body.get("__account_action").cloned() {
                 let out = auth::account_action(&auth_path, &cmd)?;
+                return Ok(out.to_string());
+            }
+            // Routing groups / dynamic catalog / route preview ride the same
+            // JSON channel: {__routing_action:{action,...}} (see routing.rs).
+            if let Some(cmd) = body.get("__routing_action").cloned() {
+                let out = routing::routing_action(&workspace_path, &auth_path, &db_path, &cmd).await?;
                 return Ok(out.to_string());
             }
             let add_account = body.get("__add_account").cloned();

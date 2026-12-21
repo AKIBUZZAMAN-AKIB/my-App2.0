@@ -74,6 +74,20 @@ pub struct RequestRow {
     pub prompt: Option<String>,
     /// Context policy that built the step (`T1`..`T7`), when one did.
     pub policy: Option<String>,
+    /// Provider that actually served (or failed) this request.
+    pub provider: String,
+    /// Stored account id used, when the route had one. Never the credential.
+    pub account_id: Option<String>,
+    /// Routing group id (`cheapest`, a custom group, `auto` for the Free
+    /// Router, `pin` for an account+model pin), when routing chose the route.
+    pub route_group: Option<String>,
+    /// Algorithm that ordered the candidates, when a group chose the route.
+    pub route_algorithm: Option<String>,
+    /// Real cost in USD from reported usage x server price. `None` = price
+    /// unknown, labelled by `cost_source`; never a guessed number.
+    pub cost_usd: Option<f64>,
+    /// `server` / `catalog` / `fallback` price provenance, or `unknown`.
+    pub cost_source: Option<String>,
 }
 
 pub fn ensure_table(conn: &Connection) -> Result<()> {
@@ -95,6 +109,12 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
             latency_ms    INTEGER NOT NULL DEFAULT 0,
             prompt        TEXT,
             policy        TEXT,
+            provider      TEXT NOT NULL DEFAULT '',
+            account_id    TEXT,
+            route_group   TEXT,
+            route_algorithm TEXT,
+            cost_usd      REAL,
+            cost_source   TEXT,
             at_ms         INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ctx_request_log_turn
@@ -104,15 +124,22 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
     // EXISTS never alters them, so patch the columns in (same probe pattern
     // as context_tree/memory_checklist.rs). A duplicate column from a
     // concurrent migration is success, not an error.
-    for column in ["cache_read_tokens", "cache_write_tokens"] {
+    for (column, decl) in [
+        ("cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"),
+        ("cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"),
+        ("provider", "TEXT NOT NULL DEFAULT ''"),
+        ("account_id", "TEXT"),
+        ("route_group", "TEXT"),
+        ("route_algorithm", "TEXT"),
+        ("cost_usd", "REAL"),
+        ("cost_source", "TEXT"),
+    ] {
         if conn
             .prepare(&format!("SELECT {column} FROM ctx_request_log LIMIT 0"))
             .is_err()
         {
             if let Err(e) = conn.execute(
-                &format!(
-                    "ALTER TABLE ctx_request_log ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
-                ),
+                &format!("ALTER TABLE ctx_request_log ADD COLUMN {column} {decl}"),
                 [],
             ) {
                 if !e.to_string().contains("duplicate column") {
@@ -150,8 +177,9 @@ pub fn record(conn: &Connection, session_key: &str, row: &RequestRow, now_ms: i6
     conn.execute(
         "INSERT INTO ctx_request_log (session_key, turn, step, kind, status, model,
             full_tokens, sent_tokens, input_tokens, output_tokens,
-            cache_read_tokens, cache_write_tokens, latency_ms, prompt, policy, at_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            cache_read_tokens, cache_write_tokens, latency_ms, prompt, policy,
+            provider, account_id, route_group, route_algorithm, cost_usd, cost_source, at_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
         params![
             session_key,
             turn as i64,
@@ -168,6 +196,12 @@ pub fn record(conn: &Connection, session_key: &str, row: &RequestRow, now_ms: i6
             row.latency_ms as i64,
             row.prompt.as_deref().map(|p| clip(p, 160)),
             row.policy,
+            row.provider,
+            row.account_id,
+            row.route_group,
+            row.route_algorithm,
+            row.cost_usd,
+            row.cost_source,
             now_ms,
         ],
     )?;
@@ -212,6 +246,10 @@ struct Acc {
     cache_read: u64,
     cache_write: u64,
     latency: u64,
+    /// Sum of costs whose price was known; `cost_known` counts those rows so
+    /// the UI never presents a partial sum as the whole bill.
+    cost_usd: f64,
+    cost_known: u64,
     first_at: i64,
     last_at: i64,
     prompt: Option<String>,
@@ -239,6 +277,8 @@ impl Acc {
             "cacheReadTokens": self.cache_read,
             "cacheWriteTokens": self.cache_write,
             "latencyMs": self.latency,
+            "costUsd": (self.cost_usd * 1_000_000.0).round() / 1_000_000.0,
+            "costKnownRequests": self.cost_known,
         })
     }
 }
@@ -266,11 +306,18 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         Option<String>,
         Option<String>,
         i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<f64>,
+        Option<String>,
     )> = (|| -> Result<_> {
         let mut stmt = conn.prepare(
             "SELECT turn, step, kind, status, model, full_tokens, sent_tokens, input_tokens,
                     output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, prompt,
-                    policy, at_ms
+                    policy, at_ms, provider, account_id, route_group, route_algorithm,
+                    cost_usd, cost_source
              FROM ctx_request_log WHERE session_key = ?1 ORDER BY seq ASC",
         )?;
         let it = stmt.query_map(params![session_key], |r| {
@@ -290,6 +337,12 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
                 r.get::<_, Option<String>>(12)?,
                 r.get::<_, Option<String>>(13)?,
                 r.get::<_, i64>(14)?,
+                r.get::<_, String>(15)?,
+                r.get::<_, Option<String>>(16)?,
+                r.get::<_, Option<String>>(17)?,
+                r.get::<_, Option<String>>(18)?,
+                r.get::<_, Option<f64>>(19)?,
+                r.get::<_, Option<String>>(20)?,
             ))
         })?;
         it.collect()
@@ -314,6 +367,12 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         prompt,
         policy,
         at,
+        provider,
+        account_id,
+        route_group,
+        route_algorithm,
+        cost_usd,
+        cost_source,
     ) in rows
     {
         let is_summary = kind == "summary";
@@ -334,6 +393,10 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
             acc.cache_read += cache_read;
             acc.cache_write += cache_write;
             acc.latency += latency;
+            if let Some(cost) = cost_usd {
+                acc.cost_usd += cost;
+                acc.cost_known += 1;
+            }
             if acc.first_at == 0 || at < acc.first_at {
                 acc.first_at = at;
             }
@@ -367,6 +430,12 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
             "cacheWriteTokens": cache_write,
             "latencyMs": latency,
             "policy": policy,
+            "provider": provider,
+            "accountId": account_id,
+            "routeGroup": route_group,
+            "routeAlgorithm": route_algorithm,
+            "costUsd": cost_usd,
+            "costSource": cost_source,
             "at": at,
         }));
     }
@@ -394,6 +463,59 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         ((total.requests as f64 / turn_count as f64) * 10.0).round() / 10.0
     });
     json!({ "turns": list, "total": t })
+}
+
+/// Observed per-route behaviour across every session in this database:
+/// attempts, successes, mean latency of successful requests, last use.
+/// Routing scores candidates with this; a route with no rows is unknown,
+/// never assumed fast or reliable.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RouteStats {
+    pub provider: String,
+    pub account_id: Option<String>,
+    pub model: String,
+    pub attempts: u64,
+    pub successes: u64,
+    pub avg_latency_ms: Option<f64>,
+    pub last_at_ms: i64,
+}
+
+impl RouteStats {
+    pub fn success_rate(&self) -> Option<f64> {
+        (self.attempts > 0).then(|| self.successes as f64 / self.attempts as f64)
+    }
+}
+
+pub fn route_stats(conn: &Connection) -> Vec<RouteStats> {
+    if ensure_table(conn).is_err() {
+        return Vec::new();
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT provider, account_id, model, COUNT(*),
+                SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END),
+                AVG(CASE WHEN status = 'ok' AND latency_ms > 0 THEN latency_ms END),
+                MAX(at_ms)
+         FROM ctx_request_log
+         WHERE provider <> '' AND model <> ''
+         GROUP BY provider, account_id, model",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok(RouteStats {
+            provider: r.get(0)?,
+            account_id: r.get(1)?,
+            model: r.get(2)?,
+            attempts: r.get::<_, i64>(3)?.max(0) as u64,
+            successes: r.get::<_, i64>(4)?.max(0) as u64,
+            avg_latency_ms: r.get(5)?,
+            last_at_ms: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+        })
+    });
+    match rows {
+        Ok(it) => it.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -426,6 +548,12 @@ mod tests {
                 None
             },
             policy: None,
+            provider: "openrouter".into(),
+            account_id: Some("openrouter-api_key".into()),
+            route_group: Some("cheapest".into()),
+            route_algorithm: Some("cheapest".into()),
+            cost_usd: Some(0.001),
+            cost_source: Some("server".into()),
         }
     }
 
@@ -517,6 +645,41 @@ mod tests {
         // Migrating twice (every record/summary re-runs ensure_table) is fine.
         record(&c, "s", &step(1, 3, 1000, 600), 20).unwrap();
         assert_eq!(summary(&c, "s")["total"]["cacheReadTokens"], 500);
+    }
+
+    #[test]
+    fn route_fields_and_cost_reach_the_summary_and_stats() {
+        let c = conn();
+        record(&c, "s", &step(1, 1, 1000, 600), 10).unwrap();
+        record(&c, "s", &step(1, 2, 1000, 600), 20).unwrap();
+        // A failed attempt on another route: counted, cost unknown.
+        record(&c, "s", &RequestRow {
+            turn: Some(1), step: 2, kind: "step", status: "error",
+            model: "m2".into(), provider: "kilo".into(),
+            account_id: Some("kilo-api_key".into()),
+            route_group: Some("cheapest".into()),
+            route_algorithm: Some("cheapest".into()),
+            cost_source: Some("unknown".into()),
+            ..Default::default()
+        }, 30).unwrap();
+        let s = summary(&c, "s");
+        let total = &s["total"];
+        assert_eq!(total["costKnownRequests"], 2);
+        assert!((total["costUsd"].as_f64().unwrap() - 0.002).abs() < 1e-9);
+        let row = &s["turns"][0]["list"][0];
+        assert_eq!(row["provider"], "openrouter");
+        assert_eq!(row["accountId"], "openrouter-api_key");
+        assert_eq!(row["routeGroup"], "cheapest");
+        assert_eq!(row["routeAlgorithm"], "cheapest");
+        assert_eq!(row["costSource"], "server");
+        let stats = route_stats(&c);
+        let ok = stats.iter().find(|r| r.provider == "openrouter").unwrap();
+        assert_eq!((ok.attempts, ok.successes), (2, 2));
+        assert_eq!(ok.avg_latency_ms, Some(100.0));
+        assert_eq!(ok.success_rate(), Some(1.0));
+        let bad = stats.iter().find(|r| r.provider == "kilo").unwrap();
+        assert_eq!((bad.attempts, bad.successes), (1, 0));
+        assert_eq!(bad.avg_latency_ms, None);
     }
 
     #[test]

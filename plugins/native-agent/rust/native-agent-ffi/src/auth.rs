@@ -267,6 +267,53 @@ pub fn select_auth_token(path:&str,provider:&str)->Result<(Option<String>,bool,O
      let _=save_profiles(path,&profiles);
      Ok((Some(key),is_oauth,Some(id),identity))}
    None=>Ok((None,false,None,AccountIdentity::default()))}})}
+/// Secret-free view of one stored account, for routing decisions and UI
+/// listing. The credential itself never leaves this module through here.
+#[derive(Debug,Clone,PartialEq)]
+pub struct AccountSnapshot{
+ pub id:String,pub label:String,pub auth_type:String,pub is_oauth:bool,
+ pub enabled:bool,pub priority:i64,pub use_count:i64,pub cooldown_until:i64,
+ pub last_used_at:i64}
+impl AccountSnapshot{
+ pub fn cooling_down(&self,now:i64)->bool{self.cooldown_until>now}}
+/// Every account with a stored credential for `provider`, in the provider's
+/// configured account order (strategy/cooldown aware, same as selection).
+pub fn accounts_snapshot(path:&str,provider:&str)->Vec<AccountSnapshot>{
+ let profiles=load_profiles(path);
+ sorted_accounts(&profiles,provider).iter().map(|(id,p)|{
+  let (_,is_oauth)=credential_of(p).unwrap_or_default();
+  AccountSnapshot{id:(*id).clone(),label:acct_label(id,p),auth_type:p.auth_type.clone(),
+   is_oauth,enabled:acct_enabled(p),priority:acct_i64(p,"accountPriority"),
+   use_count:acct_i64(p,"accountUseCount"),cooldown_until:acct_i64(p,"accountCooldownUntil"),
+   last_used_at:acct_i64(p,"accountLastUsedAt")}}).collect()}
+/// Providers that have at least one enabled stored account. Routing's
+/// dynamic pool is built from these plus anonymous-capable providers.
+pub fn connected_providers(path:&str)->Vec<String>{
+ let profiles=load_profiles(path);
+ let mut out:Vec<String>=Vec::new();
+ for p in profiles.profiles.values(){
+  if acct_enabled(p)&&credential_of(p).is_some()&&!out.contains(&p.provider){
+   out.push(p.provider.clone());}}
+ out.sort();out}
+/// Token for one specific account (account+model pinning, routing groups).
+/// `count_use` records the use like `select_auth_token`; preview/catalog
+/// reads pass false. A disabled or unknown account resolves to `None` —
+/// pinning never silently substitutes a different account.
+pub fn select_account_token(path:&str,provider:&str,account_id:&str,count_use:bool)
+ ->Result<Option<(String,bool,AccountIdentity)>,NativeAgentError>{
+ crate::json_store::with_path_lock(Path::new(path),||{
+  let mut profiles=load_profiles(path);migrate_accounts(&mut profiles);
+  let Some(p)=profiles.profiles.get(account_id).filter(|p|p.provider==provider&&acct_enabled(p))
+   else{return Ok(None)};
+  let Some((key,is_oauth))=credential_of(p) else{return Ok(None)};
+  let identity=identity_of(p);
+  if count_use{
+   if let Some(p)=profiles.profiles.get_mut(account_id){
+    let n=acct_i64(p,"accountUseCount")+1;
+    p.extra.insert("accountUseCount".into(),serde_json::json!(n));
+    p.extra.insert("accountLastUsedAt".into(),serde_json::json!(now_secs()));}
+   let _=save_profiles(path,&profiles);}
+  Ok(Some((key,is_oauth,identity)))})}
 pub fn mark_account_failure(path:&str,provider:&str,account_id:&str,cooldown_secs:i64){
  let _=crate::json_store::with_path_lock(Path::new(path),||{
   let mut profiles=load_profiles(path);
@@ -1095,6 +1142,34 @@ mod mask_tests {
         let out = account_action(&path, &serde_json::json!({"action":"list","provider":"openai"})).unwrap();
         assert!(out.to_string().contains("Main"));
         assert!(!out.to_string().contains("key-one"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn account_snapshot_and_specific_account_pin() {
+        let path = tmp_store();
+        set_auth_key(&path, "key-one-123456", "openai", "api_key").unwrap();
+        account_action(&path, &serde_json::json!({"action":"add","provider":"openai","authType":"api_key","key":"key-two-123456","label":"Second"})).unwrap();
+        let snap = accounts_snapshot(&path, "openai");
+        assert_eq!(snap.len(), 2);
+        assert!(snap.iter().all(|a| a.enabled && !a.cooling_down(now_secs())));
+        assert_eq!(connected_providers(&path), vec!["openai".to_string()]);
+        let second = snap.iter().find(|a| a.label == "Second").unwrap();
+        // Pinning returns exactly that account, and only counts when asked.
+        let (key, _, _) = select_account_token(&path, "openai", &second.id, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(key, "key-two-123456");
+        let after = accounts_snapshot(&path, "openai");
+        assert_eq!(after.iter().find(|a| a.id == second.id).unwrap().use_count, 0);
+        select_account_token(&path, "openai", &second.id, true).unwrap();
+        let after = accounts_snapshot(&path, "openai");
+        assert_eq!(after.iter().find(|a| a.id == second.id).unwrap().use_count, 1);
+        // Unknown / wrong-provider / disabled pins resolve to nothing.
+        assert!(select_account_token(&path, "openai", "nope", false).unwrap().is_none());
+        assert!(select_account_token(&path, "anthropic", &second.id, false).unwrap().is_none());
+        account_action(&path, &serde_json::json!({"action":"disable","provider":"openai","id":second.id})).unwrap();
+        assert!(select_account_token(&path, "openai", &second.id, false).unwrap().is_none());
         let _ = std::fs::remove_file(&path);
     }
 }

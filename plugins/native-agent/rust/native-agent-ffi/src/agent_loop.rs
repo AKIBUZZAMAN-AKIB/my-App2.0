@@ -70,12 +70,25 @@ struct ProviderRoute {
     identity: crate::auth::AccountIdentity,
     base_url: Option<String>,
     streaming_supported: bool,
+    /// Server-reported USD per 1M tokens, when the dynamic catalog knew it.
+    /// Drives the ledger's real cost; `None` stays unknown, never guessed.
+    input_price_per_million_usd: Option<f64>,
+    output_price_per_million_usd: Option<f64>,
+    price_source: Option<String>,
+    /// True when the user pinned this exact account: account fallback must
+    /// not silently substitute another account for a pinned route.
+    pinned_account: bool,
 }
 
 #[derive(Debug, Clone)]
 struct RoutePlan {
     candidates: Vec<ProviderRoute>,
     automatic: bool,
+    /// Routing group that produced this plan (`cheapest`, custom id, `pin`),
+    /// recorded in the request ledger. `None` for a plain provider choice.
+    group_id: Option<String>,
+    /// Algorithm that ordered the candidates, for the ledger/UI.
+    algorithm: Option<String>,
     /// `provider: auto` is the app's Free Router. This stays true even when a
     /// user pins one provider-qualified model, so an override cannot bypass the
     /// zero-cost admission check.
@@ -1957,6 +1970,12 @@ async fn run_agent_turn_inner(
                         latency_ms: request_started.elapsed().as_millis() as u64,
                         prompt: ledger_prompt.clone(),
                         policy: policy_step_task.as_ref().map(|_| step_policy_name.clone()),
+                        provider: failed_route.map(|r| r.provider.clone()).unwrap_or_default(),
+                        account_id: failed_route.and_then(|r| r.account_id.clone()),
+                        route_group: route_plan.group_id.clone(),
+                        route_algorithm: route_plan.algorithm.clone(),
+                        cost_usd: None,
+                        cost_source: Some("unknown".into()),
                     },
                 );
                 ledger_prompt_logged = true;
@@ -2048,6 +2067,12 @@ async fn run_agent_turn_inner(
         resolved_free_route = pinned_route;
 
         cumulative_usage.add(&response.usage);
+        let (cost_usd, cost_source) = crate::routing::compute_cost(
+            route.input_price_per_million_usd,
+            route.output_price_per_million_usd,
+            route.price_source.as_deref(),
+            &response.usage,
+        );
         // One user turn is many requests: file this one in the ledger.
         record_request(
             &ctx,
@@ -2066,6 +2091,12 @@ async fn run_agent_turn_inner(
                 latency_ms: request_started.elapsed().as_millis() as u64,
                 prompt: ledger_prompt.clone(),
                 policy: policy_step_task.as_ref().map(|_| step_policy_name.clone()),
+                provider: route.provider.clone(),
+                account_id: route.account_id.clone(),
+                route_group: route_plan.group_id.clone(),
+                route_algorithm: route_plan.algorithm.clone(),
+                cost_usd,
+                cost_source: Some(cost_source),
             },
         );
         ledger_prompt_logged = true;
@@ -4703,6 +4734,8 @@ fn build_route_plan(
     Ok(RoutePlan {
         candidates,
         automatic,
+        group_id: None,
+        algorithm: None,
         free_only,
     })
 }
@@ -4807,6 +4840,10 @@ fn build_route_candidate(
         identity,
         base_url,
         streaming_supported: provider_catalog::model_streaming_supported(provider, model, runtime),
+        input_price_per_million_usd: None,
+        output_price_per_million_usd: None,
+        price_source: None,
+        pinned_account: false,
     })
 }
 
