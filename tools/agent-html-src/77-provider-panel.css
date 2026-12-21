@@ -1,0 +1,10 @@
+.provider-filter-row { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0.5rem 0; }
+.provider-filter-chip.is-active { background: var(--primary, #111); color: var(--primary-foreground, #fff); }
+.provider-panel-group { margin-top: 0.75rem; }
+.provider-method-chip { font-size: 0.6875rem; vertical-align: middle; }
+.provider-panel-row .vault-row-actions { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 420px) {
+  .provider-panel-row { align-items: flex-start; }
+  .provider-panel-row .vault-row-actions { flex-direction: column; }
+}
+.provider-filter-chip:not(.is-active) { opacity: 0.55; }

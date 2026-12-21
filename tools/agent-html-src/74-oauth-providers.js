@@ -303,7 +303,7 @@ const OAuthProviders = (() => {
       footer.appendChild(btn);
     }
   }
-  const api={install,open,LIST};
+  const api={install,open,LIST,connect,accounts};
   if(typeof window!=='undefined')window.__oauthProviders=api;
   return api;
 })();

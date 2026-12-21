@@ -59,7 +59,7 @@ const WebCookieProviders = (() => {
       footer.appendChild(btn);
     }
   }
-  const api={install,open,LIST};
+  const api={install,open,LIST,connect};
   if(typeof window!=='undefined')window.__webCookieProviders=api;
   return api;
 })();
