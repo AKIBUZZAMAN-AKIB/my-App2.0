@@ -931,6 +931,11 @@ async fn run_agent_turn_inner(
             // memory`, `ctx set` with mem/<ID>) reads and steers the memory.
             tools.retain(|tool| tool.name != crate::turn_memory::inspect::INSPECT_TOOL);
         }
+        // Renew an expiring OAuth token before routing reads it; failure
+        // falls through to the stored token / AUTH error, never blocks.
+        if crate::auth::oauth_needs_refresh(&ctx.config.auth_profiles_path, requested_provider) {
+            let _ = crate::auth::refresh_oauth_token(&ctx.config.auth_profiles_path, requested_provider).await;
+        }
         let mut route_plan = build_route_plan(
             requested_provider,
             model_override,

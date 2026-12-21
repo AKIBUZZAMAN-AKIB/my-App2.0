@@ -234,9 +234,9 @@ pub fn device_poll_outcome(body: &serde_json::Value) -> DevicePoll {
     }
 }
 
-/// Refresh when expiry is within 60s (or unknown expiry with a refresh token).
+/// Refresh when expiry (unix seconds) is within 300s, or unknown with a refresh token.
 pub fn needs_refresh(expires_at_unix: Option<i64>, now_unix: i64, has_refresh: bool) -> bool {
-    has_refresh && expires_at_unix.map(|e| e - now_unix <= 60).unwrap_or(true)
+    has_refresh && expires_at_unix.map(|e| e - now_unix <= 300).unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -292,6 +292,7 @@ mod tests {
         assert_eq!(device_poll_outcome(&json!({"error":"access_denied"})), DevicePoll::Denied);
         assert!(needs_refresh(Some(1000), 950, true));
         assert!(!needs_refresh(Some(2000), 950, true));
+        assert!(needs_refresh(Some(1200), 950, true));
         assert!(!needs_refresh(Some(1000), 950, false));
     }
 }

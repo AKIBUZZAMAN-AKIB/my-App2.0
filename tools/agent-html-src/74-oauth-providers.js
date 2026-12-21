@@ -37,7 +37,7 @@ const OAuthProviders = (() => {
   ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,oneTap:!!client||kind==='aws'||kind==='cursor'}));
   // Installed-app client secret published in Google's own open-source
   // gemini-cli; Google treats desktop client secrets as non-confidential.
-  const PUBLIC_SECRETS={'gemini-cli':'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'};
+  const PUBLIC_SECRETS={'gemini-cli':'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','antigravity':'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','agy':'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'};
   const b64url=(buf)=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   async function pkce(){const v=b64url(crypto.getRandomValues(new Uint8Array(32)));const c=b64url(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));return{v,c};}
   const parse=(r)=>{try{return typeof r==='string'?JSON.parse(r):r;}catch{return{};}};
@@ -74,6 +74,8 @@ const OAuthProviders = (() => {
       const u=new URL(s.f.auth.value.trim());
       const q={response_type:'code',client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),scope:p.scope,state,code_challenge:c,code_challenge_method:'S256'};
       if(p.id==='gemini-cli'||p.id.startsWith('antigravity')||p.id==='agy'){q.access_type='offline';q.prompt='consent';}
+      if(p.id==='claude-code'){q.code='true';}
+      if(p.id==='xai-oauth'){q.referrer='grok-build';}
       if(p.id==='codex'){q.id_token_add_organizations='true';q.codex_cli_simplified_flow='true';q.originator='codex_cli_rs';}
       u.search=new URLSearchParams(q);
       window.open(u.toString(),'_blank','noopener');
@@ -84,9 +86,10 @@ const OAuthProviders = (() => {
     const finish=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
       let raw=code.value.trim();
       try{const u=new URL(raw);raw=u.searchParams.get('code')||raw;}catch(e){}
-      if(raw.includes('#'))raw=raw.split('#')[0];
+      let pastedState='';
+      if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=parts.slice(1).join('#');}
       if(!verifier||!raw){s.err.textContent='Tap Connect first, sign in, then paste the code.';return;}
-      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state};
+      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
       try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),'application/x-www-form-urlencoded'));
         if(r.success){code.value='';done(p,s);}
@@ -97,10 +100,12 @@ const OAuthProviders = (() => {
     if(p.oneTap)openBtn.click();
   }
   async function deviceFlow(p,s,clientId,clientSecret,extraStart){
-    const startBody={client_id:clientId,scope:p.scope,...(extraStart||{})};
-    if(clientSecret)startBody.client_secret=clientSecret;
-    const d=parse(await bridge.exchangeOAuthCode(s.f.auth.value.trim(),JSON.stringify(startBody),'application/x-www-form-urlencoded'));
-    const userCode=d.user_code||d.code,verify=d.verification_uri_complete||d.verification_uri||d.verificationUrl,deviceCode=d.device_code||d.code;
+    const aws=p.kind==='aws';
+    const startBody=aws?{clientId,clientSecret,startUrl:(extraStart||{}).startUrl,__provider:p.id}
+      :{client_id:clientId,...(p.scope?{scope:p.scope}:{}),...(extraStart||{}),__provider:p.id};
+    if(!aws&&clientSecret)startBody.client_secret=clientSecret;
+    const d=parse(await bridge.exchangeOAuthCode(s.f.auth.value.trim(),JSON.stringify(startBody),aws?'application/json':'application/x-www-form-urlencoded'));
+    const userCode=d.user_code||d.userCode,verify=d.verification_uri_complete||d.verificationUriComplete||d.verification_uri||d.verificationUri||d.verificationUrl,deviceCode=d.device_code||d.deviceCode;
     if(!deviceCode||!verify){s.err.textContent=`Could not start sign-in (status ${d.status||'?'}${d.error?': '+d.error:''}).`;return;}
     s.status.textContent=`Browser opened. If asked, enter this code: ${userCode}. Approve there; this screen finishes by itself.`;
     window.open(verify,'_blank','noopener');
@@ -110,7 +115,7 @@ const OAuthProviders = (() => {
         if(clientSecret)body.client_secret=clientSecret;
         const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(body),'application/x-www-form-urlencoded'));
         if(r.success){done(p,s);return;}
-        if(r.error==='authorization_pending'||r.error==='slow_down'||r.error==='AuthorizationPendingException'){if(tries<120)setTimeout(poll,interval+(r.error==='slow_down'?5000:0));return;}
+        if(r.error==='authorization_pending'||r.error==='slow_down'||r.error==='AuthorizationPendingException'||r.status===400&&aws){if(tries<120)setTimeout(poll,interval+(r.error==='slow_down'?5000:0));return;}
         s.err.textContent=`Sign-in stopped: ${r.error||('status '+(r.status||'?'))}. Tap Connect to try again.`;
       }catch(e){if(tries<120)setTimeout(poll,interval);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
     };
@@ -157,7 +162,7 @@ const OAuthProviders = (() => {
       let tries=0;const poll=async()=>{tries++;
         try{const r=await fetch(`${s.f.token.value.trim()}?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(v)}`);
           if(r.ok){const data=await r.json().catch(()=>({}));
-            if(data.accessToken||data.access_token){await bridge.setAuthKey(data.accessToken||data.access_token,'cursor','oauth');done(p,s);return;}}
+            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data}),'application/json');done(p,s);return;}}
           if(tries<60)setTimeout(poll,3000);else s.err.textContent='Timed out waiting for Cursor sign-in. Tap Connect to try again.';
         }catch(e){if(tries<60)setTimeout(poll,3000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
       };setTimeout(poll,3000);

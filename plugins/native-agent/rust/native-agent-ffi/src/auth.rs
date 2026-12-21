@@ -304,9 +304,17 @@ fn persist_oauth_tokens_locked(
         .get(&profile_id)
         .map(|p| p.extra.clone())
         .unwrap_or_default();
-    if let Some(expires_in) = data.get("expires_in").and_then(|v| v.as_i64()) {
-        let expires_at = chrono::Utc::now().timestamp_millis() + expires_in * 1000;
-        extra.insert("expires_at".to_string(), serde_json::json!(expires_at));
+    if let Some(expires_in) = data.get("expires_in").and_then(|v| v.as_i64())
+        .or_else(|| data.get("expiresIn").and_then(|v| v.as_i64()))
+    {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        extra.insert("expires_at".to_string(), serde_json::json!(now_ms + expires_in * 1000));
+        extra.insert("expires_at_unix".to_string(), serde_json::json!(now_ms / 1000 + expires_in));
+    }
+    for (from, to) in [("oauth_client_id", "oauth_client_id"), ("oauth_client_secret", "oauth_client_secret")] {
+        if let Some(v) = data.get(from).and_then(|v| v.as_str()) {
+            if !v.is_empty() { extra.insert(to.to_string(), serde_json::json!(v)); }
+        }
     }
 
     let existing_refresh = profiles
@@ -362,7 +370,7 @@ pub fn sanitize_exchange_result(raw: &str) -> String {
     let mut out = serde_json::json!({ "success": success });
     // Device-flow fields the user must see/enter; never access/refresh tokens.
     if let Some(data) = parsed.as_ref().and_then(|v| v.get("data")) {
-        for key in ["device_code","user_code","verification_uri","verification_uri_complete","verificationUrl","code","expires_in","expiresIn","interval","error"] {
+        for key in ["device_code","deviceCode","user_code","userCode","verification_uri","verificationUri","verification_uri_complete","verificationUriComplete","verificationUrl","expires_in","expiresIn","interval","error"] {
             if let Some(val) = data.get(key) { out[key] = val.clone(); }
         }
     }
@@ -374,6 +382,28 @@ pub fn sanitize_exchange_result(raw: &str) -> String {
         out["status"] = serde_json::json!(status);
     }
     out.to_string()
+}
+
+/// Headers some providers require on every OAuth call (Kimi device identity,
+/// GitHub JSON accept, Meta API version). Without them the device flow 401s
+/// even with correct client id/endpoints.
+fn oauth_headers(url: &str) -> Vec<(&'static str, String)> {
+    let mut out = vec![("accept", "application/json".to_string())];
+    if url.contains("auth.kimi.com") {
+        out.push(("x-msh-platform", "MyApp".into()));
+        out.push(("x-msh-version", "1.0.0".into()));
+        out.push(("x-msh-device-name", "MyApp".into()));
+        out.push(("x-msh-device-model", "MyApp".into()));
+        out.push(("x-msh-os-version", "1".into()));
+        out.push(("x-msh-device-id", "00000000-0000-4000-8000-000000000001".into()));
+    }
+    if url.contains("github.com") || url.contains("api.github.com") {
+        out.push(("user-agent", "GitHubCopilotChat/0.26.7".into()));
+    }
+    if url.contains("meta.com") || url.contains("api.meta.ai") {
+        out.push(("x-api-version", "1.0.0".into()));
+    }
+    out
 }
 
 pub async fn exchange_oauth_code(
@@ -395,19 +425,17 @@ pub async fn exchange_oauth_code(
             serde_json::from_str(body_json).map_err(|e| NativeAgentError::Auth {
                 msg: format!("Invalid body JSON: {}", e),
             })?;
-        client
-            .post(token_url)
-            .header("content-type", ct)
-            .form(&body)
+        let mut req = client.post(token_url).header("content-type", ct);
+        for (k, v) in oauth_headers(token_url) { req = req.header(k, v); }
+        req.form(&body)
     } else {
         let body: serde_json::Value =
             serde_json::from_str(body_json).map_err(|e| NativeAgentError::Auth {
                 msg: format!("Invalid body JSON: {}", e),
             })?;
-        client
-            .post(token_url)
-            .header("content-type", ct)
-            .json(&body)
+        let mut req = client.post(token_url).header("content-type", ct);
+        for (k, v) in oauth_headers(token_url) { req = req.header(k, v); }
+        req.json(&body)
     };
 
     let response = request
@@ -437,132 +465,197 @@ pub async fn exchange_oauth_code(
     Ok(result.to_string())
 }
 
+/// Second step some providers need before the token can call inference:
+/// Cline registers WorkOS tokens, Copilot exchanges the GitHub token for a
+/// short-lived Copilot token, Muse mints an inference key. Returns the
+/// token payload to persist (original payload when no step applies/fails).
+pub async fn post_exchange_tokens(provider: &str, data: &serde_json::Value) -> serde_json::Value {
+    let access = data.get("access_token").and_then(|v| v.as_str())
+        .or_else(|| data.get("accessToken").and_then(|v| v.as_str())).unwrap_or_default();
+    if access.is_empty() { return data.clone(); }
+    let refresh = data.get("refresh_token").and_then(|v| v.as_str())
+        .or_else(|| data.get("refreshToken").and_then(|v| v.as_str())).unwrap_or_default();
+    let client = match crate::runtime_config::provider_client_builder()
+        .redirect(reqwest::redirect::Policy::none()).build() {
+        Ok(c) => c, Err(_) => return data.clone(),
+    };
+    match provider {
+        "cline" | "clinepass" => {
+            let resp = client.post("https://api.cline.bot/api/v1/auth/register")
+                .json(&serde_json::json!({"accessToken": access, "refreshToken": refresh})).send().await;
+            if let Ok(r) = resp { if r.status().is_success() {
+                if let Ok(v) = r.json::<serde_json::Value>().await {
+                    let d = v.get("data").cloned().unwrap_or(v);
+                    if d.get("accessToken").is_some() { return d; }
+                }
+            }}
+            data.clone()
+        }
+        "github-copilot" | "ghe-copilot" => {
+            let mut req = client.get("https://api.github.com/copilot_internal/v2/token")
+                .header("authorization", format!("token {access}"));
+            for (k, v) in oauth_headers("https://api.github.com") { req = req.header(k, v); }
+            if let Ok(r) = req.send().await { if r.status().is_success() {
+                if let Ok(v) = r.json::<serde_json::Value>().await {
+                    if let Some(tok) = v.get("token").and_then(|t| t.as_str()) {
+                        return serde_json::json!({"access_token": tok, "refresh_token": access,
+                            "expires_in": v.get("refresh_in").and_then(|t| t.as_i64()).unwrap_or(1500)});
+                    }
+                }
+            }}
+            data.clone()
+        }
+        "muse-code" => {
+            let mut req = client.post("https://api.meta.ai/muse-code/key")
+                .header("authorization", format!("Bearer {access}")).json(&serde_json::json!({}));
+            for (k, v) in oauth_headers("https://api.meta.ai") { req = req.header(k, v); }
+            if let Ok(r) = req.send().await { if r.status().is_success() {
+                if let Ok(v) = r.json::<serde_json::Value>().await {
+                    let d = v.get("data").cloned().unwrap_or(v);
+                    let key = ["api_key", "apiKey", "key", "access_token", "accessToken"].iter()
+                        .find_map(|k| d.get(k).and_then(|t| t.as_str()));
+                    if let Some(key) = key {
+                        return serde_json::json!({"access_token": key, "refresh_token": access, "expires_in": 86400});
+                    }
+                }
+            }}
+            data.clone()
+        }
+        _ => data.clone(),
+    }
+}
+
+/// True when the stored OAuth profile for `provider` (or its alias) has a
+/// refresh token and expiry within 5 minutes / unknown.
+pub fn oauth_needs_refresh(path: &str, provider: &str) -> bool {
+    let profiles = load_profiles(path);
+    let aliases: &[&str] = match provider {
+        "anthropic" => &["anthropic", "claude-code"],
+        "openai" => &["openai", "codex"],
+        "gemini" | "google" => &["gemini", "gemini-cli", "antigravity", "agy"],
+        "xai" => &["xai-oauth", "grok-build"],
+        other => &[other],
+    };
+    for profile in profiles.profiles.values() {
+        if profile.auth_type != "oauth" || !aliases.contains(&profile.provider.as_str()) { continue; }
+        if profile.refresh.as_deref().unwrap_or("").is_empty() { continue; }
+        let exp = profile.extra.get("expires_at_unix").and_then(|v| v.as_i64())
+            .or_else(|| profile.extra.get("expires_at").and_then(|v| v.as_i64()).map(|ms| ms / 1000));
+        return crate::oauth_providers::needs_refresh(exp, chrono::Utc::now().timestamp(), true);
+    }
+    false
+}
+
 pub async fn refresh_oauth_token(
     path: &str,
     provider: &str,
 ) -> Result<AuthTokenResult, NativeAgentError> {
-    let token_url = match provider {
-        "anthropic" | "claude-code" => "https://console.anthropic.com/v1/oauth/token",
-        "openai" | "codex" => "https://auth.openai.com/oauth/token",
-        "gemini" | "gemini-cli" => "https://oauth2.googleapis.com/token",
-        "github-copilot" => "https://github.com/login/oauth/access_token",
-        "gitlab-duo" => "https://gitlab.com/oauth/token",
-        "xai-oauth" => "https://auth.x.ai/oauth2/token",
-        "amazon-q" => "https://oidc.us-east-1.amazonaws.com/token",
-        "kimi-coding" => "https://auth.kimi.com/api/oauth/token",
-        "muse-code" => "https://auth.meta.com/oidc/device/token/",
-        "grok-build" => "https://auth.x.ai/oauth2/token",
-        "kilocode" => "https://uts.kiloapps.io/token",
-        _ => {
-            return Err(NativeAgentError::Auth {
-                msg: format!("OAuth refresh is not supported for provider '{}'", provider),
-            })
-        }
+    // Resolve aliases to the profile id the connect flow stored.
+    let profiles = load_profiles(path);
+    let aliases: &[&str] = match provider {
+        "anthropic" => &["claude-code", "anthropic"],
+        "openai" => &["codex", "openai"],
+        "gemini" | "google" => &["gemini-cli", "gemini"],
+        "xai" => &["xai-oauth", "grok-build"],
+        other => &[other],
     };
-
-    let mut profiles = load_profiles(path);
-    let profile_id = profiles
-        .last_good
-        .get(provider)
-        .cloned()
-        .or_else(|| {
-            profiles
-                .profiles
-                .iter()
-                .find(|(_, profile)| profile.provider == provider && profile.auth_type == "oauth")
-                .map(|(id, _)| id.clone())
-        })
+    let profile = aliases.iter().find_map(|a| {
+        profiles.profiles.values().find(|pr| &pr.provider == a && pr.auth_type == "oauth")
+    }).cloned().ok_or_else(|| NativeAgentError::Auth {
+        msg: format!("No OAuth profile found for provider '{}'", provider),
+    })?;
+    let provider = profile.provider.clone();
+    let refresh_token = profile.refresh.clone().filter(|r| !r.is_empty())
         .ok_or_else(|| NativeAgentError::Auth {
-            msg: format!("No OAuth profile found for provider '{}'", provider),
+            msg: format!("No refresh token available for provider '{}'; sign in again", provider),
         })?;
+    let stored_client_id = profile.extra.get("oauth_client_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let stored_client_secret = profile.extra.get("oauth_client_secret").and_then(|v| v.as_str()).unwrap_or_default().to_string();
 
-    let profile = profiles
-        .profiles
-        .get_mut(&profile_id)
-        .ok_or_else(|| NativeAgentError::Auth {
-            msg: format!("Missing auth profile '{}'", profile_id),
-        })?;
+    // Copilot/Muse "refresh" is a re-exchange/mint with the stored token.
+    if matches!(provider.as_str(), "github-copilot" | "ghe-copilot" | "muse-code") {
+        let data = serde_json::json!({"access_token": refresh_token});
+        let out = post_exchange_tokens(&provider, &data).await;
+        let access = out.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if access.is_empty() || access == refresh_token {
+            return Err(NativeAgentError::Auth { msg: format!("{provider} token re-exchange failed; sign in again") });
+        }
+        persist_oauth_tokens(path, &provider, &out)?;
+        return Ok(AuthTokenResult { api_key: Some(access), is_oauth: true });
+    }
 
-    let refresh_token = profile
-        .refresh
-        .clone()
-        .ok_or_else(|| NativeAgentError::Auth {
-            msg: format!("No refresh token available for provider '{}'", provider),
-        })?;
+    // (token_url, known public client_id, known public client_secret, json_body)
+    let (token_url, known_id, known_secret, json_body): (&str, &str, &str, bool) = match provider.as_str() {
+        "anthropic" | "claude-code" => ("https://console.anthropic.com/v1/oauth/token", "9d1c250a-e61b-44d9-88ed-5944d1962f5e", "", true),
+        "openai" | "codex" => ("https://auth.openai.com/oauth/token", "app_EMoamEEZ73f0CkXaXp7hrann", "", false),
+        "gemini" | "gemini-cli" => ("https://oauth2.googleapis.com/token", "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com", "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", false),
+        "antigravity" | "agy" => ("https://oauth2.googleapis.com/token", "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com", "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", false),
+        "gitlab-duo" => ("https://gitlab.com/oauth/token", "", "", false),
+        "xai-oauth" | "grok-build" => ("https://auth.x.ai/oauth2/token", "b1a00492-073a-47ea-816f-4c329264a828", "", false),
+        "kimi-coding" => ("https://auth.kimi.com/api/oauth/token", "17e5f671-d194-4dfb-9706-5516cb48c098", "", false),
+        "kilocode" => ("https://uts.kiloapps.io/token", "", "", false),
+        "cline" | "clinepass" => ("https://api.cline.bot/api/v1/auth/refresh", "", "", true),
+        "cursor" => ("https://api2.cursor.sh/oauth/token", "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB", "", true),
+        "amazon-q" | "kiro" => ("https://oidc.us-east-1.amazonaws.com/token", "", "", true),
+        _ => return Err(NativeAgentError::Auth {
+            msg: format!("OAuth refresh is not supported for provider '{}'; sign in again", provider),
+        }),
+    };
+    let client_id = if stored_client_id.is_empty() { known_id.to_string() } else { stored_client_id };
+    let client_secret = if stored_client_secret.is_empty() { known_secret.to_string() } else { stored_client_secret };
+    if matches!(provider.as_str(), "amazon-q" | "kiro") && (client_id.is_empty() || client_secret.is_empty()) {
+        return Err(NativeAgentError::Auth {
+            msg: "AWS client registration was not stored for this profile; sign in again".into(),
+        });
+    }
 
-    let params = [
-        ("grant_type", "refresh_token"),
-        ("refresh_token", refresh_token.as_str()),
-    ];
-
-    // No redirects: the body carries the refresh token.
     let client = crate::runtime_config::provider_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
-    let response = client
-        .post(token_url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("accept", "application/json")
-        .form(&params)
-        .send()
-        .await
-        .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
-
+    let mut req = client.post(token_url);
+    for (k, v) in oauth_headers(token_url) { req = req.header(k, v); }
+    let req = if matches!(provider.as_str(), "amazon-q" | "kiro") {
+        req.json(&serde_json::json!({"clientId": client_id, "clientSecret": client_secret,
+            "grantType": "refresh_token", "refreshToken": refresh_token}))
+    } else if matches!(provider.as_str(), "cline" | "clinepass") {
+        req.json(&serde_json::json!({"refreshToken": refresh_token, "grantType": "refresh_token"}))
+    } else if json_body {
+        let mut body = serde_json::json!({"grant_type": "refresh_token", "refresh_token": refresh_token});
+        if !client_id.is_empty() { body["client_id"] = serde_json::json!(client_id); }
+        if !client_secret.is_empty() { body["client_secret"] = serde_json::json!(client_secret); }
+        req.json(&body)
+    } else {
+        let mut params: Vec<(&str, &str)> = vec![("grant_type", "refresh_token"), ("refresh_token", refresh_token.as_str())];
+        if !client_id.is_empty() { params.push(("client_id", client_id.as_str())); }
+        if !client_secret.is_empty() { params.push(("client_secret", client_secret.as_str())); }
+        req.header("content-type", "application/x-www-form-urlencoded").form(&params)
+    };
+    let response = req.send().await.map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     if !response.status().is_success() {
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Unable to read response body".to_string());
-        // Bounded: this body comes from the provider and ends up in an error
-        // string that the app may log or show. An HTML error page from a proxy
-        // is routinely tens of KB, and a char-safe cut keeps a multi-byte
-        // response from panicking the way the old byte slices did.
+        let body = response.text().await.unwrap_or_default();
         let excerpt = crate::llm_driver::safe_excerpt(&body, 500);
-        return Err(NativeAgentError::Auth {
-            msg: format!("OAuth refresh failed ({}): {}", status, excerpt),
-        });
+        return Err(NativeAgentError::Auth { msg: format!("OAuth refresh failed ({}): {}", status, excerpt) });
     }
-
-    let payload: serde_json::Value = response
-        .json()
-        .await
+    let payload: serde_json::Value = response.json().await
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
-
-    let access_token = payload
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+    let data = payload.get("data").cloned().unwrap_or(payload);
+    let access_token = data.get("access_token").and_then(|v| v.as_str())
+        .or_else(|| data.get("accessToken").and_then(|v| v.as_str()))
+        .filter(|t| !t.is_empty()).map(str::to_string)
         .ok_or_else(|| NativeAgentError::Auth {
-            msg: "OAuth refresh response did not include access_token".to_string(),
+            msg: "OAuth refresh response did not include access_token; sign in again".into(),
         })?;
-
-    // R-08: merge into a fresh load under the lock — the snapshot from
-    // before the network call must not clobber concurrent profile writes.
-    let new_refresh = payload
-        .get("refresh_token")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    crate::json_store::with_path_lock(Path::new(path), || {
-        let mut fresh = load_profiles(path);
-        if let Some(entry) = fresh.profiles.get_mut(&profile_id) {
-            entry.access = Some(access_token.clone());
-            if let Some(new_refresh) = &new_refresh {
-                entry.refresh = Some(new_refresh.clone());
-            }
-        } else {
-            // Profile deleted mid-refresh: do not resurrect it.
-            return Ok::<(), NativeAgentError>(());
-        }
-        fresh.last_good.insert(provider.to_string(), profile_id.clone());
-        save_profiles(path, &fresh)
-    })?;
-
-    Ok(AuthTokenResult {
-        api_key: Some(access_token),
-        is_oauth: true,
-    })
+    // Persist through the shared path: keeps old refresh token when the
+    // response omits one, updates expiry, never resurrects a deleted profile
+    // is handled by persist only when profile still exists.
+    if load_profiles(path).profiles.values().any(|pr| pr.provider == provider && pr.auth_type == "oauth") {
+        let mut to_store = data.clone();
+        if to_store.get("access_token").is_none() { to_store["access_token"] = serde_json::json!(access_token); }
+        persist_oauth_tokens(path, &provider, &to_store)?;
+    }
+    Ok(AuthTokenResult { api_key: Some(access_token), is_oauth: true })
 }
 
 #[cfg(test)]

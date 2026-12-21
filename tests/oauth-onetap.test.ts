@@ -15,6 +15,17 @@ describe('oauth one-tap ux',()=>{
     expect(src).toContain('/client/register');
     expect(src).toContain("kind==='aws'");
   });
+  it('tags exact provider and uses aws json device flow',()=>{
+    expect(src).toContain('__provider:p.id');
+    expect(src).toContain('clientId,clientSecret,startUrl');
+    expect(src).toContain('grantType');
+    expect(src).toContain('verificationUriComplete');
+  });
+  it('antigravity public secret and claude code param present',()=>{
+    expect(src).toContain("'antigravity':'GOCSPX-");
+    expect(src).toContain("q.code='true'");
+    expect(src).toContain('pastedState');
+  });
   it('accepts full redirect address for code paste',()=>{
     expect(src).toContain("u.searchParams.get('code')");
   });

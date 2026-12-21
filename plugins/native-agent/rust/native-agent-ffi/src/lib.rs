@@ -927,51 +927,57 @@ impl NativeAgentHandle {
     ) -> Result<String, NativeAgentError> {
         let auth_path = self.config.auth_profiles_path.clone();
         self.runtime.block_on(async move {
+            // The connect UI tags the exact provider id (endpoint inference
+            // merged Gemini/Antigravity, Kiro/Amazon Q, Grok/xAI and stored
+            // Cline under anthropic). Strip the tag before sending.
+            let mut body: serde_json::Value = serde_json::from_str(&body_json).unwrap_or(serde_json::json!({}));
+            let tagged_provider = body.get("__provider").and_then(|v| v.as_str()).map(str::to_string);
+            let persist_only = body.get("__persist").cloned();
+            if let Some(obj) = body.as_object_mut() { obj.remove("__provider"); obj.remove("__persist"); }
+            let client_id = body.get("client_id").and_then(|v| v.as_str())
+                .or_else(|| body.get("clientId").and_then(|v| v.as_str())).map(str::to_string);
+            let client_secret = body.get("client_secret").and_then(|v| v.as_str())
+                .or_else(|| body.get("clientSecret").and_then(|v| v.as_str())).map(str::to_string);
+            if let Some(tokens) = persist_only {
+                // Cursor poll returns tokens to JS; store them (incl. refresh)
+                // in the engine instead of dropping the refresh token.
+                let provider = tagged_provider.clone().unwrap_or_else(|| "cursor".into());
+                auth::persist_oauth_tokens(&auth_path, &provider, &tokens)?;
+                return Ok(serde_json::json!({"success": true, "status": 200}).to_string());
+            }
+            let clean_body = body.to_string();
             let raw =
-                auth::exchange_oauth_code(&token_url, &body_json, content_type.as_deref()).await?;
-
-            // Store the tokens instead of only handing them to JS: without this
-            // the refresh token was dropped and the profile could never renew.
+                auth::exchange_oauth_code(&token_url, &clean_body, content_type.as_deref()).await?;
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if parsed
-                    .get("success")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                {
+                if parsed.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
                     if let Some(data) = parsed.get("data") {
-                        // Infer the provider from the token endpoint.
-                        let provider = if token_url.contains("anthropic") {
-                            "anthropic"
-                        } else if token_url.contains("openai") {
-                            "openai"
-                        } else if token_url.contains("googleapis") || token_url.contains("google.com") {
-                            "gemini"
-                        } else if token_url.contains("github") {
-                            "github-copilot"
-                        } else if token_url.contains("gitlab") {
-                            "gitlab-duo"
-                        } else if token_url.contains("x.ai") {
-                            "xai-oauth"
-                        } else if token_url.contains("amazonaws") {
-                            "amazon-q"
-                        } else if token_url.contains("kimi.com") {
-                            "kimi-coding"
-                        } else if token_url.contains("meta.com") {
-                            "muse-code"
-                        } else if token_url.contains("kiloapps") {
-                            "kilocode"
-                        } else if token_url.contains("openrouter") {
-                            "openrouter"
-                        } else {
-                            "anthropic"
-                        };
-                        if let Err(e) = auth::persist_oauth_tokens(&auth_path, provider, data) {
-                            tracing::warn!(error = %e, "could not persist exchanged OAuth tokens");
+                        let provider = tagged_provider.clone().or_else(|| {
+                            if token_url.contains("anthropic") { Some("claude-code".into()) }
+                            else if token_url.contains("openai") { Some("codex".into()) }
+                            else if token_url.contains("googleapis") { Some("gemini-cli".into()) }
+                            else if token_url.contains("github") { Some("github-copilot".into()) }
+                            else if token_url.contains("gitlab") { Some("gitlab-duo".into()) }
+                            else if token_url.contains("x.ai") { Some("xai-oauth".into()) }
+                            else if token_url.contains("amazonaws") { Some("amazon-q".into()) }
+                            else if token_url.contains("kimi.com") { Some("kimi-coding".into()) }
+                            else if token_url.contains("meta.com") { Some("muse-code".into()) }
+                            else if token_url.contains("workos.com") { Some("cline".into()) }
+                            else if token_url.contains("kiloapps") { Some("kilocode".into()) }
+                            else { None }
+                        });
+                        if let Some(provider) = provider {
+                            let mut to_store = auth::post_exchange_tokens(&provider, data).await;
+                            if let Some(obj) = to_store.as_object_mut() {
+                                if let Some(cid) = &client_id { obj.insert("oauth_client_id".into(), serde_json::json!(cid)); }
+                                if let Some(csec) = &client_secret { obj.insert("oauth_client_secret".into(), serde_json::json!(csec)); }
+                            }
+                            if let Err(e) = auth::persist_oauth_tokens(&auth_path, &provider, &to_store) {
+                                tracing::warn!(error = %e, "could not persist exchanged OAuth tokens");
+                            }
                         }
                     }
                 }
             }
-            // Only {success, status} crosses back; the token body stays here.
             Ok(auth::sanitize_exchange_result(&raw))
         })
     }
