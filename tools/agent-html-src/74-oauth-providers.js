@@ -2,9 +2,9 @@
    approve, done. Public client ids are prefilled only where the vendor's
    own CLI/docs publish them (a client id is not a secret; it ships inside
    every installed CLI). Client id / endpoints / redirect live under a
-   collapsed Advanced section, never in the user's face. Providers with no
-   public client keep Advanced open with a plain reason. No cookie/token
-   paste anywhere. */
+   collapsed Advanced section, never in the user's face. Every listed
+   provider is one-tap like OmniRoute; providers that would need a
+   user-supplied client id (GitLab Duo, Kilo, Trae, Zed IDE) are not listed. */
 const OAuthProviders = (() => {
   // [id,name,kind,authorizeOrDevice,token,scope,clientId,redirect,note]
   const LIST = [
@@ -16,25 +16,21 @@ const OAuthProviders = (() => {
     ['claude-code','Claude Code','pkce','https://claude.ai/oauth/authorize','https://console.anthropic.com/v1/oauth/token','org:create_api_key user:profile user:inference','9d1c250a-e61b-44d9-88ed-5944d1962f5e','https://console.anthropic.com/oauth/code/callback','Sign in with your Claude account.'],
     ['cline','Cline','device','https://api.workos.com/user_management/authorize/device','https://api.workos.com/user_management/authenticate','','client_01K3A541FN8TA3EPPHTD2325AR','','Sign in with your Cline account.'],
     ['clinepass','ClinePass','device','https://api.workos.com/user_management/authorize/device','https://api.workos.com/user_management/authenticate','','client_01K3A541FN8TA3EPPHTD2325AR','','Sign in with your Cline account.'],
-    ['codebuddy-cn','CodeBuddy CN','pkce','https://copilot.tencent.com/login','https://copilot.tencent.com/oauth/token','','','myapp://oauth/callback','No public client id is published for CodeBuddy, so this one needs your own client id in Advanced. Endpoints unverified.'],
+    ['codebuddy-cn','CodeBuddy CN','codebuddy','https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI','https://copilot.tencent.com/v2/plugin/auth/token','','','','Sign in with your CodeBuddy account, same CLI device flow as OmniRoute. Nothing to fill in.'],
     ['codex','OpenAI Codex','pkce','https://auth.openai.com/oauth/authorize','https://auth.openai.com/oauth/token','openid profile email offline_access','app_EMoamEEZ73f0CkXaXp7hrann','http://localhost:1455/auth/callback','Sign in with your ChatGPT account.'],
     ['cursor','Cursor','cursor','https://cursor.com/loginDeepControl','https://api2.cursor.sh/auth/poll','','','','Sign in with your Cursor account.'],
-    ['devin-cli','Devin CLI','pkce','https://app.devin.ai/auth/login','https://api.devin.ai/oauth/token','','','myapp://oauth/callback','No public client id is published for Devin, so this one needs your own client id in Advanced. Endpoints unverified.'],
-    ['devin-desktop','Devin Desktop','pkce','https://app.devin.ai/auth/login','https://api.devin.ai/oauth/token','','','myapp://oauth/callback','No public client id is published for Devin, so this one needs your own client id in Advanced. Endpoints unverified.'],
+    ['devin-cli','Devin CLI','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Nothing to fill in.'],
+    ['devin-desktop','Devin Desktop','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Nothing to fill in.'],
     ['github-copilot','GitHub Copilot','device','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','Iv1.b507a08c87ecfe98','','Sign in with GitHub. Copilot plan required.'],
-    ['ghe-copilot','GitHub Enterprise Copilot','device','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','','','Enterprise host differs per company, so this one needs your enterprise client id and host URLs in Advanced.'],
-    ['gitlab-duo','GitLab Duo','pkce','https://gitlab.com/oauth/authorize','https://gitlab.com/oauth/token','ai_features read_user','','http://localhost:20128/callback','GitLab requires registering your own OAuth application, so this one needs your own client id in Advanced.'],
+    ['ghe-copilot','GitHub Enterprise Copilot','ghe','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','Iv1.b507a08c87ecfe98','','Only your company GitHub host is needed, same as OmniRoute. No client id to fill in.'],
     ['grok-build','Grok Build','device','https://auth.x.ai/oauth2/device/code','https://auth.x.ai/oauth2/token','openid profile email offline_access grok-cli:access api:access','b1a00492-073a-47ea-816f-4c329264a828','','Sign in with your xAI account.'],
-    ['kilocode','Kilo Code','pkce','https://uts.kiloapps.io/authorize','https://uts.kiloapps.io/token','openid offline_access','','myapp://oauth/callback','Kilo uses your hosted client-metadata URL as the client id, so this one needs that URL in Advanced.'],
     ['kimi-coding','Kimi Code','device','https://auth.kimi.com/api/oauth/device_authorization','https://auth.kimi.com/api/oauth/token','','17e5f671-d194-4dfb-9706-5516cb48c098','','Sign in with your Kimi account.'],
     ['muse-code','Muse Code','device','https://auth.meta.com/oidc/device/authorization/','https://auth.meta.com/oidc/device/token/','','1031625952748946','','Sign in with your Meta account.'],
-    ['openference','Openference','pkce','https://openference.com/oauth/authorize','https://api.openference.com/oauth/token','','','myapp://oauth/callback','No public client id is published for Openference, so this one needs your own client id in Advanced. Endpoints unverified.'],
-    ['qoder','Qoder','pkce','https://qoder.com/device/selectAccounts','https://openapi.qoder.sh/api/v1/oauth/token','','','myapp://oauth/callback','No public client id is published for Qoder, so this one needs your own client id in Advanced. Endpoints unverified.'],
-    ['trae','Trae','pkce','https://www.trae.ai/login','https://api.trae.ai/oauth/token','','','myapp://oauth/callback','No public client id is published for Trae, so this one needs your own client id in Advanced. Endpoints unverified.'],
+    ['openference','Openference','device','https://openference.com/oauth/device','https://openference.com/oauth/token','openid profile email model:invoke offline_access','omniroute','','Sign in with your Openference account. Nothing to fill in.'],
+    ['qoder','Qoder','qoder','https://qoder.com/device/selectAccounts','https://openapi.qoder.sh/api/v1/deviceToken/poll','','e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb','','Sign in with your Qoder account. Nothing to fill in.'],
     ['xai-oauth','xAI (Grok)','pkce','https://auth.x.ai/oauth2/authorize','https://auth.x.ai/oauth2/token','openid profile email offline_access grok-cli:access api:access','b1a00492-073a-47ea-816f-4c329264a828','http://127.0.0.1:56121/callback','Sign in with your xAI account.'],
-    ['zed','Zed IDE','pkce','https://zed.dev/native_app_signin','https://cloud.zed.dev/oauth/token','','','myapp://oauth/callback','No public client id is published for Zed, so this one needs your own client id in Advanced. Endpoints unverified.'],
-    ['zed-hosted','Zed Hosted Models','pkce','https://zed.dev/native_app_signin','https://cloud.zed.dev/oauth/token','','','myapp://oauth/callback','No public client id is published for Zed, so this one needs your own client id in Advanced. Endpoints unverified.'],
-  ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,oneTap:!!client||kind==='aws'||kind==='cursor'}));
+    ['zed-hosted','Zed Hosted Models','zedhosted','https://zed.dev/native_app_signin','https://cloud.zed.dev','','','','Sign in with your Zed account, same native-app sign-in as OmniRoute. Nothing to fill in.'],
+  ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,oneTap:true}));
   // Installed-app client secret published in Google's own open-source
   // gemini-cli; Google treats desktop client secrets as non-confidential.
   const PUBLIC_SECRETS={'gemini-cli':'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','antigravity':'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','agy':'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'};
@@ -56,7 +52,7 @@ const OAuthProviders = (() => {
     return{client,auth,token,redirect,details};
   }
   function shell(p,extra){
-    const status=h('p',{class:'oauth-status',role:'status'},p.oneTap?'Tap Connect. A browser sign-in page opens; approve there and come back.':'This provider has no public sign-in client, so it needs your own client id below before Connect works.');
+    const status=h('p',{class:'oauth-status',role:'status'},'Tap Connect. A browser sign-in page opens; approve there and come back.');
     const err=h('p',{class:'field-hint',role:'alert'});
     const f=advanced(p);
     const body=h('div',{class:'vault-form'},status,...(extra||[]),f.details,err);
@@ -69,10 +65,9 @@ const OAuthProviders = (() => {
     const s=shell(p,[codeRow]);
     let verifier='',state='';
     const openBtn=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
-      if(!s.f.client.value.trim()){s.err.textContent='This provider needs your own client id in Advanced first.';s.f.details.open=true;return;}
       const{v,c}=await pkce();verifier=v;state=b64url(crypto.getRandomValues(new Uint8Array(16)));
       const u=new URL(s.f.auth.value.trim());
-      const q={response_type:'code',client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),scope:p.scope,state,code_challenge:c,code_challenge_method:'S256'};
+      const q=p.kind==='devin'?{response_type:'code',redirect_uri:s.f.redirect.value.trim(),state,code_challenge:c,code_challenge_method:'S256',prompt:'select_account'}:{response_type:'code',client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),scope:p.scope,state,code_challenge:c,code_challenge_method:'S256'};
       if(p.id==='gemini-cli'||p.id.startsWith('antigravity')||p.id==='agy'){q.access_type='offline';q.prompt='consent';}
       if(p.id==='claude-code'){q.code='true';}
       if(p.id==='xai-oauth'){q.referrer='grok-build';}
@@ -89,9 +84,9 @@ const OAuthProviders = (() => {
       let pastedState='';
       if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=parts.slice(1).join('#');}
       if(!verifier||!raw){s.err.textContent='Tap Connect first, sign in, then paste the code.';return;}
-      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
+      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
-      try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),'application/x-www-form-urlencoded'));
+      try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),p.kind==='devin'?'application/json':'application/x-www-form-urlencoded'));
         if(r.success){code.value='';done(p,s);}
         else s.err.textContent=`Sign-in exchange failed (status ${r.status||'?'}${r.error?': '+r.error:''}). The code may have expired; tap Connect and try again.`;
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
@@ -111,7 +106,7 @@ const OAuthProviders = (() => {
     window.open(verify,'_blank','noopener');
     const interval=Math.max(2,(d.interval||5))*1000;let tries=0;
     const poll=async()=>{tries++;
-      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
+      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||'',...Object.fromEntries(Object.entries(extraStart||{}).filter(([k])=>k.startsWith('__')))};
         if(clientSecret)body.client_secret=clientSecret;
         const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(body),'application/x-www-form-urlencoded'));
         if(r.success){done(p,s);return;}
@@ -124,7 +119,6 @@ const OAuthProviders = (() => {
   function connectDevice(p,opts){
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
-      if(!s.f.client.value.trim()){s.err.textContent='This provider needs your own client id in Advanced first.';s.f.details.open=true;return;}
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{await deviceFlow(p,s,s.f.client.value.trim(),null,null,opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
@@ -170,10 +164,97 @@ const OAuthProviders = (() => {
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     start.click();
   }
+
+  async function pollToken(p,s,url,opts){opts=opts||{};let tries=0;
+    const poll=async()=>{tries++;
+      try{const r=parse(await bridge.exchangeOAuthCode(url,JSON.stringify({__method:'GET',__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json'));
+        if(r.success&&r.has_token){done(p,s);return;}
+        if(tries<90)setTimeout(poll,2000);else s.err.textContent='Timed out waiting for sign-in. Tap Connect to try again.';
+      }catch(e){if(tries<90)setTimeout(poll,2000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
+    };setTimeout(poll,2000);
+  }
+  function connectCodeBuddy(p,opts){
+    const s=shell(p);
+    const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+      s.status.textContent='Opening browser sign-in…';s.err.textContent='';
+      try{const d=parse(await bridge.exchangeOAuthCode(s.f.auth.value.trim(),JSON.stringify({__provider:p.id}),'application/json'));
+        const url=d.authUrl||d.auth_url;
+        if(!d.state||!url){s.err.textContent=`Could not start sign-in (status ${d.status||'?'}${d.error?': '+d.error:''}).`;return;}
+        window.open(url,'_blank','noopener');
+        s.status.textContent='Browser opened. Sign in to CodeBuddy there; this screen finishes by itself.';
+        pollToken(p,s,`${s.f.token.value.trim()}?state=${encodeURIComponent(d.state)}`,opts);
+      }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
+    }},'Connect');
+    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    start.click();
+  }
+  function connectQoder(p,opts){
+    const s=shell(p);
+    const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+      s.status.textContent='Opening browser sign-in…';s.err.textContent='';
+      try{const{v,c}=await pkce();const nonce=crypto.randomUUID(),machine=crypto.randomUUID();
+        const u=new URL(s.f.auth.value.trim());
+        u.search=new URLSearchParams({challenge:c,challenge_method:'S256',machine_id:machine,nonce,client_id:p.client});
+        window.open(u.toString(),'_blank','noopener');
+        s.status.textContent='Browser opened. Sign in to Qoder there; this screen finishes by itself.';
+        pollToken(p,s,`${s.f.token.value.trim()}?nonce=${encodeURIComponent(nonce)}&verifier=${encodeURIComponent(v)}&challenge_method=S256`,opts);
+      }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
+    }},'Connect');
+    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    start.click();
+  }
+  function connectGhe(p,opts){
+    const host=h('input',{class:'input',type:'text',placeholder:'yourcompany.ghe.com','aria-label':'GitHub Enterprise host',autocomplete:'off'});
+    const s=shell(p,[h('label',{class:'field-label'},'Company GitHub host',host)]);
+    const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+      const raw=host.value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
+      if(!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(raw)){s.err.textContent='Enter your company GitHub host, for example yourcompany.ghe.com.';return;}
+      s.f.auth.value=`https://${raw}/login/device/code`;
+      s.f.token.value=`https://${raw}/login/oauth/access_token`;
+      s.status.textContent='Opening browser sign-in…';s.err.textContent='';
+      try{await deviceFlow(p,s,p.client,null,{__ghe_host:raw},opts);}
+      catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
+    }},'Connect');
+    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+  }
+  function connectZedHosted(p,opts){opts=opts||{};
+    const cb=h('input',{class:'input',type:'text',placeholder:'Paste the full 127.0.0.1 address from the browser','aria-label':'Zed callback address',autocomplete:'off'});
+    const cbRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: after sign-in, paste the full address the browser lands on',cb);
+    const s=shell(p,[cbRow]);let priv=null;
+    const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+      s.err.textContent='';
+      try{const kp=await crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
+        priv=kp.privateKey;
+        const spki=await crypto.subtle.exportKey('spki',kp.publicKey);
+        const pub=btoa(String.fromCharCode(...new Uint8Array(spki)));
+        const u=new URL(s.f.auth.value.trim());
+        u.search=new URLSearchParams({native_app_port:'12345',native_app_public_key:pub});
+        window.open(u.toString(),'_blank','noopener');
+        cbRow.hidden=false;
+        s.status.textContent='Browser opened. Sign in to Zed there, then paste the full address it lands on below and tap Finish.';
+      }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
+    }},'Connect');
+    const finish=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
+      try{const u=new URL(cb.value.trim());
+        const enc=u.searchParams.get('access_token'),uid=u.searchParams.get('user_id')||'';
+        if(!priv||!enc){s.err.textContent='Tap Connect first, sign in, then paste the full address.';return;}
+        const bytes=Uint8Array.from(atob(enc.replace(/-/g,'+').replace(/_/g,'/')),ch=>ch.charCodeAt(0));
+        const plain=new TextDecoder().decode(await crypto.subtle.decrypt({name:'RSA-OAEP'},priv,bytes));
+        await bridge.exchangeOAuthCode('https://cloud.zed.dev/oauth/token',JSON.stringify({__provider:p.id,__persist:{access_token:plain,user_id:uid},__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');
+        cb.value='';done(p,s);
+      }catch(e){s.err.textContent='Could not read that address. Copy the full address after Zed sign-in and try again.';}
+    }},'Finish');
+    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start,finish]});
+    start.click();
+  }
   function connect(p,opts){
     if(p.kind==='device')connectDevice(p,opts);
     else if(p.kind==='aws')connectAws(p,opts);
     else if(p.kind==='cursor')connectCursor(p,opts);
+    else if(p.kind==='codebuddy')connectCodeBuddy(p,opts);
+    else if(p.kind==='qoder')connectQoder(p,opts);
+    else if(p.kind==='ghe')connectGhe(p,opts);
+    else if(p.kind==='zedhosted')connectZedHosted(p,opts);
     else connectPkce(p,opts);
   }
   function accounts(p){

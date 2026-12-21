@@ -404,7 +404,8 @@ pub fn persist_oauth_tokens(
     let access = data
         .get("access_token")
         .and_then(|v| v.as_str())
-        .or_else(|| data.get("accessToken").and_then(|v| v.as_str()));
+        .or_else(|| data.get("accessToken").and_then(|v| v.as_str()))
+        .or_else(|| data.get("token").and_then(|v| v.as_str()));
     let Some(access) = access else {
         return Ok(());
     };
@@ -527,9 +528,14 @@ pub fn sanitize_exchange_result(raw: &str) -> String {
     let mut out = serde_json::json!({ "success": success });
     // Device-flow fields the user must see/enter; never access/refresh tokens.
     if let Some(data) = parsed.as_ref().and_then(|v| v.get("data")) {
-        for key in ["device_code","deviceCode","user_code","userCode","verification_uri","verificationUri","verification_uri_complete","verificationUriComplete","verificationUrl","expires_in","expiresIn","interval","error"] {
-            if let Some(val) = data.get(key) { out[key] = val.clone(); }
+        // Some providers nest the payload one level deeper (CodeBuddy).
+        let inner = data.get("data").filter(|d| d.is_object()).unwrap_or(data);
+        for key in ["device_code","deviceCode","user_code","userCode","verification_uri","verificationUri","verification_uri_complete","verificationUriComplete","verificationUrl","expires_in","expiresIn","interval","error","state","authUrl","auth_url"] {
+            if let Some(val) = inner.get(key).or_else(|| data.get(key)) { out[key] = val.clone(); }
         }
+        let has_token = ["access_token","accessToken","token"].iter()
+            .any(|k| inner.get(k).and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()));
+        out["has_token"] = serde_json::json!(has_token);
     }
     if let Some(status) = parsed
         .as_ref()
@@ -557,8 +563,21 @@ fn oauth_headers_for(url: &str, identity: Option<&AccountIdentity>) -> Vec<(&'st
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())));
     }
-    if url.contains("github.com") || url.contains("api.github.com") {
+    if url.contains("github.com") || url.contains("api.github.com") || url.contains(".ghe.com") {
         out.push(("user-agent", "GitHubCopilotChat/0.26.7".into()));
+    }
+    if url.contains("copilot.tencent.com") {
+        // CodeBuddy CLI device flow headers (OmniRoute follows the same CLI).
+        out.push(("x-no-authorization", "true".into()));
+        out.push(("x-no-user-id", "true".into()));
+        out.push(("x-product", "SaaS".into()));
+        out.push(("x-domain", "copilot.tencent.com".into()));
+        out.push(("user-agent", "CLI/2.108.1 CodeBuddy/2.108.1".into()));
+        out.push(("origin", "https://www.codebuddy.cn".into()));
+        out.push(("referer", "https://www.codebuddy.cn".into()));
+    }
+    if url.contains("qoder.sh") {
+        out.push(("user-agent", "Go-http-client/2.0".into()));
     }
     if url.contains("meta.com") || url.contains("api.meta.ai") {
         out.push(("x-api-version", "1.0.0".into()));
@@ -580,7 +599,16 @@ pub async fn exchange_oauth_code(
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let ct = content_type.unwrap_or("application/json");
 
-    let request = if ct.contains("x-www-form-urlencoded") {
+    let is_get = serde_json::from_str::<serde_json::Value>(body_json).ok()
+        .and_then(|v| v.get("__method").and_then(|m| m.as_str()).map(|m| m == "GET"))
+        .unwrap_or(false);
+    let request = if is_get {
+        // Device-token polling endpoints (CodeBuddy, Qoder) are GET with the
+        // state/nonce in the query string; no body is sent.
+        let mut req = client.get(token_url);
+        for (k, v) in oauth_headers(token_url) { req = req.header(k, v); }
+        req
+    } else if ct.contains("x-www-form-urlencoded") {
         let body: HashMap<String, String> =
             serde_json::from_str(body_json).map_err(|e| NativeAgentError::Auth {
                 msg: format!("Invalid body JSON: {}", e),
@@ -630,8 +658,13 @@ pub async fn exchange_oauth_code(
 /// short-lived Copilot token, Muse mints an inference key. Returns the
 /// token payload to persist (original payload when no step applies/fails).
 pub async fn post_exchange_tokens(provider: &str, data: &serde_json::Value) -> serde_json::Value {
+    post_exchange_tokens_host(provider, data, None).await
+}
+
+pub async fn post_exchange_tokens_host(provider: &str, data: &serde_json::Value, ghe_host: Option<&str>) -> serde_json::Value {
     let access = data.get("access_token").and_then(|v| v.as_str())
-        .or_else(|| data.get("accessToken").and_then(|v| v.as_str())).unwrap_or_default();
+        .or_else(|| data.get("accessToken").and_then(|v| v.as_str()))
+        .or_else(|| data.get("token").and_then(|v| v.as_str())).unwrap_or_default();
     if access.is_empty() { return data.clone(); }
     let refresh = data.get("refresh_token").and_then(|v| v.as_str())
         .or_else(|| data.get("refreshToken").and_then(|v| v.as_str())).unwrap_or_default();
@@ -652,7 +685,11 @@ pub async fn post_exchange_tokens(provider: &str, data: &serde_json::Value) -> s
             data.clone()
         }
         "github-copilot" | "ghe-copilot" => {
-            let mut req = client.get("https://api.github.com/copilot_internal/v2/token")
+            let copilot_url = match ghe_host {
+                Some(host) if provider == "ghe-copilot" => format!("https://api.{host}/copilot_internal/v2/token"),
+                _ => "https://api.github.com/copilot_internal/v2/token".to_string(),
+            };
+            let mut req = client.get(&copilot_url)
                 .header("authorization", format!("token {access}"));
             for (k, v) in oauth_headers("https://api.github.com") { req = req.header(k, v); }
             if let Ok(r) = req.send().await { if r.status().is_success() {
@@ -754,10 +791,9 @@ pub async fn refresh_oauth_token(
         "openai" | "codex" => ("https://auth.openai.com/oauth/token", "app_EMoamEEZ73f0CkXaXp7hrann", "", false),
         "gemini" | "gemini-cli" => ("https://oauth2.googleapis.com/token", "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com", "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", false),
         "antigravity" | "agy" => ("https://oauth2.googleapis.com/token", "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com", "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", false),
-        "gitlab-duo" => ("https://gitlab.com/oauth/token", "", "", false),
         "xai-oauth" | "grok-build" => ("https://auth.x.ai/oauth2/token", "b1a00492-073a-47ea-816f-4c329264a828", "", false),
         "kimi-coding" => ("https://auth.kimi.com/api/oauth/token", "17e5f671-d194-4dfb-9706-5516cb48c098", "", false),
-        "kilocode" => ("https://uts.kiloapps.io/token", "", "", false),
+        "openference" => ("https://openference.com/oauth/token", "omniroute", "", false),
         "cline" | "clinepass" => ("https://api.cline.bot/api/v1/auth/refresh", "", "", true),
         "cursor" => ("https://api2.cursor.sh/oauth/token", "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB", "", true),
         "amazon-q" | "kiro" => ("https://oidc.us-east-1.amazonaws.com/token", "", "", true),

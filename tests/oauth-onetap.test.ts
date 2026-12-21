@@ -29,4 +29,10 @@ describe('oauth one-tap ux',()=>{
   it('accepts full redirect address for code paste',()=>{
     expect(src).toContain("u.searchParams.get('code')");
   });
+
+  it('omniroute-follow providers are one-tap, client-id providers removed',()=>{
+    for(const s of ['codebuddy','devin','qoder','ghe','zedhosted',"'omniroute'","e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb",'native_app_public_key','__ghe_host','auth/cli/continue']) expect(src).toContain(s);
+    for(const id of ['gitlab-duo','kilocode',"'trae',","'zed',"]) expect(src).not.toContain(id);
+    expect(src).not.toContain('needs your own client id');
+  });
 });

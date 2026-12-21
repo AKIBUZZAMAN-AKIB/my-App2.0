@@ -943,9 +943,10 @@ impl NativeAgentHandle {
             let add_account = body.get("__add_account").cloned();
             let account_label = body.get("__account_label").cloned();
             let account_id_tag = body.get("__account_id").cloned();
+            let ghe_host = body.get("__ghe_host").and_then(|v| v.as_str()).map(str::to_string);
             if let Some(obj) = body.as_object_mut() {
                 obj.remove("__provider"); obj.remove("__persist");
-                obj.remove("__add_account"); obj.remove("__account_label"); obj.remove("__account_id");
+                obj.remove("__add_account"); obj.remove("__account_label"); obj.remove("__account_id"); obj.remove("__ghe_host");
             }
             let client_id = body.get("client_id").and_then(|v| v.as_str())
                 .or_else(|| body.get("clientId").and_then(|v| v.as_str())).map(str::to_string);
@@ -972,17 +973,16 @@ impl NativeAgentHandle {
                             else if token_url.contains("openai") { Some("codex".into()) }
                             else if token_url.contains("googleapis") { Some("gemini-cli".into()) }
                             else if token_url.contains("github") { Some("github-copilot".into()) }
-                            else if token_url.contains("gitlab") { Some("gitlab-duo".into()) }
                             else if token_url.contains("x.ai") { Some("xai-oauth".into()) }
                             else if token_url.contains("amazonaws") { Some("amazon-q".into()) }
                             else if token_url.contains("kimi.com") { Some("kimi-coding".into()) }
                             else if token_url.contains("meta.com") { Some("muse-code".into()) }
                             else if token_url.contains("workos.com") { Some("cline".into()) }
-                            else if token_url.contains("kiloapps") { Some("kilocode".into()) }
                             else { None }
                         });
                         if let Some(provider) = provider {
-                            let mut to_store = auth::post_exchange_tokens(&provider, data).await;
+                            let inner = data.get("data").filter(|d| d.is_object()).unwrap_or(data);
+                            let mut to_store = auth::post_exchange_tokens_host(&provider, inner, ghe_host.as_deref()).await;
                             if let Some(obj) = to_store.as_object_mut() {
                                 if let Some(cid) = &client_id { obj.insert("oauth_client_id".into(), serde_json::json!(cid)); }
                                 if let Some(csec) = &client_secret { obj.insert("oauth_client_secret".into(), serde_json::json!(csec)); }
