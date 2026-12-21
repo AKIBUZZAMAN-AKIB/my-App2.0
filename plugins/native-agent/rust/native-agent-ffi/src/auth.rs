@@ -131,7 +131,7 @@ fn resolve_key(profiles: &AuthProfiles, provider: &str) -> Option<(String, bool)
                         return Some((access.clone(), true));
                     }
                 }
-                if p.auth_type == "api_key" {
+                if p.auth_type == "api_key" || p.auth_type == "web_cookie" {
                     if let Some(ref key) = p.key {
                         return Some((key.clone(), false));
                     }
@@ -150,7 +150,7 @@ fn resolve_key(profiles: &AuthProfiles, provider: &str) -> Option<(String, bool)
                 return Some((access.clone(), true));
             }
         }
-        if profile.auth_type == "api_key" && fallback.is_none() {
+        if (profile.auth_type == "api_key" || profile.auth_type == "web_cookie") && fallback.is_none() {
             fallback = profile.key.clone();
         }
     }
@@ -202,7 +202,7 @@ fn set_auth_key_locked(
     let profile = AuthProfile {
         provider: provider.to_string(),
         auth_type: auth_type.to_string(),
-        key: if auth_type == "api_key" {
+        key: if auth_type == "api_key" || auth_type == "web_cookie" {
             Some(key.to_string())
         } else {
             None
