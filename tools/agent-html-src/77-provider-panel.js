@@ -104,7 +104,9 @@ const ProviderPanel = (() => {
       if (!shown.length) listEl.replaceChildren(h('p', { class: 'field-hint' }, 'No providers match.'));
       countEl.textContent = `${shown.length} of ${all.length} provider methods · ${connected.size} connected`;
     }
+    const routingSection = window.__routing?.panelSection ? window.__routing.panelSection() : null;
     const body = h('div', { class: 'vault-screen provider-panel' },
+      routingSection,
       h('p', { class: 'field-hint' }, 'Every provider in one place. Same provider, different ways to connect — API key, OAuth sign-in, or web cookie — grouped together.'),
       search,
       h('div', { class: 'provider-filter-row', role: 'group', 'aria-label': 'Filter by method' }, ...chips),
