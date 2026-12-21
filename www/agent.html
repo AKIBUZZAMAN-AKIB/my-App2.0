@@ -18082,7 +18082,15 @@ const Vault = (() => {
         save.disabled = true;
         try { await bridge.setAuthKey(v, p.id); value.value = ''; dlg.close(); toast(`${p.label} key saved.`, { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
       }) }, icon('check'), 'Save key');
-      dlg = openDialog({ title: `${p.label} key`, size: 'sm', body: h('div', { class: 'vault-form' }, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), save], initialFocus: value, onClose: () => { value.value = ''; } });
+      const accountsEl = window.__multiAccounts ? window.__multiAccounts.render(p.id, () => value.focus()) : null;
+      const saveNew = h('button', { type: 'button', class: 'btn btn-default', onclick: () => guard(async () => {
+        const v = value.value.trim();
+        if (!v) { err.textContent = 'Enter a key.'; return; }
+        const label = prompt('Label for the new account (optional)', '') || '';
+        try { await window.__multiAccounts.cmd('add', p.id, { authType: 'api_key', key: v, label }); value.value = ''; toast(`${p.label} account added.`, { type: 'success' }); accountsEl.refresh && accountsEl.refresh(); paint(); }
+        catch (e) { err.textContent = errText(e); }
+      }) }, 'Save as new account');
+      dlg = openDialog({ title: `${p.label} key`, size: 'lg', body: h('div', { class: 'vault-form' }, accountsEl, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), saveNew, save], initialFocus: value, onClose: () => { value.value = ''; } });
     }
 
     function mcpSection(servers, tokenIndex) {
@@ -35619,7 +35627,7 @@ const OAuthProviders = (() => {
     return{f,status,err,body};
   }
   function done(p,s){s.status.textContent=`✓ ${p.name} connected.`;s.err.textContent='Token is stored in the engine key store, never shown here.';}
-  function connectPkce(p){
+  function connectPkce(p,opts){opts=opts||{};
     const code=h('input',{class:'input',type:'text',placeholder:'Paste the code, or the full address from the browser','aria-label':'Authorization code',autocomplete:'off'});
     const codeRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: paste the code the browser shows',code);
     const s=shell(p,[codeRow]);
@@ -35645,7 +35653,7 @@ const OAuthProviders = (() => {
       let pastedState='';
       if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=parts.slice(1).join('#');}
       if(!verifier||!raw){s.err.textContent='Tap Connect first, sign in, then paste the code.';return;}
-      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id};
+      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
       try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),'application/x-www-form-urlencoded'));
         if(r.success){code.value='';done(p,s);}
@@ -35655,7 +35663,7 @@ const OAuthProviders = (() => {
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,finish]});
     if(p.oneTap)openBtn.click();
   }
-  async function deviceFlow(p,s,clientId,clientSecret,extraStart){
+  async function deviceFlow(p,s,clientId,clientSecret,extraStart,opts){opts=opts||{};
     const aws=p.kind==='aws';
     const startBody=aws?{clientId,clientSecret,startUrl:(extraStart||{}).startUrl,__provider:p.id}
       :{client_id:clientId,...(p.scope?{scope:p.scope}:{}),...(extraStart||{}),__provider:p.id};
@@ -35667,7 +35675,7 @@ const OAuthProviders = (() => {
     window.open(verify,'_blank','noopener');
     const interval=Math.max(2,(d.interval||5))*1000;let tries=0;
     const poll=async()=>{tries++;
-      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId};
+      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
         if(clientSecret)body.client_secret=clientSecret;
         const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(body),'application/x-www-form-urlencoded'));
         if(r.success){done(p,s);return;}
@@ -35677,18 +35685,18 @@ const OAuthProviders = (() => {
     };
     setTimeout(poll,interval);
   }
-  function connectDevice(p){
+  function connectDevice(p,opts){
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       if(!s.f.client.value.trim()){s.err.textContent='This provider needs your own client id in Advanced first.';s.f.details.open=true;return;}
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
-      try{await deviceFlow(p,s,s.f.client.value.trim());}
+      try{await deviceFlow(p,s,s.f.client.value.trim(),null,null,opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Connect');
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     if(p.oneTap)start.click();
   }
-  function connectAws(p){
+  function connectAws(p,opts){
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Registering this app with AWS, then opening sign-in…';s.err.textContent='';
@@ -35702,13 +35710,13 @@ const OAuthProviders = (() => {
         }),'application/json'));
         const cid=reg.clientId||reg.client_id,csec=reg.clientSecret||reg.client_secret;
         if(!cid){s.err.textContent=`AWS registration failed (status ${reg.status||'?'}${reg.error?': '+reg.error:''}).`;return;}
-        await deviceFlow(p,s,cid,csec,{startUrl:'https://view.awsapps.com/start'});
+        await deviceFlow(p,s,cid,csec,{startUrl:'https://view.awsapps.com/start'},opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Connect');
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     start.click();
   }
-  function connectCursor(p){
+  function connectCursor(p,opts){opts=opts||{};
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       const{v,c}=await pkce();const uuid=crypto.randomUUID?crypto.randomUUID():b64url(crypto.getRandomValues(new Uint8Array(16)));
@@ -35718,7 +35726,7 @@ const OAuthProviders = (() => {
       let tries=0;const poll=async()=>{tries++;
         try{const r=await fetch(`${s.f.token.value.trim()}?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(v)}`);
           if(r.ok){const data=await r.json().catch(()=>({}));
-            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data}),'application/json');done(p,s);return;}}
+            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');done(p,s);return;}}
           if(tries<60)setTimeout(poll,3000);else s.err.textContent='Timed out waiting for Cursor sign-in. Tap Connect to try again.';
         }catch(e){if(tries<60)setTimeout(poll,3000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
       };setTimeout(poll,3000);
@@ -35726,11 +35734,17 @@ const OAuthProviders = (() => {
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     start.click();
   }
-  function connect(p){
-    if(p.kind==='device')connectDevice(p);
-    else if(p.kind==='aws')connectAws(p);
-    else if(p.kind==='cursor')connectCursor(p);
-    else connectPkce(p);
+  function connect(p,opts){
+    if(p.kind==='device')connectDevice(p,opts);
+    else if(p.kind==='aws')connectAws(p,opts);
+    else if(p.kind==='cursor')connectCursor(p,opts);
+    else connectPkce(p,opts);
+  }
+  function accounts(p){
+    MultiAccounts.open(p.id,p.name,()=>{
+      const label=prompt('Label for the new account (optional)','')||'';
+      connect(p,{add:true,label});
+    });
   }
   async function paintConnected(listEl){
     for(const p of LIST){
@@ -35738,8 +35752,7 @@ const OAuthProviders = (() => {
         if(st.hasKey||st.has_key){
           const row=listEl.querySelector(`[data-oauth-id="${p.id}"] .vault-row-sub`);
           if(row)row.textContent='✓ Connected. '+p.note;
-          const btn=listEl.querySelector(`[data-oauth-id="${p.id}"] button`);
-          if(btn)btn.textContent='Reconnect';
+          const btns=listEl.querySelectorAll(`[data-oauth-id="${p.id}"] button`);if(btns[1])btns[1].textContent='Reconnect';
         }
       }catch(e){}
     }
@@ -35747,7 +35760,7 @@ const OAuthProviders = (() => {
   function open(){
     const list=h('ul',{class:'vault-list'},...LIST.map(p=>h('li',{class:'vault-row','data-oauth-id':p.id},
       h('div',{class:'vault-row-text'},h('p',{class:'vault-row-name'},p.name),h('p',{class:'vault-row-sub'},p.note)),
-      h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect')))));
+      h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>accounts(p)},'Accounts'),h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect')))));
     const body=h('div',{class:'vault-screen'},
       h('p',{class:'field-hint'},'Tap Connect, sign in in the browser, approve, done. Nothing to fill in.'),
       list);
@@ -36104,7 +36117,8 @@ const WebCookieProviders = (() => {
     const cred=h('textarea',{class:'input',rows:'4',placeholder:p.label,'aria-label':p.label,autocomplete:'off',spellcheck:'false'});
     const err=h('p',{class:'field-hint',role:'alert'});
     const status=h('p',{class:'field-hint'});
-    const body=h('div',{class:'vault-form'},
+    const accountsEl=MultiAccounts.render(p.id,()=>{cred.focus();err.textContent='Paste the new account credential, then tap Save as new account.';});
+    const body=h('div',{class:'vault-form'},accountsEl,
       h('p',{class:'field-hint'},p.how),
       h('p',{class:'field-hint'},'Warning: using your web session outside the site may violate the provider terms and can get your account flagged or banned. The credential is short-lived; re-paste when it expires. Never share it with anyone.'),
       h('p',{class:'field-hint'},p.ready?'Chat route implemented in this app (DeepSeek Web, native proof-of-work).':'Credential saving only for now: chat route not implemented yet, nothing is faked as working.'),
@@ -36115,7 +36129,7 @@ const WebCookieProviders = (() => {
       if(!v){err.textContent='Paste the credential first.';return;}
       try{await bridge.setAuthKey(v,p.id,'web_cookie');cred.value='';
         err.textContent=p.ready?`${p.name} connected. Credential stays in the engine key store.`:`${p.name} credential saved in the engine key store. Chat route not implemented yet.`;
-        refreshStatus();
+        refreshStatus();accountsEl.refresh&&accountsEl.refresh();
       }catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Save credential');
     const remove=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
@@ -36128,7 +36142,14 @@ const WebCookieProviders = (() => {
       }catch(e){status.textContent='';}
     }
     refreshStatus();
-    openDialog({title:`Connect ${p.name}`,description:'Paste your own web session credential.',size:'sm',body,footer:[openSite,remove,save]});
+    const saveNew=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
+      const v=cred.value.trim();if(!v){err.textContent='Paste the credential first.';return;}
+      const label=prompt('Label for the new account (optional)','')||'';
+      try{await MultiAccounts.cmd('add',p.id,{authType:'web_cookie',key:v,label});cred.value='';
+        err.textContent=`${p.name} account added with its own device identity.`;refreshStatus();accountsEl.refresh&&accountsEl.refresh();
+      }catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
+    }},'Save as new account');
+    openDialog({title:`Connect ${p.name}`,description:'Paste your own web session credential.',size:'lg',body,footer:[openSite,remove,saveNew,save]});
   }
   function open(){
     const body=h('div',{class:'vault-screen'},
@@ -36150,6 +36171,60 @@ const WebCookieProviders = (() => {
   return api;
 })();
 /* @@END js:76-web-cookie-providers */
+/* @@BEGIN js:73-multi-accounts */
+/* Multiple accounts per provider (OmniRoute-style connections).
+   Each account has its own stable device identity in the engine, so
+   accounts present as separate devices. This reduces account linking;
+   it cannot guarantee a provider will not detect or ban an account. */
+const MultiAccounts = (() => {
+  const parse=(r)=>{try{return typeof r==='string'?JSON.parse(r):r;}catch{return{};}};
+  async function cmd(action,provider,extra){
+    return parse(await bridge.exchangeOAuthCode('https://accounts.local/action',
+      JSON.stringify({__account_action:{action,provider,...(extra||{})}}),'application/json'));
+  }
+  function render(provider,onAdd){
+    const wrap=h('div',{class:'multi-accounts'});
+    const list=h('ul',{class:'vault-list'});
+    const note=h('p',{class:'field-hint'},'Accounts rotate least-used first; on auth/quota error the next account is tried automatically. Each account has its own stable device identity, which reduces linking but cannot guarantee no detection or ban.');
+    const strat=h('select',{class:'input','aria-label':'Account rotation strategy',onchange:async()=>{await cmd('set-strategy',provider,{strategy:strat.value});paint();}},
+      h('option',{value:'least-used'},'Least used (round-robin)'),
+      h('option',{value:'fill-first'},'Fill first (active account first)'));
+    const addBtn=h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>onAdd&&onAdd()},'Add account');
+    async function paint(){
+      list.replaceChildren(h('li',{class:'vault-row'},'Loading accounts…'));
+      try{
+        const out=await cmd('list',provider);
+        strat.value=out.strategy||'least-used';
+        const accounts=out.accounts||[];
+        if(!accounts.length){list.replaceChildren(h('li',{class:'vault-row'},'No account yet. Connect the first one.'));return;}
+        list.replaceChildren(...accounts.map(a=>h('li',{class:'vault-row'},
+          h('div',{class:'vault-row-text'},
+            h('p',{class:'vault-row-name'},(a.active?'● ':'')+a.label+(a.enabled?'':' (disabled)')),
+            h('p',{class:'vault-row-sub'},`${a.masked} · device ${a.deviceId||'—'} · used ${a.useCount||0}×${a.cooldownUntil&&a.cooldownUntil*1000>Date.now()?' · cooling down':''}`)),
+          h('div',{class:'vault-row-actions'},
+            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{await cmd('set-active',provider,{id:a.id});paint();}},'Active'),
+            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{
+              const label=prompt('Account label',a.label);if(label){await cmd('rename',provider,{id:a.id,label});paint();}}},'Rename'),
+            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{await cmd(a.enabled?'disable':'enable',provider,{id:a.id});paint();}},a.enabled?'Disable':'Enable'),
+            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{
+              if(confirm(`Delete ${a.label}?`)){await cmd('delete',provider,{id:a.id});paint();}}},'Delete')))));
+      }catch(e){list.replaceChildren(h('li',{class:'vault-row'},'Accounts unavailable in this build.'));}
+    }
+    wrap.append(h('p',{class:'field-label'},'Accounts'),note,
+      h('label',{class:'field-label'},'Rotation',strat),list,addBtn);
+    paint();
+    wrap.refresh=paint;
+    return wrap;
+  }
+  function open(provider,name,onAdd){
+    const body=h('div',{class:'vault-screen'},render(provider,onAdd));
+    openDialog({title:`${name} accounts`,description:'Multiple accounts, automatic fallback, separate device identity per account.',body,size:'lg',align:'top'});
+  }
+  const api={cmd,render,open};
+  if(typeof window!=='undefined')window.__multiAccounts=api;
+  return api;
+})();
+/* @@END js:73-multi-accounts */
 const app = new App(doc.getElementById('app'));
 FilesManager.install(app);
 /* @@BEGIN js:installs */

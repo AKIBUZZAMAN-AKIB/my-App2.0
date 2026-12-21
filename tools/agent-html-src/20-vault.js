@@ -193,7 +193,15 @@ const Vault = (() => {
         save.disabled = true;
         try { await bridge.setAuthKey(v, p.id); value.value = ''; dlg.close(); toast(`${p.label} key saved.`, { type: 'success' }); paint(); } catch (e) { err.textContent = errText(e); save.disabled = false; }
       }) }, icon('check'), 'Save key');
-      dlg = openDialog({ title: `${p.label} key`, size: 'sm', body: h('div', { class: 'vault-form' }, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), save], initialFocus: value, onClose: () => { value.value = ''; } });
+      const accountsEl = window.__multiAccounts ? window.__multiAccounts.render(p.id, () => value.focus()) : null;
+      const saveNew = h('button', { type: 'button', class: 'btn btn-default', onclick: () => guard(async () => {
+        const v = value.value.trim();
+        if (!v) { err.textContent = 'Enter a key.'; return; }
+        const label = prompt('Label for the new account (optional)', '') || '';
+        try { await window.__multiAccounts.cmd('add', p.id, { authType: 'api_key', key: v, label }); value.value = ''; toast(`${p.label} account added.`, { type: 'success' }); accountsEl.refresh && accountsEl.refresh(); paint(); }
+        catch (e) { err.textContent = errText(e); }
+      }) }, 'Save as new account');
+      dlg = openDialog({ title: `${p.label} key`, size: 'lg', body: h('div', { class: 'vault-form' }, accountsEl, value, err), footer: [h('button', { type: 'button', class: 'btn btn-outline', onclick: () => dlg.close() }, 'Cancel'), saveNew, save], initialFocus: value, onClose: () => { value.value = ''; } });
     }
 
     function mcpSection(servers, tokenIndex) {

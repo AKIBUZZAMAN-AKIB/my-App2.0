@@ -11,7 +11,8 @@ const WebCookieProviders = (() => {
     const cred=h('textarea',{class:'input',rows:'4',placeholder:p.label,'aria-label':p.label,autocomplete:'off',spellcheck:'false'});
     const err=h('p',{class:'field-hint',role:'alert'});
     const status=h('p',{class:'field-hint'});
-    const body=h('div',{class:'vault-form'},
+    const accountsEl=MultiAccounts.render(p.id,()=>{cred.focus();err.textContent='Paste the new account credential, then tap Save as new account.';});
+    const body=h('div',{class:'vault-form'},accountsEl,
       h('p',{class:'field-hint'},p.how),
       h('p',{class:'field-hint'},'Warning: using your web session outside the site may violate the provider terms and can get your account flagged or banned. The credential is short-lived; re-paste when it expires. Never share it with anyone.'),
       h('p',{class:'field-hint'},p.ready?'Chat route implemented in this app (DeepSeek Web, native proof-of-work).':'Credential saving only for now: chat route not implemented yet, nothing is faked as working.'),
@@ -22,7 +23,7 @@ const WebCookieProviders = (() => {
       if(!v){err.textContent='Paste the credential first.';return;}
       try{await bridge.setAuthKey(v,p.id,'web_cookie');cred.value='';
         err.textContent=p.ready?`${p.name} connected. Credential stays in the engine key store.`:`${p.name} credential saved in the engine key store. Chat route not implemented yet.`;
-        refreshStatus();
+        refreshStatus();accountsEl.refresh&&accountsEl.refresh();
       }catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Save credential');
     const remove=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
@@ -35,7 +36,14 @@ const WebCookieProviders = (() => {
       }catch(e){status.textContent='';}
     }
     refreshStatus();
-    openDialog({title:`Connect ${p.name}`,description:'Paste your own web session credential.',size:'sm',body,footer:[openSite,remove,save]});
+    const saveNew=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
+      const v=cred.value.trim();if(!v){err.textContent='Paste the credential first.';return;}
+      const label=prompt('Label for the new account (optional)','')||'';
+      try{await MultiAccounts.cmd('add',p.id,{authType:'web_cookie',key:v,label});cred.value='';
+        err.textContent=`${p.name} account added with its own device identity.`;refreshStatus();accountsEl.refresh&&accountsEl.refresh();
+      }catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
+    }},'Save as new account');
+    openDialog({title:`Connect ${p.name}`,description:'Paste your own web session credential.',size:'lg',body,footer:[openSite,remove,saveNew,save]});
   }
   function open(){
     const body=h('div',{class:'vault-screen'},

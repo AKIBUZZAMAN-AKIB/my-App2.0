@@ -63,7 +63,7 @@ const OAuthProviders = (() => {
     return{f,status,err,body};
   }
   function done(p,s){s.status.textContent=`✓ ${p.name} connected.`;s.err.textContent='Token is stored in the engine key store, never shown here.';}
-  function connectPkce(p){
+  function connectPkce(p,opts){opts=opts||{};
     const code=h('input',{class:'input',type:'text',placeholder:'Paste the code, or the full address from the browser','aria-label':'Authorization code',autocomplete:'off'});
     const codeRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: paste the code the browser shows',code);
     const s=shell(p,[codeRow]);
@@ -89,7 +89,7 @@ const OAuthProviders = (() => {
       let pastedState='';
       if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=parts.slice(1).join('#');}
       if(!verifier||!raw){s.err.textContent='Tap Connect first, sign in, then paste the code.';return;}
-      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id};
+      const payload={grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
       try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),'application/x-www-form-urlencoded'));
         if(r.success){code.value='';done(p,s);}
@@ -99,7 +99,7 @@ const OAuthProviders = (() => {
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,finish]});
     if(p.oneTap)openBtn.click();
   }
-  async function deviceFlow(p,s,clientId,clientSecret,extraStart){
+  async function deviceFlow(p,s,clientId,clientSecret,extraStart,opts){opts=opts||{};
     const aws=p.kind==='aws';
     const startBody=aws?{clientId,clientSecret,startUrl:(extraStart||{}).startUrl,__provider:p.id}
       :{client_id:clientId,...(p.scope?{scope:p.scope}:{}),...(extraStart||{}),__provider:p.id};
@@ -111,7 +111,7 @@ const OAuthProviders = (() => {
     window.open(verify,'_blank','noopener');
     const interval=Math.max(2,(d.interval||5))*1000;let tries=0;
     const poll=async()=>{tries++;
-      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId};
+      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
         if(clientSecret)body.client_secret=clientSecret;
         const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(body),'application/x-www-form-urlencoded'));
         if(r.success){done(p,s);return;}
@@ -121,18 +121,18 @@ const OAuthProviders = (() => {
     };
     setTimeout(poll,interval);
   }
-  function connectDevice(p){
+  function connectDevice(p,opts){
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       if(!s.f.client.value.trim()){s.err.textContent='This provider needs your own client id in Advanced first.';s.f.details.open=true;return;}
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
-      try{await deviceFlow(p,s,s.f.client.value.trim());}
+      try{await deviceFlow(p,s,s.f.client.value.trim(),null,null,opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Connect');
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     if(p.oneTap)start.click();
   }
-  function connectAws(p){
+  function connectAws(p,opts){
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Registering this app with AWS, then opening sign-in…';s.err.textContent='';
@@ -146,13 +146,13 @@ const OAuthProviders = (() => {
         }),'application/json'));
         const cid=reg.clientId||reg.client_id,csec=reg.clientSecret||reg.client_secret;
         if(!cid){s.err.textContent=`AWS registration failed (status ${reg.status||'?'}${reg.error?': '+reg.error:''}).`;return;}
-        await deviceFlow(p,s,cid,csec,{startUrl:'https://view.awsapps.com/start'});
+        await deviceFlow(p,s,cid,csec,{startUrl:'https://view.awsapps.com/start'},opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Connect');
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     start.click();
   }
-  function connectCursor(p){
+  function connectCursor(p,opts){opts=opts||{};
     const s=shell(p);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       const{v,c}=await pkce();const uuid=crypto.randomUUID?crypto.randomUUID():b64url(crypto.getRandomValues(new Uint8Array(16)));
@@ -162,7 +162,7 @@ const OAuthProviders = (() => {
       let tries=0;const poll=async()=>{tries++;
         try{const r=await fetch(`${s.f.token.value.trim()}?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(v)}`);
           if(r.ok){const data=await r.json().catch(()=>({}));
-            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data}),'application/json');done(p,s);return;}}
+            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');done(p,s);return;}}
           if(tries<60)setTimeout(poll,3000);else s.err.textContent='Timed out waiting for Cursor sign-in. Tap Connect to try again.';
         }catch(e){if(tries<60)setTimeout(poll,3000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
       };setTimeout(poll,3000);
@@ -170,11 +170,17 @@ const OAuthProviders = (() => {
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
     start.click();
   }
-  function connect(p){
-    if(p.kind==='device')connectDevice(p);
-    else if(p.kind==='aws')connectAws(p);
-    else if(p.kind==='cursor')connectCursor(p);
-    else connectPkce(p);
+  function connect(p,opts){
+    if(p.kind==='device')connectDevice(p,opts);
+    else if(p.kind==='aws')connectAws(p,opts);
+    else if(p.kind==='cursor')connectCursor(p,opts);
+    else connectPkce(p,opts);
+  }
+  function accounts(p){
+    MultiAccounts.open(p.id,p.name,()=>{
+      const label=prompt('Label for the new account (optional)','')||'';
+      connect(p,{add:true,label});
+    });
   }
   async function paintConnected(listEl){
     for(const p of LIST){
@@ -182,8 +188,7 @@ const OAuthProviders = (() => {
         if(st.hasKey||st.has_key){
           const row=listEl.querySelector(`[data-oauth-id="${p.id}"] .vault-row-sub`);
           if(row)row.textContent='✓ Connected. '+p.note;
-          const btn=listEl.querySelector(`[data-oauth-id="${p.id}"] button`);
-          if(btn)btn.textContent='Reconnect';
+          const btns=listEl.querySelectorAll(`[data-oauth-id="${p.id}"] button`);if(btns[1])btns[1].textContent='Reconnect';
         }
       }catch(e){}
     }
@@ -191,7 +196,7 @@ const OAuthProviders = (() => {
   function open(){
     const list=h('ul',{class:'vault-list'},...LIST.map(p=>h('li',{class:'vault-row','data-oauth-id':p.id},
       h('div',{class:'vault-row-text'},h('p',{class:'vault-row-name'},p.name),h('p',{class:'vault-row-sub'},p.note)),
-      h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect')))));
+      h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>accounts(p)},'Accounts'),h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect')))));
     const body=h('div',{class:'vault-screen'},
       h('p',{class:'field-hint'},'Tap Connect, sign in in the browser, approve, done. Nothing to fill in.'),
       list);
