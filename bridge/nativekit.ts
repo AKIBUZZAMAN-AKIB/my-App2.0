@@ -1353,6 +1353,17 @@ const NativeKit: any = {
     },
   },
   browser: {
+    // System browser (Android ACTION_VIEW / iOS UIApplication.open) via the
+    // custom plugin. OAuth sign-in must use this, not window.open: the
+    // Capacitor WebView silently swallows window.open popups, and Google
+    // blocks sign-in inside embedded webviews anyway.
+    openExternal: async (input: string | { url: string }) => {
+      const url = assertNetworkUrl(typeof input === 'string' ? input : input?.url).toString();
+      if (isNative) return NativeKitCustom.openUrl({ url });
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened) throw new Error('Browser popup was blocked');
+      return { opened: true };
+    },
     open: async (input: string | { url: string }) => {
       feature('inAppBrowser');
       const url = assertNetworkUrl(typeof input === 'string' ? input : input?.url).toString();

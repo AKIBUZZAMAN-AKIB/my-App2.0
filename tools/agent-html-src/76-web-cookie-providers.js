@@ -16,7 +16,7 @@ const WebCookieProviders = (() => {
       h('p',{class:'field-hint'},'Warning: using your web session outside the site may violate the provider terms and can get your account flagged or banned. The credential is short-lived; re-paste when it expires. Never share it with anyone.'),
       h('p',{class:'field-hint'},p.note||'Chat route implemented in this app.'),
       h('label',{class:'field-label'},p.label,cred),status,err);
-    const openSite=h('button',{type:'button',class:'btn btn-default',onclick:()=>window.open(p.site,'_blank','noopener')},'Open site');
+    const openSite=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{try{const kit=window.NativeKit||window.nativeKit?.();if(kit?.browser?.openExternal)await kit.browser.openExternal(p.site);else if(window.Capacitor?.Plugins?.NativeKitCustom?.openUrl)await window.Capacitor.Plugins.NativeKitCustom.openUrl({url:p.site});else window.open(p.site,'_blank','noopener');}catch(e){}}},'Open site');
     const save=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
       const v=cred.value.trim();
       if(!v){err.textContent='Paste the credential first.';return;}
