@@ -296,6 +296,66 @@ const PROVIDERS: &[ProviderSpec] = &[
         tools_supported_by_api: Some(false),
         default_model: Some("turbo"),
     },
+    ProviderSpec {
+        id: "venice-web",
+        name: "Venice Web",
+        base_url: "https://venice.ai",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(false),
+        default_model: Some("venice-uncensored-1-2"),
+    },
+    ProviderSpec {
+        id: "notion-web",
+        name: "Notion AI Web",
+        base_url: "https://app.notion.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(false),
+        default_model: Some("oatmeal-cookie"),
+    },
+    ProviderSpec {
+        id: "gemini-web",
+        name: "Gemini Web",
+        base_url: "https://gemini.google.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(false),
+        default_model: Some("gemini-web-flash"),
+    },
+    ProviderSpec {
+        id: "blackbox-web",
+        name: "Blackbox Web",
+        base_url: "https://www.blackbox.ai",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(false),
+        default_model: Some("blackboxai/blackbox-pro"),
+    },
+    ProviderSpec {
+        id: "t3-web",
+        name: "t3.chat",
+        base_url: "https://t3.chat",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(false),
+        default_model: Some("claude-fable-5"),
+    },
 ];
 
 pub fn provider_ids() -> &'static [&'static str] {
@@ -317,6 +377,11 @@ pub fn provider_ids() -> &'static [&'static str] {
         "kimi-web",
         "huggingchat",
         "perplexity-web",
+        "venice-web",
+        "notion-web",
+        "gemini-web",
+        "blackbox-web",
+        "t3-web",
     ]
 }
 
@@ -329,7 +394,8 @@ pub fn protocol_supported_for_provider(provider: &str, protocol: ProviderProtoco
         ),
         "gemini" => protocol == ProviderProtocol::GeminiGenerateContent,
         "openrouter" | "aihorde" | "llm7" | "kilo" | "pollinations" | "custom" | "deepseek-web"
-        | "claude-web" | "kimi-web" | "huggingchat" | "perplexity-web" => {
+        | "claude-web" | "kimi-web" | "huggingchat" | "perplexity-web" | "venice-web"
+        | "notion-web" | "gemini-web" | "blackbox-web" | "t3-web" => {
             protocol == ProviderProtocol::OpenAiChatCompletions
         }
         "ovhcloud" => matches!(

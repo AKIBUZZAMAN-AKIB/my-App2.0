@@ -20,9 +20,10 @@ describe('web cookie providers', () => {
   });
 
   it('only providers with a real executor claim a ready chat route', () => {
-    // DeepSeek + Batch A (Claude, Kimi, HuggingChat, Perplexity).
-    expect((src.match(/"ready": true/g) || []).length).toBe(5);
-    expect(src).toContain('chat route not implemented yet');
+    // DeepSeek + Batch A/B executors (10 total); the other 27 show a blocked reason.
+    expect((src.match(/"ready": true/g) || []).length).toBe(10);
+    expect(src).toContain('Blocked:');
+    expect((src.match(/Blocked:/g) || []).length).toBeGreaterThanOrEqual(27);
     expect(rust).toContain('ExecutorReady');
     expect(rust).toContain('CredentialOnly');
   });

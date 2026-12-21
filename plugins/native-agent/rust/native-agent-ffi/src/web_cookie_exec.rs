@@ -32,7 +32,8 @@ use std::time::Duration;
 pub fn is_executor_ready(provider: &str) -> bool {
     matches!(
         provider,
-        "claude-web" | "kimi-web" | "huggingchat" | "perplexity-web"
+        "claude-web" | "kimi-web" | "huggingchat" | "perplexity-web" | "venice-web"
+            | "notion-web" | "gemini-web" | "blackbox-web" | "t3-web"
     )
 }
 
@@ -83,6 +84,35 @@ pub fn models_for(provider: &str) -> Option<Vec<(&'static str, &'static str, u64
             ("turbo", "Perplexity Turbo (web)", 131_072),
             ("pplx_pro", "Perplexity Pro (web)", 131_072),
             ("experimental", "Perplexity Experimental (web)", 131_072),
+        ],
+        "venice-web" => vec![
+            ("venice-uncensored-1-2", "Venice Uncensored 1.2 (web)", 131_072),
+            ("deepseek-ai-DeepSeek-V3.2", "DeepSeek V3.2 (Venice web)", 131_072),
+            ("qwen3-6-27b", "Qwen3.6 27B (Venice web)", 131_072),
+            ("zai-org-glm-4.7-app", "GLM 4.7 (Venice web)", 131_072),
+            ("google-gemma-4-31b-it", "Gemma 4 31B (Venice web)", 131_072),
+        ],
+        "notion-web" => vec![
+            ("oatmeal-cookie", "GPT-5.2 (Notion AI)", 200_000),
+            ("oval-kumquat-medium", "GPT-5.4 (Notion AI)", 200_000),
+            ("opal-quince-medium", "GPT-5.5 (Notion AI)", 200_000),
+            ("vertex-gemini-3.5-flash", "Gemini 3.5 Flash (Notion AI)", 200_000),
+            ("almond-croissant-low", "Claude Sonnet 4.6 (Notion AI)", 200_000),
+        ],
+        "gemini-web" => vec![
+            ("gemini-web-flash", "Gemini Flash (web)", 1_000_000),
+            ("gemini-web-flash-lite", "Gemini Flash-Lite (web)", 1_000_000),
+            ("gemini-web-pro", "Gemini Pro (web)", 1_000_000),
+        ],
+        "blackbox-web" => vec![
+            ("blackboxai/blackbox-pro", "Blackbox Pro (web)", 200_000),
+            ("blackboxai/anthropic/claude-sonnet-4.6", "Claude Sonnet 4.6 (Blackbox web)", 200_000),
+            ("blackboxai/openai/gpt-5.5", "GPT-5.5 (Blackbox web)", 200_000),
+        ],
+        "t3-web" => vec![
+            ("claude-fable-5", "Claude Fable 5 (t3.chat)", 200_000),
+            ("sonoma-dusk-alpha", "Sonoma Dusk Alpha (t3.chat)", 200_000),
+            ("fast", "Fast (t3.chat)", 131_072),
         ],
         _ => return None,
     })
@@ -470,6 +500,11 @@ impl WebCookieDriver {
             "kimi-web" => self.run_kimi(req, &mut sink).await?,
             "huggingchat" => self.run_huggingchat(req, &mut sink).await?,
             "perplexity-web" => self.run_perplexity(req, &mut sink).await?,
+            "venice-web" => self.run_venice(req, &mut sink).await?,
+            "notion-web" => self.run_notion(req, &mut sink).await?,
+            "gemini-web" => self.run_gemini(req, &mut sink).await?,
+            "blackbox-web" => self.run_blackbox(req, &mut sink).await?,
+            "t3-web" => self.run_t3(req, &mut sink).await?,
             other => {
                 return Err(LlmError::Http(format!(
                     "web-cookie provider '{other}' has no chat executor yet"
@@ -1010,6 +1045,506 @@ fn timezone_name(offset_secs: i64) -> &'static str {
     }
 }
 
+// ── Batch B executors ───────────────────────────────────────────────────────
+
+impl WebCookieDriver {
+    // Venice Web: Clerk __client -> session JWT (~60s) -> client
+    // attestation -> POST outerface /api/inference/chat (JSON lines).
+    // Wallet sessions (__venice-auth.session-token) authenticate by
+    // cookie alone. Cloudflare TLS fingerprinting may 403 non-browser
+    // clients; the error says so.
+    async fn run_venice(&self, req: &CompletionRequest, sink: &mut Sink<'_>) -> Result<(), LlmError> {
+        let client = self.client()?;
+        let hint = "Re-copy the __client cookie from .clerk.venice.ai; Cloudflare may block non-browser TLS fingerprints.";
+        let wallet = self.credential.contains("__venice-auth");
+        let cookie = if wallet {
+            cookie_header(&self.credential, "__venice-auth.session-token")
+        } else {
+            cookie_header(&self.credential, "__client")
+        };
+        let mut bearer = String::new();
+        if !wallet {
+            let client_info = self.get_json(&client, "Venice Web", "https://clerk.venice.ai/v1/client", "https://venice.ai", &[("Cookie", cookie.clone())], hint).await?;
+            let session_id = find_string_key(&client_info, "last_active_session_id")
+                .or_else(|| find_string_key(&client_info, "id"))
+                .ok_or_else(|| LlmError::Parse("Venice Web: no active Clerk session found".into()))?;
+            let (token_resp, _) = self.post_json(&client, "Venice Web", &format!("https://clerk.venice.ai/v1/client/sessions/{session_id}/tokens"), "https://venice.ai", &[("Cookie", cookie.clone())], &json!({}), hint).await?;
+            bearer = find_string_key(&token_resp, "jwt").unwrap_or_default();
+        }
+        let mut auth_headers: Vec<(&str, String)> = vec![("Cookie", cookie.clone())];
+        if !bearer.is_empty() {
+            auth_headers.push(("Authorization", format!("Bearer {bearer}")));
+        }
+        let (attest_resp, _) = self.post_json(&client, "Venice Web", "https://outerface.venice.ai/api/app/user/client_attestation/mint", "https://venice.ai", &auth_headers, &json!({"count": 1, "env": {}}), hint).await.unwrap_or((Value::Null, Vec::new()));
+        let attestation = find_string_key(&attest_resp, "token")
+            .or_else(|| find_string_key(&attest_resp, "attestation"))
+            .unwrap_or_default();
+        let prompt: Vec<Value> = openai_messages(req).into_iter().filter(|m| m.get("role").and_then(Value::as_str) != Some("system")).collect();
+        let body = json!({
+            "modelId": req.model,
+            "prompt": prompt,
+            "systemPrompt": system_text(req),
+            "reasoning": !req.minimal_reasoning,
+            "includeVeniceSystemPrompt": false,
+            "enableLargeContextChat": true,
+            "webEnabled": false,
+            "temperature": req.temperature,
+            "maxResponseTokens": req.max_tokens,
+        });
+        let mut builder = self.base_headers(client.post("https://outerface.venice.ai/api/inference/chat"), "https://venice.ai")
+            .header("Cookie", cookie)
+            .header("x-venice-middleface-version", "0.1.1128")
+            .header("x-venice-request-timestamp-ms", chrono::Utc::now().timestamp_millis().to_string());
+        if !bearer.is_empty() {
+            builder = builder.header("Authorization", format!("Bearer {bearer}"));
+        }
+        if !attestation.is_empty() {
+            builder = builder.header("x-venice-client-attestation", attestation);
+        }
+        let resp = builder.json(&body).send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let text = read_body_capped(resp).await.unwrap_or_default();
+            return Err(http_error("Venice Web", status, &text, hint));
+        }
+        for_each_line(resp, sink, |line, sink| {
+            let line = line.trim().trim_start_matches("data:").trim();
+            if line.is_empty() || line == "[DONE]" { return Ok(()); }
+            let Ok(v) = serde_json::from_str::<Value>(line) else { return Ok(()) };
+            parse_venice_event(&v, sink);
+            Ok(())
+        }).await
+    }
+
+    // Notion AI Web: token_v2 -> loadUserContent (space/user) ->
+    // runInferenceTranscript NDJSON patch stream. IP-trust may 403 a
+    // cookie moved to another network.
+    async fn run_notion(&self, req: &CompletionRequest, sink: &mut Sink<'_>) -> Result<(), LlmError> {
+        let client = self.client()?;
+        let hint = "Paste only the token_v2 value from app.notion.com; Notion may 403 (trust-rule) if the cookie is used from a different network than login.";
+        let token = extract_token(&self.credential, Some("token_v2"));
+        let device = self.device_id();
+        let cookie = format!("token_v2={token}; device_id={device}; notion_browser_id={device}; notion_check_cookie_consent=false");
+        let headers: Vec<(&str, String)> = vec![
+            ("Cookie", cookie.clone()),
+            ("notion-client-version", "23.13.20260617.1538".into()),
+        ];
+        let (content, _) = self.post_json(&client, "Notion AI Web", "https://app.notion.com/api/v3/loadUserContent", "https://app.notion.com", &headers, &json!({}), hint).await?;
+        let space_id = content.pointer("/recordMap/space").and_then(Value::as_object).and_then(|m| m.keys().next().cloned())
+            .ok_or_else(|| LlmError::Parse("Notion AI Web: no workspace found for this token".into()))?;
+        let user_id = content.pointer("/recordMap/notion_user").and_then(Value::as_object).and_then(|m| m.keys().next().cloned()).unwrap_or_default();
+        let prompt = flat_prompt(req);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let body = json!({
+            "traceId": uuid::Uuid::new_v4().to_string(),
+            "spaceId": space_id,
+            "patches": [],
+            "transcript": [
+                {"id": uuid::Uuid::new_v4().to_string(), "type": "config", "value": {
+                    "type": "workflow", "model": req.model, "modelFromUser": true,
+                    "enableAgentAutomations": true, "enableAgentIntegrations": true,
+                    "enableCustomAgents": true, "enableExperimentalIntegrations": false,
+                    "enableAgentDiffs": true, "enableCsvAttachmentSupport": true,
+                    "enableAgentGenerateImage": true, "useWebSearch": true,
+                    "isHipaa": false, "internetAccess": false, "writerMode": false,
+                    "availableConnectors": [], "searchScopes": [{"type": "everything"}]
+                }},
+                {"id": uuid::Uuid::new_v4().to_string(), "type": "agent-instruction-state",
+                 "owner": "regular", "root": {"type": "none"}, "sources": [],
+                 "selectedSkillPageIds": [], "trackedInstructionTreePages": [],
+                 "currentDatetime": chrono::Utc::now().to_rfc3339(), "surface": "ai_module"},
+                {"id": uuid::Uuid::new_v4().to_string(), "type": "agent-turn-full-record-map", "value": {}},
+                {"id": uuid::Uuid::new_v4().to_string(), "type": "agent-inference",
+                 "value": [{"type": "text", "content": prompt}],
+                 "traceId": uuid::Uuid::new_v4().to_string(), "startedAt": now_ms,
+                 "previousAttemptValues": []}
+            ]
+        });
+        let resp = self.base_headers(client.post("https://app.notion.com/api/v3/runInferenceTranscript"), "https://app.notion.com")
+            .header("Cookie", cookie)
+            .header("Accept", "application/x-ndjson")
+            .header("notion-client-version", "23.13.20260617.1538")
+            .header("x-notion-active-user-header", user_id)
+            .header("x-notion-space-id", &space_id)
+            .json(&body).send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let text = read_body_capped(resp).await.unwrap_or_default();
+            return Err(http_error("Notion AI Web", status, &text, hint));
+        }
+        let prompt_echo = prompt.clone();
+        for_each_line(resp, sink, |line, sink| {
+            let line = line.trim();
+            if line.is_empty() { return Ok(()); }
+            let Ok(v) = serde_json::from_str::<Value>(line) else { return Ok(()) };
+            parse_notion_event(&v, &prompt_echo, sink);
+            Ok(())
+        }).await
+    }
+
+    // Gemini Web: full cookie jar -> GET /app scrape WIZ tokens ->
+    // StreamGenerate form f.req positional array -> wrb.fr frames with
+    // cumulative candidate text. Model header tokens rotate per build.
+    async fn run_gemini(&self, req: &CompletionRequest, sink: &mut Sink<'_>) -> Result<(), LlmError> {
+        let client = self.client()?;
+        let hint = "Paste the full gemini.google.com Cookie header (all cookies, incl. __Secure-1PSID/TS/CC); a bare __Secure-1PSID often redirects to login.";
+        let cookie = cookie_header(&self.credential, "__Secure-1PSID");
+        let resp = self.base_headers(client.get("https://gemini.google.com/app"), "https://gemini.google.com")
+            .header("Cookie", &cookie).send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let html = read_body_capped(resp).await.unwrap_or_default();
+        if !(200..300).contains(&status) {
+            return Err(http_error("Gemini Web", status, &html, hint));
+        }
+        let at = extract_wiz(&html, "SNlM0e").or_else(|| extract_wiz(&html, "thykhd"))
+            .ok_or_else(|| LlmError::Api { status: 401, message: format!("Gemini Web: session tokens not found in page (logged out?). {hint}") })?;
+        let bl = extract_wiz(&html, "cfb2h").unwrap_or_default();
+        let f_sid = extract_wiz(&html, "FdrFJe").unwrap_or_default();
+        let trace_id = format!("{:016x}", uuid::Uuid::new_v4().as_u128() as u64);
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (model_token, category) = match req.model.as_str() {
+            "gemini-web-pro" => ("e6fa609c3fa255c0", 3),
+            "gemini-web-flash-lite" => ("1d44b34bcaa1c04d", 6),
+            _ => ("56fdd199312815e2", 1),
+        };
+        let mut inner: Vec<Value> = vec![Value::Null; 80];
+        inner[0] = json!([flat_prompt(req), 0, null, null, null, null, 0]);
+        inner[1] = json!([self.lang()]);
+        inner[2] = json!(["", "", "", null, null, null, null, null, null, ""]);
+        inner[4] = json!(trace_id);
+        inner[6] = json!([1]);
+        inner[7] = json!(1);
+        inner[10] = json!(1);
+        inner[59] = json!(request_id);
+        inner[79] = json!(category);
+        let f_req = json!([null, Value::Array(inner).to_string()]).to_string();
+        let form = format!("f.req={}&at={}", percent_encode(&f_req), percent_encode(&at));
+        let url = format!(
+            "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl={}&f.sid={}&hl={}&_reqid={}&rt=c",
+            percent_encode(&bl), percent_encode(&f_sid), self.lang(),
+            (chrono::Utc::now().timestamp_millis() % 900000 + 100000)
+        );
+        let model_header = json!([1, null, null, null, model_token, null, null, null, null, null, null, null, 1, null, null, null, null, self.device_id()]).to_string();
+        let resp = self.base_headers(client.post(url), "https://gemini.google.com")
+            .header("Cookie", cookie)
+            .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+            .header("x-same-domain", "1")
+            .header("x-goog-ext-525001261-jspb", model_header)
+            .header("x-goog-ext-525005358-jspb", json!([request_id]).to_string())
+            .body(form).send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let text = read_body_capped(resp).await.unwrap_or_default();
+            return Err(http_error("Gemini Web", status, &text, hint));
+        }
+        for_each_line(resp, sink, |line, sink| {
+            parse_gemini_line(line, sink);
+            Ok(())
+        }).await
+    }
+
+    // Blackbox Web: session cookie + scraped `validated` token ->
+    // POST www.blackbox.ai/api/chat plain-text stream.
+    async fn run_blackbox(&self, req: &CompletionRequest, sink: &mut Sink<'_>) -> Result<(), LlmError> {
+        let client = self.client()?;
+        let hint = "Paste the full app.blackbox.ai Cookie header; if it still fails the validated token scrape may have changed.";
+        let cookie = cookie_header(&self.credential, "__Secure-authjs.session-token");
+        let validated = self.blackbox_validated(&client, &cookie).await.unwrap_or_default();
+        let messages: Vec<Value> = openai_messages(req).into_iter()
+            .filter(|m| matches!(m.get("role").and_then(Value::as_str), Some("user") | Some("assistant")))
+            .collect();
+        let body = json!({
+            "messages": messages,
+            "modelId": req.model,
+            "userSystemPrompt": system_text(req),
+            "webSearchMode": false,
+            "imageGenerationMode": false,
+            "chatId": uuid::Uuid::new_v4().to_string(),
+            "validated": validated,
+            "isChromeExt": false,
+            "isMicMode": false,
+            "userId": self.device_id(),
+            "maxTokens": req.max_tokens,
+        });
+        let resp = self.base_headers(client.post("https://www.blackbox.ai/api/chat"), "https://www.blackbox.ai")
+            .header("Cookie", cookie)
+            .json(&body).send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let text = read_body_capped(resp).await.unwrap_or_default();
+            return Err(http_error("Blackbox Web", status, &text, hint));
+        }
+        let mut first = true;
+        for_each_line(resp, sink, |line, sink| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('{') {
+                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                    if let Some(delta) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                        sink.push_text(delta);
+                        return Ok(());
+                    }
+                    if let Some(err) = v.get("error").and_then(Value::as_str) {
+                        return Err(LlmError::Api { status: 502, message: format!("Blackbox Web error: {}", excerpt(err, 300)) });
+                    }
+                }
+            }
+            if !first { sink.push_text("\n"); }
+            first = false;
+            sink.push_text(line);
+            Ok(())
+        }).await?;
+        sink.text = sink.text.trim().to_string();
+        Ok(())
+    }
+
+    async fn blackbox_validated(&self, client: &reqwest::Client, cookie: &str) -> Option<String> {
+        let resp = self.base_headers(client.get("https://www.blackbox.ai/"), "https://www.blackbox.ai")
+            .header("Cookie", cookie).send().await.ok()?;
+        let html = read_body_capped(resp).await.ok()?;
+        if let Some(v) = find_uuid_near(&html, "validated") {
+            return Some(v);
+        }
+        // Scan a few JS chunks for the validated uuid (g4f approach).
+        let mut chunks: Vec<String> = Vec::new();
+        let mut rest = html.as_str();
+        while let Some(pos) = rest.find("static/chunks/") {
+            let tail = &rest[pos..];
+            let end = tail.find(|c: char| c == '"' || c == '\'' || c == ' ').unwrap_or(tail.len());
+            let chunk = &tail[..end];
+            if chunk.ends_with(".js") && !chunks.iter().any(|c| c == chunk) {
+                chunks.push(chunk.to_string());
+            }
+            if chunks.len() >= 8 { break; }
+            rest = &tail[14..];
+        }
+        for chunk in chunks {
+            let url = format!("https://www.blackbox.ai/_next/{chunk}");
+            if let Ok(resp) = self.base_headers(client.get(url), "https://www.blackbox.ai").header("Cookie", cookie).send().await {
+                if let Ok(js) = read_body_capped(resp).await {
+                    if let Some(v) = find_uuid_near(&js, "validated") {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // t3.chat: full Cookie header + convex-session-id ->
+    // POST t3.chat/api/chat SSE. Paid account required upstream.
+    async fn run_t3(&self, req: &CompletionRequest, sink: &mut Sink<'_>) -> Result<(), LlmError> {
+        let client = self.client()?;
+        let hint = "Paste both the full t3.chat Cookie header and convex-session-id; t3.chat chat needs a paid account.";
+        let convex = extract_cookie(&self.credential, "convex-session-id")
+            .or_else(|| {
+                // Bare two-part paste: first line/token is the session id.
+                self.credential.split_whitespace().next()
+                    .filter(|t| !t.contains('='))
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| LlmError::MissingApiKey(format!("t3.chat needs convex-session-id. {hint}")))?;
+        let cookie_parts: Vec<&str> = self.credential.split(';').map(str::trim).filter(|p| p.contains('=')).collect();
+        if cookie_parts.is_empty() {
+            return Err(LlmError::MissingApiKey(format!("t3.chat needs the full Cookie header too. {hint}")));
+        }
+        let cookie = cookie_parts.join("; ");
+        let convex_value = if convex.starts_with('"') { convex.clone() } else { format!("\"{convex}\"") };
+        let messages: Vec<Value> = message_text(req).into_iter().map(|(role, text)| json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "role": match role { Role::Assistant => "assistant", _ => "user" },
+            "content": text,
+            "model": req.model,
+        })).collect();
+        let body = json!({
+            "messages": messages,
+            "threadMetadata": {"id": uuid::Uuid::new_v4().to_string()},
+            "responseMessageId": uuid::Uuid::new_v4().to_string(),
+            "model": req.model,
+            "convexSessionId": convex_value,
+            "modelParams": {"reasoningEffort": "medium", "includeSearch": false},
+            "userInfo": {"timezone": timezone_name(self.identity.timezone_offset), "locale": self.lang()},
+        });
+        let resp = self.base_headers(client.post("https://t3.chat/api/chat"), "https://t3.chat")
+            .header("Cookie", cookie)
+            .header("Accept", "text/event-stream")
+            .json(&body).send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let text = read_body_capped(resp).await.unwrap_or_default();
+            return Err(http_error("t3.chat", status, &text, hint));
+        }
+        for_each_line(resp, sink, |line, sink| {
+            let Some(payload) = sse_data(line) else { return Ok(()) };
+            let Ok(v) = serde_json::from_str::<Value>(payload) else { return Ok(()) };
+            parse_t3_event(&v, sink);
+            Ok(())
+        }).await
+    }
+}
+
+fn parse_venice_event(v: &Value, sink: &mut Sink<'_>) {
+    if let Some(reasoning) = v.get("reasoning_content").and_then(Value::as_str) {
+        sink.push_thinking(reasoning);
+    }
+    match v.get("kind").and_then(Value::as_str) {
+        Some("content") => {
+            if let Some(t) = v.get("content").and_then(Value::as_str) {
+                sink.push_text(t);
+            }
+        }
+        _ => {
+            if let Some(delta) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                sink.push_text(delta);
+            } else if let Some(t) = v.get("delta").and_then(Value::as_str) {
+                sink.push_text(t);
+            }
+        }
+    }
+}
+
+fn parse_notion_event(v: &Value, prompt_echo: &str, sink: &mut Sink<'_>) {
+    // Direct agent-inference records (cumulative content).
+    fn walk(v: &Value, prompt_echo: &str, sink: &mut Sink<'_>) {
+        match v {
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("agent-inference") {
+                    if let Some(content) = map.get("value").and_then(|v| v.get(0)).and_then(|v| v.get("content")).and_then(Value::as_str) {
+                        if content != prompt_echo && !content.is_empty() {
+                            sink.set_text_cumulative(content);
+                        }
+                    }
+                }
+                // Patch ops: {o:"x", p:[...,"content"], v:"delta-or-full"}
+                if map.get("o").and_then(Value::as_str) == Some("x") {
+                    let path_has_content = map.get("p").and_then(Value::as_array)
+                        .map(|p| p.iter().any(|x| x.as_str() == Some("content")))
+                        .unwrap_or(false);
+                    if path_has_content {
+                        if let Some(text) = map.get("v").and_then(Value::as_str) {
+                            if text != prompt_echo && !text.is_empty() {
+                                if text.starts_with(sink.text.as_str()) && text.len() > sink.text.len() {
+                                    sink.set_text_cumulative(text);
+                                } else if !sink.text.ends_with(text) {
+                                    sink.push_text(text);
+                                }
+                            }
+                        }
+                    }
+                }
+                for value in map.values() {
+                    walk(value, prompt_echo, sink);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, prompt_echo, sink);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, prompt_echo, sink);
+}
+
+fn parse_gemini_line(line: &str, sink: &mut Sink<'_>) {
+    let line = line.trim();
+    if !line.starts_with("[[\"wrb.fr\"") {
+        return;
+    }
+    let Ok(outer) = serde_json::from_str::<Value>(line) else { return };
+    let Some(items) = outer.as_array() else { return };
+    for item in items {
+        let Some(inner_raw) = item.get(2).and_then(Value::as_str) else { continue };
+        let Ok(inner) = serde_json::from_str::<Value>(inner_raw) else { continue };
+        if let Some(candidates) = inner.get(4).and_then(Value::as_array) {
+            for candidate in candidates {
+                if let Some(text) = candidate.pointer("/1/0").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        sink.set_text_cumulative(text);
+                    }
+                }
+                if let Some(thoughts) = candidate.pointer("/37/0/0").and_then(Value::as_str) {
+                    if !thoughts.is_empty() && thoughts != sink.thinking {
+                        if let Some(delta) = thoughts.strip_prefix(sink.thinking.as_str()) {
+                            let delta = delta.to_string();
+                            sink.push_thinking(&delta);
+                        } else {
+                            sink.thinking = thoughts.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_t3_event(v: &Value, sink: &mut Sink<'_>) {
+    for key in ["textDelta", "delta", "text"] {
+        if let Some(t) = v.get(key).and_then(Value::as_str) {
+            if !t.is_empty() {
+                sink.push_text(t);
+                return;
+            }
+        }
+    }
+    if let Some(delta) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+        sink.push_text(delta);
+    }
+}
+
+fn find_string_key(v: &Value, key: &str) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(s) = map.get(key).and_then(Value::as_str) {
+                if !s.is_empty() {
+                    return Some(s.to_string());
+                }
+            }
+            map.values().find_map(|value| find_string_key(value, key))
+        }
+        Value::Array(items) => items.iter().find_map(|item| find_string_key(item, key)),
+        _ => None,
+    }
+}
+
+fn extract_wiz(html: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = html.find(&needle)? + needle.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let value = &rest[..end];
+    if value.is_empty() { None } else { Some(value.to_string()) }
+}
+
+fn find_uuid_near(text: &str, marker: &str) -> Option<String> {
+    let mut search_from = 0;
+    while let Some(pos) = text[search_from..].find(marker) {
+        let at = search_from + pos;
+        let window_start = at.saturating_sub(200);
+        let window_end = (at + 200).min(text.len());
+        let window = &text[window_start..window_end];
+        for candidate in window.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')) {
+            if candidate.len() == 36 && candidate.matches('-').count() == 4 {
+                return Some(candidate.to_string());
+            }
+        }
+        search_from = at + marker.len();
+    }
+    None
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,8 +1628,40 @@ mod tests {
     }
 
     #[test]
+    fn batch_b_parsers() {
+        let mut sink = Sink::new(None);
+        parse_venice_event(&json!({"kind":"content","content":"Hi","reasoning_content":"hm"}), &mut sink);
+        assert_eq!(sink.text, "Hi");
+        assert_eq!(sink.thinking, "hm");
+
+        let mut sink = Sink::new(None);
+        parse_notion_event(&json!({"type":"agent-inference","value":[{"type":"text","content":"prompt"}]}), "prompt", &mut sink);
+        assert_eq!(sink.text, "");
+        parse_notion_event(&json!({"type":"patch","o":"x","p":["s",0,"value",0,"content"],"v":"Hello"}), "prompt", &mut sink);
+        parse_notion_event(&json!({"type":"agent-inference","value":[{"type":"text","content":"Hello world"}]}), "prompt", &mut sink);
+        assert_eq!(sink.text, "Hello world");
+
+        let inner = json!([null, ["c_1","r_1"], null, null, [["rc_1", ["Gemini answer"], null]]]).to_string();
+        let line = json!([["wrb.fr", null, inner, null, null, null, "generic"]]).to_string();
+        let mut sink = Sink::new(None);
+        parse_gemini_line(&line, &mut sink);
+        assert_eq!(sink.text, "Gemini answer");
+
+        let mut sink = Sink::new(None);
+        parse_t3_event(&json!({"type":"text-delta","textDelta":"t3 hi"}), &mut sink);
+        assert_eq!(sink.text, "t3 hi");
+
+        assert_eq!(extract_wiz(r#"{"SNlM0e":"abc123","cfb2h":"bl1"}"#, "SNlM0e").as_deref(), Some("abc123"));
+        assert_eq!(percent_encode("a b&c"), "a%20b%26c");
+        assert_eq!(
+            find_uuid_near("validated: \"123e4567-e89b-12d3-a456-426614174000\"", "validated").as_deref(),
+            Some("123e4567-e89b-12d3-a456-426614174000")
+        );
+    }
+
+    #[test]
     fn ready_providers_have_models() {
-        for provider in ["claude-web", "kimi-web", "huggingchat", "perplexity-web"] {
+        for provider in ["claude-web", "kimi-web", "huggingchat", "perplexity-web", "venice-web", "notion-web", "gemini-web", "blackbox-web", "t3-web"] {
             assert!(is_executor_ready(provider), "{provider}");
             assert!(models_for(provider).is_some_and(|m| !m.is_empty()), "{provider}");
             assert!(default_model(provider).is_some(), "{provider}");
