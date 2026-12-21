@@ -34,8 +34,13 @@ export interface InitConfig {
     /** Path to auth-profiles.json (`files://agent/...`, see dbPath) */
     authProfilesPath: string;
 }
-export type AgentProvider = 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ovhcloud' | 'aihorde' | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'custom' | 'webllm';
-export type AgentProviderChoice = AgentProvider | 'auto';
+export type AgentProvider = 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ovhcloud' | 'aihorde' | 'llm7' | 'opencode_zen' | 'kilo' | 'pollinations' | 'custom' | 'webllm' | 'deepseek-web' | 'claude-web' | 'kimi-web' | 'huggingchat' | 'perplexity-web' | 'venice-web' | 'notion-web' | 'gemini-web' | 'blackbox-web' | 't3-web';
+/**
+ * `auto` is the Free Router. Routing groups and account+model pins are
+ * selected with the string forms `group:<groupId>` and
+ * `pin:<provider>[@<accountId>]/<model>` (see AgentRoutingGroup).
+ */
+export type AgentProviderChoice = AgentProvider | 'auto' | `group:${string}` | `pin:${string}`;
 export type AgentProviderProtocol = 'anthropic_messages' | 'openai_chat_completions' | 'openai_responses' | 'gemini_generate_content' | 'webllm_chat_completions';
 export interface AgentAutoRoutingConfig {
     providerOrder: AgentProvider[];
@@ -460,6 +465,75 @@ export interface ModelInfo {
     name: string;
     description: string;
     isDefault: boolean;
+    /** Tri-state capability evidence; absent = catalog does not say. */
+    toolCalling?: boolean;
+    toolCallingSource?: string;
+    authRequired?: boolean;
+    streamingSupported?: boolean;
+    isFree?: boolean;
+    contextLength?: number;
+    maxOutputTokens?: number;
+    /** Server-reported USD per 1M tokens; absent = price unknown, never guessed. */
+    inputPricePerMillionUsd?: number;
+    outputPricePerMillionUsd?: number;
+    /** `server` | `catalog` | `fallback` price provenance. */
+    priceSource?: string;
+    vision?: boolean;
+    reasoning?: boolean;
+    /** `server` (live /models) | `catalog` | `fallback` (predefined list). */
+    metadataSource?: string;
+}
+export type AgentRoutingAlgorithm = 'cheapest' | 'fastest' | 'round-robin' | 'least-used' | 'fill-first' | 'priority';
+export interface AgentCapabilityRequirements {
+    tools?: boolean;
+    vision?: boolean;
+    reasoning?: boolean;
+    /** Minimum catalog-reported context; unknown context never satisfies it. */
+    minContextTokens?: number;
+}
+export interface AgentRouteTarget {
+    provider: AgentProvider;
+    /** Specific stored account id; absent = every enabled account. */
+    accountId?: string;
+    /** Specific model id; absent = the provider's dynamic catalog. */
+    model?: string;
+    /** Lower wins under priority/fill-first; member order breaks ties. */
+    priority?: number;
+}
+export interface AgentRoutingGroup {
+    id: string;
+    name: string;
+    builtin: boolean;
+    algorithm: AgentRoutingAlgorithm;
+    /** Empty = dynamic pool of every connected/anonymous provider. */
+    members: AgentRouteTarget[];
+    requirements: AgentCapabilityRequirements;
+    enabled: boolean;
+}
+export interface AgentRouteCandidate {
+    provider: string;
+    accountId: string | null;
+    accountLabel: string | null;
+    model: string;
+    name: string;
+    contextLength: number | null;
+    maxOutputTokens: number | null;
+    inputPricePerMillionUsd: number | null;
+    outputPricePerMillionUsd: number | null;
+    priceSource: string | null;
+    metadataSource: string;
+    toolCalling: boolean | null;
+    vision: boolean | null;
+    reasoning: boolean | null;
+    isFree: boolean | null;
+    authRequired: boolean | null;
+    coolingDown: boolean;
+    cooldownUntil: number;
+    attempts: number;
+    successRate: number | null;
+    avgLatencyMs: number | null;
+    /** Ready-to-send `pin:...` provider string for this exact route. */
+    pin: string;
 }
 export interface TokenUsage {
     inputTokens: number;
@@ -475,7 +549,7 @@ export interface TokenUsage {
  * are never emitted; the cron/wake/heartbeat events below were emitted but
  * missing from the union.
  */
-export type NativeAgentEventType = 'provider.route' | 'provider.selected' | 'provider.fallback' | 'provider.route_pinned' | 'provider.request' | 'provider.bridge.delta' | 'text_delta' | 'thinking'
+export type NativeAgentEventType = 'provider.route' | 'provider.selected' | 'provider.fallback' | 'provider.account_fallback' | 'provider.routing_group' | 'provider.route_pinned' | 'provider.request' | 'provider.bridge.delta' | 'text_delta' | 'thinking'
 /** A UI tool call (ui__*) has started; its JSON arguments stream next. */
  | 'tool_call_start'
 /** A piece of a UI tool call's JSON arguments, in order ({ toolCallId, toolName, delta }). */

@@ -314,6 +314,16 @@ pub fn select_account_token(path:&str,provider:&str,account_id:&str,count_use:bo
     p.extra.insert("accountLastUsedAt".into(),serde_json::json!(now_secs()));}
    let _=save_profiles(path,&profiles);}
   Ok(Some((key,is_oauth,identity)))})}
+/// Count one real attempt against an account (routing candidates are built
+/// without counting; only tried routes count, for least-used ordering).
+pub fn record_account_use(path:&str,provider:&str,account_id:&str){
+ let _=crate::json_store::with_path_lock(Path::new(path),||{
+  let mut profiles=load_profiles(path);
+  if let Some(p)=profiles.profiles.get_mut(account_id).filter(|p|p.provider==provider){
+   let n=acct_i64(p,"accountUseCount")+1;
+   p.extra.insert("accountUseCount".into(),serde_json::json!(n));
+   p.extra.insert("accountLastUsedAt".into(),serde_json::json!(now_secs()));}
+  save_profiles(path,&profiles)});}
 pub fn mark_account_failure(path:&str,provider:&str,account_id:&str,cooldown_secs:i64){
  let _=crate::json_store::with_path_lock(Path::new(path),||{
   let mut profiles=load_profiles(path);

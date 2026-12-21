@@ -143,7 +143,7 @@ describe('agent plugin — cross-platform contract', () => {
     expect(rust).toContain('("kilo".into(), "kilo-auto/free".into())');
     expect(rust).toContain('("openrouter".into(), "openrouter/free".into())');
     expect(rust).toContain('self.default_models.len() > providers.len()');
-    expect(loop).toContain('.unwrap_or(runtime_config.default_provider.as_str())');
+    expect(loop).toContain('.unwrap_or_else(|| runtime_config.default_provider.clone())');
     expect(loop).toContain('runtime.default_models.get(&provider)');
 
     expect(android).toContain('.put("defaultProvider", "auto")');
@@ -166,6 +166,24 @@ describe('agent plugin — cross-platform contract', () => {
     expect(defs).toMatch(/getRuntimeConfig\(\): Promise<\{ configJson: string \}>/);
     expect(template).toMatch(/getRuntimeConfig\(\): Promise<NativeKitAgentRuntimeConfig>/);
     expect(template).toMatch(/setRuntimeConfig\(patch: NativeKitAgentRuntimeConfigPatch\): Promise<NativeKitAgentRuntimeConfig>/);
+  });
+
+  it('exposes routing groups through the JSON bridge channel with typed definitions', () => {
+    const routing = read(`${CRATE}/src/routing.rs`);
+    const lib = read(`${CRATE}/src/lib.rs`);
+    const defs = read(DEFS);
+    expect(lib).toContain('__routing_action');
+    for (const action of ['list-groups', 'create-group', 'update-group', 'delete-group', 'reset-group', 'list-models', 'preview-route', 'select-route']) {
+      expect(routing, `routing action ${action}`).toContain(`"${action}"`);
+    }
+    for (const builtin of ['cheapest', 'strongest', 'coding', 'long-context', 'fastest']) {
+      expect(routing, `builtin group ${builtin}`).toContain(`"${builtin}"`);
+    }
+    expect(defs).toContain('AgentRoutingGroup');
+    expect(defs).toContain('AgentRouteCandidate');
+    expect(defs).toContain('__routing_action');
+    expect(defs).toContain('`group:${string}`');
+    expect(defs).toContain('`pin:${string}`');
   });
 
   it('keeps WebLLM provider callbacks synchronized across Rust, generated bindings, and platforms', () => {

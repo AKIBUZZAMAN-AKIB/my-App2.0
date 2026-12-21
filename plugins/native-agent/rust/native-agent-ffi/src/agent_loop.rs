@@ -58,6 +58,11 @@ pub struct AgentTurnResult {
     /// instead and let it re-select; per-turn pinning (which vouches for the
     /// resolved model) still keeps tool-loop continuity inside one turn.
     pub free_router: bool,
+    /// Session route identity to persist instead of the concrete
+    /// provider/model: `group:<id>` or `pin:...` when routing chose the
+    /// route, so the next turn re-runs the same policy/pin instead of
+    /// silently becoming a plain provider choice.
+    pub session_route: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -634,11 +639,14 @@ async fn run_agent_turn_inner(
         runtime_config.temperature = t;
     }
 
-    let requested_provider = ctx
+    // Owned: routing resolution mutates this turn's runtime copy (catalog
+    // metadata injection), so it cannot borrow the default provider.
+    let requested_provider_owned = ctx
         .params
         .provider
-        .as_deref()
-        .unwrap_or(runtime_config.default_provider.as_str());
+        .clone()
+        .unwrap_or_else(|| runtime_config.default_provider.clone());
+    let requested_provider = requested_provider_owned.as_str();
     let model_override = ctx
         .params
         .model
@@ -794,6 +802,14 @@ async fn run_agent_turn_inner(
     let mut turn_count: u32 = 0;
     let mut actual_model = model_override.unwrap_or_default().to_string();
     let mut actual_provider = requested_provider.to_string();
+    let session_route: Option<String> = if crate::routing::parse_group_provider(requested_provider)
+        .is_some()
+        || crate::routing::parse_pin_provider(requested_provider).is_some()
+    {
+        Some(requested_provider.to_string())
+    } else {
+        None
+    };
     // Whether any iteration of this turn routed through the Free Router.
     let mut free_router_turn = false;
     // Once a Free Router resolves an alias to a concrete `:free` model, pin
@@ -951,13 +967,30 @@ async fn run_agent_turn_inner(
         if crate::auth::oauth_needs_refresh(&ctx.config.auth_profiles_path, requested_provider) {
             let _ = crate::auth::refresh_oauth_token(&ctx.config.auth_profiles_path, requested_provider).await;
         }
-        let mut route_plan = build_route_plan(
-            requested_provider,
-            model_override,
-            !tools.is_empty(),
-            &ctx,
-            &runtime_config,
-        )?;
+        let mut route_plan = if let Some(group_id) =
+            crate::routing::parse_group_provider(&requested_provider_owned)
+        {
+            build_group_route_plan(
+                group_id,
+                model_override,
+                !tools.is_empty(),
+                &ctx,
+                &mut runtime_config,
+            )
+            .await?
+        } else if let Some(target) =
+            crate::routing::parse_pin_provider(&requested_provider_owned)
+        {
+            build_pin_route_plan(target, !tools.is_empty(), &ctx, &mut runtime_config).await?
+        } else {
+            build_route_plan(
+                &requested_provider_owned,
+                model_override,
+                !tools.is_empty(),
+                &ctx,
+                &runtime_config,
+            )?
+        };
         free_router_turn |= route_plan.free_only;
         if let Some((provider, model)) = resolved_free_route.as_ref() {
             route_plan = pin_resolved_free_route(
@@ -1877,6 +1910,10 @@ async fn run_agent_turn_inner(
             &runtime_config,
             ctx.webllm_pending.clone(),
             &ctx.config.auth_profiles_path,
+            &ctx.config.workspace_path,
+            &ctx.config.db_path,
+            tree_turns_total,
+            iteration as u32,
         )
         .await;
         if let Some(tid) = policy_step_task.as_deref() {
@@ -3385,6 +3422,7 @@ async fn run_agent_turn_inner(
         model: actual_model,
         provider: actual_provider,
         free_router: free_router_turn,
+        session_route: session_route.clone(),
     })
 }
 
@@ -4740,6 +4778,224 @@ fn build_route_plan(
     })
 }
 
+/// Feed dynamic-catalog facts into this turn's runtime copy so the existing
+/// gates (tool capability, auth requirement, streaming, context window)
+/// judge routed candidates by the same evidence the router used. Only
+/// server-reported values are injected; the persisted config is untouched.
+fn inject_catalog_metadata(
+    runtime: &mut AgentRuntimeConfig,
+    candidates: &[crate::routing::Candidate],
+) {
+    for candidate in candidates {
+        let info = &candidate.info;
+        if info.metadata_source == "fallback" {
+            continue;
+        }
+        if let Some(tools) = info.tool_calling {
+            runtime
+                .provider_tool_capabilities
+                .entry(candidate.provider.clone())
+                .or_default()
+                .insert(candidate.model.clone(), tools);
+        }
+        if let Some(auth) = info.auth_required {
+            runtime
+                .provider_model_auth_requirements
+                .entry(candidate.provider.clone())
+                .or_default()
+                .insert(candidate.model.clone(), auth);
+        }
+        if let Some(streaming) = info.streaming_supported {
+            runtime
+                .provider_model_streaming_capabilities
+                .entry(candidate.provider.clone())
+                .or_default()
+                .insert(candidate.model.clone(), streaming);
+        }
+        if let Some(context) = info.context_length.filter(|c| (4_096..=10_000_000).contains(c)) {
+            runtime
+                .provider_model_context_windows
+                .entry(candidate.provider.clone())
+                .or_default()
+                .entry(candidate.model.clone())
+                .or_insert(context);
+        }
+        if let Some(protocol) = info.protocol {
+            runtime
+                .provider_model_protocols
+                .entry(candidate.provider.clone())
+                .or_default()
+                .entry(candidate.model.clone())
+                .or_insert(protocol);
+        }
+    }
+}
+
+/// `provider: "group:<id>"` — resolve the persisted routing group against
+/// connected accounts + dynamic catalogs, ordered by its algorithm. The
+/// plan is automatic: auth/quota/rate/transient failures fall through to
+/// the next candidate (bounded by `autoRouting.maxFallbacks`).
+async fn build_group_route_plan(
+    group_id: &str,
+    model_override: Option<&str>,
+    tools_required: bool,
+    ctx: &AgentLoopContext<'_>,
+    runtime: &mut AgentRuntimeConfig,
+) -> Result<RoutePlan, NativeAgentError> {
+    let group = crate::routing::get_group(&ctx.config.workspace_path, group_id).ok_or_else(|| {
+        NativeAgentError::Agent {
+            msg: format!("Routing group '{group_id}' not found. Create it in Agent settings or pick another route."),
+        }
+    })?;
+    if !group.enabled {
+        return Err(NativeAgentError::Agent {
+            msg: format!("Routing group '{group_id}' is disabled."),
+        });
+    }
+    let (mut candidates, skipped) = crate::routing::resolve_candidates(
+        &ctx.config.workspace_path,
+        &ctx.config.auth_profiles_path,
+        Some(&ctx.config.db_path),
+        runtime,
+        &group,
+        tools_required,
+        false,
+    )
+    .await;
+    if let Some(model) = model_override.map(str::trim).filter(|m| !m.is_empty()) {
+        candidates.retain(|c| c.model == model);
+        if candidates.is_empty() {
+            return Err(NativeAgentError::Agent {
+                msg: format!(
+                    "Routing group '{group_id}' has no eligible candidate for model '{model}'."
+                ),
+            });
+        }
+    }
+    inject_catalog_metadata(runtime, &candidates);
+    let mut routes = Vec::new();
+    let mut errors = Vec::new();
+    for candidate in &candidates {
+        match build_route_candidate_pinned(
+            &candidate.provider,
+            &candidate.model,
+            tools_required,
+            false,
+            ctx,
+            runtime,
+            candidate.account_id.as_deref(),
+            Some(&candidate.info),
+        ) {
+            Ok(mut route) => {
+                // Group candidates already enumerate accounts; the generic
+                // account-fallback must not insert duplicates mid-plan.
+                route.pinned_account = true;
+                routes.push(route);
+            }
+            Err(reason) => errors.push(format!(
+                "{}/{}: {}",
+                candidate.provider,
+                candidate.model,
+                reason.trim_start_matches("AUTH:").trim()
+            )),
+        }
+    }
+    if routes.is_empty() {
+        let mut detail = skipped;
+        detail.extend(errors);
+        return Err(NativeAgentError::Agent {
+            msg: format!(
+                "Routing group '{group_id}' has no eligible provider/model route. {}",
+                if detail.is_empty() {
+                    "Connect a provider account or relax the group requirements.".into()
+                } else {
+                    detail.join("; ")
+                }
+            ),
+        });
+    }
+    if group.algorithm == crate::routing::RoutingAlgorithm::RoundRobin {
+        crate::routing::advance_round_robin(&ctx.config.workspace_path, &group.id);
+    }
+    event_bus::emit(
+        ctx.callback.as_deref(),
+        "provider.routing_group",
+        &serde_json::json!({
+            "groupId": group.id,
+            "algorithm": group.algorithm.as_str(),
+            "candidates": routes.len(),
+            "firstProvider": routes[0].provider,
+            "firstModel": routes[0].model,
+            "sessionKey": ctx.session_key,
+        }),
+    );
+    Ok(RoutePlan {
+        candidates: routes,
+        automatic: true,
+        group_id: Some(group.id.clone()),
+        algorithm: Some(group.algorithm.as_str().to_string()),
+        free_only: false,
+    })
+}
+
+/// `provider: "pin:<provider>[@<accountId>]/<model>"` — exactly that
+/// account+model, no substitution, no cross-provider fallback. Catalog
+/// metadata (pricing/context) is attached when the dynamic catalog knows
+/// the model; the pin itself is the user's explicit choice, so capability
+/// requirements do not filter it beyond the normal tool gate.
+async fn build_pin_route_plan(
+    target: crate::routing::RouteTarget,
+    tools_required: bool,
+    ctx: &AgentLoopContext<'_>,
+    runtime: &mut AgentRuntimeConfig,
+) -> Result<RoutePlan, NativeAgentError> {
+    let model = target.model.clone().unwrap_or_default();
+    let probe = crate::routing::RoutingGroup {
+        id: "pin".into(),
+        name: "Pin".into(),
+        members: vec![target.clone()],
+        ..Default::default()
+    };
+    let (candidates, _skipped) = crate::routing::resolve_candidates(
+        &ctx.config.workspace_path,
+        &ctx.config.auth_profiles_path,
+        Some(&ctx.config.db_path),
+        runtime,
+        &probe,
+        false,
+        false,
+    )
+    .await;
+    inject_catalog_metadata(runtime, &candidates);
+    let info = candidates.first().map(|c| c.info.clone());
+    let route = build_route_candidate_pinned(
+        &target.provider,
+        &model,
+        tools_required,
+        false,
+        ctx,
+        runtime,
+        target.account_id.as_deref(),
+        info.as_ref(),
+    )
+    .map_err(|reason| {
+        if let Some(auth) = reason.strip_prefix("AUTH:") {
+            NativeAgentError::Auth {
+                msg: auth.trim().to_string(),
+            }
+        } else {
+            NativeAgentError::Agent { msg: reason }
+        }
+    })?;
+    Ok(RoutePlan {
+        candidates: vec![route],
+        automatic: false,
+        group_id: Some("pin".into()),
+        algorithm: None,
+        free_only: false,
+    })
+}
+
 fn build_route_candidate(
     provider: &str,
     model: &str,
@@ -4747,6 +5003,32 @@ fn build_route_candidate(
     free_router_resolved: bool,
     ctx: &AgentLoopContext<'_>,
     runtime: &AgentRuntimeConfig,
+) -> Result<ProviderRoute, String> {
+    build_route_candidate_pinned(
+        provider,
+        model,
+        tools_required,
+        free_router_resolved,
+        ctx,
+        runtime,
+        None,
+        None,
+    )
+}
+
+/// `account_pin`: use exactly this stored account (routing group member /
+/// account+model pin); never substitute another. `info`: dynamic-catalog
+/// metadata for pricing/cost when routing resolved the candidate.
+#[allow(clippy::too_many_arguments)]
+fn build_route_candidate_pinned(
+    provider: &str,
+    model: &str,
+    tools_required: bool,
+    free_router_resolved: bool,
+    ctx: &AgentLoopContext<'_>,
+    runtime: &AgentRuntimeConfig,
+    account_pin: Option<&str>,
+    info: Option<&provider_catalog::ProviderModelInfo>,
 ) -> Result<ProviderRoute, String> {
     provider_catalog::provider_spec(provider)
         .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
@@ -4787,9 +5069,31 @@ fn build_route_candidate(
         }
     }
 
-    let (auth_key, _is_oauth, account_id, identity) =
-        crate::auth::select_auth_token(&ctx.config.auth_profiles_path, provider)
-            .map_err(|error| error.to_string())?;
+    let (auth_key, _is_oauth, account_id, identity) = match account_pin {
+        Some(account_id) => {
+            match crate::auth::select_account_token(
+                &ctx.config.auth_profiles_path,
+                provider,
+                account_id,
+                // Counted at attempt time in call_with_routing: a group
+                // plan builds many candidates but tries only a few.
+                false,
+            )
+            .map_err(|error| error.to_string())?
+            {
+                Some((key, is_oauth, identity)) => {
+                    (Some(key), is_oauth, Some(account_id.to_string()), identity)
+                }
+                None => {
+                    return Err(format!(
+                        "AUTH: pinned account '{account_id}' for provider '{provider}' is missing or disabled"
+                    ));
+                }
+            }
+        }
+        None => crate::auth::select_auth_token(&ctx.config.auth_profiles_path, provider)
+            .map_err(|error| error.to_string())?,
+    };
     let auth = crate::types::AuthTokenResult { api_key: auth_key, is_oauth: _is_oauth };
     let mut model_auth_required = provider_catalog::model_auth_required(provider, model, runtime);
     if free_router_resolved && provider == "kilo" && model_auth_required {
@@ -4840,10 +5144,10 @@ fn build_route_candidate(
         identity,
         base_url,
         streaming_supported: provider_catalog::model_streaming_supported(provider, model, runtime),
-        input_price_per_million_usd: None,
-        output_price_per_million_usd: None,
-        price_source: None,
-        pinned_account: false,
+        input_price_per_million_usd: info.and_then(|i| i.input_price_per_million_usd),
+        output_price_per_million_usd: info.and_then(|i| i.output_price_per_million_usd),
+        price_source: info.and_then(|i| i.price_source.clone()),
+        pinned_account: account_pin.is_some(),
     })
 }
 
@@ -4939,7 +5243,9 @@ async fn resolve_context_plan(
     ctx: &AgentLoopContext<'_>,
     runtime: &AgentRuntimeConfig,
 ) -> Result<ResolvedContextPlan, NativeAgentError> {
-    let max_attempts = if route_plan.automatic && runtime.auto_routing.failover_on_transient {
+    let max_attempts = if route_plan.automatic
+        && (runtime.auto_routing.failover_on_transient || route_plan.group_id.is_some())
+    {
         route_plan
             .candidates
             .len()
@@ -5194,6 +5500,7 @@ fn create_driver(
     Ok(driver)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_with_routing(
     route_plan: &RoutePlan,
     request: &CompletionRequest,
@@ -5203,11 +5510,19 @@ async fn call_with_routing(
     runtime_config: &AgentRuntimeConfig,
     webllm_pending: WebLlmPending,
     auth_profiles_path: &str,
+    workspace_path: &str,
+    db_path: &str,
+    ledger_turn: u32,
+    ledger_step: u32,
 ) -> Result<
     (crate::llm_driver::CompletionResponse, ProviderRoute, TokenUsage),
     TurnFailure,
 > {
-    let max_attempts = if route_plan.automatic && runtime_config.auto_routing.failover_on_transient
+    // Group plans always keep their fallback candidates reachable: quota /
+    // auth fallback is the point of a group, even when transient failover
+    // (a Free Router setting) is off. The per-error gate below decides.
+    let max_attempts = if route_plan.automatic
+        && (runtime_config.auto_routing.failover_on_transient || route_plan.group_id.is_some())
     {
         route_plan
             .candidates
@@ -5228,12 +5543,21 @@ async fn call_with_routing(
         if let Err(error) = ensure_not_aborted(abort_flag).await {
             return Err(TurnFailure { error, usage: failed_usage });
         }
+        if route.pinned_account {
+            if let Some(aid) = &route.account_id {
+                crate::auth::record_account_use(auth_profiles_path, &route.provider, aid);
+            }
+        }
+        let attempt_started = std::time::Instant::now();
         event_bus::emit(
             callback.as_deref(),
             "provider.route",
             &serde_json::json!({
                 "provider": route.provider,
                 "model": route.model,
+                "accountId": route.account_id,
+                "groupId": route_plan.group_id,
+                "algorithm": route_plan.algorithm,
                 "protocol": route.protocol.as_str(),
                 "attempt": index + 1,
                 "automatic": route_plan.automatic,
@@ -5273,6 +5597,9 @@ async fn call_with_routing(
                     &serde_json::json!({
                         "provider": route.provider,
                         "model": route.model,
+                        "accountId": route.account_id,
+                        "groupId": route_plan.group_id,
+                        "algorithm": route_plan.algorithm,
                         "resolvedModel": resolved_model,
                         "protocol": route.protocol.as_str(),
                         "automatic": route_plan.automatic,
@@ -5282,6 +5609,22 @@ async fn call_with_routing(
                 );
                 if let Some(aid) = &route.account_id {
                     crate::auth::mark_account_success(auth_profiles_path, &route.provider, aid);
+                }
+                if let Some(group_id) = route_plan
+                    .group_id
+                    .as_deref()
+                    .filter(|id| *id != "pin")
+                {
+                    crate::routing::record_last_known_good(
+                        workspace_path,
+                        group_id,
+                        &format!(
+                            "{}|{}|{}",
+                            route.provider,
+                            route.account_id.as_deref().unwrap_or(""),
+                            route.model
+                        ),
+                    );
                 }
                 return Ok((response, route.clone(), failed_usage));
             }
@@ -5308,7 +5651,49 @@ async fn call_with_routing(
                     || msg.contains("(401)") || msg.contains("(403)") || msg.contains("(429)")
                     || msg.contains("quota") || msg.contains("invalid api key")
                     || msg.contains("unauthorized") || msg.contains("authentication");
-                if account_error && !partial_output {
+                // Failed attempts belong in the ledger too: routing scores
+                // success/latency from it, and Analysis should show the
+                // fallback that really happened. Context-overflow failures
+                // are filed by the caller as overflow rows instead.
+                if !assembly::is_context_overflow(&error.to_string()) {
+                    let (cost_usd, cost_source) = crate::routing::compute_cost(
+                        route.input_price_per_million_usd,
+                        route.output_price_per_million_usd,
+                        route.price_source.as_deref(),
+                        &usage,
+                    );
+                    if let Ok(conn) = crate::db::open_db(db_path) {
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        let _ = crate::context_tree::request_log::record(
+                            &conn,
+                            &sk,
+                            &crate::context_tree::request_log::RequestRow {
+                                turn: Some(ledger_turn),
+                                step: ledger_step,
+                                kind: crate::context_tree::request_log::RequestKind::Step.as_str(),
+                                status: "error",
+                                model: route.model.clone(),
+                                input_tokens: usage.input_tokens as u64,
+                                output_tokens: usage.output_tokens as u64,
+                                cache_read_tokens: usage.cache_read_tokens as u64,
+                                cache_write_tokens: usage.cache_write_tokens as u64,
+                                latency_ms: attempt_started.elapsed().as_millis() as u64,
+                                provider: route.provider.clone(),
+                                account_id: route.account_id.clone(),
+                                route_group: route_plan.group_id.clone(),
+                                route_algorithm: route_plan.algorithm.clone(),
+                                cost_usd,
+                                cost_source: Some(cost_source),
+                                ..Default::default()
+                            },
+                            now_ms,
+                        );
+                    }
+                }
+                if account_error && !partial_output && !route.pinned_account {
                     if let Some(aid) = route.account_id.clone() {
                         if !tried_accounts.contains(&aid) {
                             tried_accounts.push(aid.clone());
@@ -5336,10 +5721,14 @@ async fn call_with_routing(
                         }
                     }
                 }
+                // Quota/auth/rate failures fall through to the next group
+                // candidate even though they are not "retryable" on the same
+                // route; transient failures keep respecting the setting.
                 let can_failover = route_plan.automatic
-                    && runtime_config.auto_routing.failover_on_transient
-                    && error.is_retryable()
                     && !partial_output
+                    && (account_error
+                        || (runtime_config.auto_routing.failover_on_transient
+                            && error.is_retryable()))
                     && index + 1 < candidates.len()
                     && index + 1 < max_attempts + tried_accounts.len();
                 if !can_failover {
@@ -5364,8 +5753,12 @@ async fn call_with_routing(
                     &serde_json::json!({
                         "fromProvider": route.provider,
                         "fromModel": route.model,
+                        "fromAccountId": route.account_id,
                         "toProvider": next.provider,
                         "toModel": next.model,
+                        "toAccountId": next.account_id,
+                        "groupId": route_plan.group_id,
+                        "algorithm": route_plan.algorithm,
                         "reason": error.to_string(),
                         "sessionKey": sk,
                     }),

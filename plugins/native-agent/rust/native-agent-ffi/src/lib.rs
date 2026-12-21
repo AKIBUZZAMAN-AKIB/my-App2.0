@@ -1972,6 +1972,11 @@ impl NativeAgentHandle {
                     // the resolved model) keeps tool-loop continuity.
                     let (session_provider, session_model) = if turn_result.free_router {
                         (Some("auto".to_string()), None)
+                    } else if let Some(route) = &turn_result.session_route {
+                        // group:<id> / pin:... re-runs the same routing
+                        // policy next turn instead of freezing the concrete
+                        // model that happened to answer.
+                        (Some(route.clone()), None)
                     } else {
                         (
                             Some(turn_result.provider.clone()),
@@ -2673,6 +2678,11 @@ impl NativeAgentHandle {
                     // continuity inside a single turn.
                     let (session_provider, session_model) = if turn_result.free_router {
                         (Some("auto".to_string()), None)
+                    } else if let Some(route) = &turn_result.session_route {
+                        // group:<id> / pin:... re-runs the same routing
+                        // policy next turn instead of freezing the concrete
+                        // model that happened to answer.
+                        (Some(route.clone()), None)
                     } else {
                         (
                             Some(turn_result.provider.clone()),
