@@ -662,6 +662,9 @@ async fn run_agent_turn_inner(
     // Attachments were validated before the turn was spawned; a parse error
     // here would only mean a caller bypassed that, so fail the turn loudly.
     let attachments = crate::types::parse_attachments(ctx.params.attachments_json.as_deref())?;
+    let has_image_attachment = attachments
+        .iter()
+        .any(|b| matches!(b, ContentBlock::Image { .. }));
     let mut pre_repair = TranscriptRepair::default();
     if !ctx.params.prompt.trim().is_empty() || !attachments.is_empty() {
         // The last run stopped before a final answer (step or time limit, an
@@ -974,6 +977,7 @@ async fn run_agent_turn_inner(
                 group_id,
                 model_override,
                 !tools.is_empty(),
+                has_image_attachment,
                 &ctx,
                 &mut runtime_config,
             )
@@ -4839,10 +4843,11 @@ async fn build_group_route_plan(
     group_id: &str,
     model_override: Option<&str>,
     tools_required: bool,
+    vision_required: bool,
     ctx: &AgentLoopContext<'_>,
     runtime: &mut AgentRuntimeConfig,
 ) -> Result<RoutePlan, NativeAgentError> {
-    let group = crate::routing::get_group(&ctx.config.workspace_path, group_id).ok_or_else(|| {
+    let mut group = crate::routing::get_group(&ctx.config.workspace_path, group_id).ok_or_else(|| {
         NativeAgentError::Agent {
             msg: format!("Routing group '{group_id}' not found. Create it in Agent settings or pick another route."),
         }
@@ -4851,6 +4856,11 @@ async fn build_group_route_plan(
         return Err(NativeAgentError::Agent {
             msg: format!("Routing group '{group_id}' is disabled."),
         });
+    }
+    // An image attachment makes vision a hard requirement for this turn,
+    // whatever the group's stored requirements say.
+    if vision_required {
+        group.requirements.vision = true;
     }
     let (mut candidates, skipped) = crate::routing::resolve_candidates(
         &ctx.config.workspace_path,

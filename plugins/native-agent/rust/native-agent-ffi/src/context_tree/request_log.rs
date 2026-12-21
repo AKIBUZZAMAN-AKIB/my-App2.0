@@ -351,6 +351,9 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
 
     let mut total = Acc::default();
     let mut turns: std::collections::BTreeMap<u32, Acc> = std::collections::BTreeMap::new();
+    // Per-provider totals for Analysis graphs (all rows, not just shown turns).
+    let mut by_provider: std::collections::BTreeMap<String, (u64, u64, u64, f64, u64)> =
+        std::collections::BTreeMap::new();
     for (
         turn,
         step,
@@ -405,6 +408,16 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
                 acc.models.push(model.clone());
             }
         }
+        if !provider.is_empty() {
+            let entry = by_provider.entry(provider.clone()).or_default();
+            entry.0 += 1;
+            entry.1 += input;
+            entry.2 += output;
+            if let Some(cost) = cost_usd {
+                entry.3 += cost;
+                entry.4 += 1;
+            }
+        }
         let acc = turns.get_mut(&turn).expect("inserted above");
         if acc.prompt.is_none() {
             acc.prompt = prompt.clone();
@@ -457,6 +470,21 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         .collect();
     let mut t = total.totals();
     t["turns"] = json!(turn_count);
+    t["byProvider"] = Value::Array(
+        by_provider
+            .into_iter()
+            .map(|(provider, (requests, input, output, cost, cost_known))| {
+                json!({
+                    "provider": provider,
+                    "requests": requests,
+                    "inputTokens": input,
+                    "outputTokens": output,
+                    "costUsd": (cost * 1_000_000.0).round() / 1_000_000.0,
+                    "costKnownRequests": cost_known,
+                })
+            })
+            .collect(),
+    );
     t["requestsPerTurn"] = json!(if turn_count == 0 {
         0.0
     } else {
