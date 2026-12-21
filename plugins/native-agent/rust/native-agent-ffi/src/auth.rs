@@ -435,11 +435,20 @@ pub async fn refresh_oauth_token(
     path: &str,
     provider: &str,
 ) -> Result<AuthTokenResult, NativeAgentError> {
-    if provider != "anthropic" {
-        return Err(NativeAgentError::Auth {
-            msg: format!("OAuth refresh is not supported for provider '{}'", provider),
-        });
-    }
+    let token_url = match provider {
+        "anthropic" | "claude-code" => "https://console.anthropic.com/v1/oauth/token",
+        "openai" | "codex" => "https://auth.openai.com/oauth/token",
+        "gemini" | "gemini-cli" => "https://oauth2.googleapis.com/token",
+        "github-copilot" => "https://github.com/login/oauth/access_token",
+        "gitlab-duo" => "https://gitlab.com/oauth/token",
+        "xai-oauth" => "https://auth.x.ai/oauth2/token",
+        "amazon-q" => "https://oidc.us-east-1.amazonaws.com/token",
+        _ => {
+            return Err(NativeAgentError::Auth {
+                msg: format!("OAuth refresh is not supported for provider '{}'", provider),
+            })
+        }
+    };
 
     let mut profiles = load_profiles(path);
     let profile_id = profiles
@@ -482,7 +491,7 @@ pub async fn refresh_oauth_token(
         .build()
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let response = client
-        .post("https://console.anthropic.com/v1/oauth/token")
+        .post(token_url)
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
         .form(&params)
