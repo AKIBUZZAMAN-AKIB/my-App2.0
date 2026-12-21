@@ -220,7 +220,7 @@ const ContextTree = (() => {
       const send = ctxSend();
       if (!send || !activeKey()) return;
       Promise.resolve(send('ctx.requests', {}))
-        .then((r) => { if (r && Array.isArray(r.turns)) { state.requests = r; if (panel.open) paint(true); } })
+        .then((r) => { if (r && Array.isArray(r.turns)) { state.requests = r; const last=[...r.turns].reverse().find((t)=>(t.models||[]).length); const model=last?last.models[last.models.length-1]:state.model; if(model&&typeof window!=='undefined'&&window.__setRoutedModel)window.__setRoutedModel(model); if (panel.open) paint(true); } })
         .catch(() => { /* an older engine without the ledger */ });
     }, 600);
   }

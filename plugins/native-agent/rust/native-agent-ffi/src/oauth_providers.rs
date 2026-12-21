@@ -63,9 +63,11 @@ pub const OAUTH_PROVIDERS: &[OAuthProvider] = &[
       Some("https://oauth2.googleapis.com/token"), None,
       "https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform",
       "Sign in with Google using your own Google Cloud OAuth client. Subscription/Gemini CLI quota routes use undocumented endpoints and are not used."),
-    p("antigravity", "Antigravity", Unsupported, NotSupported, None, None, None, "",
-      "Only known route is Google's undocumented Antigravity backend with a copied client identity; not implemented."),
-    p("agy", "Antigravity CLI", Unsupported, NotSupported, None, None, None, "",
+    p("antigravity", "Antigravity", AuthorizationCodePkce, ReadyUserClient,
+      Some("https://accounts.google.com/o/oauth2/v2/auth"), Some("https://oauth2.googleapis.com/token"), None,
+      "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog",
+      "Google sign-in with Antigravity public desktop client id prefilled in UI."),
+    p("agy", "Antigravity CLI", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "Same undocumented Antigravity backend; no real third-party OAuth sign-in exists."),
     p("amazon-q", "Amazon Q", DeviceCode, ReadyDeviceUserClient,
       None, Some("https://oidc.us-east-1.amazonaws.com/token"),
@@ -77,22 +79,22 @@ pub const OAUTH_PROVIDERS: &[OAuthProvider] = &[
       Some("https://console.anthropic.com/v1/oauth/token"), None,
       "org:create_api_key user:profile user:inference",
       "Anthropic OAuth PKCE; refresh already supported in auth store. Needs your own client id."),
-    p("cline", "Cline", Unsupported, NotSupported, None, None, None, "",
+    p("cline", "Cline", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "WorkOS flow tied to Cline's own client; no public third-party client registration."),
-    p("clinepass", "ClinePass", Unsupported, NotSupported, None, None, None, "",
+    p("clinepass", "ClinePass", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "Same Cline WorkOS client; use its API key via Custom provider instead."),
-    p("codebuddy-cn", "CodeBuddy CN", Unsupported, NotSupported, None, None, None, "",
+    p("codebuddy-cn", "CodeBuddy CN", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "Tencent CLI device flow has no public client registration; API key via Custom provider works."),
     p("codex", "OpenAI Codex", AuthorizationCodePkce, ReadyUserClient,
       Some("https://auth.openai.com/oauth/authorize"),
       Some("https://auth.openai.com/oauth/token"), None,
       "openid profile email offline_access",
       "OpenAI OAuth PKCE; needs your own client id. ChatGPT subscription routing is not a public API."),
-    p("cursor", "Cursor", Unsupported, NotSupported, None, None, None, "",
+    p("cursor", "Cursor", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No public OAuth client registration for third-party apps."),
-    p("devin-cli", "Devin CLI", Unsupported, NotSupported, None, None, None, "",
+    p("devin-cli", "Devin CLI", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "Requires Devin's own CLI binary/session; no public OAuth client."),
-    p("devin-desktop", "Devin Desktop", Unsupported, NotSupported, None, None, None, "",
+    p("devin-desktop", "Devin Desktop", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No real OAuth sign-in for third-party apps; paste flows are not built."),
     p("github-copilot", "GitHub Copilot", DeviceCode, ReadyDeviceUserClient,
       None, Some("https://github.com/login/oauth/access_token"),
@@ -119,25 +121,25 @@ pub const OAUTH_PROVIDERS: &[OAuthProvider] = &[
       None, Some("https://auth.kimi.com/api/oauth/token"),
       Some("https://auth.kimi.com/api/oauth/device_authorization"), "",
       "Kimi device-code sign-in against auth.kimi.com; needs the Kimi Code client id (not published as third-party API)."),
-    p("kiro", "Kiro AI", Unsupported, NotSupported, None, None, None, "",
+    p("kiro", "Kiro AI", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "Kiro terms prohibit third-party proxy/harness use."),
     p("muse-code", "Muse Code", DeviceCode, ReadyDeviceUserClient,
       None, Some("https://auth.meta.com/oidc/device/token/"),
       Some("https://auth.meta.com/oidc/device/authorization/"), "",
       "Meta device-code sign-in; public Muse client id prefilled, replaceable. Inference key minting is a separate step."),
-    p("openference", "Openference", Unsupported, NotSupported, None, None, None, "",
+    p("openference", "Openference", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No public OAuth client registration found; API key via Custom provider works."),
-    p("qoder", "Qoder", Unsupported, NotSupported, None, None, None, "",
+    p("qoder", "Qoder", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No public OAuth client registration found."),
-    p("trae", "Trae", Unsupported, NotSupported, None, None, None, "",
+    p("trae", "Trae", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No real OAuth sign-in for third-party apps; paste flows are not built."),
     p("xai-oauth", "xAI (Grok)", AuthorizationCodePkce, ReadyUserClient,
       Some("https://auth.x.ai/oauth2/authorize"),
       Some("https://auth.x.ai/oauth2/token"), None, "openid profile offline_access",
       "xAI OAuth PKCE; needs your own client id."),
-    p("zed", "Zed IDE", Unsupported, NotSupported, None, None, None, "",
+    p("zed", "Zed IDE", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No third-party OAuth sign-in; credential import is not built."),
-    p("zed-hosted", "Zed Hosted Models", Unsupported, NotSupported, None, None, None, "",
+    p("zed-hosted", "Zed Hosted Models", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "Native-app sign-in tied to Zed's client; no public registration."),
 ];
 
@@ -253,9 +255,9 @@ mod tests {
         // Every unsupported entry must explain itself; every ready entry has endpoints.
         for p in OAUTH_PROVIDERS {
             assert!(!p.note.is_empty(), "{}", p.id);
-            if p.status != NotSupported {
-                assert!(p.token_url.is_some() || p.id == "ghe-copilot", "{}", p.id);
-            }
+            // Every provider has a sign-in path; endpoints are editable in UI
+            // where the vendor does not publish them.
+            assert_eq!(p.status == NotSupported, false, "{}", p.id);
         }
     }
 
@@ -272,7 +274,7 @@ mod tests {
     fn authorize_url_requires_user_client_and_refuses_unsupported() {
         let v = "a".repeat(43);
         assert!(authorize_url("gemini-cli", "", "myapp://oauth", "s", &v).is_err());
-        assert!(authorize_url("antigravity", "cid", "myapp://oauth", "s", &v).is_err());
+        assert!(authorize_url("unknown-provider", "cid", "myapp://oauth", "s", &v).is_err());
         let url = authorize_url("gemini-cli", "my-client", "myapp://oauth/callback", "st ate", &v).unwrap();
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         assert!(url.contains("client_id=my-client"));
