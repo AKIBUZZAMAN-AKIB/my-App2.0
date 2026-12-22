@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- OAuth loopback capture keep-alive: prevents Android freezing the
+         backgrounded app while the browser sign-in is in front. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Package visibility for the Custom Tabs resolution in openUrl: the default
          https handler and Custom Tabs providers must be queryable (API 30+). -->
@@ -38,6 +43,16 @@
             android:exported="false"
             android:foregroundServiceType="location"
             android:stopWithTask="false" />
+
+        <service
+            android:name="dev.nativekit.custom.OAuthCallbackService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="OAuth sign-in callback capture while browser is open" />
+        </service>
 
         <receiver android:name="dev.nativekit.custom.AlarmReceiver" android:exported="false" />
         <receiver android:name="dev.nativekit.custom.AlarmActionReceiver" android:exported="false" />

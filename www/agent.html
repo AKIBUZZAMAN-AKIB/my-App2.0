@@ -35791,10 +35791,11 @@ const OAuthProviders = (() => {
     const kit=(typeof window!=='undefined'&&(window.NativeKit||window.nativeKit?.()))||null;
     const api=kit?.browser?.startOAuthCallback?kit.browser:window.Capacitor?.Plugins?.NativeKitCustom;
     if(!api?.startOAuthCallback||!api?.waitOAuthCallback)return null;
-    const started=await api.startOAuthCallback({port,path,state:state||'',timeoutMs:300000});
+    const started=await api.startOAuthCallback({port,path,state:state||'',timeoutMs:180000});
     if(!started?.sessionId)return null;
-    return{sessionId:started.sessionId,
+    return{sessionId:started.sessionId,probeOk:started.probeOk!==false,keepAlive:!!started.keepAlive,
       wait:()=>api.waitOAuthCallback({sessionId:started.sessionId}),
+      status:async()=>{try{return await api.getOAuthCallbackStatus?.({sessionId:started.sessionId});}catch(e){return null;}},
       cancel:()=>{try{api.cancelOAuthCallback?.({sessionId:started.sessionId});}catch(e){}}};
   }
   function advanced(p){
@@ -35821,9 +35822,28 @@ const OAuthProviders = (() => {
   function done(p,s){s.status.textContent=`✓ ${p.name} connected.`;s.err.textContent='Token is stored in the engine key store, never shown here.';}
   function connectPkce(p,opts){opts=opts||{};
     const code=h('input',{class:'input',type:'text',placeholder:'Paste the code, or the full address from the browser','aria-label':'Authorization code',autocomplete:'off'});
-    const codeRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Only if automatic capture does not finish: paste the code, or the full browser address',code);
-    const s=shell(p,[codeRow]);
-    let verifier='',state='',callback=null,finishing=false;
+    // Paste fallback is visible from the start, never hidden behind a
+    // spinner: if automatic capture stalls the user can always finish by
+    // pasting the full localhost address from the browser address bar.
+    const codeRow=h('label',{class:'field-label oauth-code-row'},'Paste fallback (always available): paste the code, or the full browser address',code);
+    const captureLog=h('p',{class:'field-hint oauth-capture-log',role:'status'},'');
+    const s=shell(p,[codeRow,captureLog]);
+    let verifier='',state='',callback=null,finishing=false,opening=false,captureTimer=null;
+    function stopCaptureTimer(){if(captureTimer){clearInterval(captureTimer);captureTimer=null;}}
+    function watchCapture(mine,port){
+      stopCaptureTimer();
+      const startedAt=Date.now();
+      const tick=async()=>{
+        if(callback!==mine||finishing){stopCaptureTimer();return;}
+        const left=Math.max(0,180-Math.floor((Date.now()-startedAt)/1000));
+        let detail='';
+        const st=mine.status?await mine.status():null;
+        if(st?.lastEvent)detail=' — '+st.lastEvent;
+        if(left<=0){stopCaptureTimer();captureLog.textContent='Automatic capture timed out after 3 minutes'+detail+'. Paste the full localhost address above and tap Finish, or tap Retry sign-in.';return;}
+        captureLog.textContent=`Waiting for browser callback on localhost:${port}… ${left}s left${detail}. If the browser page keeps loading, return here and paste its full address above.`;
+      };
+      tick();captureTimer=setInterval(tick,1000);
+    }
     async function finishWith(rawValue){
       if(finishing)return;
       let raw=String(rawValue||'').trim(),pastedState='';
@@ -35831,19 +35851,26 @@ const OAuthProviders = (() => {
       if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=pastedState||parts.slice(1).join('#');}
       if(!verifier||!raw){s.err.textContent='Tap Open browser first, sign in, then paste the code.';return;}
       if(pastedState&&state&&pastedState!==state){s.err.textContent='That sign-in address belongs to an older attempt. Tap Open browser and sign in again.';return;}
-      finishing=true;
+      finishing=true;stopCaptureTimer();
       if(callback){callback.cancel();callback=null;}
-      s.status.textContent='Finishing sign-in…';
+      const exchangeStarted=Date.now();
+      s.status.textContent='Code captured. Exchanging it for tokens…';
+      const exchangeTimer=setInterval(()=>{
+        s.status.textContent=`Exchanging code for tokens… ${Math.floor((Date.now()-exchangeStarted)/1000)}s (gives up at 20s)`;
+      },1000);
       const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
       try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),p.kind==='devin'?'application/json':'application/x-www-form-urlencoded'));
         if(r.success){code.value='';done(p,s);}
         else{s.status.textContent='Sign-in did not finish.';s.err.textContent=`Sign-in exchange failed (status ${r.status||'?'}${r.error?': '+r.error:''}). The code may have expired; tap Open browser and try again.`;}
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
-      finally{finishing=false;}
+      finally{clearInterval(exchangeTimer);finishing=false;}
     }
     const openBtn=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+      if(opening||finishing)return;opening=true;openBtn.disabled=true;
+      try{
       if(callback){callback.cancel();callback=null;}
+      stopCaptureTimer();captureLog.textContent='';
       const{v,c}=await pkce();verifier=v;state=b64url(crypto.getRandomValues(new Uint8Array(16)));
       const redirectUri=s.f.redirect.value.trim();
       const u=new URL(s.f.auth.value.trim());
@@ -35865,20 +35892,23 @@ const OAuthProviders = (() => {
         if(callback){callback.cancel();callback=null;}
         s.status.textContent='Browser did not open yet. Tap Open browser.';return;
       }
-      codeRow.hidden=false;
       if(callback){
         const mine=callback;
-        s.status.textContent='Browser opened. Sign in and approve there — this screen finishes by itself. If the browser cannot load the final page, copy its full address from the address bar and paste it below.';
+        s.status.textContent=mine.probeOk
+          ?'Browser opened. Listener verified before opening. Sign in and approve there — this screen finishes by itself.'
+          :'Browser opened, but automatic capture could not verify itself. Sign in, then paste the full localhost address below and tap Finish.';
         s.err.textContent='';
+        watchCapture(mine,loop.port);
         mine.wait().then(async(result)=>{
           if(callback!==mine||finishing)return;
-          callback=null;
+          callback=null;stopCaptureTimer();
           if(result?.error){s.err.textContent=`Sign-in was not approved (${result.error}). Tap Open browser to try again.`;return;}
           if(result?.url){code.value=result.url;await finishWith(result.url);}
-        }).catch(()=>{
+        }).catch((e)=>{
           if(callback!==mine||finishing)return;
-          callback=null;
-          s.status.textContent='Automatic capture timed out. If the browser is showing a localhost page that cannot load, copy the full address from its address bar, paste it below, and tap Finish.';
+          callback=null;stopCaptureTimer();
+          s.status.textContent='Automatic capture stopped ('+redactSecrets(e?.message||String(e),140)+'). Paste the full localhost address from the browser address bar above and tap Finish, or tap Retry sign-in.';
+          captureLog.textContent='';
         });
       }else{
         s.status.textContent=loop
@@ -35886,9 +35916,17 @@ const OAuthProviders = (() => {
           :'Browser opened. Sign in and approve there, then paste the code (or the full browser address) below and tap Finish.';
         s.err.textContent=listenerError?('Automatic capture unavailable: '+listenerError):'';
       }
+      }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
+      finally{opening=false;openBtn.disabled=false;openBtn.textContent='Retry sign-in';}
     }},'Open browser');
     const finish=h('button',{type:'button',class:'btn btn-default',onclick:()=>finishWith(code.value)},'Finish');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,finish]});
+    const cancel=h('button',{type:'button',class:'btn btn-default',onclick:()=>{
+      stopCaptureTimer();
+      if(callback){callback.cancel();callback=null;}
+      captureLog.textContent='';
+      s.status.textContent='Automatic capture cancelled. Tap Retry sign-in to start again, or paste the full browser address above and tap Finish.';
+    }},'Cancel capture');
+    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,cancel,finish]});
     if(p.oneTap)openBtn.click();
   }
   async function deviceFlow(p,s,clientId,clientSecret,extraStart,opts){opts=opts||{};
@@ -35966,9 +36004,9 @@ const OAuthProviders = (() => {
     const poll=async()=>{tries++;
       try{const r=parse(await bridge.exchangeOAuthCode(url,JSON.stringify({__method:'GET',__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json'));
         if(r.success&&r.has_token){done(p,s);return;}
-        if(tries<90)setTimeout(poll,2000);else s.err.textContent='Timed out waiting for sign-in. Tap Open browser to try again.';
-      }catch(e){if(tries<90)setTimeout(poll,2000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
-    };setTimeout(poll,2000);
+        if(tries<180)setTimeout(poll,1000);else s.err.textContent='Timed out waiting for sign-in. Tap Open browser to try again.';
+      }catch(e){if(tries<180)setTimeout(poll,1000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
+    };setTimeout(poll,1000);
   }
   function connectCodeBuddy(p,opts){
     const s=shell(p);

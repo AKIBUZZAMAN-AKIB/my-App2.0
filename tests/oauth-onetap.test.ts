@@ -4,6 +4,9 @@ const src = readFileSync('tools/agent-html-src/74-oauth-providers.js','utf8');
 const bridgeSrc = readFileSync('bridge/nativekit.ts','utf8');
 const androidSrc = readFileSync('plugins/custom-native/android/src/main/java/dev/nativekit/custom/NativeKitCustomPlugin.java','utf8');
 const iosSrc = readFileSync('plugins/custom-native/ios/Sources/NativeKitCustomPlugin/NativeKitCustomPlugin.swift','utf8');
+const serviceSrc = readFileSync('plugins/custom-native/android/src/main/java/dev/nativekit/custom/OAuthCallbackService.java','utf8');
+const pluginManifest = readFileSync('plugins/custom-native/android/src/main/AndroidManifest.xml','utf8');
+const authRs = readFileSync('plugins/native-agent/rust/native-agent-ffi/src/auth.rs','utf8');
 describe('oauth one-tap ux',()=>{
   it('prefills genuinely public client ids',()=>{
     for(const id of ['9d1c250a-e61b-44d9-88ed-5944d1962f5e','app_EMoamEEZ73f0CkXaXp7hrann','681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j','Iv1.b507a08c87ecfe98','17e5f671-d194-4dfb-9706-5516cb48c098']) expect(src).toContain(id);
@@ -55,7 +58,7 @@ describe('oauth one-tap ux',()=>{
     expect(src.indexOf('callback=await startCallbackListener(loop.port')).toBeLessThan(src.indexOf('await openBrowser(u.toString(),s)'));
     expect(src).toContain('mine.wait()');
     expect(src).toContain('finishWith(result.url)');
-    expect(src).toContain('copy the full address from its address bar');
+    expect(src).toContain('paste the full localhost address');
     expect(src).toContain('older attempt');
     for(const native of [androidSrc,iosSrc]){
       expect(native).toContain('startOAuthCallback');
@@ -68,5 +71,42 @@ describe('oauth one-tap ux',()=>{
     expect(androidSrc).toContain('new ServerSocket(port, 4, InetAddress.getByName("127.0.0.1"))');
     expect(iosSrc).toContain('NWListener');
     expect(bridgeSrc).toContain('NativeKitCustom.startOAuthCallback(options)');
+  });
+});
+
+describe('oauth auto-capture does not spin forever (build-196 bug)',()=>{
+  it('verifies listener with a real probe and keeps process unfrozen',()=>{
+    expect(androidSrc).toContain('probeOAuthCallback(session)');
+    expect(androidSrc).toContain('/__oauth_probe');
+    expect(androidSrc).toContain('InetAddress.getByName("::1")');
+    expect(androidSrc).toContain('startOAuthKeepAlive(timeout)');
+    expect(androidSrc).toContain('getOAuthCallbackStatus');
+    expect(serviceSrc).toContain('FOREGROUND_SERVICE_TYPE_SPECIAL_USE');
+    expect(serviceSrc).toContain('cached-app freezer');
+    expect(pluginManifest).toContain('OAuthCallbackService');
+    expect(pluginManifest).toContain('FOREGROUND_SERVICE_SPECIAL_USE');
+  });
+  it('sheet shows paste fallback, countdown status, cancel and retry',()=>{
+    expect(src).toContain('Paste fallback (always available)');
+    expect(src).not.toContain("oauth-code-row',hidden:true},'Only if automatic");
+    expect(src).toContain('watchCapture(mine,loop.port)');
+    expect(src).toContain('Waiting for browser callback on localhost:');
+    expect(src).toContain("'Cancel capture'");
+    expect(src).toContain("'Retry sign-in'");
+    expect(src).toContain('Automatic capture timed out after 3 minutes');
+    expect(src).toContain('timeoutMs:180000');
+    expect(bridgeSrc).toContain('NativeKitCustom.getOAuthCallbackStatus(options)');
+    expect(iosSrc).toContain('getOAuthCallbackStatus');
+  });
+});
+
+describe('oauth completion latency',()=>{
+  it('token exchange cannot hang for minutes',()=>{
+    expect(authRs.match(/connect_timeout\(std::time::Duration::from_secs\(10\)\)/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(authRs.match(/\.timeout\(std::time::Duration::from_secs\(20\)\)/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(src).toContain('Exchanging code for tokens');
+    expect(src).toContain('gives up at 20s');
+    expect(src).toContain('setInterval(tick,1000)');
+    expect(androidSrc).toContain('setTcpNoDelay(true)');
   });
 });

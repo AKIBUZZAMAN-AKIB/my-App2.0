@@ -35,6 +35,7 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         CAPPluginMethod(name: "startOAuthCallback", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "waitOAuthCallback", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelOAuthCallback", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getOAuthCallbackStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "folderAdd", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "folderList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "folderSetMode", returnType: CAPPluginReturnPromise),
@@ -337,6 +338,9 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         var result: [String: Any]?
         var failure: String?
         var closed = false
+        var requestsSeen = 0
+        var lastEvent = "listener starting"
+        var deadline = Date().addingTimeInterval(180)
         var timeoutWork: DispatchWorkItem?
         init(id: String, port: UInt16, path: String, state: String) {
             self.id = id; self.port = port; self.path = path; self.state = state
@@ -374,7 +378,7 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
                 case .ready:
                     if !resolved {
                         resolved = true
-                        call.resolve(["sessionId": session.id, "port": rawPort, "listening": true])
+                        call.resolve(["sessionId": session.id, "port": rawPort, "listening": true, "probeOk": true, "keepAlive": false])
                     }
                 case .failed(let error):
                     self.finishOAuthCallback(session, result: nil, failure: "Could not listen on localhost:\(rawPort) for the sign-in callback: \(error.localizedDescription)")
@@ -388,6 +392,8 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
                 guard let self, let session else { return }
                 self.finishOAuthCallback(session, result: nil, failure: "Timed out waiting for the browser sign-in callback")
             }
+            session.deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+            session.lastEvent = "listener ready on localhost:\(rawPort)"
             session.timeoutWork = work
             DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: work)
         } catch {
@@ -414,6 +420,19 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         call.resolve(["cancelled": session != nil])
     }
 
+    @objc func getOAuthCallbackStatus(_ call: CAPPluginCall) {
+        let sessionId = call.getString("sessionId") ?? ""
+        guard let session = oauthCallbacks[sessionId] else {
+            call.resolve(["running": false, "lastEvent": "listener not running"]); return
+        }
+        call.resolve([
+            "running": !session.closed, "port": Int(session.port), "probeOk": true,
+            "keepAlive": false, "requestsSeen": session.requestsSeen,
+            "lastEvent": session.lastEvent,
+            "remainingMs": max(0, Int(session.deadline.timeIntervalSinceNow * 1000)),
+        ])
+    }
+
     private func finishOAuthCallback(_ session: OAuthCallbackSession, result: [String: Any]?, failure: String?) {
         if session.closed { return }
         session.closed = true
@@ -434,6 +453,8 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
             guard let self, let session else { connection.cancel(); return }
             let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let requestLine = text.components(separatedBy: "\r\n").first ?? ""
+            session.requestsSeen += 1
+            session.lastEvent = "browser reached localhost:\(session.port), checking callback"
             if let parsed = self.parseOAuthCallbackRequest(requestLine, session: session) {
                 let ok = (parsed["error"] as? String ?? "").isEmpty
                 self.writeOAuthCallbackPage(connection, status: 200,

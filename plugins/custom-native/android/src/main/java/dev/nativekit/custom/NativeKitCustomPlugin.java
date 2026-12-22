@@ -1147,12 +1147,17 @@ public class NativeKitCustomPlugin extends Plugin {
         final String path;
         final String state;
         final long deadlineMs;
-        ServerSocket server;
-        Thread thread;
+        final java.util.List<ServerSocket> servers = new java.util.concurrent.CopyOnWriteArrayList<>();
         PluginCall waitCall;
         JSObject result;
         String failure;
         volatile boolean closed;
+        volatile boolean probeOk;
+        volatile boolean keepAlive;
+        volatile int requestsSeen;
+        volatile String lastEvent = "listener starting";
+        Runnable onFinish;
+        void note(String event) { lastEvent = event; }
 
         OAuthCallbackSession(String id, int port, String path, String state, long timeoutMs) {
             this.id = id; this.port = port; this.path = path; this.state = state;
@@ -1163,12 +1168,16 @@ public class NativeKitCustomPlugin extends Plugin {
             result = value; failure = error; closed = true;
             PluginCall call = waitCall; waitCall = null;
             closeSocket();
+            Runnable done = onFinish; onFinish = null;
+            if (done != null) { try { done.run(); } catch (Exception ignored) {} }
             if (call != null) {
                 if (error != null) call.reject(error); else call.resolve(value);
             }
         }
         void closeSocket() {
-            try { if (server != null) server.close(); } catch (Exception ignored) {}
+            for (ServerSocket server : servers) {
+                try { server.close(); } catch (Exception ignored) {}
+            }
         }
         void close() { finish(null, "OAuth callback listener was cancelled"); }
     }
@@ -1189,20 +1198,49 @@ public class NativeKitCustomPlugin extends Plugin {
         for (OAuthCallbackSession old : oauthCallbacks.values()) if (old.port == port) old.close();
         OAuthCallbackSession session = new OAuthCallbackSession(UUID.randomUUID().toString(), port, path, state == null ? "" : state, timeout);
         try {
-            session.server = new ServerSocket(port, 4, InetAddress.getByName("127.0.0.1"));
-            session.server.setSoTimeout(1000);
+            // Bind BOTH loopbacks: "localhost" may resolve to ::1 first in
+            // Chrome; an IPv4-only listener can leave that attempt hanging.
+            ServerSocket v4 = new ServerSocket(port, 4, InetAddress.getByName("127.0.0.1"));
+            v4.setSoTimeout(1000);
+            session.servers.add(v4);
+            try {
+                ServerSocket v6 = new ServerSocket(port, 4, InetAddress.getByName("::1"));
+                v6.setSoTimeout(1000);
+                session.servers.add(v6);
+            } catch (Exception ignored) { /* IPv6 loopback unavailable; IPv4 still works */ }
         } catch (Exception error) {
+            session.closeSocket();
             call.reject("Could not listen on localhost:" + port + " for the sign-in callback", error);
             return;
         }
         oauthCallbacks.put(session.id, session);
-        session.thread = new Thread(() -> runOAuthCallback(session), "oauth-callback-" + port);
-        session.thread.setDaemon(true);
-        session.thread.start();
+        session.onFinish = () -> {
+            oauthCallbacks.remove(session.id);
+            if (oauthCallbacks.isEmpty()) stopOAuthKeepAlive();
+        };
+        for (ServerSocket server : session.servers) {
+            Thread thread = new Thread(() -> runOAuthCallback(session, server), "oauth-callback-" + port);
+            thread.setDaemon(true);
+            thread.start();
+        }
+        // Keep the process unfrozen while the browser is in front: without a
+        // foreground service Android can freeze the backgrounded app, the
+        // kernel still completes the localhost TCP handshake, and Chrome
+        // spins forever waiting for an answer nobody sends (build-196).
+        session.keepAlive = startOAuthKeepAlive(timeout);
+        // Verify the listener actually answers BEFORE the browser opens:
+        // a real loopback HTTP probe, not just a bound socket.
+        session.probeOk = probeOAuthCallback(session);
+        session.note(session.probeOk
+            ? "listener verified on localhost:" + port + (session.keepAlive ? ", keep-alive on" : ", keep-alive unavailable")
+            : "listener bound on localhost:" + port + " but self-probe did not answer");
         JSObject out = new JSObject();
         out.put("sessionId", session.id);
         out.put("port", port);
         out.put("listening", true);
+        out.put("probeOk", session.probeOk);
+        out.put("keepAlive", session.keepAlive);
+        out.put("ipv6", session.servers.size() > 1);
         call.resolve(out);
     }
 
@@ -1232,24 +1270,89 @@ public class NativeKitCustomPlugin extends Plugin {
         call.resolve(out);
     }
 
-    private void runOAuthCallback(OAuthCallbackSession session) {
+    @PluginMethod
+    public void getOAuthCallbackStatus(PluginCall call) {
+        String sessionId = call.getString("sessionId", "");
+        OAuthCallbackSession session = oauthCallbacks.get(sessionId);
+        JSObject out = new JSObject();
+        if (session == null) {
+            out.put("running", false);
+            out.put("lastEvent", "listener not running");
+            call.resolve(out);
+            return;
+        }
+        out.put("running", !session.closed);
+        out.put("port", session.port);
+        out.put("probeOk", session.probeOk);
+        out.put("keepAlive", session.keepAlive);
+        out.put("requestsSeen", session.requestsSeen);
+        out.put("lastEvent", session.lastEvent);
+        out.put("remainingMs", Math.max(0L, session.deadlineMs - System.currentTimeMillis()));
+        call.resolve(out);
+    }
+
+    private boolean startOAuthKeepAlive(long timeoutMs) {
+        try {
+            Intent intent = new Intent(getContext(), OAuthCallbackService.class)
+                .putExtra("timeoutMs", timeoutMs);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) getContext().startForegroundService(intent);
+            else getContext().startService(intent);
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private void stopOAuthKeepAlive() {
+        try { getContext().stopService(new Intent(getContext(), OAuthCallbackService.class)); }
+        catch (Exception ignored) {}
+    }
+
+    /** Real HTTP self-probe: proves the accept loop answers before sign-in. */
+    private boolean probeOAuthCallback(OAuthCallbackSession session) {
+        try (Socket probe = new Socket()) {
+            probe.connect(new java.net.InetSocketAddress("127.0.0.1", session.port), 2000);
+            probe.setSoTimeout(2000);
+            OutputStream out = probe.getOutputStream();
+            out.write(("GET /__oauth_probe HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            BufferedReader reader = new BufferedReader(
+                new InputStreamReader(probe.getInputStream(), StandardCharsets.UTF_8));
+            String status = reader.readLine();
+            return status != null && status.contains("404");
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private void runOAuthCallback(OAuthCallbackSession session, ServerSocket server) {
         try {
             while (!session.closed && System.currentTimeMillis() < session.deadlineMs) {
                 Socket socket;
-                try { socket = session.server.accept(); }
+                try { socket = server.accept(); }
                 catch (SocketTimeoutException timeout) { continue; }
                 try (Socket client = socket) {
-                    client.setSoTimeout(5000);
+                    client.setSoTimeout(2000);
+                    try { client.setTcpNoDelay(true); } catch (Exception ignored) {}
                     BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
                     String requestLine = reader.readLine();
+                    session.requestsSeen++;
+                    if (requestLine != null && requestLine.contains("/__oauth_probe")) {
+                        writeOAuthCallbackPage(client, 404, "Waiting for sign-in", "Listener probe.");
+                        continue;
+                    }
+                    session.note("browser reached localhost:" + session.port + ", checking callback");
                     // Drain headers (bounded) so the browser sees a clean reply.
                     String header; int drained = 0;
                     while ((header = reader.readLine()) != null && !header.isEmpty() && drained++ < 64) { /* discard */ }
                     JSObject parsed = parseOAuthCallbackRequest(requestLine, session);
                     if (parsed == null) {
+                        session.note("ignored a localhost request that was not this sign-in callback (path/state mismatch)");
                         writeOAuthCallbackPage(client, 404, "Waiting for sign-in", "This address is not the sign-in callback. Return to the app and try again.");
                         continue;
                     }
+                    session.note("sign-in callback captured");
                     boolean ok = parsed.optString("error", "").isEmpty();
                     writeOAuthCallbackPage(client, 200,
                         ok ? "Sign-in complete" : "Sign-in failed",

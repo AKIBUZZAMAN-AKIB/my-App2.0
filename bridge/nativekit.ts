@@ -1375,6 +1375,10 @@ const NativeKit: any = {
       if (!isNative) throw new Error('OAuth callback listener is only available in the app');
       return NativeKitCustom.waitOAuthCallback(options);
     },
+    getOAuthCallbackStatus: async (options: { sessionId: string }) => {
+      if (!isNative) return { running: false, lastEvent: 'not in app' };
+      return NativeKitCustom.getOAuthCallbackStatus(options);
+    },
     cancelOAuthCallback: async (options: { sessionId: string }) => {
       if (!isNative) return { cancelled: false };
       return NativeKitCustom.cancelOAuthCallback(options);

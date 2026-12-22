@@ -739,8 +739,12 @@ pub async fn exchange_oauth_code(
     validate_token_url(token_url)?;
     // No redirects: a token endpoint that redirects would carry the code and
     // client secret to wherever it points.
+    // Hard timeouts: without them a stalled token endpoint (dead TLS/TCP)
+    // left the sign-in sheet spinning for minutes with no error.
     let client = crate::runtime_config::provider_client_builder()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let ct = content_type.unwrap_or("application/json");
@@ -815,7 +819,10 @@ pub async fn post_exchange_tokens_host(provider: &str, data: &serde_json::Value,
     let refresh = data.get("refresh_token").and_then(|v| v.as_str())
         .or_else(|| data.get("refreshToken").and_then(|v| v.as_str())).unwrap_or_default();
     let client = match crate::runtime_config::provider_client_builder()
-        .redirect(reqwest::redirect::Policy::none()).build() {
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
+        .build() {
         Ok(c) => c, Err(_) => return data.clone(),
     };
     match provider {
