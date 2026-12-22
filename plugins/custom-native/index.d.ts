@@ -94,6 +94,11 @@ export interface NativeKitCustomPlugin extends Plugin {
   openAppSettings(): Promise<void>;
   /** Opens a validated https: URL with the system browser/app; rejects when nothing can open it. */
   openUrl(options: { url: string }): Promise<void>;
+  /** Binds 127.0.0.1:<port> BEFORE browser sign-in so a localhost OAuth redirect is captured instead of ERR_CONNECTION_REFUSED. */
+  startOAuthCallback(options: { port: number; path?: string; state?: string; timeoutMs?: number }): Promise<{ sessionId: string; port: number; listening: boolean }>;
+  /** Resolves with the captured callback query (code/state/error/params) or rejects on timeout/cancel. */
+  waitOAuthCallback(options: { sessionId: string }): Promise<{ url: string; code: string; state: string; error: string; params: Record<string, string> }>;
+  cancelOAuthCallback(options: { sessionId: string }): Promise<{ cancelled: boolean }>;
   ttsSpeak(options: { text: string; language?: string; pitch?: number; rate?: number }): Promise<{ queued?: boolean; languageSupported?: boolean }>;
   /** Verifies the device owner with fingerprint/face; rejects (fails closed) when unavailable. */
   verifyBiometric(options?: { reason?: string }): Promise<{ verified: boolean }>;

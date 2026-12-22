@@ -1364,6 +1364,21 @@ const NativeKit: any = {
       if (!opened) throw new Error('Browser popup was blocked');
       return { opened: true };
     },
+    // Loopback OAuth callback capture: bind localhost:<port> before opening
+    // the system browser so desktop-client redirects (Antigravity, Gemini,
+    // Codex, xAI, Devin) land in the app instead of a refused page.
+    startOAuthCallback: async (options: { port: number; path?: string; state?: string; timeoutMs?: number }) => {
+      if (!isNative) throw new Error('OAuth callback listener is only available in the app');
+      return NativeKitCustom.startOAuthCallback(options);
+    },
+    waitOAuthCallback: async (options: { sessionId: string }) => {
+      if (!isNative) throw new Error('OAuth callback listener is only available in the app');
+      return NativeKitCustom.waitOAuthCallback(options);
+    },
+    cancelOAuthCallback: async (options: { sessionId: string }) => {
+      if (!isNative) return { cancelled: false };
+      return NativeKitCustom.cancelOAuthCallback(options);
+    },
     open: async (input: string | { url: string }) => {
       feature('inAppBrowser');
       const url = assertNetworkUrl(typeof input === 'string' ? input : input?.url).toString();

@@ -64,6 +64,14 @@ import okio.BufferedSource;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -76,6 +84,7 @@ import java.util.concurrent.TimeUnit;
 })
 public class NativeKitCustomPlugin extends Plugin {
     private final Map<String, Call> streams = new ConcurrentHashMap<>();
+    private final Map<String, OAuthCallbackSession> oauthCallbacks = new ConcurrentHashMap<>();
     private OkHttpClient http;
     private SecureStore secureStore;
     private BroadcastReceiver eventReceiver;
@@ -136,6 +145,8 @@ public class NativeKitCustomPlugin extends Plugin {
         endDictationRecognizer();
         for (Call call : streams.values()) call.cancel();
         streams.clear();
+        for (OAuthCallbackSession session : oauthCallbacks.values()) session.close();
+        oauthCallbacks.clear();
         // Let a running folder write finish, but take no new work and free the thread.
         folderExecutor.shutdown();
         if (eventReceiver != null) {
@@ -1117,6 +1128,203 @@ public class NativeKitCustomPlugin extends Plugin {
             activity.startActivity(intent);
             call.resolve();
         } catch (Exception error) { call.reject("Dialer could not be opened", error); }
+    }
+
+
+    /**
+     * Loopback OAuth callback listener. Desktop/CLI OAuth clients (Google
+     * Antigravity/Gemini, Codex, xAI, Devin) redirect the system browser to
+     * http://localhost:<port>/... after sign-in. On a phone nothing is
+     * listening there by default, so Chrome shows ERR_CONNECTION_REFUSED and
+     * the authorization code is stranded in the address bar. The app binds
+     * that exact loopback port BEFORE opening the browser, captures the
+     * code automatically, answers with a "return to the app" page, and
+     * closes. Loopback only, one matching path+state, hard timeout.
+     */
+    private static final class OAuthCallbackSession {
+        final String id;
+        final int port;
+        final String path;
+        final String state;
+        final long deadlineMs;
+        ServerSocket server;
+        Thread thread;
+        PluginCall waitCall;
+        JSObject result;
+        String failure;
+        volatile boolean closed;
+
+        OAuthCallbackSession(String id, int port, String path, String state, long timeoutMs) {
+            this.id = id; this.port = port; this.path = path; this.state = state;
+            this.deadlineMs = System.currentTimeMillis() + timeoutMs;
+        }
+        synchronized void finish(JSObject value, String error) {
+            if (closed) return;
+            result = value; failure = error; closed = true;
+            PluginCall call = waitCall; waitCall = null;
+            closeSocket();
+            if (call != null) {
+                if (error != null) call.reject(error); else call.resolve(value);
+            }
+        }
+        void closeSocket() {
+            try { if (server != null) server.close(); } catch (Exception ignored) {}
+        }
+        void close() { finish(null, "OAuth callback listener was cancelled"); }
+    }
+
+    @PluginMethod
+    public void startOAuthCallback(PluginCall call) {
+        Integer port = call.getInt("port");
+        String path = call.getString("path", "/");
+        String state = call.getString("state", "");
+        Integer timeoutMs = call.getInt("timeoutMs", 300000);
+        if (port == null || port < 1024 || port > 65535) { call.reject("A loopback port between 1024 and 65535 is required"); return; }
+        if (path == null || !path.startsWith("/") || path.length() > 256 || path.contains("?") || path.contains("#")) {
+            call.reject("A callback path starting with / is required"); return;
+        }
+        if (state != null && state.length() > 512) { call.reject("OAuth state is too long"); return; }
+        long timeout = Math.max(30000L, Math.min(600000L, timeoutMs == null ? 300000L : timeoutMs.longValue()));
+        // One listener per port: a retry replaces the previous attempt.
+        for (OAuthCallbackSession old : oauthCallbacks.values()) if (old.port == port) old.close();
+        OAuthCallbackSession session = new OAuthCallbackSession(UUID.randomUUID().toString(), port, path, state == null ? "" : state, timeout);
+        try {
+            session.server = new ServerSocket(port, 4, InetAddress.getByName("127.0.0.1"));
+            session.server.setSoTimeout(1000);
+        } catch (Exception error) {
+            call.reject("Could not listen on localhost:" + port + " for the sign-in callback", error);
+            return;
+        }
+        oauthCallbacks.put(session.id, session);
+        session.thread = new Thread(() -> runOAuthCallback(session), "oauth-callback-" + port);
+        session.thread.setDaemon(true);
+        session.thread.start();
+        JSObject out = new JSObject();
+        out.put("sessionId", session.id);
+        out.put("port", port);
+        out.put("listening", true);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void waitOAuthCallback(PluginCall call) {
+        String sessionId = required(call, "sessionId");
+        if (sessionId == null) return;
+        OAuthCallbackSession session = oauthCallbacks.get(sessionId);
+        if (session == null) { call.reject("OAuth callback listener is not running"); return; }
+        synchronized (session) {
+            if (session.closed) {
+                oauthCallbacks.remove(sessionId);
+                if (session.failure != null) call.reject(session.failure); else call.resolve(session.result);
+                return;
+            }
+            call.setKeepAlive(true);
+            session.waitCall = call;
+        }
+    }
+
+    @PluginMethod
+    public void cancelOAuthCallback(PluginCall call) {
+        String sessionId = call.getString("sessionId", "");
+        OAuthCallbackSession session = oauthCallbacks.remove(sessionId);
+        if (session != null) session.close();
+        JSObject out = new JSObject(); out.put("cancelled", session != null);
+        call.resolve(out);
+    }
+
+    private void runOAuthCallback(OAuthCallbackSession session) {
+        try {
+            while (!session.closed && System.currentTimeMillis() < session.deadlineMs) {
+                Socket socket;
+                try { socket = session.server.accept(); }
+                catch (SocketTimeoutException timeout) { continue; }
+                try (Socket client = socket) {
+                    client.setSoTimeout(5000);
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+                    String requestLine = reader.readLine();
+                    // Drain headers (bounded) so the browser sees a clean reply.
+                    String header; int drained = 0;
+                    while ((header = reader.readLine()) != null && !header.isEmpty() && drained++ < 64) { /* discard */ }
+                    JSObject parsed = parseOAuthCallbackRequest(requestLine, session);
+                    if (parsed == null) {
+                        writeOAuthCallbackPage(client, 404, "Waiting for sign-in", "This address is not the sign-in callback. Return to the app and try again.");
+                        continue;
+                    }
+                    boolean ok = parsed.optString("error", "").isEmpty();
+                    writeOAuthCallbackPage(client, 200,
+                        ok ? "Sign-in complete" : "Sign-in failed",
+                        ok ? "You can close this tab and return to the app." : "Return to the app and try again.");
+                    oauthCallbacks.remove(session.id);
+                    session.finish(parsed, null);
+                    return;
+                } catch (Exception ignored) {
+                    // A stray local request must not kill the real callback wait.
+                }
+            }
+            if (!session.closed) {
+                oauthCallbacks.remove(session.id);
+                session.finish(null, "Timed out waiting for the browser sign-in callback");
+            }
+        } catch (Exception error) {
+            oauthCallbacks.remove(session.id);
+            session.finish(null, "OAuth callback listener stopped: " + error.getMessage());
+        } finally {
+            session.closeSocket();
+        }
+    }
+
+    private static JSObject parseOAuthCallbackRequest(String requestLine, OAuthCallbackSession session) {
+        if (requestLine == null || requestLine.length() > 16384) return null;
+        String[] parts = requestLine.split(" ");
+        if (parts.length < 2 || !"GET".equals(parts[0])) return null;
+        String target = parts[1];
+        int q = target.indexOf('?');
+        String requestPath = q >= 0 ? target.substring(0, q) : target;
+        // Zed-style callbacks land on / with token params; callers pass "/"
+        // to accept the root. Other providers must match their exact path.
+        if (!session.path.equals(requestPath)) return null;
+        Map<String, String> params = new java.util.HashMap<>();
+        if (q >= 0) {
+            for (String pair : target.substring(q + 1).split("&")) {
+                int eq = pair.indexOf('=');
+                try {
+                    String key = URLDecoder.decode(eq >= 0 ? pair.substring(0, eq) : pair, "UTF-8");
+                    String value = eq >= 0 ? URLDecoder.decode(pair.substring(eq + 1), "UTF-8") : "";
+                    if (key.length() <= 128 && value.length() <= 8192) params.put(key, value);
+                } catch (Exception ignored) {}
+            }
+        }
+        String returnedState = params.getOrDefault("state", "");
+        if (!session.state.isEmpty() && !session.state.equals(returnedState)) return null;
+        if (!params.containsKey("code") && !params.containsKey("error")
+            && !params.containsKey("access_token")) return null;
+        JSObject out = new JSObject();
+        out.put("url", "http://127.0.0.1:" + session.port + target);
+        out.put("code", params.getOrDefault("code", ""));
+        out.put("state", returnedState);
+        out.put("error", params.getOrDefault("error", ""));
+        JSONObject all = new JSONObject();
+        for (Map.Entry<String, String> e : params.entrySet()) {
+            try { all.put(e.getKey(), e.getValue()); } catch (Exception ignored) {}
+        }
+        out.put("params", all);
+        return out;
+    }
+
+    private static void writeOAuthCallbackPage(Socket client, int status, String title, String message) {
+        try {
+            String body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                + "<title>" + title + "</title><body style='font-family:system-ui;padding:2rem;text-align:center'>"
+                + "<h1>" + title + "</h1><p>" + message + "</p></body>";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            OutputStream out = client.getOutputStream();
+            String head = "HTTP/1.1 " + status + (status == 200 ? " OK" : " Not Found")
+                + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + bytes.length
+                + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            out.write(head.getBytes(StandardCharsets.UTF_8));
+            out.write(bytes);
+            out.flush();
+        } catch (Exception ignored) {}
     }
 
     /**

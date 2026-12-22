@@ -3,6 +3,7 @@ import Capacitor
 import CoreLocation
 import UIKit
 import WebKit
+import Network
 
 @objc(NativeKitCustomPlugin)
 public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManagerDelegate {
@@ -31,6 +32,9 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         CAPPluginMethod(name: "clearBufferedLocations", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openAppSettings", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openUrl", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startOAuthCallback", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "waitOAuthCallback", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelOAuthCallback", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "folderAdd", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "folderList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "folderSetMode", returnType: CAPPluginReturnPromise),
@@ -60,6 +64,7 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
     private let secureStore = NativeKitSecureStore()
     private let alarmAdapter = NativeKitAlarmAdapter()
     private var streams: [String: StreamHandle] = [:]
+    private var oauthCallbacks: [String: OAuthCallbackSession] = [:]
     private var locationManager: CLLocationManager?
     private var maxLocationBuffer = 100
     private let locationDefaultsKey = "nativekit.buffered.locations"
@@ -315,6 +320,162 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         }
     }
 
+
+    /// Loopback OAuth callback listener (see Android twin): desktop/CLI
+    /// OAuth clients redirect the system browser to localhost:<port> after
+    /// sign-in; without a listener the browser shows a connection error and
+    /// the code is stranded in the address bar. Bind 127.0.0.1 BEFORE
+    /// opening the browser, capture code+state, answer a return-to-app
+    /// page, then close. One matching path+state, hard timeout.
+    private final class OAuthCallbackSession {
+        let id: String
+        let port: UInt16
+        let path: String
+        let state: String
+        var listener: NWListener?
+        var waitCall: CAPPluginCall?
+        var result: [String: Any]?
+        var failure: String?
+        var closed = false
+        var timeoutWork: DispatchWorkItem?
+        init(id: String, port: UInt16, path: String, state: String) {
+            self.id = id; self.port = port; self.path = path; self.state = state
+        }
+    }
+
+    @objc func startOAuthCallback(_ call: CAPPluginCall) {
+        guard let rawPort = call.getInt("port"), rawPort >= 1024, rawPort <= 65535,
+              let nwPort = NWEndpoint.Port(rawValue: UInt16(rawPort)) else {
+            call.reject("A loopback port between 1024 and 65535 is required"); return
+        }
+        let path = call.getString("path") ?? "/"
+        let state = call.getString("state") ?? ""
+        guard path.hasPrefix("/"), path.count <= 256, !path.contains("?"), !path.contains("#"), state.count <= 512 else {
+            call.reject("A callback path starting with / is required"); return
+        }
+        let timeoutMs = max(30000, min(600000, call.getInt("timeoutMs") ?? 300000))
+        for old in oauthCallbacks.values where old.port == UInt16(rawPort) { finishOAuthCallback(old, result: nil, failure: "OAuth callback listener was cancelled") }
+        let session = OAuthCallbackSession(id: UUID().uuidString, port: UInt16(rawPort), path: path, state: state)
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: nwPort)
+        parameters.allowLocalEndpointReuse = true
+        do {
+            let listener = try NWListener(using: parameters)
+            session.listener = listener
+            oauthCallbacks[session.id] = session
+            listener.newConnectionHandler = { [weak self, weak session] connection in
+                guard let self, let session else { connection.cancel(); return }
+                self.handleOAuthCallbackConnection(session, connection)
+            }
+            var resolved = false
+            listener.stateUpdateHandler = { [weak self, weak session] listenerState in
+                guard let self, let session else { return }
+                switch listenerState {
+                case .ready:
+                    if !resolved {
+                        resolved = true
+                        call.resolve(["sessionId": session.id, "port": rawPort, "listening": true])
+                    }
+                case .failed(let error):
+                    self.finishOAuthCallback(session, result: nil, failure: "Could not listen on localhost:\(rawPort) for the sign-in callback: \(error.localizedDescription)")
+                    if !resolved { resolved = true; call.reject("Could not listen on localhost:\(rawPort) for the sign-in callback") }
+                default:
+                    break
+                }
+            }
+            listener.start(queue: DispatchQueue(label: "oauth-callback-\(rawPort)"))
+            let work = DispatchWorkItem { [weak self, weak session] in
+                guard let self, let session else { return }
+                self.finishOAuthCallback(session, result: nil, failure: "Timed out waiting for the browser sign-in callback")
+            }
+            session.timeoutWork = work
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: work)
+        } catch {
+            call.reject("Could not listen on localhost:\(rawPort) for the sign-in callback", nil, error)
+        }
+    }
+
+    @objc func waitOAuthCallback(_ call: CAPPluginCall) {
+        guard let sessionId = call.getString("sessionId") else { call.reject("sessionId is required"); return }
+        guard let session = oauthCallbacks[sessionId] else { call.reject("OAuth callback listener is not running"); return }
+        if session.closed {
+            oauthCallbacks.removeValue(forKey: sessionId)
+            if let failure = session.failure { call.reject(failure) } else { call.resolve(session.result ?? [:]) }
+            return
+        }
+        call.keepAlive = true
+        session.waitCall = call
+    }
+
+    @objc func cancelOAuthCallback(_ call: CAPPluginCall) {
+        let sessionId = call.getString("sessionId") ?? ""
+        let session = oauthCallbacks[sessionId]
+        if let session { finishOAuthCallback(session, result: nil, failure: "OAuth callback listener was cancelled") }
+        call.resolve(["cancelled": session != nil])
+    }
+
+    private func finishOAuthCallback(_ session: OAuthCallbackSession, result: [String: Any]?, failure: String?) {
+        if session.closed { return }
+        session.closed = true
+        session.result = result
+        session.failure = failure
+        session.timeoutWork?.cancel()
+        session.listener?.cancel()
+        oauthCallbacks.removeValue(forKey: session.id)
+        if let wait = session.waitCall {
+            session.waitCall = nil
+            if let failure { wait.reject(failure) } else { wait.resolve(result ?? [:]) }
+        }
+    }
+
+    private func handleOAuthCallbackConnection(_ session: OAuthCallbackSession, _ connection: NWConnection) {
+        connection.start(queue: DispatchQueue(label: "oauth-callback-conn"))
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self, weak session] data, _, _, _ in
+            guard let self, let session else { connection.cancel(); return }
+            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let requestLine = text.components(separatedBy: "\r\n").first ?? ""
+            if let parsed = self.parseOAuthCallbackRequest(requestLine, session: session) {
+                let ok = (parsed["error"] as? String ?? "").isEmpty
+                self.writeOAuthCallbackPage(connection, status: 200,
+                    title: ok ? "Sign-in complete" : "Sign-in failed",
+                    message: ok ? "You can close this tab and return to the app." : "Return to the app and try again.")
+                self.finishOAuthCallback(session, result: parsed, failure: nil)
+            } else {
+                self.writeOAuthCallbackPage(connection, status: 404, title: "Waiting for sign-in",
+                    message: "This address is not the sign-in callback. Return to the app and try again.")
+            }
+        }
+    }
+
+    private func parseOAuthCallbackRequest(_ requestLine: String, session: OAuthCallbackSession) -> [String: Any]? {
+        guard requestLine.count <= 16384 else { return nil }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2, parts[0] == "GET" else { return nil }
+        let target = String(parts[1])
+        guard let components = URLComponents(string: "http://127.0.0.1:\(session.port)\(target)"),
+              components.path == session.path else { return nil }
+        var params: [String: String] = [:]
+        for item in components.queryItems ?? [] where item.name.count <= 128 && (item.value?.count ?? 0) <= 8192 {
+            params[item.name] = item.value ?? ""
+        }
+        let returnedState = params["state"] ?? ""
+        if !session.state.isEmpty && session.state != returnedState { return nil }
+        guard params["code"] != nil || params["error"] != nil || params["access_token"] != nil else { return nil }
+        return [
+            "url": "http://127.0.0.1:\(session.port)\(target)",
+            "code": params["code"] ?? "",
+            "state": returnedState,
+            "error": params["error"] ?? "",
+            "params": params,
+        ]
+    }
+
+    private func writeOAuthCallbackPage(_ connection: NWConnection, status: Int, title: String, message: String) {
+        let body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>\(title)</title><body style='font-family:system-ui;padding:2rem;text-align:center'><h1>\(title)</h1><p>\(message)</p></body>"
+        let head = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Not Found")\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
+
     /// Opens a URL with the system's choice of app (normally the browser).
     /// window.open() is not reliable inside a Capacitor WKWebView, so the
     /// open_url device tool routes through here where failures reject and
@@ -339,6 +500,7 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
 
     deinit {
         for (_, handle) in streams { handle.session.invalidateAndCancel() }
+        for session in oauthCallbacks.values { session.listener?.cancel() }
         locationManager?.stopUpdatingLocation()
     }
 }

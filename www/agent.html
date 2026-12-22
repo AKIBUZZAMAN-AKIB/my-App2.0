@@ -35696,6 +35696,29 @@ const OAuthProviders = (() => {
     if(!opened){if(s)s.err.textContent='The browser did not open. Tap Open browser to try again.';return false;}
     return true;
   }
+
+  // Desktop/CLI OAuth clients redirect to http://localhost:<port>/... .
+  // Nothing listens there on a phone, so the browser showed
+  // ERR_CONNECTION_REFUSED (Antigravity build-193) and stranded the code
+  // in the address bar. Bind that loopback port in the app BEFORE opening
+  // the browser and capture the code automatically; paste stays as fallback.
+  function loopbackRedirect(value){
+    try{const u=new URL(value);
+      if(u.protocol==='http:'&&(u.hostname==='localhost'||u.hostname==='127.0.0.1')&&u.port)
+        return{port:Number(u.port),path:u.pathname||'/'};
+    }catch(e){}
+    return null;
+  }
+  async function startCallbackListener(port,path,state){
+    const kit=(typeof window!=='undefined'&&(window.NativeKit||window.nativeKit?.()))||null;
+    const api=kit?.browser?.startOAuthCallback?kit.browser:window.Capacitor?.Plugins?.NativeKitCustom;
+    if(!api?.startOAuthCallback||!api?.waitOAuthCallback)return null;
+    const started=await api.startOAuthCallback({port,path,state:state||'',timeoutMs:300000});
+    if(!started?.sessionId)return null;
+    return{sessionId:started.sessionId,
+      wait:()=>api.waitOAuthCallback({sessionId:started.sessionId}),
+      cancel:()=>{try{api.cancelOAuthCallback?.({sessionId:started.sessionId});}catch(e){}}};
+  }
   function advanced(p){
     const client=h('input',{class:'input',type:'text',value:p.client||'',placeholder:'OAuth client ID','aria-label':'OAuth client ID',autocomplete:'off'});
     const auth=h('input',{class:'input',type:'text',value:p.auth,'aria-label':'Authorize or device endpoint',autocomplete:'off'});
@@ -35720,37 +35743,73 @@ const OAuthProviders = (() => {
   function done(p,s){s.status.textContent=`✓ ${p.name} connected.`;s.err.textContent='Token is stored in the engine key store, never shown here.';}
   function connectPkce(p,opts){opts=opts||{};
     const code=h('input',{class:'input',type:'text',placeholder:'Paste the code, or the full address from the browser','aria-label':'Authorization code',autocomplete:'off'});
-    const codeRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: paste the code the browser shows',code);
+    const codeRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Only if automatic capture does not finish: paste the code, or the full browser address',code);
     const s=shell(p,[codeRow]);
-    let verifier='',state='';
+    let verifier='',state='',callback=null,finishing=false;
+    async function finishWith(rawValue){
+      if(finishing)return;
+      let raw=String(rawValue||'').trim(),pastedState='';
+      try{const u=new URL(raw);pastedState=u.searchParams.get('state')||'';raw=u.searchParams.get('code')||raw;}catch(e){}
+      if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=pastedState||parts.slice(1).join('#');}
+      if(!verifier||!raw){s.err.textContent='Tap Open browser first, sign in, then paste the code.';return;}
+      if(pastedState&&state&&pastedState!==state){s.err.textContent='That sign-in address belongs to an older attempt. Tap Open browser and sign in again.';return;}
+      finishing=true;
+      if(callback){callback.cancel();callback=null;}
+      s.status.textContent='Finishing sign-in…';
+      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
+      if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
+      try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),p.kind==='devin'?'application/json':'application/x-www-form-urlencoded'));
+        if(r.success){code.value='';done(p,s);}
+        else{s.status.textContent='Sign-in did not finish.';s.err.textContent=`Sign-in exchange failed (status ${r.status||'?'}${r.error?': '+r.error:''}). The code may have expired; tap Open browser and try again.`;}
+      }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
+      finally{finishing=false;}
+    }
     const openBtn=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
+      if(callback){callback.cancel();callback=null;}
       const{v,c}=await pkce();verifier=v;state=b64url(crypto.getRandomValues(new Uint8Array(16)));
+      const redirectUri=s.f.redirect.value.trim();
       const u=new URL(s.f.auth.value.trim());
-      const q=p.kind==='devin'?{response_type:'code',redirect_uri:s.f.redirect.value.trim(),state,code_challenge:c,code_challenge_method:'S256',prompt:'select_account'}:{response_type:'code',client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),scope:p.scope,state,code_challenge:c,code_challenge_method:'S256'};
+      const q=p.kind==='devin'?{response_type:'code',redirect_uri:redirectUri,state,code_challenge:c,code_challenge_method:'S256',prompt:'select_account'}:{response_type:'code',client_id:s.f.client.value.trim(),redirect_uri:redirectUri,scope:p.scope,state,code_challenge:c,code_challenge_method:'S256'};
       if(p.id==='gemini-cli'||p.id.startsWith('antigravity')||p.id==='agy'){q.access_type='offline';q.prompt='consent';}
       if(p.id==='claude-code'){q.code='true';}
       if(p.id==='xai-oauth'){q.referrer='grok-build';}
       if(p.id==='codex'){q.id_token_add_organizations='true';q.codex_cli_simplified_flow='true';q.originator='codex_cli_rs';}
       u.search=new URLSearchParams(q);
+      const loop=loopbackRedirect(redirectUri);
+      let listenerError='';
+      if(loop){
+        s.status.textContent='Preparing automatic sign-in capture…';
+        try{callback=await startCallbackListener(loop.port,loop.path,state);}
+        catch(e){listenerError=redactSecrets(e?.message||String(e),160);}
+      }
       s.status.textContent='Opening browser sign-in…';
-      if(!await openBrowser(u.toString(),s)){s.status.textContent='Browser did not open yet. Tap Open browser.';return;}
+      if(!await openBrowser(u.toString(),s)){
+        if(callback){callback.cancel();callback=null;}
+        s.status.textContent='Browser did not open yet. Tap Open browser.';return;
+      }
       codeRow.hidden=false;
-      s.status.textContent='Browser opened. Sign in and approve there, then paste the code (or the full browser address) below and tap Finish.';
-      s.err.textContent='';
+      if(callback){
+        const mine=callback;
+        s.status.textContent='Browser opened. Sign in and approve there — this screen finishes by itself. If the browser cannot load the final page, copy its full address from the address bar and paste it below.';
+        s.err.textContent='';
+        mine.wait().then(async(result)=>{
+          if(callback!==mine||finishing)return;
+          callback=null;
+          if(result?.error){s.err.textContent=`Sign-in was not approved (${result.error}). Tap Open browser to try again.`;return;}
+          if(result?.url){code.value=result.url;await finishWith(result.url);}
+        }).catch(()=>{
+          if(callback!==mine||finishing)return;
+          callback=null;
+          s.status.textContent='Automatic capture timed out. If the browser is showing a localhost page that cannot load, copy the full address from its address bar, paste it below, and tap Finish.';
+        });
+      }else{
+        s.status.textContent=loop
+          ?'Browser opened. Sign in and approve there. If the browser then shows a localhost page that cannot load, copy the full address from its address bar, paste it below, and tap Finish.'
+          :'Browser opened. Sign in and approve there, then paste the code (or the full browser address) below and tap Finish.';
+        s.err.textContent=listenerError?('Automatic capture unavailable: '+listenerError):'';
+      }
     }},'Open browser');
-    const finish=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
-      let raw=code.value.trim();
-      try{const u=new URL(raw);raw=u.searchParams.get('code')||raw;}catch(e){}
-      let pastedState='';
-      if(raw.includes('#')){const parts=raw.split('#');raw=parts[0];pastedState=parts.slice(1).join('#');}
-      if(!verifier||!raw){s.err.textContent='Tap Open browser first, sign in, then paste the code.';return;}
-      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
-      if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
-      try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),p.kind==='devin'?'application/json':'application/x-www-form-urlencoded'));
-        if(r.success){code.value='';done(p,s);}
-        else s.err.textContent=`Sign-in exchange failed (status ${r.status||'?'}${r.error?': '+r.error:''}). The code may have expired; tap Open browser and try again.`;
-      }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
-    }},'Finish');
+    const finish=h('button',{type:'button',class:'btn btn-default',onclick:()=>finishWith(code.value)},'Finish');
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,finish]});
     if(p.oneTap)openBtn.click();
   }
@@ -35880,21 +35939,28 @@ const OAuthProviders = (() => {
   function connectZedHosted(p,opts){opts=opts||{};
     const cb=h('input',{class:'input',type:'text',placeholder:'Paste the full 127.0.0.1 address from the browser','aria-label':'Zed callback address',autocomplete:'off'});
     const cbRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: after sign-in, paste the full address the browser lands on',cb);
-    const s=shell(p,[cbRow]);let priv=null;
+    const s=shell(p,[cbRow]);let priv=null,callback=null,finishing=false;
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.err.textContent='';
+      if(callback){callback.cancel();callback=null;}
       try{const kp=await crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['encrypt','decrypt']);
         priv=kp.privateKey;
         const spki=await crypto.subtle.exportKey('spki',kp.publicKey);
         const pub=btoa(String.fromCharCode(...new Uint8Array(spki)));
         const u=new URL(s.f.auth.value.trim());
         u.search=new URLSearchParams({native_app_port:'12345',native_app_public_key:pub});
-        if(!await openBrowser(u.toString(),s)){s.status.textContent='Browser did not open yet. Tap Open browser.';return;}
+        try{callback=await startCallbackListener(12345,'/','');}catch(e){callback=null;}
+        if(!await openBrowser(u.toString(),s)){if(callback){callback.cancel();callback=null;}s.status.textContent='Browser did not open yet. Tap Open browser.';return;}
         cbRow.hidden=false;
-        s.status.textContent='Browser opened. Sign in to Zed there, then paste the full address it lands on below and tap Finish.';
+        s.status.textContent=callback
+          ?'Browser opened. Sign in to Zed there — this screen finishes by itself. If the browser cannot load the final page, copy its full address and paste it below.'
+          :'Browser opened. Sign in to Zed there, then paste the full address it lands on below and tap Finish.';
+        if(callback){const mine=callback;mine.wait().then(async(result)=>{if(callback!==mine||finishing)return;callback=null;if(result?.url){cb.value=result.url;await finishZed();}}).catch(()=>{if(callback===mine)callback=null;});}
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    const finish=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
+    async function finishZed(){
+      if(finishing)return;finishing=true;
+      if(callback){callback.cancel();callback=null;}
       try{const u=new URL(cb.value.trim());
         const enc=u.searchParams.get('access_token'),uid=u.searchParams.get('user_id')||'';
         if(!priv||!enc){s.err.textContent='Tap Open browser first, sign in, then paste the full address.';return;}
@@ -35903,7 +35969,9 @@ const OAuthProviders = (() => {
         await bridge.exchangeOAuthCode('https://cloud.zed.dev/oauth/token',JSON.stringify({__provider:p.id,__persist:{access_token:plain,user_id:uid},__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');
         cb.value='';done(p,s);
       }catch(e){s.err.textContent='Could not read that address. Copy the full address after Zed sign-in and try again.';}
-    }},'Finish');
+      finally{finishing=false;}
+    }
+    const finish=h('button',{type:'button',class:'btn btn-default',onclick:()=>finishZed()},'Finish');
     openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start,finish]});
     start.click();
   }
