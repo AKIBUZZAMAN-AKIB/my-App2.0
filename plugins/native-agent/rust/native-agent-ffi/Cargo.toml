@@ -18,7 +18,7 @@ path = "uniffi-bindgen.rs"
 uniffi = { version = "0.28", features = ["tokio", "cli"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util", "net"] }
 libc = "0.2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream", "http2", "gzip"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -34,6 +34,7 @@ walkdir = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tiktoken-rs = "0.12.1"
 sha2 = "0.10"
+flate2 = "1"
 
 [features]
 default = ["libgit2"]

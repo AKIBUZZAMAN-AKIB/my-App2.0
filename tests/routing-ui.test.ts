@@ -91,6 +91,16 @@ describe('auto-routing UI module', () => {
     expect(html).toContain('group:[a-z0-9_-]{1,64}');
     expect(html).toContain("return 'Group: ' + name");
     expect(html).toContain("return 'Pinned: '");
+    // Every OAuth provider is a routable group member with a real label.
+    const api = load();
+    for (const id of ['gemini-cli','antigravity','agy','amazon-q','kiro','claude-code','cline',
+      'clinepass','codebuddy-cn','codex','cursor','devin-cli','devin-desktop','github-copilot',
+      'ghe-copilot','grok-build','kimi-coding','muse-code','openference','qoder','xai-oauth','zed-hosted'])
+      expect(api.ROUTABLE).toContain(id);
+    expect(src).not.toContain('OAuth-only ids have no chat route yet');
+    expect(html).toContain("id: 'antigravity'");
+    expect(html).toContain("id: 'codex'");
+    expect(html).toContain('OAuth sign-in');
     // Live routed chip carries group/algorithm/account/model.
     expect(html).toContain('provider.routing_group');
     expect(html).toContain('__setRoutedModel(label)');

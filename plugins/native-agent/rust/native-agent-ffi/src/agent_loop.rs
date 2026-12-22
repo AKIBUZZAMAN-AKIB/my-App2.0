@@ -83,6 +83,9 @@ struct ProviderRoute {
     /// True when the user pinned this exact account: account fallback must
     /// not silently substitute another account for a pinned route.
     pinned_account: bool,
+    /// OAuth account metadata for executors (GHE host, profile ARN,
+    /// user/org ids, Codex workspace claims).
+    metadata: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4792,9 +4795,10 @@ fn inject_catalog_metadata(
 ) {
     for candidate in candidates {
         let info = &candidate.info;
-        if info.metadata_source == "fallback" {
-            continue;
-        }
+        // Fallback rows are labelled in the UI; their documented
+        // context/tool facts still gate the route correctly instead of
+        // leaving the candidate context-unknown.
+        let _ = info.metadata_source.as_str();
         if let Some(tools) = info.tool_calling {
             runtime
                 .provider_tool_capabilities
@@ -5137,8 +5141,22 @@ fn build_route_candidate_pinned(
         }
         _ => String::new(),
     };
-    let base_url =
+    let metadata = crate::auth::account_metadata(
+        &ctx.config.auth_profiles_path,
+        provider,
+        account_id.as_deref(),
+    );
+    let mut base_url =
         provider_catalog::resolved_base_url(provider, runtime, &ctx.config.workspace_path);
+    // GitHub Enterprise Copilot inference lives on the enterprise host
+    // (or the api endpoint the token exchange reported), not github.com.
+    if provider == "ghe-copilot" {
+        if let Some(api) = metadata.get("copilot_api").filter(|v| v.starts_with("https://")) {
+            base_url = Some(api.trim_end_matches('/').to_string());
+        } else if let Some(host) = metadata.get("ghe_host").filter(|v| !v.trim().is_empty()) {
+            base_url = Some(format!("https://copilot-api.{}", host.trim()));
+        }
+    }
     if protocol != ProviderProtocol::WebLlmChatCompletions && base_url.is_none() {
         return Err(format!(
             "no HTTP base URL configured for provider '{provider}'"
@@ -5158,6 +5176,7 @@ fn build_route_candidate_pinned(
         output_price_per_million_usd: info.and_then(|i| i.output_price_per_million_usd),
         price_source: info.and_then(|i| i.price_source.clone()),
         pinned_account: account_pin.is_some(),
+        metadata,
     })
 }
 
@@ -5170,7 +5189,10 @@ fn resolved_model_id(provider: &str, model: &str) -> Option<String> {
     // selected by a verified virtual free router. Free eligibility is checked
     // against the live catalog before such an ID is persisted or pinned.
     // Custom OpenAI-compatible endpoints commonly use vendor/model ids too.
-    if !matches!(provider, "kilo" | "openrouter" | "custom") && model.contains('/') {
+    if !matches!(provider, "kilo" | "openrouter" | "custom")
+        && !crate::oauth_chat::is_oauth_provider(provider)
+        && model.contains('/')
+    {
         return None;
     }
     Some(model.to_string())
@@ -5413,15 +5435,47 @@ fn create_driver(
     session_key: &str,
 ) -> Result<Box<dyn LlmDriver>, NativeAgentError> {
     let base_url = route.base_url.clone();
+    // Bespoke OAuth wires (Amazon Q/Kiro, Cursor, Devin, Qoder, Zed) run
+    // their own executor with the stored OAuth token.
+    if crate::oauth_chat::is_special_driver(&route.provider) {
+        let endpoint = base_url.ok_or_else(|| NativeAgentError::Agent {
+            msg: format!("No endpoint configured for '{}'", route.provider),
+        })?;
+        return Ok(Box::new(crate::oauth_chat::OAuthSpecialDriver::new(
+            route.provider.clone(),
+            route.api_key.clone(),
+            endpoint,
+            route.identity.clone(),
+            route.metadata.clone(),
+        )));
+    }
+    let oauth_headers = if crate::oauth_chat::is_oauth_provider(&route.provider) {
+        crate::oauth_chat::headers_for(
+            &route.provider,
+            &route.api_key,
+            Some(&route.identity),
+            &route.metadata,
+            Some(&route.model),
+        )
+    } else {
+        Vec::new()
+    };
     let driver: Box<dyn LlmDriver> = match route.protocol {
         ProviderProtocol::AnthropicMessages => {
             let endpoint = base_url;
             // Zen's Anthropic Messages route reads the API key from x-api-key;
             // its OpenAI/Responses routes use Bearer in their own drivers.
-            Box::new(
-                AnthropicDriver::with_bearer_auth(route.api_key.clone(), endpoint, false)
-                    .with_streaming_support(route.streaming_supported),
-            )
+            if route.provider == "claude-code" {
+                Box::new(
+                    AnthropicDriver::with_oauth(route.api_key.clone(), endpoint)
+                        .with_streaming_support(route.streaming_supported),
+                )
+            } else {
+                Box::new(
+                    AnthropicDriver::with_bearer_auth(route.api_key.clone(), endpoint, false)
+                        .with_streaming_support(route.streaming_supported),
+                )
+            }
         }
         ProviderProtocol::OpenAiChatCompletions => {
             if route.provider == "deepseek-web" {
@@ -5438,7 +5492,22 @@ fn create_driver(
                 )));
             }
             let openai_first_party = route.provider == "openai";
-            if openai_first_party {
+            if route.provider == "codebuddy-cn" {
+                // Chat lives under /v2 on the same host as the /v3 catalog;
+                // the gateway rejects non-streaming requests.
+                Box::new(
+                    OpenAiDriver::with_endpoint_options(
+                        route.api_key.clone(),
+                        base_url,
+                        false,
+                        false,
+                        "v2/chat/completions",
+                    )
+                    .with_streaming_support(true)
+                    .with_forced_stream(true)
+                    .with_extra_headers(oauth_headers),
+                )
+            } else if openai_first_party {
                 Box::new(
                     OpenAiDriver::new(route.api_key.clone(), base_url)
                         .with_streaming_support(route.streaming_supported),
@@ -5470,7 +5539,8 @@ fn create_driver(
                         } else {
                             crate::llm_driver::ReasoningDialect::None
                         },
-                    ),
+                    )
+                    .with_extra_headers(oauth_headers),
                 )
             }
         }
@@ -5482,7 +5552,9 @@ fn create_driver(
                 ),
             })?;
             let driver = OpenAiResponsesDriver::new(route.api_key.clone(), endpoint)
-                .with_streaming_support(route.streaming_supported);
+                .with_streaming_support(route.streaming_supported)
+                .with_extra_headers(oauth_headers)
+                .with_codex_backend(route.provider == "codex");
             // OVHcloud's GPT-OSS Responses endpoint rejects the otherwise valid
             // OpenAI field `parallel_tool_calls: false` with HTTP 400. Omitting
             // it preserves compatible sequential tool handling in our loop.
@@ -5496,10 +5568,14 @@ fn create_driver(
             let endpoint = base_url.ok_or_else(|| NativeAgentError::Agent {
                 msg: format!("No Gemini API endpoint configured for '{}'", route.provider),
             })?;
-            Box::new(
-                GeminiDriver::new(route.api_key.clone(), endpoint)
-                    .with_streaming_support(route.streaming_supported),
-            )
+            let driver = GeminiDriver::new(route.api_key.clone(), endpoint)
+                .with_streaming_support(route.streaming_supported)
+                .with_extra_headers(oauth_headers);
+            Box::new(match route.provider.as_str() {
+                "gemini-cli" => driver.with_cloud_code("gemini-cli"),
+                "antigravity" | "agy" => driver.with_cloud_code("antigravity"),
+                _ => driver,
+            })
         }
         ProviderProtocol::WebLlmChatCompletions => Box::new(WebLlmDriver::new(
             callback,

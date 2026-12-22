@@ -405,6 +405,15 @@ impl AnthropicDriver {
         self
     }
 
+    /// Claude Code OAuth: the stored token is an OAuth access token even
+    /// when its prefix is not the usual `sk-ant-oat`, so select the Bearer
+    /// + Claude Code identity path explicitly.
+    pub fn with_oauth(api_key: String, base_url: Option<String>) -> Self {
+        let mut driver = Self::with_bearer_auth(api_key, base_url, true);
+        driver.is_oauth = true;
+        driver
+    }
+
     fn build_request(&self, req: &CompletionRequest, stream: bool) -> reqwest::RequestBuilder {
         let url = if self.base_url.trim_end_matches('/').ends_with("/v1") {
             format!("{}/messages", self.base_url.trim_end_matches('/'))
@@ -709,6 +718,9 @@ pub struct OpenAiDriver {
     streaming_supported: bool,
     replay_reasoning_content: bool,
     reasoning_dialect: ReasoningDialect,
+    extra_headers: Vec<(String, String)>,
+    forced_stream: bool,
+    omit_max_tokens: bool,
 }
 
 /// How an OpenAI-shaped endpoint takes a request for less reasoning
@@ -777,7 +789,29 @@ impl OpenAiDriver {
             } else {
                 ReasoningDialect::None
             },
+            extra_headers: Vec::new(),
+            forced_stream: false,
+            omit_max_tokens: false,
         }
+    }
+
+    /// Provider-required headers beyond Bearer auth (Copilot integration
+    /// id, CodeBuddy fingerprint + X-API-Key, Kimi device identity, ...).
+    pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    /// Some OAuth gateways (CodeBuddy) reject non-streaming requests:
+    /// complete() then aggregates the stream instead of posting stream:false.
+    pub fn with_forced_stream(mut self, forced: bool) -> Self {
+        self.forced_stream = forced;
+        self
+    }
+
+    pub fn with_omit_max_tokens(mut self, omit: bool) -> Self {
+        self.omit_max_tokens = omit;
+        self
     }
 
     /// Some OpenAI-shaped gateways implement only the non-streaming completion
@@ -1040,6 +1074,9 @@ impl OpenAiDriver {
         if !self.api_key.is_empty() {
             builder = builder.header("Authorization", format!("Bearer {}", self.api_key));
         }
+        for (key, value) in &self.extra_headers {
+            builder = builder.header(key, value);
+        }
         let mut body = Self::build_body(
             req,
             stream,
@@ -1047,6 +1084,12 @@ impl OpenAiDriver {
             self.include_stream_usage,
             self.replay_reasoning_content,
         );
+        if self.omit_max_tokens {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("max_tokens");
+                obj.remove("max_completion_tokens");
+            }
+        }
         Self::apply_reasoning_hint(&mut body, req, self.reasoning_dialect);
         builder.json(&body)
     }
@@ -1262,6 +1305,10 @@ struct OpenAiCallAccum {
 #[async_trait]
 impl LlmDriver for OpenAiDriver {
     async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        if self.forced_stream {
+            // Aggregate the forced stream without emitting events.
+            return self.stream(req, &|_| {}).await;
+        }
         let resp = self
             .build_request(req, false)
             .send()
@@ -1478,6 +1525,9 @@ impl OpenAiDriver {
         req: &CompletionRequest,
         on_event: &(dyn Fn(StreamEvent) + Send + Sync),
     ) -> Result<CompletionResponse, LlmError> {
+        if self.forced_stream {
+            return Err(LlmError::Parse(EMPTY_STREAM_ERROR.into()));
+        }
         let response = self.complete(req).await?;
         let text = response.text();
         if response.content.is_empty() && response.tool_calls.is_empty() {

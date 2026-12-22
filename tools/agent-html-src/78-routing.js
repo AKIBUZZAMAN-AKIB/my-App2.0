@@ -22,17 +22,27 @@ const Routing = (() => {
   const algoLabel = (a) => (ALGORITHMS.find(([id]) => id === a) || [a, a])[1];
   const algoHint = (a) => (ALGORITHMS.find(([id]) => id === a) || ['', '', ''])[2];
   // Chat-routable provider ids the engine accepts as group members
-  // (provider_catalog::provider_ids). OAuth-only ids have no chat route yet.
+  // (provider_catalog::provider_ids), including every OAuth provider.
   const ROUTABLE = ['anthropic', 'openai', 'gemini', 'openrouter', 'ovhcloud', 'aihorde', 'llm7',
     'opencode_zen', 'kilo', 'pollinations', 'custom', 'webllm', 'deepseek-web', 'claude-web',
     'kimi-web', 'huggingchat', 'perplexity-web', 'venice-web', 'notion-web', 'gemini-web',
-    'blackbox-web', 't3-web'];
+    'blackbox-web', 't3-web', 'gemini-cli', 'antigravity', 'agy', 'amazon-q', 'kiro',
+    'claude-code', 'cline', 'clinepass', 'codebuddy-cn', 'codex', 'cursor', 'devin-cli',
+    'devin-desktop', 'github-copilot', 'ghe-copilot', 'grok-build', 'kimi-coding',
+    'muse-code', 'openference', 'qoder', 'xai-oauth', 'zed-hosted'];
+  const OAUTH_LABELS = { 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', agy: 'Antigravity CLI',
+    'amazon-q': 'Amazon Q', kiro: 'Kiro AI', 'claude-code': 'Claude Code', cline: 'Cline',
+    clinepass: 'ClinePass', 'codebuddy-cn': 'CodeBuddy CN', codex: 'OpenAI Codex', cursor: 'Cursor',
+    'devin-cli': 'Devin CLI', 'devin-desktop': 'Devin Desktop', 'github-copilot': 'GitHub Copilot',
+    'ghe-copilot': 'GitHub Enterprise Copilot', 'grok-build': 'Grok Build', 'kimi-coding': 'Kimi Code',
+    'muse-code': 'Muse Code', openference: 'Openference', qoder: 'Qoder', 'xai-oauth': 'xAI (Grok)',
+    'zed-hosted': 'Zed Hosted Models' };
   const WEB_IDS = new Set(['deepseek-web', 'claude-web', 'kimi-web', 'huggingchat',
     'perplexity-web', 'venice-web', 'notion-web', 'gemini-web', 'blackbox-web', 't3-web']);
   const WEB_LABELS = { 'deepseek-web': 'DeepSeek Web', 'claude-web': 'Claude Web', 'kimi-web': 'Kimi Web',
     huggingchat: 'HuggingChat', 'perplexity-web': 'Perplexity Web', 'venice-web': 'Venice Web',
     'notion-web': 'Notion AI Web', 'gemini-web': 'Gemini Web', 'blackbox-web': 'Blackbox Web', 't3-web': 't3.chat' };
-  const providerLabel = (id) => WEB_LABELS[id]
+  const providerLabel = (id) => WEB_LABELS[id] || OAUTH_LABELS[id]
     || (typeof AGENT_PROVIDERS !== 'undefined' && AGENT_PROVIDERS.find((p) => p.id === id)
       ? (typeof agentProvider === 'function' ? agentProvider(id).label : id) : id);
 

@@ -24,6 +24,12 @@ describe('unified provider panel', () => {
     expect(src).toContain('getAuthStatus');
     expect(src).toContain('MultiAccounts.open');
     expect(src).toContain('in model picker');
+    // OAuth/Web Cookie rows are in the model picker too, without duplicating
+    // the AGENT_PROVIDERS rows that now carry them into settings/picker.
+    expect(src).toContain('picker: true');
+    expect(src).toContain('if (p.oauth || p.web) continue;');
+    expect(html).toContain("oauth: true");
+    expect(html).toContain("web: true");
   });
 
   it('replaces separate sidebar buttons with one Providers button', () => {

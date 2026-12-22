@@ -356,6 +356,274 @@ const PROVIDERS: &[ProviderSpec] = &[
         tools_supported_by_api: Some(false),
         default_model: Some("claude-fable-5"),
     },
+    // OAuth-connected providers: the sign-in account is the credential and
+    // the chat route is the provider's own client endpoint (generic driver
+    // with OAuth headers, Cloud Code Assist wrapper, or the bespoke
+    // executors in oauth_chat.rs). Protocol is the internal route shape.
+    ProviderSpec {
+        id: "gemini-cli",
+        name: "Gemini CLI (OAuth)",
+        base_url: "https://cloudcode-pa.googleapis.com",
+        default_protocol: ProviderProtocol::GeminiGenerateContent,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("v1internal:fetchAvailableModels"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("gemini-3.8-flash"),
+    },
+    ProviderSpec {
+        id: "antigravity",
+        name: "Antigravity",
+        base_url: "https://daily-cloudcode-pa.googleapis.com",
+        default_protocol: ProviderProtocol::GeminiGenerateContent,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("v1internal:fetchAvailableModels"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("gemini-3.7-flash"),
+    },
+    ProviderSpec {
+        id: "agy",
+        name: "Antigravity CLI",
+        base_url: "https://daily-cloudcode-pa.googleapis.com",
+        default_protocol: ProviderProtocol::GeminiGenerateContent,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("v1internal:fetchAvailableModels"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("gemini-3.7-flash"),
+    },
+    ProviderSpec {
+        id: "amazon-q",
+        name: "Amazon Q",
+        base_url: "https://q.us-east-1.amazonaws.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("ListAvailableModels?origin=AI_EDITOR"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("claude-sonnet-4-5"),
+    },
+    ProviderSpec {
+        id: "kiro",
+        name: "Kiro AI",
+        base_url: "https://q.us-east-1.amazonaws.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("ListAvailableModels?origin=KIRO_CLI"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("claude-sonnet-4-5"),
+    },
+    ProviderSpec {
+        id: "claude-code",
+        name: "Claude Code",
+        base_url: "https://api.anthropic.com",
+        default_protocol: ProviderProtocol::AnthropicMessages,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("v1/models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("claude-sonnet-5-5"),
+    },
+    ProviderSpec {
+        id: "cline",
+        name: "Cline",
+        base_url: "https://api.cline.bot/api/v1",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("ai/cline/models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("anthropic/claude-sonnet-4-6"),
+    },
+    ProviderSpec {
+        id: "clinepass",
+        name: "ClinePass",
+        base_url: "https://api.cline.bot/api/v1",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("ai/cline/models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("cline-pass/claude-sonnet-4-6"),
+    },
+    ProviderSpec {
+        id: "codebuddy-cn",
+        name: "CodeBuddy CN",
+        base_url: "https://copilot.tencent.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("v3/config"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("glm-5.2"),
+    },
+    ProviderSpec {
+        id: "codex",
+        name: "OpenAI Codex",
+        base_url: "https://chatgpt.com/backend-api/codex",
+        default_protocol: ProviderProtocol::OpenAiResponses,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models?client_version=0.144.0"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("gpt-5.5"),
+    },
+    ProviderSpec {
+        id: "cursor",
+        name: "Cursor",
+        base_url: "https://api2.cursor.sh",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(true),
+        default_model: Some("default"),
+    },
+    ProviderSpec {
+        id: "devin-cli",
+        name: "Devin CLI",
+        base_url: "https://server.codeium.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(true),
+        default_model: Some("swe-1-6-fast"),
+    },
+    ProviderSpec {
+        id: "devin-desktop",
+        name: "Devin Desktop",
+        base_url: "https://server.codeium.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(true),
+        default_model: Some("swe-1-6-fast"),
+    },
+    ProviderSpec {
+        id: "github-copilot",
+        name: "GitHub Copilot",
+        base_url: "https://api.githubcopilot.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("claude-sonnet-4-6"),
+    },
+    ProviderSpec {
+        id: "ghe-copilot",
+        name: "GitHub Enterprise Copilot",
+        base_url: "https://api.githubcopilot.com",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("claude-sonnet-4-6"),
+    },
+    ProviderSpec {
+        id: "grok-build",
+        name: "Grok Build",
+        base_url: "https://api.x.ai/v1",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("grok-4.3"),
+    },
+    ProviderSpec {
+        id: "kimi-coding",
+        name: "Kimi Code",
+        base_url: "https://api.kimi.com/coding/v1",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("kimi-k2.7-code"),
+    },
+    ProviderSpec {
+        id: "muse-code",
+        name: "Muse Code",
+        base_url: "https://api.meta.ai/v1",
+        default_protocol: ProviderProtocol::OpenAiResponses,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("muse-spark-1.3"),
+    },
+    ProviderSpec {
+        id: "openference",
+        name: "Openference",
+        base_url: "https://api.openference.com/v1",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("auto"),
+    },
+    ProviderSpec {
+        id: "qoder",
+        name: "Qoder",
+        base_url: "https://api3.qoder.sh",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(true),
+        default_model: Some("qmodel_latest"),
+    },
+    ProviderSpec {
+        id: "xai-oauth",
+        name: "xAI (Grok)",
+        base_url: "https://api.x.ai/v1",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: Some("models"),
+        tools_supported_by_api: Some(true),
+        default_model: Some("grok-4.3"),
+    },
+    ProviderSpec {
+        id: "zed-hosted",
+        name: "Zed Hosted Models",
+        base_url: "https://cloud.zed.dev",
+        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        auth_scheme: AuthScheme::Bearer,
+        chat_requires_auth: true,
+        models_require_auth: true,
+        models_path: None,
+        tools_supported_by_api: Some(true),
+        default_model: Some("claude-sonnet-5-5"),
+    },
 ];
 
 pub fn provider_ids() -> &'static [&'static str] {
@@ -382,6 +650,28 @@ pub fn provider_ids() -> &'static [&'static str] {
         "gemini-web",
         "blackbox-web",
         "t3-web",
+        "gemini-cli",
+        "antigravity",
+        "agy",
+        "amazon-q",
+        "kiro",
+        "claude-code",
+        "cline",
+        "clinepass",
+        "codebuddy-cn",
+        "codex",
+        "cursor",
+        "devin-cli",
+        "devin-desktop",
+        "github-copilot",
+        "ghe-copilot",
+        "grok-build",
+        "kimi-coding",
+        "muse-code",
+        "openference",
+        "qoder",
+        "xai-oauth",
+        "zed-hosted",
     ]
 }
 
@@ -410,6 +700,25 @@ pub fn protocol_supported_for_provider(provider: &str, protocol: ProviderProtoco
                 | ProviderProtocol::GeminiGenerateContent
         ),
         "webllm" => protocol == ProviderProtocol::WebLlmChatCompletions,
+        "gemini-cli" | "antigravity" | "agy" => {
+            protocol == ProviderProtocol::GeminiGenerateContent
+        }
+        "claude-code" => protocol == ProviderProtocol::AnthropicMessages,
+        "codex" => protocol == ProviderProtocol::OpenAiResponses,
+        "github-copilot" | "ghe-copilot" | "grok-build" | "xai-oauth" => matches!(
+            protocol,
+            ProviderProtocol::OpenAiChatCompletions | ProviderProtocol::OpenAiResponses
+        ),
+        "muse-code" | "openference" => matches!(
+            protocol,
+            ProviderProtocol::OpenAiResponses
+                | ProviderProtocol::OpenAiChatCompletions
+                | ProviderProtocol::AnthropicMessages
+        ),
+        "amazon-q" | "kiro" | "cline" | "clinepass" | "codebuddy-cn" | "cursor"
+        | "devin-cli" | "devin-desktop" | "kimi-coding" | "qoder" | "zed-hosted" => {
+            protocol == ProviderProtocol::OpenAiChatCompletions
+        }
         _ => false,
     }
 }
@@ -467,6 +776,32 @@ pub fn protocol_for_model(
         .and_then(|models| models.get(model))
     {
         return Some(*protocol);
+    }
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        let id = model
+            .rsplit('/')
+            .next()
+            .unwrap_or(model)
+            .to_ascii_lowercase();
+        return Some(match provider {
+            "gemini-cli" | "antigravity" | "agy" => ProviderProtocol::GeminiGenerateContent,
+            "claude-code" => ProviderProtocol::AnthropicMessages,
+            "codex" | "muse-code" => ProviderProtocol::OpenAiResponses,
+            // Copilot serves GPT/Grok families on Responses and the rest on
+            // Chat Completions; the live catalog's supported_endpoints
+            // overrides this in parse_model_catalog when present.
+            "github-copilot" | "ghe-copilot"
+                if id.starts_with("gpt-5")
+                    || id.starts_with("gpt-6")
+                    || id.starts_with("grok-")
+                    || id.starts_with("o1")
+                    || id.starts_with("o3")
+                    || id.starts_with("o4") =>
+            {
+                ProviderProtocol::OpenAiResponses
+            }
+            _ => ProviderProtocol::OpenAiChatCompletions,
+        });
     }
     match provider {
         "opencode_zen" => zen_protocol_for_model(model),
@@ -586,6 +921,12 @@ pub fn tool_capability(
         .next()
         .unwrap_or(model)
         .to_ascii_lowercase();
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        // Every OAuth executor carries tools: native function calling where
+        // the wire supports it, the executor tool protocol where it does
+        // not (Cursor/Devin/Qoder/Zed bespoke wires).
+        return (Some(true), "oauth_executor");
+    }
     let documented = match provider {
         "anthropic" => id.starts_with("claude-"),
         "openai" => is_openai_tool_model(&id),
@@ -882,24 +1223,84 @@ fn model_may_train_on_your_prompts(provider: &str, model: &str, entry: &Value) -
         .then_some(false)
 }
 
-fn model_entries(root: &Value) -> Vec<&Value> {
-    if let Some(entries) = root.as_array() {
-        return entries.iter().collect();
-    }
-    for key in ["data", "models"] {
-        if let Some(entries) = root.get(key).and_then(Value::as_array) {
-            return entries.iter().collect();
+fn model_entries(root: &Value) -> Vec<Value> {
+    fn collect(value: &Value, out: &mut Vec<Value>, depth: usize) {
+        if depth > 4 || out.len() > 2048 {
+            return;
+        }
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    if item.is_object() {
+                        out.push(item.clone());
+                    } else if let Some(id) = item.as_str() {
+                        out.push(serde_json::json!({"id": id}));
+                    }
+                }
+            }
+            Value::Object(map) => {
+                for key in [
+                    "data",
+                    "models",
+                    "items",
+                    "result",
+                    "qcode",
+                    "chat",
+                    "app",
+                    "availableModels",
+                    "available_models",
+                ] {
+                    if let Some(child) = map.get(key) {
+                        let before = out.len();
+                        collect(child, out, depth + 1);
+                        if out.len() > before {
+                            return;
+                        }
+                    }
+                }
+                // Map-shaped catalogs (Cloud Code Assist fetchAvailableModels,
+                // Cline): {models: {id: {...}}} — inject the key as the id.
+                for key in ["models", "data"] {
+                    if let Some(entries) = map.get(key).and_then(Value::as_object) {
+                        for (id, entry) in entries {
+                            let mut entry = if entry.is_object() {
+                                entry.clone()
+                            } else {
+                                serde_json::json!({})
+                            };
+                            if entry.get("id").is_none() {
+                                entry["id"] = Value::String(id.clone());
+                            }
+                            out.push(entry);
+                        }
+                        if !out.is_empty() {
+                            return;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    Vec::new()
+    let mut out = Vec::new();
+    collect(root, &mut out, 0);
+    out
 }
 
 fn model_id(entry: &Value) -> Option<String> {
-    let raw = entry
-        .get("id")
-        .or_else(|| entry.get("name"))?
-        .as_str()?
-        .trim();
+    let raw = [
+        "id",
+        "modelId",
+        "model_id",
+        "uid",
+        "slug",
+        "key",
+        "model",
+        "name",
+    ]
+    .iter()
+    .find_map(|key| entry.get(key).and_then(Value::as_str))?
+    .trim();
     if raw.is_empty() {
         return None;
     }
@@ -937,6 +1338,18 @@ fn explicit_tools(entry: &Value) -> Option<bool> {
             }) {
                 return Some(true);
             }
+        }
+    }
+    for pointer in [
+        "/capabilities/supports/tool_calls",
+        "/capabilities/supports/tools",
+        "/supports/tool_calls",
+        "/supportsTools",
+        "/toolCalling",
+        "/tool_calling",
+    ] {
+        if let Some(value) = entry.pointer(pointer).and_then(Value::as_bool) {
+            return Some(value);
         }
     }
     if let Some(parameters) = entry.get("supported_parameters").and_then(Value::as_array) {
@@ -1031,6 +1444,18 @@ fn is_text_model(provider: &str, entry: &Value) -> bool {
             {
                 return false;
             }
+        }
+    }
+    if let Some(kind) = entry
+        .pointer("/capabilities/type")
+        .or_else(|| entry.get("type"))
+        .and_then(Value::as_str)
+    {
+        if matches!(provider, "github-copilot" | "ghe-copilot")
+            && kind != "chat"
+            && kind != "responses"
+        {
+            return false;
         }
     }
     if let Some(category) = entry.get("category").and_then(Value::as_str) {
@@ -1131,6 +1556,19 @@ fn model_context_length(entry: &Value) -> Option<u64> {
         entry.get("max_model_len").and_then(Value::as_u64),
         entry.get("max_context_length").and_then(Value::as_u64),
         entry.get("input_token_limit").and_then(Value::as_u64),
+        entry.get("maxInputTokens").and_then(Value::as_u64),
+        entry
+            .pointer("/tokenLimits/maxInputTokens")
+            .and_then(Value::as_u64),
+        entry
+            .pointer("/capabilities/limits/max_prompt_tokens")
+            .and_then(Value::as_u64),
+        entry
+            .pointer("/limits/max_prompt_tokens")
+            .and_then(Value::as_u64),
+        entry.get("max_context_tokens").and_then(Value::as_u64),
+        entry.get("contextWindow").and_then(Value::as_u64),
+        entry.get("context_length_tokens").and_then(Value::as_u64),
     ]
     .into_iter()
     .flatten()
@@ -1146,6 +1584,17 @@ fn model_max_output_tokens(entry: &Value) -> Option<u64> {
         .or_else(|| entry.get("max_output_tokens").and_then(Value::as_u64))
         .or_else(|| entry.get("outputTokenLimit").and_then(Value::as_u64))
         .or_else(|| entry.get("max_tokens").and_then(Value::as_u64))
+        .or_else(|| {
+            entry
+                .pointer("/capabilities/limits/max_output_tokens")
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| {
+            entry
+                .pointer("/tokenLimits/maxOutputTokens")
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| entry.get("maxOutputTokens").and_then(Value::as_u64))
 }
 
 fn price_number(value: Option<&Value>) -> Option<f64> {
@@ -1214,7 +1663,18 @@ fn catalog_vision(entry: &Value) -> Option<bool> {
             return Some(value);
         }
     }
-    entry.get("vision").and_then(Value::as_bool)
+    for pointer in [
+        "/capabilities/supports/vision",
+        "/supports/vision",
+        "/supportsImages",
+        "/is_vl",
+        "/vision",
+    ] {
+        if let Some(value) = entry.pointer(pointer).and_then(Value::as_bool) {
+            return Some(value);
+        }
+    }
+    None
 }
 
 /// Reasoning/thinking support exactly as the catalog states it.
@@ -1238,7 +1698,29 @@ fn catalog_reasoning(entry: &Value) -> Option<bool> {
             return Some(value);
         }
     }
-    entry.get("reasoning").and_then(Value::as_bool)
+    for pointer in [
+        "/capabilities/supports/reasoning",
+        "/capabilities/supports/thinking",
+        "/supports/reasoning",
+        "/supportsThinking",
+        "/is_reasoning",
+        "/reasoning",
+    ] {
+        if let Some(value) = entry.pointer(pointer).and_then(Value::as_bool) {
+            return Some(value);
+        }
+    }
+    if let Some(tags) = entry.get("tags").and_then(Value::as_array) {
+        if tags.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                Some("reasoning" | "thinking" | "deep-thinking")
+            )
+        }) {
+            return Some(true);
+        }
+    }
+    None
 }
 
 pub fn parse_model_catalog(
@@ -1252,6 +1734,7 @@ pub fn parse_model_catalog(
     };
     let mut result = Vec::new();
     for entry in model_entries(root) {
+        let entry = &entry;
         if !is_text_model(provider, entry) {
             continue;
         }
@@ -1264,7 +1747,25 @@ pub fn parse_model_catalog(
                 let (value, source) = tool_capability(provider, &id, runtime);
                 (value, source.to_string())
             });
-        let protocol = protocol_for_model(provider, &id, runtime);
+        let mut protocol = protocol_for_model(provider, &id, runtime);
+        if let Some(endpoints) = entry
+            .get("supported_endpoints")
+            .or_else(|| entry.get("supportedEndpoints"))
+            .and_then(Value::as_array)
+        {
+            let has = |name: &str| {
+                endpoints
+                    .iter()
+                    .any(|e| e.as_str().is_some_and(|v| v.contains(name)))
+            };
+            if has("responses") && !has("chat/completions") {
+                protocol = Some(ProviderProtocol::OpenAiResponses);
+            } else if has("chat/completions") && !has("responses") {
+                protocol = Some(ProviderProtocol::OpenAiChatCompletions);
+            } else if has("messages") && !has("chat/completions") && !has("responses") {
+                protocol = Some(ProviderProtocol::AnthropicMessages);
+            }
+        }
         let auth_requirement = catalog_auth_requirement(provider, entry)
             .map(|value| (value, "provider_catalog".to_string()))
             .or_else(|| {
@@ -1290,10 +1791,17 @@ pub fn parse_model_catalog(
         let free_price = catalog_free_price(provider, entry);
         let may_train_on_your_prompts = model_may_train_on_your_prompts(provider, &id, entry);
         let name = entry
-            .get("name")
+            .get("display_name")
             .and_then(Value::as_str)
+            .or_else(|| entry.get("displayName").and_then(Value::as_str))
+            .or_else(|| entry.get("modelName").and_then(Value::as_str))
             .or_else(|| entry.get("title").and_then(Value::as_str))
-            .or_else(|| entry.get("display_name").and_then(Value::as_str))
+            .or_else(|| {
+                entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| *name != id)
+            })
             .unwrap_or(&id)
             .to_string();
         let description = entry
@@ -1346,12 +1854,101 @@ pub fn parse_model_catalog(
             metadata_source: "server".to_string(),
         });
     }
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        enrich_oauth_models(provider, &mut result);
+    }
     result.sort_by(|a, b| {
         b.is_default
             .cmp(&a.is_default)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     result
+}
+
+/// Fill capability/context gaps in a live OAuth catalog row from the
+/// provider's documented client models. The row stays `server`-sourced;
+/// only missing fields are filled, price is never invented, and a model
+/// the catalog explicitly marks tool-less keeps that verdict.
+pub fn enrich_oauth_models(provider: &str, models: &mut [ProviderModelInfo]) {
+    for model in models.iter_mut() {
+        let fallback = crate::oauth_chat::fallback_model(provider, &model.id);
+        if model.tool_calling.is_none() {
+            model.tool_calling = Some(true);
+            model.tool_calling_source = "oauth_executor".into();
+        }
+        if model.context_length.is_none() {
+            model.context_length = fallback.map(|m| m.context_length).or(Some(200_000));
+        }
+        if model.vision.is_none() {
+            model.vision = fallback.map(|m| m.vision);
+        }
+        if model.reasoning.is_none() {
+            model.reasoning = Some(fallback.map(|m| m.reasoning).unwrap_or(true));
+        }
+        if model.protocol.is_none() {
+            model.protocol = protocol_for_model(
+                provider,
+                &model.id,
+                &AgentRuntimeConfig::default(),
+            );
+            model.protocol_source = Some("oauth_provider".into());
+        }
+    }
+}
+
+/// Server-sourced rows for catalogs that return bare model ids (Cursor /
+/// Devin protobuf): capability/context come from the documented fallback
+/// table, price stays unknown.
+pub fn oauth_model_rows(
+    provider: &str,
+    ids: &[String],
+    runtime: &AgentRuntimeConfig,
+) -> Vec<ProviderModelInfo> {
+    let spec = provider_spec(provider);
+    let mut rows: Vec<ProviderModelInfo> = ids
+        .iter()
+        .map(|id| {
+            let fallback = crate::oauth_chat::fallback_model(provider, id);
+            ProviderModelInfo {
+                id: id.clone(),
+                name: fallback.map(|m| m.name.to_string()).unwrap_or_else(|| id.clone()),
+                description: None,
+                is_default: runtime
+                    .default_models
+                    .get(provider)
+                    .map(|m| m == id)
+                    .unwrap_or_else(|| {
+                        spec.and_then(|s| s.default_model) == Some(id.as_str())
+                    }),
+                tool_calling: Some(true),
+                tool_calling_source: "oauth_executor".into(),
+                auth_required: Some(true),
+                auth_requirement_source: Some("provider_default".into()),
+                streaming_supported: Some(true),
+                streaming_capability_source: Some("provider_default".into()),
+                is_free: None,
+                free_price_source: None,
+                may_train_on_your_prompts: None,
+                protocol: protocol_for_model(provider, id, runtime),
+                protocol_source: Some("oauth_provider".into()),
+                context_length: Some(fallback.map(|m| m.context_length).unwrap_or(200_000)),
+                max_output_tokens: None,
+                health: None,
+                input_price_per_million_usd: None,
+                output_price_per_million_usd: None,
+                price_source: None,
+                vision: fallback.map(|m| m.vision),
+                reasoning: Some(fallback.map(|m| m.reasoning).unwrap_or(true)),
+                metadata_source: "server".into(),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    rows
 }
 
 fn webllm_models(runtime: &AgentRuntimeConfig) -> Vec<ProviderModelInfo> {
@@ -1633,6 +2230,22 @@ pub async fn list_models(
             msg: format!("No HTTP endpoint is configured for {}", spec.name),
         }
     })?;
+    // Bespoke OAuth catalogs (Cursor/Devin protobuf, Qoder job token, Zed
+    // LLM-token exchange) are fetched by oauth_chat; a failure here is
+    // reported so callers degrade to the labelled fallback list.
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        if let Some(result) = crate::oauth_chat::fetch_catalog(
+            provider,
+            &base,
+            api_key.unwrap_or_default(),
+            &std::collections::HashMap::new(),
+            runtime,
+        )
+        .await
+        {
+            return result;
+        }
+    }
     let url = models_url(provider, &base, spec).ok_or_else(|| NativeAgentError::Agent {
         msg: format!("{} does not expose a remote model catalog", spec.name),
     })?;
@@ -1644,7 +2257,31 @@ pub async fn list_models(
         .map_err(|e| NativeAgentError::Llm {
             msg: format!("Could not create model-catalog client: {e}"),
         })?;
-    let response = apply_auth(client.get(&url), spec, api_key)
+    let is_google_oauth = matches!(provider, "gemini-cli" | "antigravity" | "agy");
+    let request = if is_google_oauth {
+        // Cloud Code Assist model discovery is a POST, not a GET /models.
+        client
+            .post(&url)
+            .header("content-type", "application/json")
+            .json(&serde_json::json!({}))
+    } else {
+        client.get(&url)
+    };
+    let mut request = apply_auth(request, spec, api_key);
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        for (key, value) in crate::oauth_chat::headers_for(
+            provider,
+            api_key.unwrap_or_default(),
+            None,
+            &std::collections::HashMap::new(),
+            None,
+        ) {
+            if key != "content-type" {
+                request = request.header(key, value);
+            }
+        }
+    }
+    let response = request
         .send()
         .await
         .map_err(|_| NativeAgentError::Llm {
@@ -1754,7 +2391,23 @@ pub async fn list_models_cached(
             }
         }
     }
-    let models = list_models(provider, api_key, runtime, workspace_path).await?;
+    let models = match list_models(provider, api_key, runtime, workspace_path).await {
+        Ok(models) => models,
+        Err(error) => {
+            if crate::oauth_chat::is_oauth_provider(provider) {
+                // The labelled fallback context is documented client
+                // metadata; using it keeps a connected OAuth route usable
+                // when its catalog endpoint is unreachable.
+                let fallback = fallback_models(provider, runtime);
+                if fallback.is_empty() {
+                    return Err(error);
+                }
+                fallback
+            } else {
+                return Err(error);
+            }
+        }
+    };
     if let Ok(mut entries) = cache.lock() {
         entries.retain(|_, (fetched_at, _)| fetched_at.elapsed() < MODEL_CATALOG_CACHE_TTL);
         if entries.len() > 64 {
@@ -1778,6 +2431,9 @@ pub fn fallback_models(provider: &str, runtime: &AgentRuntimeConfig) -> Vec<Prov
     }
     if crate::web_cookie_exec::is_executor_ready(provider) {
         return web_cookie_models(provider);
+    }
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        return oauth_fallback_models(provider, runtime);
     }
     let Some(spec) = provider_spec(provider) else {
         return Vec::new();
@@ -1822,6 +2478,54 @@ pub fn fallback_models(provider: &str, runtime: &AgentRuntimeConfig) -> Vec<Prov
         reasoning: None,
         metadata_source: "fallback".to_string(),
     }]
+}
+
+/// Labelled fallback rows for an OAuth provider: the models its own
+/// client exposes, with documented context/capabilities and unknown price.
+fn oauth_fallback_models(
+    provider: &str,
+    runtime: &AgentRuntimeConfig,
+) -> Vec<ProviderModelInfo> {
+    let spec = provider_spec(provider);
+    crate::oauth_chat::fallback_models(provider)
+        .iter()
+        .map(|model| ProviderModelInfo {
+            id: model.id.to_string(),
+            name: model.name.to_string(),
+            description: Some(
+                "Predefined fallback; the provider catalog was not fetched or reported no models."
+                    .into(),
+            ),
+            is_default: runtime
+                .default_models
+                .get(provider)
+                .map(|m| m == model.id)
+                .unwrap_or_else(|| {
+                    spec.and_then(|s| s.default_model) == Some(model.id)
+                }),
+            tool_calling: Some(true),
+            tool_calling_source: "oauth_executor".into(),
+            auth_required: Some(true),
+            auth_requirement_source: Some("provider_default".into()),
+            streaming_supported: Some(true),
+            streaming_capability_source: Some("provider_default".into()),
+            is_free: None,
+            free_price_source: None,
+            may_train_on_your_prompts: None,
+            protocol: protocol_for_model(provider, model.id, runtime),
+            protocol_source: Some("oauth_provider".into()),
+            context_length: explicit_context_window(provider, model.id, runtime)
+                .or(Some(model.context_length)),
+            max_output_tokens: None,
+            health: None,
+            input_price_per_million_usd: None,
+            output_price_per_million_usd: None,
+            price_source: None,
+            vision: Some(model.vision),
+            reasoning: Some(model.reasoning),
+            metadata_source: "fallback".into(),
+        })
+        .collect()
 }
 
 /// Dynamic catalog with honest degradation: server rows when the fetch
@@ -2104,6 +2808,86 @@ mod tests {
         assert_eq!(models[0].id, "gemini-3.8-flash");
         assert_eq!(models[0].context_length, Some(1_048_576));
         assert_eq!(models[0].vision, None);
+    }
+
+    #[test]
+    fn every_oauth_provider_is_a_supported_chat_provider() {
+        let runtime = AgentRuntimeConfig::default();
+        assert_eq!(crate::oauth_chat::OAUTH_PROVIDER_IDS.len(), 22);
+        for provider in crate::oauth_chat::OAUTH_PROVIDER_IDS {
+            let spec = provider_spec(provider)
+                .unwrap_or_else(|| panic!("{provider} has no provider spec"));
+            assert!(provider_ids().contains(provider), "{provider} not in provider_ids");
+            let default = spec.default_model.expect("oauth default model");
+            let protocol = protocol_for_model(provider, default, &runtime)
+                .unwrap_or_else(|| panic!("{provider} has no protocol"));
+            assert!(
+                protocol_supported_for_provider(provider, protocol),
+                "{provider} protocol unsupported"
+            );
+            assert_eq!(
+                tool_capability(provider, default, &runtime).0,
+                Some(true),
+                "{provider} tool capability"
+            );
+            let fallback = fallback_models(provider, &runtime);
+            assert!(!fallback.is_empty(), "{provider} fallback empty");
+            assert!(fallback.iter().all(|m| m.metadata_source == "fallback"));
+            assert!(fallback.iter().all(|m| m.tool_calling == Some(true)
+                && m.context_length.unwrap_or(0) >= 64_000));
+            // At least the default model must pass the Coding group gate
+            // (tools + reasoning + 64k context).
+            let default_row = fallback
+                .iter()
+                .find(|m| m.id == default)
+                .expect("default model in fallback list");
+            assert_eq!(default_row.reasoning, Some(true), "{provider} default reasoning");
+            assert!(fallback
+                .iter()
+                .all(|m| m.input_price_per_million_usd.is_none() && m.is_free.is_none()));
+        }
+        // Antigravity/Codex defaults specifically (the reported bug).
+        assert_eq!(default_model("antigravity"), Some("gemini-3.7-flash"));
+        assert_eq!(default_model("codex"), Some("gpt-5.5"));
+    }
+
+    #[test]
+    fn oauth_catalog_shapes_parse_and_enrich() {
+        let runtime = AgentRuntimeConfig::default();
+        // Cloud Code Assist map shape.
+        let root = serde_json::json!({"models": {
+            "gemini-3.7-flash": {"displayName": "Gemini 3.7 Flash", "maxTokens": 1048576, "supportsImages": true, "supportsThinking": true}
+        }});
+        let models = parse_model_catalog("antigravity", &root, &runtime);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gemini-3.7-flash");
+        assert_eq!(models[0].tool_calling, Some(true));
+        assert_eq!(models[0].vision, Some(true));
+        assert_eq!(models[0].reasoning, Some(true));
+        assert!(models[0].context_length.unwrap_or(0) >= 64_000);
+        // Copilot supported_endpoints selects Responses for GPT rows.
+        let root = serde_json::json!({"data": [
+            {"id": "gpt-5.5", "supported_endpoints": ["/responses"],
+             "capabilities": {"type": "chat", "limits": {"max_prompt_tokens": 272000, "max_output_tokens": 128000},
+                              "supports": {"tool_calls": true, "vision": true}}},
+            {"id": "claude-sonnet-4-6", "supported_endpoints": ["/chat/completions"],
+             "capabilities": {"type": "chat", "supports": {"tool_calls": true}}}
+        ]});
+        let models = parse_model_catalog("github-copilot", &root, &runtime);
+        let gpt = models.iter().find(|m| m.id == "gpt-5.5").unwrap();
+        assert_eq!(gpt.protocol, Some(ProviderProtocol::OpenAiResponses));
+        assert_eq!(gpt.context_length, Some(272_000));
+        let claude = models.iter().find(|m| m.id == "claude-sonnet-4-6").unwrap();
+        assert_eq!(claude.protocol, Some(ProviderProtocol::OpenAiChatCompletions));
+        // Amazon Q modelId/tokenLimits shape.
+        let root = serde_json::json!({"models": [
+            {"modelId": "claude-sonnet-4-5", "modelName": "Claude Sonnet 4.5",
+             "tokenLimits": {"maxInputTokens": 200000, "maxOutputTokens": 64000}}
+        ]});
+        let models = parse_model_catalog("amazon-q", &root, &runtime);
+        assert_eq!(models[0].id, "claude-sonnet-4-5");
+        assert_eq!(models[0].context_length, Some(200_000));
+        assert_eq!(models[0].max_output_tokens, Some(64_000));
     }
 
     #[test]

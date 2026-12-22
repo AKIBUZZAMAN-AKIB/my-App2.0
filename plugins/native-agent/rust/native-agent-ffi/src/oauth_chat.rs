@@ -1,0 +1,2950 @@
+//! Chat/catalog execution for OAuth-connected providers.
+//!
+//! The OAuth sign-in catalog (`oauth_providers.rs`) only proves how an
+//! account is connected. This module is the other half: every connected
+//! OAuth account is also a chat provider. Providers with an
+//! OpenAI/Anthropic/Gemini-shaped wire reuse the generic drivers with the
+//! headers/body adjustments in [`headers_for`] and `agent_loop::create_driver`;
+//! providers with a bespoke wire (Amazon Q/Kiro eventstream, Cursor and
+//! Devin Connect-RPC protobuf, Qoder gateway, Zed hosted completions) are
+//! executed here. Nothing in this module invents a price: subscription
+//! routes report unknown cost unless their own catalog says otherwise.
+
+use crate::auth::AccountIdentity;
+use crate::llm_driver::{
+    emit_buffered_response, map_transport_error, parse_retry_after_ms, read_body_capped,
+    safe_excerpt, CompletionRequest, CompletionResponse, LlmDriver, LlmError, StreamEvent,
+};
+use crate::provider_catalog::ProviderModelInfo;
+use crate::runtime_config::AgentRuntimeConfig;
+use crate::types::{ContentBlock, MessageContent, Role, StopReason, TokenUsage, ToolCall};
+use crate::NativeAgentError;
+use async_trait::async_trait;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Read;
+use std::time::Duration;
+
+pub const OAUTH_PROVIDER_IDS: &[&str] = &[
+    "gemini-cli",
+    "antigravity",
+    "agy",
+    "amazon-q",
+    "kiro",
+    "claude-code",
+    "cline",
+    "clinepass",
+    "codebuddy-cn",
+    "codex",
+    "cursor",
+    "devin-cli",
+    "devin-desktop",
+    "github-copilot",
+    "ghe-copilot",
+    "grok-build",
+    "kimi-coding",
+    "muse-code",
+    "openference",
+    "qoder",
+    "xai-oauth",
+    "zed-hosted",
+];
+
+pub fn is_oauth_provider(provider: &str) -> bool {
+    OAUTH_PROVIDER_IDS.contains(&provider)
+}
+
+/// Providers whose chat wire is bespoke and executed by
+/// [`OAuthSpecialDriver`] instead of a generic protocol driver.
+pub fn is_special_driver(provider: &str) -> bool {
+    matches!(
+        provider,
+        "amazon-q"
+            | "kiro"
+            | "cursor"
+            | "devin-cli"
+            | "devin-desktop"
+            | "qoder"
+            | "zed-hosted"
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FallbackModel {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub context_length: u64,
+    pub vision: bool,
+    pub reasoning: bool,
+}
+
+const fn fm(
+    id: &'static str,
+    name: &'static str,
+    context_length: u64,
+    vision: bool,
+    reasoning: bool,
+) -> FallbackModel {
+    FallbackModel {
+        id,
+        name,
+        context_length,
+        vision,
+        reasoning,
+    }
+}
+
+const GOOGLE_CLI_MODELS: &[FallbackModel] = &[
+    fm("gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, true, true),
+    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
+    fm("gemini-3.1-pro", "Gemini 3.1 Pro", 1_048_576, true, true),
+];
+const ANTIGRAVITY_MODELS: &[FallbackModel] = &[
+    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
+    fm("gemini-3.6-flash", "Gemini 3.6 Flash", 1_048_576, true, true),
+    fm("gemini-3.5-flash", "Gemini 3.5 Flash", 1_048_576, true, true),
+    fm("gemini-3.1-pro", "Gemini 3.1 Pro", 1_048_576, true, true),
+    fm("claude-sonnet-4-6", "Claude Sonnet 4.6", 200_000, true, true),
+    fm("claude-opus-4-6", "Claude Opus 4.6", 200_000, true, true),
+    fm("gpt-oss-120b", "GPT-OSS 120B", 131_072, false, true),
+];
+const AMAZON_MODELS: &[FallbackModel] = &[
+    fm("claude-sonnet-4-5", "Claude Sonnet 4.5", 200_000, true, true),
+    fm("claude-opus-4-5", "Claude Opus 4.5", 200_000, true, true),
+    fm("claude-haiku-4-5", "Claude Haiku 4.5", 200_000, true, true),
+    fm("auto", "Auto", 200_000, true, true),
+];
+const CLAUDE_MODELS: &[FallbackModel] = &[
+    fm("claude-sonnet-5-5", "Claude Sonnet 5.5", 200_000, true, true),
+    fm("claude-opus-5-5", "Claude Opus 5.5", 200_000, true, true),
+    fm("claude-haiku-4-5", "Claude Haiku 4.5", 200_000, true, true),
+];
+const CLINE_MODELS: &[FallbackModel] = &[
+    fm(
+        "anthropic/claude-sonnet-4-6",
+        "Claude Sonnet 4.6",
+        200_000,
+        true,
+        true,
+    ),
+    fm("openai/gpt-5.5", "GPT-5.5", 272_000, true, true),
+    fm(
+        "google/gemini-3.7-flash",
+        "Gemini 3.7 Flash",
+        1_048_576,
+        true,
+        true,
+    ),
+    fm("x-ai/grok-4.3", "Grok 4.3", 256_000, true, true),
+];
+const CLINEPASS_MODELS: &[FallbackModel] = &[
+    fm(
+        "cline-pass/claude-sonnet-4-6",
+        "Claude Sonnet 4.6 (ClinePass)",
+        200_000,
+        true,
+        true,
+    ),
+    fm(
+        "cline-pass/gpt-5.5",
+        "GPT-5.5 (ClinePass)",
+        272_000,
+        true,
+        true,
+    ),
+    fm(
+        "cline-pass/gemini-3.7-flash",
+        "Gemini 3.7 Flash (ClinePass)",
+        1_048_576,
+        true,
+        true,
+    ),
+];
+const CODEBUDDY_MODELS: &[FallbackModel] = &[
+    fm("glm-5.2", "GLM-5.2", 200_000, false, true),
+    fm("kimi-k2.7-code", "Kimi K2.7 Code", 256_000, false, true),
+    fm("minimax-m2.7", "MiniMax M2.7", 200_000, false, true),
+    fm("deepseek-v4-pro", "DeepSeek V4 Pro", 200_000, false, true),
+    fm(
+        "hunyuan-turbos-latest",
+        "Hunyuan TurboS",
+        200_000,
+        false,
+        true,
+    ),
+];
+const CODEX_MODELS: &[FallbackModel] = &[
+    fm("gpt-5.5", "GPT-5.5 (Codex)", 272_000, true, true),
+    fm("gpt-5.4", "GPT-5.4 (Codex)", 272_000, true, true),
+    fm("gpt-5.3-codex", "GPT-5.3 Codex", 272_000, true, true),
+    fm("gpt-5.2-codex", "GPT-5.2 Codex", 272_000, true, true),
+];
+const CURSOR_MODELS: &[FallbackModel] = &[
+    fm("default", "Cursor Auto", 200_000, true, true),
+    fm("claude-sonnet-4-6", "Claude Sonnet 4.6", 200_000, true, true),
+    fm("gpt-5.5", "GPT-5.5", 272_000, true, true),
+    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
+    fm("grok-4.3", "Grok 4.3", 256_000, true, true),
+];
+const DEVIN_MODELS: &[FallbackModel] = &[
+    fm("swe-1-6-fast", "SWE-1.6 Fast", 200_000, false, true),
+    fm(
+        "claude-sonnet-4-6-thinking",
+        "Claude Sonnet 4.6 Thinking",
+        200_000,
+        true,
+        true,
+    ),
+    fm("swe-2-high", "SWE-2 High", 200_000, false, true),
+    fm("gpt-5.5", "GPT-5.5", 272_000, true, true),
+];
+const COPILOT_MODELS: &[FallbackModel] = &[
+    fm("claude-sonnet-4-6", "Claude Sonnet 4.6", 200_000, true, true),
+    fm("gpt-5.5", "GPT-5.5", 272_000, true, true),
+    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
+    fm("grok-4.3", "Grok 4.3", 256_000, true, true),
+];
+const GROK_MODELS: &[FallbackModel] = &[
+    fm("grok-4.3", "Grok 4.3", 256_000, true, true),
+    fm("grok-code-fast-1", "Grok Code Fast 1", 256_000, false, true),
+    fm("grok-4.1-fast", "Grok 4.1 Fast", 256_000, true, true),
+];
+const KIMI_MODELS: &[FallbackModel] = &[
+    fm("kimi-k2.7-code", "Kimi K2.7 Code", 256_000, true, true),
+    fm("kimi-k3", "Kimi K3", 256_000, true, true),
+    fm("kimi-k2.6", "Kimi K2.6", 256_000, true, true),
+];
+const MUSE_MODELS: &[FallbackModel] = &[
+    fm("muse-spark-1.3", "Muse Spark 1.3", 1_048_576, true, true),
+    fm("muse-wonder-1.0", "Muse Wonder 1.0", 1_048_576, true, true),
+];
+const OPENFERENCE_MODELS: &[FallbackModel] = &[
+    fm("auto", "Openference Auto", 200_000, true, true),
+    fm("claude-sonnet-4-6", "Claude Sonnet 4.6", 200_000, true, true),
+    fm("gpt-5.5", "GPT-5.5", 272_000, true, true),
+    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
+];
+const QODER_MODELS: &[FallbackModel] = &[
+    fm("qmodel_latest", "Qwen Max (Qoder)", 200_000, true, true),
+    fm("qfmodel", "Qwen Flash (Qoder)", 200_000, true, true),
+    fm("ultimate", "Qoder Ultimate", 200_000, true, true),
+    fm("performance", "Qoder Performance", 200_000, true, true),
+    fm("efficient", "Qoder Efficient", 200_000, false, true),
+    fm("lite", "Qoder Lite", 128_000, false, false),
+    fm("auto", "Qoder Auto", 200_000, true, true),
+];
+const ZED_MODELS: &[FallbackModel] = &[
+    fm("claude-sonnet-5-5", "Claude Sonnet 5.5", 200_000, true, true),
+    fm("claude-opus-5-5", "Claude Opus 5.5", 200_000, true, true),
+    fm("gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true, true),
+    fm("gemini-4-carbon", "Gemini 4 Carbon", 1_048_576, true, true),
+    fm("grok-4.3", "Grok 4.3", 256_000, true, true),
+];
+
+/// Predefined, labelled fallback rows for an OAuth provider. These are the
+/// models the provider's own client exposes; the live catalog replaces them
+/// whenever it can be fetched.
+pub fn fallback_models(provider: &str) -> &'static [FallbackModel] {
+    match provider {
+        "gemini-cli" => GOOGLE_CLI_MODELS,
+        "antigravity" | "agy" => ANTIGRAVITY_MODELS,
+        "amazon-q" | "kiro" => AMAZON_MODELS,
+        "claude-code" => CLAUDE_MODELS,
+        "cline" => CLINE_MODELS,
+        "clinepass" => CLINEPASS_MODELS,
+        "codebuddy-cn" => CODEBUDDY_MODELS,
+        "codex" => CODEX_MODELS,
+        "cursor" => CURSOR_MODELS,
+        "devin-cli" | "devin-desktop" => DEVIN_MODELS,
+        "github-copilot" | "ghe-copilot" => COPILOT_MODELS,
+        "grok-build" | "xai-oauth" => GROK_MODELS,
+        "kimi-coding" => KIMI_MODELS,
+        "muse-code" => MUSE_MODELS,
+        "openference" => OPENFERENCE_MODELS,
+        "qoder" => QODER_MODELS,
+        "zed-hosted" => ZED_MODELS,
+        _ => &[],
+    }
+}
+
+pub fn fallback_model(provider: &str, model: &str) -> Option<&'static FallbackModel> {
+    fallback_models(provider)
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(model.trim()))
+}
+
+// ── Small encoding helpers ──────────────────────────────────────────────────
+
+const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn b64_decode(raw: &str) -> Option<Vec<u8>> {
+    let mut vals = Vec::new();
+    for ch in raw.trim().trim_end_matches('=').chars() {
+        let v = match ch {
+            'A'..='Z' => ch as u8 - b'A',
+            'a'..='z' => ch as u8 - b'a' + 26,
+            '0'..='9' => ch as u8 - b'0' + 52,
+            '+' | '-' => 62,
+            '/' | '_' => 63,
+            '\n' | '\r' | ' ' | '\t' => continue,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() < 2 {
+            return None;
+        }
+        let mut n: u32 = 0;
+        for i in 0..4 {
+            n = (n << 6) | (*chunk.get(i).unwrap_or(&0) as u32);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+fn hex_lower(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256_hex(text: &str) -> String {
+    hex_lower(&Sha256::digest(text.as_bytes()))
+}
+
+/// Decode a JWT payload (no signature check — the token came from the
+/// provider's own sign-in and is only read for account/workspace claims).
+pub fn jwt_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = b64_decode(payload)?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn claim_string(claims: &Value, pointers: &[&str]) -> Option<String> {
+    pointers.iter().find_map(|p| {
+        claims
+            .pointer(p)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// ChatGPT account/workspace id for Codex backend headers: stored metadata
+/// first, then the id/access token claims.
+pub fn codex_account_id(token: &str, metadata: &HashMap<String, String>) -> Option<String> {
+    for key in ["chatgpt_account_id", "account_id", "workspace_id"] {
+        if let Some(v) = metadata.get(key).filter(|v| !v.trim().is_empty()) {
+            return Some(v.clone());
+        }
+    }
+    let mut candidates = vec![token.to_string()];
+    if let Some(id_token) = metadata.get("id_token") {
+        candidates.push(id_token.clone());
+    }
+    for candidate in candidates {
+        if let Some(claims) = jwt_claims(&candidate) {
+            if let Some(id) = claim_string(
+                &claims,
+                &[
+                    "/https:~1~1api.openai.com~1auth/chatgpt_account_id",
+                    "/chatgpt_account_id",
+                    "/account_id",
+                    "/workspace_id",
+                    "/organization_id",
+                ],
+            ) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+// ── Provider headers ────────────────────────────────────────────────────────
+
+fn device_id(identity: Option<&AccountIdentity>, token: &str) -> String {
+    identity
+        .map(|i| i.device_id.clone())
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| {
+            let hash = sha256_hex(token);
+            format!(
+                "{}-{}-{}-{}-{}",
+                &hash[0..8],
+                &hash[8..12],
+                &hash[12..16],
+                &hash[16..20],
+                &hash[20..32]
+            )
+        })
+}
+
+/// Extra headers an OAuth provider's chat/catalog endpoint requires beyond
+/// `Authorization: Bearer <token>` (which the generic drivers add). The
+/// token itself is only used where the provider wants it in a second header
+/// (CodeBuddy `X-API-Key`, Amazon `x-amz-sso-bearer`).
+pub fn headers_for(
+    provider: &str,
+    token: &str,
+    identity: Option<&AccountIdentity>,
+    metadata: &HashMap<String, String>,
+    model: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut push = |k: &str, v: String| out.push((k.to_string(), v));
+    match provider {
+        "gemini-cli" => {
+            push("user-agent", "google-api-nodejs-client/9.15.1".into());
+            push("x-goog-api-client", "gl-node/22.14.0".into());
+        }
+        "antigravity" | "agy" => {
+            push(
+                "user-agent",
+                "antigravity/1.0.0 (linux; x86_64) google-api-nodejs-client/9.15.1".into(),
+            );
+            push("x-goog-api-client", "gl-node/22.14.0".into());
+        }
+        "amazon-q" | "kiro" => {
+            push("content-type", "application/x-amz-json-1.0".into());
+            push("accept", "application/vnd.amazon.eventstream".into());
+            push(
+                "x-amz-target",
+                "AmazonCodeWhispererStreamingService.GenerateAssistantResponse".into(),
+            );
+            push("x-amz-sso-bearer", token.to_string());
+            push(
+                "x-amzn-codewhisperer-machine-id",
+                device_id(identity, token),
+            );
+            if provider == "kiro" {
+                push("x-amzn-kiro-agent-mode", "spec".into());
+                push(
+                    "user-agent",
+                    "aws-sdk-js/3.0.0 KiroIDE-1.0.0".into(),
+                );
+            } else {
+                push("user-agent", "aws-sdk-js/3.0.0 AmazonQ-1.0.0".into());
+            }
+            if let Some(arn) = metadata
+                .get("profile_arn")
+                .or_else(|| metadata.get("profileArn"))
+                .filter(|v| !v.trim().is_empty())
+            {
+                push("x-amzn-codewhisperer-profile-arn", arn.clone());
+            }
+        }
+        "claude-code" => {
+            push(
+                "anthropic-beta",
+                "claude-code-20250219,oauth-2025-04-20,fine-grained-tool-streaming-2025-05-14"
+                    .into(),
+            );
+            push("anthropic-version", "2023-06-01".into());
+            push("user-agent", "claude-cli/2.1.75".into());
+            push("x-app", "cli".into());
+        }
+        "cline" | "clinepass" => {
+            push("user-agent", "Cline/3.0.0".into());
+            push("x-cline-version", "3.0.0".into());
+            push("http-referer", "https://cline.bot".into());
+            push("x-title", "Cline".into());
+        }
+        "codebuddy-cn" => {
+            push("x-api-key", token.to_string());
+            push("x-no-authorization", "true".into());
+            push("x-no-user-id", "true".into());
+            push("x-product", "SaaS".into());
+            push("x-domain", "copilot.tencent.com".into());
+            push("user-agent", "CLI/2.108.1 CodeBuddy/2.108.1".into());
+            push("origin", "https://www.codebuddy.cn".into());
+            push("referer", "https://www.codebuddy.cn".into());
+            push("x-machine-id", device_id(identity, token));
+        }
+        "codex" => {
+            push("originator", "codex_cli_rs".into());
+            push("user-agent", "codex_cli_rs/0.144.0".into());
+            push("session_id", device_id(identity, token));
+            if let Some(account) = codex_account_id(token, metadata) {
+                push("chatgpt-account-id", account);
+            }
+        }
+        "cursor" => {
+            let session = device_id(identity, token);
+            push("connect-protocol-version", "1".into());
+            push("connect-accept-encoding", "gzip".into());
+            push("user-agent", "connect-es/1.6.1".into());
+            push("x-cursor-client-version", "2.6.22".into());
+            push("x-cursor-client-type", "ide".into());
+            push("x-cursor-client-os", "linux".into());
+            push("x-cursor-client-arch", "x64".into());
+            push("x-cursor-client-device-type", "desktop".into());
+            push("x-cursor-config-version", uuid::Uuid::new_v4().to_string());
+            push(
+                "x-cursor-timezone",
+                identity
+                    .map(|_| "Asia/Dhaka".to_string())
+                    .unwrap_or_else(|| "UTC".into()),
+            );
+            push("x-ghost-mode", "true".into());
+            push("x-session-id", session);
+            push("x-client-key", sha256_hex(token));
+            push("x-cursor-checksum", cursor_checksum(token, identity));
+            let request_id = uuid::Uuid::new_v4().to_string();
+            push("x-amzn-trace-id", format!("Root={request_id}"));
+            push("x-request-id", request_id);
+        }
+        "devin-cli" | "devin-desktop" => {
+            push("connect-protocol-version", "1".into());
+            push("connect-accept-encoding", "gzip".into());
+            push("user-agent", "connect-es/1.6.1".into());
+        }
+        "github-copilot" | "ghe-copilot" => {
+            push("copilot-integration-id", "vscode-chat".into());
+            push("editor-version", "vscode/1.104.0".into());
+            push("editor-plugin-version", "copilot-chat/0.26.7".into());
+            push("user-agent", "GitHubCopilotChat/0.26.7".into());
+            push("openai-intent", "conversation-panel".into());
+            push("x-initiator", "user".into());
+            push("x-request-id", uuid::Uuid::new_v4().to_string());
+            push("x-vscode-user-agent-library-version", "electron-fetch".into());
+        }
+        "grok-build" | "xai-oauth" => {
+            push("user-agent", "grok-cli/1.0.0".into());
+            push("x-grok-client-version", "1.0.0".into());
+        }
+        "kimi-coding" => {
+            push("x-msh-platform", "MyApp".into());
+            push("x-msh-version", "1.0.0".into());
+            push("x-msh-device-name", "MyApp".into());
+            push("x-msh-device-model", "MyApp".into());
+            push("x-msh-os-version", "1".into());
+            push("x-msh-device-id", device_id(identity, token));
+        }
+        "muse-code" => {
+            push("x-api-version", "1.0.0".into());
+            push("user-agent", "muse-code/1.0.0".into());
+        }
+        "openference" => {
+            push("user-agent", "openference-cli/1.0.0".into());
+        }
+        "qoder" => {
+            push("cosy-clienttype", "10".into());
+            push("cosy-version", "1.1.107-hotfix.5".into());
+            push("cosy-machineid", device_id(identity, token));
+            push("cosy-machineos", "linux".into());
+            push("cosy-machinehostname", "myapp".into());
+            push("cosy-paid-confirmed", "true".into());
+            push("user-agent", "Qoder".into());
+            let session = uuid::Uuid::new_v4().to_string();
+            push("x-qoder-session-id", session.clone());
+            push("x-session-id", session);
+            push("x-request-set-id", uuid::Uuid::new_v4().to_string());
+            if let Some(model) = model {
+                push("x-qoder-model", model.to_string());
+                push("x-model-key", model.to_string());
+            }
+        }
+        "zed-hosted" => {
+            push("user-agent", "Zed/1.30.2".into());
+            push("x-zed-version", "1.30.2".into());
+            if let Some(uid) = metadata.get("user_id").filter(|v| !v.trim().is_empty()) {
+                push("x-zed-user-id", uid.clone());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Cursor's checksum: Jyh-ciphered microsecond timestamp followed by the
+/// machine id (and mac machine id) as 64-hex strings. The machine ids are
+/// derived from the account's stable device identity so one account keeps
+/// one fingerprint across requests.
+fn cursor_checksum(token: &str, identity: Option<&AccountIdentity>) -> String {
+    let machine = sha256_hex(&format!("cursor-machine:{}", device_id(identity, token)));
+    let mac = sha256_hex(&format!("cursor-mac:{}", device_id(identity, token)));
+    let micros = chrono::Utc::now().timestamp_micros().max(0) as u64;
+    let mut ts = micros.to_be_bytes().to_vec();
+    // Jyh cipher: rolling XOR with the previous cipher byte.
+    let mut prev: u8 = 165;
+    for byte in ts.iter_mut() {
+        *byte = (*byte ^ prev).wrapping_add(1);
+        prev = *byte;
+    }
+    format!("{}{}/{}", b64_encode(&ts), machine, mac)
+}
+
+// ── HTTP helpers ────────────────────────────────────────────────────────────
+
+fn http_client(http2: bool) -> reqwest::Client {
+    let mut builder = crate::runtime_config::provider_client_builder()
+        .redirect(crate::runtime_config::credential_redirect_policy())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(180));
+    if http2 {
+        builder = builder.http2_prior_knowledge();
+    }
+    builder.build().unwrap_or_else(|_| {
+        crate::runtime_config::provider_client_builder()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn api_error(provider: &str, status: u16, body: &str, retry_after: Option<u64>) -> LlmError {
+    if status == 429 {
+        return LlmError::RateLimited {
+            retry_after_ms: retry_after.unwrap_or(5_000),
+        };
+    }
+    if status == 503 || status == 529 {
+        return LlmError::Overloaded {
+            retry_after_ms: retry_after.unwrap_or(5_000),
+        };
+    }
+    let message = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.pointer("/message"))
+                .or_else(|| v.pointer("/error"))
+                .and_then(|e| {
+                    e.as_str()
+                        .map(str::to_string)
+                        .or_else(|| Some(e.to_string()))
+                })
+        })
+        .unwrap_or_else(|| safe_excerpt(body, 600).to_string());
+    LlmError::Api {
+        status,
+        message: format!("{provider}: {message}"),
+    }
+}
+
+async fn read_bytes_capped(resp: reqwest::Response) -> Result<Vec<u8>, LlmError> {
+    const MAX: usize = 16 * 1024 * 1024;
+    if let Some(len) = resp.content_length() {
+        if len > MAX as u64 {
+            return Err(LlmError::Http(format!(
+                "provider response is {len} bytes, over the {MAX}-byte safety limit"
+            )));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(map_transport_error)?;
+        if buf.len() + chunk.len() > MAX {
+            return Err(LlmError::Http(format!(
+                "provider response exceeded the {MAX}-byte safety limit"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = flate2::read::GzDecoder::new(data);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+// ── Message conversion ──────────────────────────────────────────────────────
+
+fn content_text(content: &MessageContent) -> String {
+    match content {
+        MessageContent::Text(text) => text.clone(),
+        MessageContent::Blocks(blocks) => {
+            let mut out = String::new();
+            for block in blocks {
+                match block {
+                    ContentBlock::Text { text } => out.push_str(text),
+                    ContentBlock::ToolUse { name, input, .. } => {
+                        out.push_str(&format!("\n[tool call {name}: {input}]"));
+                    }
+                    ContentBlock::ToolResult { content, .. } => {
+                        out.push_str(&format!("\n[tool result: {content}]"));
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+    }
+}
+
+fn system_text(req: &CompletionRequest) -> String {
+    let mut system = req.system.clone().unwrap_or_default();
+    for message in req.messages.iter().filter(|m| m.role == Role::System) {
+        let extra = content_text(&message.content);
+        if !extra.is_empty() {
+            if !system.is_empty() {
+                system.push('\n');
+            }
+            system.push_str(&extra);
+        }
+    }
+    system
+}
+
+/// Tool protocol for bespoke wires that cannot carry native tool calls in a
+/// shape we can encode: the model is told the tool list and must answer
+/// with one JSON object when it wants a tool. This is a real executor
+/// capability (the loop runs the calls), labelled as such in the catalog.
+fn tool_protocol_prompt(req: &CompletionRequest) -> String {
+    if req.tools.is_empty() {
+        return String::new();
+    }
+    let tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.input_schema,
+            })
+        })
+        .collect();
+    format!(
+        "\n\nYou can call tools. Available tools (JSON): {}\n\
+         When you need a tool, reply with ONLY one JSON object and no other text: \
+         {{\"tool_calls\":[{{\"name\":\"<tool name>\",\"arguments\":{{<arguments object>}}}}]}}\n\
+         You may include several tool_calls in that object. When you do not need a tool, reply normally.",
+        Value::Array(tools)
+    )
+}
+
+fn parse_tool_protocol(text: &str, req: &CompletionRequest) -> (String, Vec<ToolCall>) {
+    if req.tools.is_empty() {
+        return (text.to_string(), Vec::new());
+    }
+    let trimmed = text.trim();
+    let candidate = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|s| s.trim().trim_end_matches("```").trim())
+        .unwrap_or(trimmed);
+    let Ok(value) = serde_json::from_str::<Value>(candidate) else {
+        return (text.to_string(), Vec::new());
+    };
+    let Some(calls) = value.get("tool_calls").and_then(Value::as_array) else {
+        return (text.to_string(), Vec::new());
+    };
+    let mut out = Vec::new();
+    for call in calls {
+        let Some(name) = call.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if !req.tools.iter().any(|t| t.name == name) {
+            continue;
+        }
+        let arguments = call
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let input = if let Some(encoded) = arguments.as_str() {
+            serde_json::from_str::<Value>(encoded).unwrap_or_else(|_| json!({}))
+        } else if arguments.is_object() {
+            arguments
+        } else {
+            json!({})
+        };
+        out.push(ToolCall {
+            id: format!("oauth-{}", uuid::Uuid::new_v4()),
+            name: name.to_string(),
+            input,
+        });
+    }
+    if out.is_empty() {
+        (text.to_string(), Vec::new())
+    } else {
+        (String::new(), out)
+    }
+}
+
+fn build_response(
+    text: String,
+    calls: Vec<ToolCall>,
+    usage: TokenUsage,
+    model: Option<String>,
+) -> CompletionResponse {
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(ContentBlock::Text { text });
+    }
+    for call in &calls {
+        content.push(ContentBlock::ToolUse {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            input: call.input.clone(),
+            provider_metadata: None,
+        });
+    }
+    CompletionResponse {
+        content,
+        stop_reason: if calls.is_empty() {
+            StopReason::EndTurn
+        } else {
+            StopReason::ToolUse
+        },
+        tool_calls: calls,
+        usage,
+        model,
+    }
+}
+
+fn openai_messages(req: &CompletionRequest, with_tool_protocol: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut system = system_text(req);
+    if with_tool_protocol {
+        system.push_str(&tool_protocol_prompt(req));
+    }
+    if !system.is_empty() {
+        out.push(json!({"role": "system", "content": system}));
+    }
+    for message in &req.messages {
+        if message.role == Role::System {
+            continue;
+        }
+        let role = if message.role == Role::Assistant {
+            "assistant"
+        } else {
+            "user"
+        };
+        match &message.content {
+            MessageContent::Text(text) => {
+                out.push(json!({"role": role, "content": text}));
+            }
+            MessageContent::Blocks(blocks) => {
+                let mut text_parts: Vec<String> = Vec::new();
+                let mut image_parts: Vec<Value> = Vec::new();
+                let mut tool_calls: Vec<Value> = Vec::new();
+                let mut tool_messages: Vec<Value> = Vec::new();
+                for block in blocks {
+                    match block {
+                        ContentBlock::Text { text } => text_parts.push(text.clone()),
+                        ContentBlock::Image { media_type, data } if role == "user" => {
+                            image_parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {"url": format!("data:{media_type};base64,{data}")}
+                            }));
+                        }
+                        ContentBlock::ToolUse { id, name, input, .. } => {
+                            tool_calls.push(json!({
+                                "id": id,
+                                "type": "function",
+                                "function": {"name": name, "arguments": input.to_string()}
+                            }));
+                        }
+                        ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            ..
+                        } => {
+                            tool_messages.push(json!({
+                                "role": "tool",
+                                "tool_call_id": tool_use_id,
+                                "content": content
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                if !image_parts.is_empty() {
+                    out.extend(tool_messages);
+                    let mut content = Vec::new();
+                    if !text_parts.is_empty() {
+                        content.push(json!({"type": "text", "text": text_parts.join("\n\n")}));
+                    }
+                    content.extend(image_parts);
+                    out.push(json!({"role": role, "content": content}));
+                    continue;
+                }
+                if !text_parts.is_empty() || !tool_calls.is_empty() {
+                    let mut msg = serde_json::Map::new();
+                    msg.insert("role".into(), json!(role));
+                    msg.insert(
+                        "content".into(),
+                        if text_parts.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(text_parts.join(""))
+                        },
+                    );
+                    if !tool_calls.is_empty() {
+                        msg.insert("tool_calls".into(), json!(tool_calls));
+                    }
+                    out.push(Value::Object(msg));
+                }
+                out.extend(tool_messages);
+            }
+        }
+    }
+    out
+}
+
+fn usage_from(value: &Value) -> TokenUsage {
+    let input = value
+        .get("input_tokens")
+        .or_else(|| value.get("prompt_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output = value
+        .get("output_tokens")
+        .or_else(|| value.get("completion_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    TokenUsage {
+        input_tokens: input.min(u32::MAX as u64) as u32,
+        output_tokens: output.min(u32::MAX as u64) as u32,
+        total_tokens: value
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(input + output)
+            .min(u32::MAX as u64) as u32,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }
+}
+
+// ── Protobuf (minimal, for Cursor / Devin Connect-RPC) ─────────────────────
+
+fn proto_varint(mut value: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn proto_tag(field: u32, wire: u32, out: &mut Vec<u8>) {
+    proto_varint(((field as u64) << 3) | wire as u64, out);
+}
+
+fn proto_string(field: u32, value: &str, out: &mut Vec<u8>) {
+    proto_tag(field, 2, out);
+    proto_varint(value.len() as u64, out);
+    out.extend_from_slice(value.as_bytes());
+}
+
+fn proto_bytes(field: u32, value: &[u8], out: &mut Vec<u8>) {
+    proto_tag(field, 2, out);
+    proto_varint(value.len() as u64, out);
+    out.extend_from_slice(value);
+}
+
+fn proto_var(field: u32, value: u64, out: &mut Vec<u8>) {
+    proto_tag(field, 0, out);
+    proto_varint(value, out);
+}
+
+fn read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut value: u64 = 0;
+    let mut shift = 0;
+    loop {
+        let byte = *data.get(*pos)?;
+        *pos += 1;
+        value |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift > 63 {
+            return None;
+        }
+    }
+}
+
+/// Every length-delimited field that decodes as printable UTF-8, recursively
+/// (bounded). Connect-RPC responses carry text/model ids in nested messages
+/// whose exact schema shifts between client releases; extracting strings is
+/// the resilient read path, with JSON/tool-protocol parsing on top.
+fn proto_strings(data: &[u8], depth: usize, out: &mut Vec<String>) {
+    if depth > 6 || out.len() > 4096 {
+        return;
+    }
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some(tag) = read_varint(data, &mut pos) else {
+            return;
+        };
+        let wire = tag & 7;
+        match wire {
+            0 => {
+                if read_varint(data, &mut pos).is_none() {
+                    return;
+                }
+            }
+            1 => pos += 8,
+            5 => pos += 4,
+            2 => {
+                let Some(len) = read_varint(data, &mut pos) else {
+                    return;
+                };
+                let len = len as usize;
+                if pos + len > data.len() {
+                    return;
+                }
+                let slice = &data[pos..pos + len];
+                pos += len;
+                if let Ok(text) = std::str::from_utf8(slice) {
+                    if !text.is_empty()
+                        && text
+                            .chars()
+                            .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+                    {
+                        out.push(text.to_string());
+                    }
+                }
+                proto_strings(slice, depth + 1, out);
+            }
+            _ => return,
+        }
+        if pos > data.len() {
+            return;
+        }
+    }
+}
+
+fn connect_wrap(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 5);
+    out.push(0u8);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Split a Connect-RPC stream into (flag, payload) frames, gunzipping
+/// compressed frames. A body that is not framed is returned as one frame.
+fn connect_frames(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut frames = Vec::new();
+    let mut pos = 0usize;
+    while pos + 5 <= data.len() {
+        let flag = data[pos];
+        let len = u32::from_be_bytes([data[pos + 1], data[pos + 2], data[pos + 3], data[pos + 4]])
+            as usize;
+        if pos + 5 + len > data.len() {
+            break;
+        }
+        let payload = &data[pos + 5..pos + 5 + len];
+        let payload = if flag & 1 == 1 {
+            gunzip(payload).unwrap_or_else(|| payload.to_vec())
+        } else {
+            payload.to_vec()
+        };
+        frames.push((flag, payload));
+        pos += 5 + len;
+    }
+    if frames.is_empty() && !data.is_empty() {
+        frames.push((0, data.to_vec()));
+    }
+    frames
+}
+
+fn connect_trailer_error(frames: &[(u8, Vec<u8>)]) -> Option<String> {
+    for (flag, payload) in frames {
+        if flag & 2 == 2 {
+            if let Ok(value) = serde_json::from_slice::<Value>(payload) {
+                if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
+                    return Some(
+                        error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| error.to_string()),
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
+// ── Special driver ──────────────────────────────────────────────────────────
+
+pub struct OAuthSpecialDriver {
+    provider: String,
+    token: String,
+    base_url: String,
+    identity: AccountIdentity,
+    metadata: HashMap<String, String>,
+}
+
+impl OAuthSpecialDriver {
+    pub fn new(
+        provider: String,
+        token: String,
+        base_url: String,
+        identity: AccountIdentity,
+        metadata: HashMap<String, String>,
+    ) -> Self {
+        Self {
+            provider,
+            token,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            identity,
+            metadata,
+        }
+    }
+
+    fn headers(&self, model: Option<&str>) -> Vec<(String, String)> {
+        headers_for(
+            &self.provider,
+            &self.token,
+            Some(&self.identity),
+            &self.metadata,
+            model,
+        )
+    }
+
+    async fn run(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        match self.provider.as_str() {
+            "amazon-q" | "kiro" => self.amazon(req).await,
+            "cursor" => self.cursor(req).await,
+            "devin-cli" | "devin-desktop" => self.devin(req).await,
+            "qoder" => self.qoder(req).await,
+            "zed-hosted" => self.zed(req).await,
+            other => Err(LlmError::Api {
+                status: 400,
+                message: format!("{other} has no bespoke OAuth executor"),
+            }),
+        }
+    }
+
+    // Amazon Q / Kiro: JSON request, AWS eventstream response.
+    async fn amazon(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        let profile_arn = match self
+            .metadata
+            .get("profile_arn")
+            .or_else(|| self.metadata.get("profileArn"))
+            .filter(|v| !v.trim().is_empty())
+            .cloned()
+        {
+            Some(arn) => Some(arn),
+            None => self.amazon_profile_arn().await,
+        };
+        let mut history: Vec<Value> = Vec::new();
+        let mut current: Option<Value> = None;
+        for message in &req.messages {
+            if message.role == Role::System {
+                continue;
+            }
+            if message.role == Role::Assistant {
+                let text = content_text(&message.content);
+                let mut tool_uses = Vec::new();
+                if let MessageContent::Blocks(blocks) = &message.content {
+                    for block in blocks {
+                        if let ContentBlock::ToolUse { id, name, input, .. } = block {
+                            tool_uses.push(json!({
+                                "toolUseId": id,
+                                "name": name,
+                                "input": input
+                            }));
+                        }
+                    }
+                }
+                let mut assistant = json!({"content": text});
+                if !tool_uses.is_empty() {
+                    assistant["toolUses"] = json!(tool_uses);
+                }
+                history.push(json!({"assistantResponseMessage": assistant}));
+            } else {
+                let mut user = json!({
+                    "content": content_text(&message.content),
+                    "modelId": req.model,
+                    "origin": if self.provider == "kiro" { "KIRO_CLI" } else { "AI_EDITOR" }
+                });
+                let mut tool_results = Vec::new();
+                if let MessageContent::Blocks(blocks) = &message.content {
+                    for block in blocks {
+                        if let ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                        } = block
+                        {
+                            tool_results.push(json!({
+                                "toolUseId": tool_use_id,
+                                "content": [{"text": content}],
+                                "status": if *is_error { "error" } else { "success" }
+                            }));
+                        }
+                    }
+                }
+                if !tool_results.is_empty() || !req.tools.is_empty() {
+                    let mut context = serde_json::Map::new();
+                    if !tool_results.is_empty() {
+                        context.insert("toolResults".into(), json!(tool_results));
+                    }
+                    if !req.tools.is_empty() {
+                        context.insert(
+                            "tools".into(),
+                            json!(req
+                                .tools
+                                .iter()
+                                .map(|t| json!({
+                                    "toolSpecification": {
+                                        "name": t.name,
+                                        "description": t.description,
+                                        "inputSchema": {"json": t.input_schema}
+                                    }
+                                }))
+                                .collect::<Vec<_>>()),
+                        );
+                    }
+                    user["userInputMessageContext"] = Value::Object(context);
+                }
+                current = Some(json!({"userInputMessage": user}));
+            }
+        }
+        let current = current.unwrap_or_else(|| {
+            json!({"userInputMessage": {"content": "", "modelId": req.model, "origin": "AI_EDITOR"}})
+        });
+        let mut body = json!({
+            "conversationState": {
+                "chatTriggerType": "MANUAL",
+                "conversationId": device_id(Some(&self.identity), &self.token),
+                "currentMessage": current,
+                "history": history
+            }
+        });
+        let system = system_text(req);
+        if !system.is_empty() {
+            body["systemPrompt"] = json!(system);
+        }
+        if let Some(arn) = &profile_arn {
+            body["profileArn"] = json!(arn);
+        }
+        let client = http_client(false);
+        let mut builder = client
+            .post(format!("{}/generateAssistantResponse", self.base_url))
+            .bearer_auth(&self.token)
+            .header("content-type", "application/x-amz-json-1.0");
+        for (k, v) in self.headers(Some(&req.model)) {
+            if k != "content-type" {
+                builder = builder.header(k, v);
+            }
+        }
+        let resp = builder
+            .json(&body)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let bytes = read_bytes_capped(resp).await?;
+        if status != 200 {
+            return Err(api_error(
+                &self.provider,
+                status,
+                &String::from_utf8_lossy(&bytes),
+                retry_after,
+            ));
+        }
+        parse_amazon_eventstream(&bytes, req)
+    }
+
+    async fn amazon_profile_arn(&self) -> Option<String> {
+        let client = http_client(false);
+        let mut builder = client
+            .get(format!(
+                "{}/ListAvailableProfiles?origin={}",
+                self.base_url,
+                if self.provider == "kiro" {
+                    "KIRO_CLI"
+                } else {
+                    "AI_EDITOR"
+                }
+            ))
+            .bearer_auth(&self.token);
+        for (k, v) in self.headers(None) {
+            if k != "content-type" && k != "x-amz-target" {
+                builder = builder.header(k, v);
+            }
+        }
+        let resp = builder.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body = read_body_capped(resp).await.ok()?;
+        let value: Value = serde_json::from_str(&body).ok()?;
+        find_string_field(&value, &["arn", "profileArn", "profile_arn"])
+    }
+
+    // Cursor: HTTP/2 Connect-RPC protobuf chat.
+    async fn cursor(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        // StreamUnifiedChatWithToolsRequest, encoded with the field layout
+        // the IDE client uses: conversation messages, model, and the full
+        // transcript as a fallback field so the request is meaningful even
+        // where a field number has moved between client releases.
+        let mut payload = Vec::new();
+        let system = format!("{}{}", system_text(req), tool_protocol_prompt(req));
+        if !system.is_empty() {
+            proto_string(1, &system, &mut payload);
+        }
+        for message in &req.messages {
+            if message.role == Role::System {
+                continue;
+            }
+            let mut entry = Vec::new();
+            proto_string(
+                1,
+                if message.role == Role::Assistant {
+                    "assistant"
+                } else {
+                    "user"
+                },
+                &mut entry,
+            );
+            proto_string(2, &content_text(&message.content), &mut entry);
+            proto_bytes(2, &entry, &mut payload);
+        }
+        proto_string(3, &req.model, &mut payload);
+        proto_string(4, &device_id(Some(&self.identity), &self.token), &mut payload);
+        proto_var(5, req.max_tokens as u64, &mut payload);
+        let transcript = Value::Array(openai_messages(req, true)).to_string();
+        proto_string(6, &transcript, &mut payload);
+
+        let client = http_client(true);
+        let mut builder = client
+            .post(format!(
+                "{}/aiserver.v1.ChatService/StreamUnifiedChatWithTools",
+                self.base_url
+            ))
+            .bearer_auth(&self.token)
+            .header("content-type", "application/connect+proto");
+        for (k, v) in self.headers(Some(&req.model)) {
+            builder = builder.header(k, v);
+        }
+        let resp = builder
+            .body(connect_wrap(&payload))
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let bytes = read_bytes_capped(resp).await?;
+        if status != 200 {
+            return Err(api_error(
+                &self.provider,
+                status,
+                &String::from_utf8_lossy(&bytes),
+                retry_after,
+            ));
+        }
+        let frames = connect_frames(&bytes);
+        if let Some(error) = connect_trailer_error(&frames) {
+            return Err(LlmError::Api {
+                status: 400,
+                message: format!("cursor: {error}"),
+            });
+        }
+        let text = extract_proto_text(&frames, &transcript);
+        if text.trim().is_empty() {
+            return Err(LlmError::Parse(
+                "Cursor stream returned no assistant text".into(),
+            ));
+        }
+        let (text, calls) = parse_tool_protocol(&text, req);
+        Ok(build_response(
+            text,
+            calls,
+            TokenUsage::default(),
+            Some(req.model.clone()),
+        ))
+    }
+
+    // Devin / Codeium: Connect-RPC GetChatMessage.
+    async fn devin(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        let session_token = if self.token.starts_with("devin-session-token$") {
+            self.token.clone()
+        } else {
+            format!("devin-session-token${}", self.token)
+        };
+        let payload = devin_request(&session_token, &self.identity, req);
+        let client = http_client(false);
+        let mut builder = client
+            .post(format!(
+                "{}/exa.api_server_pb.ApiServerService/GetChatMessage",
+                self.base_url
+            ))
+            .header(
+                "authorization",
+                format!(
+                    "Basic {}",
+                    b64_encode(format!("{session_token}:{session_token}").as_bytes())
+                ),
+            )
+            .header("content-type", "application/connect+proto");
+        for (k, v) in self.headers(Some(&req.model)) {
+            builder = builder.header(k, v);
+        }
+        let resp = builder
+            .body(connect_wrap(&payload))
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let bytes = read_bytes_capped(resp).await?;
+        if status != 200 {
+            return Err(api_error(
+                &self.provider,
+                status,
+                &String::from_utf8_lossy(&bytes),
+                retry_after,
+            ));
+        }
+        let frames = connect_frames(&bytes);
+        if let Some(error) = connect_trailer_error(&frames) {
+            return Err(LlmError::Api {
+                status: 400,
+                message: format!("devin: {error}"),
+            });
+        }
+        let transcript = Value::Array(openai_messages(req, true)).to_string();
+        let text = extract_proto_text(&frames, &transcript);
+        if text.trim().is_empty() {
+            return Err(LlmError::Parse(
+                "Devin stream returned no assistant text".into(),
+            ));
+        }
+        let (text, calls) = parse_tool_protocol(&text, req);
+        Ok(build_response(
+            text,
+            calls,
+            TokenUsage::default(),
+            Some(req.model.clone()),
+        ))
+    }
+
+    // Qoder: job-token exchange, then the gateway Responses API.
+    async fn qoder(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        let job_token = qoder_job_token(&self.token).await;
+        let body = qoder_responses_body(req);
+        let client = http_client(false);
+        let mut builder = client
+            .post(format!(
+                "{}/qsvr/api/v1/responses?AgentId=agent_common",
+                self.base_url
+            ))
+            .bearer_auth(&job_token)
+            .header("accept", "text/event-stream")
+            .header("content-type", "application/json");
+        for (k, v) in self.headers(Some(&req.model)) {
+            builder = builder.header(k, v);
+        }
+        let resp = builder
+            .json(&body)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let text_body = read_body_capped(resp).await?;
+        if status != 200 {
+            return Err(api_error(&self.provider, status, &text_body, retry_after));
+        }
+        parse_responses_sse(&text_body, req)
+    }
+
+    // Zed hosted: account token -> short-lived LLM token -> /completions
+    // envelope {provider, model, provider_request}, NDJSON response lines.
+    async fn zed(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        let session = zed_session(&self.base_url, &self.token, &self.metadata).await?;
+        let (provider_name, provider_request) = zed_provider_request(req);
+        let body = json!({
+            "provider": provider_name,
+            "model": req.model,
+            "provider_request": provider_request,
+            "thread_id": device_id(Some(&self.identity), &self.token),
+            "prompt_id": uuid::Uuid::new_v4().to_string()
+        });
+        let client = http_client(false);
+        let mut builder = client
+            .post(format!("{}/completions", self.base_url))
+            .bearer_auth(&session.llm_token)
+            .header("content-type", "application/json")
+            .header("accept", "application/x-ndjson");
+        if let Some(uid) = &session.user_id {
+            builder = builder.header("x-zed-user-id", uid);
+        }
+        if let Some(org) = &session.organization_id {
+            builder = builder.header("x-zed-organization-id", org);
+        }
+        for (k, v) in self.headers(Some(&req.model)) {
+            builder = builder.header(k, v);
+        }
+        let resp = builder
+            .json(&body)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let text_body = read_body_capped(resp).await?;
+        if status != 200 {
+            return Err(api_error(&self.provider, status, &text_body, retry_after));
+        }
+        parse_zed_ndjson(&text_body, req)
+    }
+}
+
+#[async_trait]
+impl LlmDriver for OAuthSpecialDriver {
+    async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        self.run(req).await
+    }
+
+    async fn stream(
+        &self,
+        req: &CompletionRequest,
+        on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+    ) -> Result<CompletionResponse, LlmError> {
+        let response = self.run(req).await?;
+        emit_buffered_response(&response, on_event);
+        Ok(response)
+    }
+}
+
+fn find_string_field(value: &Value, keys: &[&str]) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for key in keys {
+                if let Some(text) = map
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(text.to_string());
+                }
+            }
+            map.values().find_map(|v| find_string_field(v, keys))
+        }
+        Value::Array(items) => items.iter().find_map(|v| find_string_field(v, keys)),
+        _ => None,
+    }
+}
+
+/// AWS eventstream: [total_len u32][headers_len u32][prelude_crc u32]
+/// [headers][payload][message_crc u32]. Headers are name/value pairs with
+/// a type byte; string values are type 7.
+fn parse_amazon_eventstream(
+    bytes: &[u8],
+    req: &CompletionRequest,
+) -> Result<CompletionResponse, LlmError> {
+    let mut pos = 0usize;
+    let mut text = String::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut usage = TokenUsage::default();
+    let mut finish: Option<String> = None;
+    while pos + 12 <= bytes.len() {
+        let total = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let headers_len =
+            u32::from_be_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]])
+                as usize;
+        if total < 16 || pos + total > bytes.len() {
+            break;
+        }
+        let frame = &bytes[pos..pos + total];
+        pos += total;
+        let headers_start = 12usize;
+        let headers_end = headers_start.saturating_add(headers_len).min(frame.len());
+        let mut event_type = String::new();
+        let mut hp = headers_start;
+        while hp < headers_end {
+            let name_len = frame[hp] as usize;
+            hp += 1;
+            if hp + name_len > headers_end {
+                break;
+            }
+            let name = String::from_utf8_lossy(&frame[hp..hp + name_len]).to_string();
+            hp += name_len;
+            if hp >= headers_end {
+                break;
+            }
+            let value_type = frame[hp];
+            hp += 1;
+            match value_type {
+                0 | 1 => {}
+                2 => hp += 1,
+                3 => hp += 2,
+                4 => hp += 4,
+                5 => hp += 8,
+                6 | 7 => {
+                    if hp + 2 > headers_end {
+                        break;
+                    }
+                    let value_len =
+                        u16::from_be_bytes([frame[hp], frame[hp + 1]]) as usize;
+                    hp += 2;
+                    if hp + value_len > headers_end {
+                        break;
+                    }
+                    if name == ":event-type" {
+                        event_type =
+                            String::from_utf8_lossy(&frame[hp..hp + value_len]).to_string();
+                    }
+                    hp += value_len;
+                }
+                8 => hp += 8,
+                9 => hp += 16,
+                _ => break,
+            }
+        }
+        let payload_end = frame.len().saturating_sub(4);
+        if headers_end > payload_end {
+            continue;
+        }
+        let payload = &frame[headers_end..payload_end];
+        let Ok(value) = serde_json::from_slice::<Value>(payload) else {
+            continue;
+        };
+        match event_type.as_str() {
+            "assistantResponseEvent" => {
+                if let Some(piece) = value.get("content").and_then(Value::as_str) {
+                    text.push_str(piece);
+                }
+            }
+            "toolUseEvent" => {
+                let name = value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if !name.is_empty() {
+                    let input = value
+                        .get("input")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let input = if let Some(encoded) = input.as_str() {
+                        serde_json::from_str::<Value>(encoded).unwrap_or_else(|_| json!({}))
+                    } else if input.is_object() {
+                        input
+                    } else {
+                        json!({})
+                    };
+                    calls.push(ToolCall {
+                        id: value
+                            .get("toolUseId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("amazon-{}", uuid::Uuid::new_v4())),
+                        name,
+                        input,
+                    });
+                }
+            }
+            "metadataEvent" => {
+                if let Some(reason) = value
+                    .pointer("/stopReason")
+                    .or_else(|| value.pointer("/finishReason"))
+                    .and_then(Value::as_str)
+                {
+                    finish = Some(reason.to_string());
+                }
+            }
+            "meteringEvent" => {
+                if let Some(u) = value.get("usage") {
+                    usage = usage_from(u);
+                }
+            }
+            _ => {
+                if let Some(piece) = value
+                    .pointer("/assistantResponseEvent/content")
+                    .and_then(Value::as_str)
+                {
+                    text.push_str(piece);
+                }
+            }
+        }
+    }
+    if text.is_empty() && calls.is_empty() {
+        // Some gateways answer plain JSON instead of eventstream.
+        if let Ok(value) = serde_json::from_str::<Value>(&String::from_utf8_lossy(bytes)) {
+            if let Some(piece) = find_string_field(&value, &["content", "text", "message"]) {
+                text = piece;
+            }
+        }
+    }
+    if text.is_empty() && calls.is_empty() {
+        return Err(LlmError::Parse(
+            "Amazon Q/Kiro stream returned no assistant text or tool call".into(),
+        ));
+    }
+    let (text, protocol_calls) = if calls.is_empty() {
+        parse_tool_protocol(&text, req)
+    } else {
+        (text, Vec::new())
+    };
+    calls.extend(protocol_calls);
+    let mut response = build_response(text, calls, usage, Some(req.model.clone()));
+    if matches!(finish.as_deref(), Some("MAX_TOKENS")) && response.tool_calls.is_empty() {
+        response.stop_reason = StopReason::MaxTokens;
+    }
+    Ok(response)
+}
+
+/// Pick the assistant text out of Connect-RPC protobuf frames: the longest
+/// plausible text string that is not part of the request transcript, with
+/// cumulative-snapshot de-duplication.
+fn extract_proto_text(frames: &[(u8, Vec<u8>)], transcript: &str) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    for (flag, payload) in frames {
+        if flag & 2 == 2 {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_slice::<Value>(payload) {
+            collect_json_text(&value, &mut pieces);
+            continue;
+        }
+        let mut strings = Vec::new();
+        proto_strings(payload, 0, &mut strings);
+        for s in strings {
+            let trimmed = s.trim();
+            if trimmed.len() < 2 {
+                continue;
+            }
+            if transcript.contains(trimmed) {
+                continue;
+            }
+            // Skip ids, model names, and other short metadata tokens when a
+            // longer candidate exists; keep them only as a last resort.
+            pieces.push(s);
+        }
+    }
+    // Cumulative snapshots: keep the longest piece that contains the others.
+    if let Some(longest) = pieces.iter().max_by_key(|p| p.len()).cloned() {
+        let contained = pieces
+            .iter()
+            .filter(|p| p.len() > 24)
+            .all(|p| longest.contains(p.trim()));
+        if contained && longest.len() > 24 {
+            return longest;
+        }
+    }
+    let mut out = String::new();
+    for piece in pieces {
+        if piece.len() <= 24 && out.len() > 24 {
+            continue;
+        }
+        if out.ends_with(&piece) || out.contains(&piece) {
+            continue;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+fn collect_json_text(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                if matches!(
+                    key.as_str(),
+                    "text" | "content" | "delta" | "message" | "output_text"
+                ) {
+                    if let Some(text) = v.as_str() {
+                        if !text.is_empty() {
+                            out.push(text.to_string());
+                        }
+                        continue;
+                    }
+                }
+                collect_json_text(v, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_json_text(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn devin_metadata(session_token: &str, identity: &AccountIdentity) -> Vec<u8> {
+    let mut metadata = Vec::new();
+    proto_string(1, "devin", &mut metadata); // ide name
+    proto_string(2, "1.0.0", &mut metadata); // ide version
+    proto_string(3, session_token, &mut metadata); // api_key
+    proto_string(4, "en", &mut metadata); // locale
+    proto_string(5, "linux", &mut metadata); // os
+    proto_string(7, "1.0.0", &mut metadata); // extension version
+    proto_string(
+        10,
+        &device_id(Some(identity), session_token),
+        &mut metadata,
+    ); // session id
+    // Field 31: 732-hex device fingerprint the client always sends.
+    let seed = format!(
+        "devin-fingerprint:{}:{}",
+        device_id(Some(identity), session_token),
+        session_token
+    );
+    let mut fingerprint = String::new();
+    let mut counter = 0u32;
+    while fingerprint.len() < 732 {
+        fingerprint.push_str(&sha256_hex(&format!("{seed}:{counter}")));
+        counter += 1;
+    }
+    fingerprint.truncate(732);
+    proto_string(31, &fingerprint, &mut metadata);
+    metadata
+}
+
+fn devin_request(
+    session_token: &str,
+    identity: &AccountIdentity,
+    req: &CompletionRequest,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    proto_bytes(1, &devin_metadata(session_token, identity), &mut payload);
+    let system = format!("{}{}", system_text(req), tool_protocol_prompt(req));
+    if !system.is_empty() {
+        proto_string(2, &system, &mut payload);
+    }
+    for message in &req.messages {
+        if message.role == Role::System {
+            continue;
+        }
+        let mut prompt = Vec::new();
+        // ChatMessagePrompt: source enum (1=user, 2=assistant), prompt text.
+        proto_var(
+            1,
+            if message.role == Role::Assistant { 2 } else { 1 },
+            &mut prompt,
+        );
+        proto_string(2, &content_text(&message.content), &mut prompt);
+        proto_bytes(3, &prompt, &mut payload);
+    }
+    proto_var(7, 1, &mut payload); // request_type
+    let mut config = Vec::new();
+    proto_var(1, req.max_tokens as u64, &mut config);
+    proto_bytes(8, &config, &mut payload);
+    for tool in &req.tools {
+        let mut entry = Vec::new();
+        proto_string(1, &tool.name, &mut entry);
+        proto_string(2, &tool.description, &mut entry);
+        proto_string(3, &tool.input_schema.to_string(), &mut entry);
+        proto_bytes(10, &entry, &mut payload);
+    }
+    let cascade = device_id(Some(identity), session_token);
+    let mut context = Vec::new();
+    proto_string(1, &cascade, &mut context);
+    proto_var(3, 4, &mut context);
+    proto_var(4, 14, &mut context);
+    proto_bytes(15, &context, &mut payload);
+    proto_string(16, &cascade, &mut payload);
+    proto_var(20, 1, &mut payload); // client_flag
+    proto_string(21, &req.model, &mut payload); // chat_model_uid
+    payload
+}
+
+async fn qoder_job_token(token: &str) -> String {
+    if token.starts_with("jt-") {
+        return token.to_string();
+    }
+    let client = http_client(false);
+    for url in [
+        "https://openapi.qoder.sh/api/v1/jobToken/exchange",
+        "https://api3.qoder.sh/api/v1/jobToken/exchange",
+    ] {
+        let resp = client
+            .post(url)
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .header("user-agent", "Go-http-client/2.0")
+            .json(&json!({}))
+            .send()
+            .await;
+        if let Ok(resp) = resp {
+            if resp.status().is_success() {
+                if let Ok(body) = read_body_capped(resp).await {
+                    if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                        if let Some(job) = find_string_field(
+                            &value,
+                            &["jobToken", "job_token", "token", "access_token", "accessToken"],
+                        ) {
+                            return job;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    token.to_string()
+}
+
+fn qoder_responses_body(req: &CompletionRequest) -> Value {
+    let mut input = Vec::new();
+    for message in &req.messages {
+        if message.role == Role::System {
+            continue;
+        }
+        let role = if message.role == Role::Assistant {
+            "assistant"
+        } else {
+            "user"
+        };
+        match &message.content {
+            MessageContent::Text(text) => {
+                input.push(json!({
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": if role == "assistant" { "output_text" } else { "input_text" }, "text": text}]
+                }));
+            }
+            MessageContent::Blocks(blocks) => {
+                let mut text_parts = Vec::new();
+                let mut image_parts = Vec::new();
+                for block in blocks {
+                    match block {
+                        ContentBlock::Text { text } => text_parts.push(text.clone()),
+                        ContentBlock::Image { media_type, data } if role == "user" => {
+                            image_parts.push(json!({
+                                "type": "input_image",
+                                "image_url": format!("data:{media_type};base64,{data}")
+                            }));
+                        }
+                        ContentBlock::ToolUse {
+                            id,
+                            name,
+                            input: tool_input,
+                            ..
+                        } => {
+                            input.push(json!({
+                                "type": "function_call",
+                                "call_id": id,
+                                "name": name,
+                                "arguments": tool_input.to_string()
+                            }));
+                        }
+                        ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            ..
+                        } => {
+                            input.push(json!({
+                                "type": "function_call_output",
+                                "call_id": tool_use_id,
+                                "output": content
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                if !text_parts.is_empty() || !image_parts.is_empty() {
+                    let mut content = Vec::new();
+                    if !text_parts.is_empty() {
+                        content.push(json!({
+                            "type": if role == "assistant" { "output_text" } else { "input_text" },
+                            "text": text_parts.join("")
+                        }));
+                    }
+                    content.extend(image_parts);
+                    input.push(json!({"type": "message", "role": role, "content": content}));
+                }
+            }
+        }
+    }
+    let mut body = json!({
+        "model": req.model,
+        "input": input,
+        "stream": true,
+        "store": false,
+        "max_output_tokens": req.max_tokens,
+        "metadata": {"session_type": "qcode"}
+    });
+    let system = system_text(req);
+    if !system.is_empty() {
+        body["instructions"] = json!(system);
+    }
+    if !req.tools.is_empty() {
+        body["tools"] = json!(req
+            .tools
+            .iter()
+            .map(|t| json!({
+                "type": "function",
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.input_schema
+            }))
+            .collect::<Vec<_>>());
+        body["tool_choice"] = json!("auto");
+        body["parallel_tool_calls"] = json!(false);
+    }
+    body
+}
+
+fn parse_responses_sse(body: &str, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+    let mut text = String::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut usage = TokenUsage::default();
+    let mut final_text = String::new();
+    for line in body.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        // Qoder legacy frames wrap the chunk: {"statusCodeValue":200,"body":"..."}
+        let event = match event.get("body") {
+            Some(Value::String(inner)) => {
+                serde_json::from_str::<Value>(inner).unwrap_or(event.clone())
+            }
+            Some(inner) if inner.is_object() => inner.clone(),
+            _ => event,
+        };
+        match event.get("type").and_then(Value::as_str).unwrap_or("") {
+            "response.output_text.delta" => {
+                if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                    text.push_str(delta);
+                }
+            }
+            "response.output_item.done" => {
+                if let Some(item) = event.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        if let Some(call) = responses_tool_call(item) {
+                            calls.push(call);
+                        }
+                    }
+                }
+            }
+            "response.completed" => {
+                if let Some(response) = event.get("response") {
+                    if let Some(u) = response.get("usage") {
+                        usage = usage_from(u);
+                    }
+                    if let Some(output) = response.get("output").and_then(Value::as_array) {
+                        for item in output {
+                            match item.get("type").and_then(Value::as_str) {
+                                Some("message") => {
+                                    if let Some(parts) =
+                                        item.get("content").and_then(Value::as_array)
+                                    {
+                                        for part in parts {
+                                            if let Some(piece) =
+                                                part.get("text").and_then(Value::as_str)
+                                            {
+                                                final_text.push_str(piece);
+                                            }
+                                        }
+                                    }
+                                }
+                                Some("function_call") => {
+                                    if let Some(call) = responses_tool_call(item) {
+                                        if !calls.iter().any(|c| c.id == call.id) {
+                                            calls.push(call);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            "response.failed" | "error" => {
+                let message = event
+                    .pointer("/response/error/message")
+                    .or_else(|| event.pointer("/error/message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Qoder stream failed");
+                return Err(LlmError::Api {
+                    status: 400,
+                    message: format!("qoder: {message}"),
+                });
+            }
+            _ => {
+                // OpenAI chat-chunk shape inside legacy frames.
+                if let Some(choices) = event.get("choices").and_then(Value::as_array) {
+                    for choice in choices {
+                        if let Some(piece) = choice
+                            .pointer("/delta/content")
+                            .or_else(|| choice.pointer("/message/content"))
+                            .and_then(Value::as_str)
+                        {
+                            text.push_str(piece);
+                        }
+                        if let Some(tool_calls) = choice
+                            .pointer("/delta/tool_calls")
+                            .or_else(|| choice.pointer("/message/tool_calls"))
+                            .and_then(Value::as_array)
+                        {
+                            for call in tool_calls {
+                                if let Some(parsed) = openai_tool_call(call) {
+                                    calls.push(parsed);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(u) = event.get("usage") {
+                    usage = usage_from(u);
+                }
+            }
+        }
+    }
+    if text.is_empty() {
+        text = final_text;
+    }
+    if text.is_empty() && calls.is_empty() {
+        return Err(LlmError::Parse(
+            "Qoder stream returned no assistant text or tool call".into(),
+        ));
+    }
+    let (text, protocol_calls) = if calls.is_empty() {
+        parse_tool_protocol(&text, req)
+    } else {
+        (text, Vec::new())
+    };
+    calls.extend(protocol_calls);
+    Ok(build_response(
+        text,
+        calls,
+        usage,
+        Some(req.model.clone()),
+    ))
+}
+
+fn responses_tool_call(item: &Value) -> Option<ToolCall> {
+    let name = item.get("name").and_then(Value::as_str)?.to_string();
+    let raw = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let input = if let Some(encoded) = raw.as_str() {
+        serde_json::from_str::<Value>(encoded).ok()?
+    } else if raw.is_object() {
+        raw
+    } else {
+        return None;
+    };
+    Some(ToolCall {
+        id: item
+            .get("call_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("oauth-{}", uuid::Uuid::new_v4())),
+        name,
+        input,
+    })
+}
+
+fn openai_tool_call(call: &Value) -> Option<ToolCall> {
+    let function = call.get("function")?;
+    let name = function.get("name").and_then(Value::as_str)?.to_string();
+    let raw = function
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let input = if let Some(encoded) = raw.as_str() {
+        serde_json::from_str::<Value>(encoded).ok()?
+    } else if raw.is_object() {
+        raw
+    } else {
+        return None;
+    };
+    Some(ToolCall {
+        id: call
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("oauth-{}", uuid::Uuid::new_v4())),
+        name,
+        input,
+    })
+}
+
+pub struct ZedSession {
+    pub llm_token: String,
+    pub user_id: Option<String>,
+    pub organization_id: Option<String>,
+}
+
+/// Exchange the Zed account token for a short-lived hosted-model token.
+/// The organization is discovered from `/client/users/me` when it was not
+/// stored at sign-in.
+pub async fn zed_session(
+    base_url: &str,
+    token: &str,
+    metadata: &HashMap<String, String>,
+) -> Result<ZedSession, LlmError> {
+    let base = base_url.trim_end_matches('/');
+    let client = http_client(false);
+    let mut user_id = metadata
+        .get("user_id")
+        .filter(|v| !v.trim().is_empty())
+        .cloned();
+    let mut organization_id = metadata
+        .get("organization_id")
+        .filter(|v| !v.trim().is_empty())
+        .cloned();
+    if user_id.is_none() || organization_id.is_none() {
+        let mut builder = client
+            .get(format!("{base}/client/users/me"))
+            .bearer_auth(token)
+            .header("accept", "application/json");
+        if let Some(uid) = &user_id {
+            builder = builder.header("x-zed-user-id", uid);
+        }
+        if let Ok(resp) = builder.send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = read_body_capped(resp).await {
+                    if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                        if user_id.is_none() {
+                            user_id = find_string_field(&value, &["user_id", "id"]);
+                        }
+                        if organization_id.is_none() {
+                            organization_id = zed_organization_id(&value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut body = json!({});
+    if let Some(org) = &organization_id {
+        body["organization_id"] = json!(org);
+    }
+    let mut builder = client
+        .post(format!("{base}/client/llm_tokens"))
+        .bearer_auth(token)
+        .header("content-type", "application/json");
+    if let Some(uid) = &user_id {
+        builder = builder.header("x-zed-user-id", uid);
+    }
+    let resp = builder
+        .json(&body)
+        .send()
+        .await
+        .map_err(map_transport_error)?;
+    let status = resp.status().as_u16();
+    let retry_after = parse_retry_after_ms(resp.headers());
+    let text_body = read_body_capped(resp).await?;
+    if status != 200 {
+        return Err(api_error("zed-hosted", status, &text_body, retry_after));
+    }
+    let value: Value = serde_json::from_str(&text_body).map_err(|e| {
+        LlmError::Parse(format!("Zed LLM token response is not JSON: {e}"))
+    })?;
+    let llm_token = find_string_field(
+        &value,
+        &["token", "llm_token", "access_token", "accessToken"],
+    )
+    .ok_or_else(|| LlmError::Parse("Zed LLM token response carried no token".into()))?;
+    Ok(ZedSession {
+        llm_token,
+        user_id,
+        organization_id,
+    })
+}
+
+fn zed_organization_id(value: &Value) -> Option<String> {
+    // Prefer an organization whose plan can call hosted models.
+    let orgs = value
+        .pointer("/organizations")
+        .or_else(|| value.pointer("/user/organizations"))
+        .and_then(Value::as_array)?;
+    let mut fallback = None;
+    for org in orgs {
+        let id = org
+            .get("id")
+            .or_else(|| org.get("organization_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let plan = org
+            .pointer("/plan/name")
+            .or_else(|| org.get("plan"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if id.is_some() && fallback.is_none() {
+            fallback = id.clone();
+        }
+        if id.is_some() && !plan.is_empty() && plan != "free" {
+            return id;
+        }
+    }
+    fallback
+}
+
+fn zed_provider_request(req: &CompletionRequest) -> (&'static str, Value) {
+    let model = req.model.to_ascii_lowercase();
+    if model.starts_with("claude-") {
+        // Anthropic Messages shape.
+        let mut messages = Vec::new();
+        for message in &req.messages {
+            if message.role == Role::System {
+                continue;
+            }
+            let role = if message.role == Role::Assistant {
+                "assistant"
+            } else {
+                "user"
+            };
+            let mut blocks: Vec<Value> = Vec::new();
+            match &message.content {
+                MessageContent::Text(text) => {
+                    blocks.push(json!({"type": "text", "text": text}));
+                }
+                MessageContent::Blocks(items) => {
+                    for block in items {
+                        match block {
+                            ContentBlock::Text { text } => {
+                                blocks.push(json!({"type": "text", "text": text}));
+                            }
+                            ContentBlock::Image { media_type, data } if role == "user" => {
+                                blocks.push(json!({
+                                    "type": "image",
+                                    "source": {"type": "base64", "media_type": media_type, "data": data}
+                                }));
+                            }
+                            ContentBlock::ToolUse { id, name, input, .. } => {
+                                blocks.push(json!({
+                                    "type": "tool_use", "id": id, "name": name, "input": input
+                                }));
+                            }
+                            ContentBlock::ToolResult {
+                                tool_use_id,
+                                content,
+                                is_error,
+                            } => {
+                                blocks.push(json!({
+                                    "type": "tool_result",
+                                    "tool_use_id": tool_use_id,
+                                    "content": content,
+                                    "is_error": is_error
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if !blocks.is_empty() {
+                messages.push(json!({"role": role, "content": blocks}));
+            }
+        }
+        let mut body = json!({
+            "model": req.model,
+            "max_tokens": req.max_tokens,
+            "messages": messages
+        });
+        let system = system_text(req);
+        if !system.is_empty() {
+            body["system"] = json!(system);
+        }
+        if !req.tools.is_empty() {
+            body["tools"] = json!(req
+                .tools
+                .iter()
+                .map(|t| json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.input_schema
+                }))
+                .collect::<Vec<_>>());
+        }
+        ("anthropic", body)
+    } else if model.starts_with("gemini-") {
+        let mut contents = Vec::new();
+        for message in &req.messages {
+            if message.role == Role::System {
+                continue;
+            }
+            let role = if message.role == Role::Assistant {
+                "model"
+            } else {
+                "user"
+            };
+            contents.push(json!({
+                "role": role,
+                "parts": [{"text": content_text(&message.content)}]
+            }));
+        }
+        let mut body = json!({
+            "model": format!("models/{}", req.model),
+            "contents": contents,
+            "generationConfig": {"maxOutputTokens": req.max_tokens}
+        });
+        let system = format!("{}{}", system_text(req), tool_protocol_prompt(req));
+        if !system.is_empty() {
+            body["systemInstruction"] = json!({"parts": [{"text": system}]});
+        }
+        ("google", body)
+    } else if model.starts_with("grok-") {
+        let mut body = json!({
+            "model": req.model,
+            "messages": openai_messages(req, false),
+            "max_completion_tokens": req.max_tokens,
+            "stream": true
+        });
+        if !req.tools.is_empty() {
+            body["tools"] = json!(req
+                .tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema
+                    }
+                }))
+                .collect::<Vec<_>>());
+            body["tool_choice"] = json!("auto");
+        }
+        ("x_ai", body)
+    } else {
+        // OpenAI Responses shape.
+        let mut body = qoder_responses_body(req);
+        body.as_object_mut().map(|obj| obj.remove("metadata"));
+        ("open_ai", body)
+    }
+}
+
+fn parse_zed_ndjson(body: &str, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+    let mut text = String::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut usage = TokenUsage::default();
+    for line in body.lines() {
+        let line = line.trim().trim_start_matches("data:").trim();
+        if line.is_empty() || line == "[DONE]" {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        // Lines may wrap the provider chunk.
+        let event = event
+            .get("provider_response")
+            .or_else(|| event.get("response"))
+            .or_else(|| event.get("data"))
+            .cloned()
+            .unwrap_or(event);
+        match event.get("type").and_then(Value::as_str).unwrap_or("") {
+            "content_block_delta" => {
+                if let Some(piece) = event.pointer("/delta/text").and_then(Value::as_str) {
+                    text.push_str(piece);
+                }
+            }
+            "content_block_start" => {
+                if let Some(block) = event.get("content_block") {
+                    if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                        if let Some(name) = block.get("name").and_then(Value::as_str) {
+                            calls.push(ToolCall {
+                                id: block
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| {
+                                        format!("zed-{}", uuid::Uuid::new_v4())
+                                    }),
+                                name: name.to_string(),
+                                input: block
+                                    .get("input")
+                                    .cloned()
+                                    .filter(Value::is_object)
+                                    .unwrap_or_else(|| json!({})),
+                            });
+                        }
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(u) = event.get("usage") {
+                    usage = usage_from(u);
+                }
+            }
+            "response.output_text.delta" => {
+                if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                    text.push_str(delta);
+                }
+            }
+            "response.output_item.done" => {
+                if let Some(item) = event.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        if let Some(call) = responses_tool_call(item) {
+                            calls.push(call);
+                        }
+                    }
+                }
+            }
+            "error" => {
+                let message = event
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Zed hosted stream failed");
+                return Err(LlmError::Api {
+                    status: 400,
+                    message: format!("zed-hosted: {message}"),
+                });
+            }
+            _ => {
+                if let Some(choices) = event.get("choices").and_then(Value::as_array) {
+                    for choice in choices {
+                        if let Some(piece) = choice
+                            .pointer("/delta/content")
+                            .or_else(|| choice.pointer("/message/content"))
+                            .and_then(Value::as_str)
+                        {
+                            text.push_str(piece);
+                        }
+                        if let Some(tool_calls) = choice
+                            .pointer("/delta/tool_calls")
+                            .or_else(|| choice.pointer("/message/tool_calls"))
+                            .and_then(Value::as_array)
+                        {
+                            for call in tool_calls {
+                                if let Some(parsed) = openai_tool_call(call) {
+                                    calls.push(parsed);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(candidates) = event.get("candidates").and_then(Value::as_array) {
+                    for candidate in candidates {
+                        if let Some(parts) =
+                            candidate.pointer("/content/parts").and_then(Value::as_array)
+                        {
+                            for part in parts {
+                                if let Some(piece) = part.get("text").and_then(Value::as_str) {
+                                    text.push_str(piece);
+                                }
+                                if let Some(call) = part.get("functionCall") {
+                                    if let Some(name) =
+                                        call.get("name").and_then(Value::as_str)
+                                    {
+                                        calls.push(ToolCall {
+                                            id: format!("zed-{}", uuid::Uuid::new_v4()),
+                                            name: name.to_string(),
+                                            input: call
+                                                .get("args")
+                                                .cloned()
+                                                .filter(Value::is_object)
+                                                .unwrap_or_else(|| json!({})),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(u) = event.get("usage") {
+                    usage = usage_from(u);
+                }
+            }
+        }
+    }
+    if text.is_empty() && calls.is_empty() {
+        return Err(LlmError::Parse(
+            "Zed hosted stream returned no assistant text or tool call".into(),
+        ));
+    }
+    let (text, protocol_calls) = if calls.is_empty() {
+        parse_tool_protocol(&text, req)
+    } else {
+        (text, Vec::new())
+    };
+    calls.extend(protocol_calls);
+    Ok(build_response(
+        text,
+        calls,
+        usage,
+        Some(req.model.clone()),
+    ))
+}
+
+// ── Dynamic catalogs for bespoke wires ─────────────────────────────────────
+
+/// Fetch a live catalog for providers whose catalog is not a plain JSON GET.
+/// `None` means the generic catalog path in `provider_catalog` applies.
+pub async fn fetch_catalog(
+    provider: &str,
+    base_url: &str,
+    token: &str,
+    metadata: &HashMap<String, String>,
+    runtime: &AgentRuntimeConfig,
+) -> Option<Result<Vec<ProviderModelInfo>, NativeAgentError>> {
+    match provider {
+        "cursor" => Some(cursor_catalog(base_url, token, runtime).await),
+        "devin-cli" | "devin-desktop" => Some(devin_catalog(base_url, token, runtime).await),
+        "qoder" => Some(qoder_catalog(base_url, token, runtime).await),
+        "zed-hosted" => Some(zed_catalog(base_url, token, metadata, runtime).await),
+        _ => None,
+    }
+}
+
+fn catalog_error(provider: &str, status: u16, body: &str) -> NativeAgentError {
+    NativeAgentError::Llm {
+        msg: format!(
+            "{provider} model catalog returned HTTP {status}: {}",
+            safe_excerpt(body, 240)
+        ),
+    }
+}
+
+fn looks_like_model_id(text: &str) -> bool {
+    let text = text.trim();
+    (3..=120).contains(&text.len())
+        && !text.contains(char::is_whitespace)
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+        && text.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+async fn cursor_catalog(
+    base_url: &str,
+    token: &str,
+    runtime: &AgentRuntimeConfig,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    let client = http_client(true);
+    let mut builder = client
+        .post(format!(
+            "{}/aiserver.v1.AiService/AvailableModels",
+            base_url.trim_end_matches('/')
+        ))
+        .bearer_auth(token)
+        .header("content-type", "application/proto");
+    for (k, v) in headers_for("cursor", token, None, &HashMap::new(), None) {
+        builder = builder.header(k, v);
+    }
+    let resp = builder
+        .body(Vec::<u8>::new())
+        .send()
+        .await
+        .map_err(|_| NativeAgentError::Llm {
+            msg: "Cursor model catalog request failed (network or timeout)".into(),
+        })?;
+    let status = resp.status().as_u16();
+    let bytes = read_bytes_capped(resp).await.map_err(|e| NativeAgentError::Llm {
+        msg: e.to_string(),
+    })?;
+    if status != 200 {
+        return Err(catalog_error(
+            "cursor",
+            status,
+            &String::from_utf8_lossy(&bytes),
+        ));
+    }
+    let mut strings = Vec::new();
+    for (_, payload) in connect_frames(&bytes) {
+        proto_strings(&payload, 0, &mut strings);
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for s in strings {
+        let s = s.trim().to_string();
+        if looks_like_model_id(&s) && !ids.contains(&s) {
+            ids.push(s);
+        }
+    }
+    if ids.is_empty() {
+        return Err(NativeAgentError::Llm {
+            msg: "Cursor catalog returned no model ids".into(),
+        });
+    }
+    Ok(crate::provider_catalog::oauth_model_rows(
+        "cursor", &ids, runtime,
+    ))
+}
+
+async fn devin_catalog(
+    base_url: &str,
+    token: &str,
+    runtime: &AgentRuntimeConfig,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    let session_token = if token.starts_with("devin-session-token$") {
+        token.to_string()
+    } else {
+        format!("devin-session-token${token}")
+    };
+    let identity = AccountIdentity::default();
+    let mut payload = Vec::new();
+    proto_bytes(1, &devin_metadata(&session_token, &identity), &mut payload);
+    proto_string(2, "windsurf", &mut payload);
+    let client = http_client(false);
+    let mut builder = client
+        .post(format!(
+            "{}/exa.api_server_pb.ApiServerService/GetCliModelConfigs",
+            base_url.trim_end_matches('/')
+        ))
+        .header(
+            "authorization",
+            format!(
+                "Basic {}",
+                b64_encode(format!("{session_token}:{session_token}").as_bytes())
+            ),
+        )
+        .header("content-type", "application/connect+proto");
+    for (k, v) in headers_for("devin-cli", token, None, &HashMap::new(), None) {
+        builder = builder.header(k, v);
+    }
+    let resp = builder
+        .body(connect_wrap(&payload))
+        .send()
+        .await
+        .map_err(|_| NativeAgentError::Llm {
+            msg: "Devin model catalog request failed (network or timeout)".into(),
+        })?;
+    let status = resp.status().as_u16();
+    let bytes = read_bytes_capped(resp).await.map_err(|e| NativeAgentError::Llm {
+        msg: e.to_string(),
+    })?;
+    if status != 200 {
+        return Err(catalog_error(
+            "devin",
+            status,
+            &String::from_utf8_lossy(&bytes),
+        ));
+    }
+    let frames = connect_frames(&bytes);
+    if let Some(error) = connect_trailer_error(&frames) {
+        return Err(NativeAgentError::Llm {
+            msg: format!("Devin model catalog failed: {error}"),
+        });
+    }
+    let mut strings = Vec::new();
+    for (_, payload) in &frames {
+        proto_strings(payload, 0, &mut strings);
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for s in strings {
+        let s = s.trim().to_string();
+        if looks_like_model_id(&s)
+            && (s.contains('-') || s.contains('/'))
+            && !ids.contains(&s)
+        {
+            ids.push(s);
+        }
+    }
+    if ids.is_empty() {
+        return Err(NativeAgentError::Llm {
+            msg: "Devin catalog returned no model ids".into(),
+        });
+    }
+    Ok(crate::provider_catalog::oauth_model_rows(
+        "devin-cli", &ids, runtime,
+    ))
+}
+
+async fn qoder_catalog(
+    base_url: &str,
+    token: &str,
+    runtime: &AgentRuntimeConfig,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    let job_token = qoder_job_token(token).await;
+    let client = http_client(false);
+    let mut last_error = String::new();
+    for path in [
+        "/qsvr/api/v3/model/list?categories=qcode",
+        "/qsvr/api/v3/model/list",
+        "/algo/api/v2/model/list?Encode=1",
+    ] {
+        let mut builder = client
+            .get(format!("{}{path}", base_url.trim_end_matches('/')))
+            .bearer_auth(&job_token)
+            .header("accept", "application/json");
+        for (k, v) in headers_for("qoder", &job_token, None, &HashMap::new(), None) {
+            builder = builder.header(k, v);
+        }
+        let resp = match builder.send().await {
+            Ok(resp) => resp,
+            Err(_) => continue,
+        };
+        let status = resp.status().as_u16();
+        let body = match read_body_capped(resp).await {
+            Ok(body) => body,
+            Err(_) => continue,
+        };
+        if status != 200 {
+            last_error = format!("HTTP {status}: {}", safe_excerpt(&body, 200));
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&body) else {
+            last_error = "catalog was not JSON".into();
+            continue;
+        };
+        let models = crate::provider_catalog::parse_model_catalog("qoder", &value, runtime);
+        if !models.is_empty() {
+            return Ok(models);
+        }
+        last_error = "catalog carried no models".into();
+    }
+    Err(NativeAgentError::Llm {
+        msg: format!("Qoder model catalog failed ({last_error})"),
+    })
+}
+
+async fn zed_catalog(
+    base_url: &str,
+    token: &str,
+    metadata: &HashMap<String, String>,
+    runtime: &AgentRuntimeConfig,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    let session = zed_session(base_url, token, metadata)
+        .await
+        .map_err(|e| NativeAgentError::Llm {
+            msg: e.to_string(),
+        })?;
+    let client = http_client(false);
+    let mut builder = client
+        .get(format!("{}/models", base_url.trim_end_matches('/')))
+        .bearer_auth(&session.llm_token)
+        .header("accept", "application/json");
+    if let Some(uid) = &session.user_id {
+        builder = builder.header("x-zed-user-id", uid);
+    }
+    if let Some(org) = &session.organization_id {
+        builder = builder.header("x-zed-organization-id", org);
+    }
+    for (k, v) in headers_for("zed-hosted", token, None, metadata, None) {
+        builder = builder.header(k, v);
+    }
+    let resp = builder.send().await.map_err(|_| NativeAgentError::Llm {
+        msg: "Zed model catalog request failed (network or timeout)".into(),
+    })?;
+    let status = resp.status().as_u16();
+    let body = read_body_capped(resp).await.map_err(|e| NativeAgentError::Llm {
+        msg: e.to_string(),
+    })?;
+    if status != 200 {
+        return Err(catalog_error("zed-hosted", status, &body));
+    }
+    let value: Value = serde_json::from_str(&body).map_err(|e| NativeAgentError::Llm {
+        msg: format!("Zed model catalog JSON is invalid: {e}"),
+    })?;
+    let models = crate::provider_catalog::parse_model_catalog("zed-hosted", &value, runtime);
+    if models.is_empty() {
+        return Err(NativeAgentError::Llm {
+            msg: "Zed catalog returned no models".into(),
+        });
+    }
+    Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_oauth_provider_has_fallback_models() {
+        assert_eq!(OAUTH_PROVIDER_IDS.len(), 22);
+        for provider in OAUTH_PROVIDER_IDS {
+            assert!(
+                !fallback_models(provider).is_empty(),
+                "{provider} has no fallback models"
+            );
+            for model in fallback_models(provider) {
+                assert!(model.context_length >= 64_000, "{provider}/{}", model.id);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_account_id_reads_jwt_claims() {
+        let payload = b64_encode(
+            json!({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-123"}})
+                .to_string()
+                .as_bytes(),
+        )
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_string();
+        let token = format!("header.{payload}.sig");
+        assert_eq!(
+            codex_account_id(&token, &HashMap::new()).as_deref(),
+            Some("acct-123")
+        );
+    }
+
+    #[test]
+    fn tool_protocol_parses_only_known_tools() {
+        let req = CompletionRequest {
+            model: "m".into(),
+            messages: vec![],
+            tools: vec![crate::types::ToolDefinition {
+                name: "read_file".into(),
+                description: "read".into(),
+                input_schema: json!({"type": "object"}),
+                webview_only: false,
+                approval_policy: None,
+            }],
+            max_tokens: 100,
+            temperature: 0.0,
+            system: None,
+            minimal_reasoning: false,
+        };
+        let (text, calls) = parse_tool_protocol(
+            "{\"tool_calls\":[{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}},{\"name\":\"nope\",\"arguments\":{}}]}",
+            &req,
+        );
+        assert!(text.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].input["path"], "a");
+        let (text, calls) = parse_tool_protocol("hello", &req);
+        assert_eq!(text, "hello");
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn connect_frames_round_trip_and_trailer_error() {
+        let frames = connect_frames(&connect_wrap(b"hello"));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].1, b"hello");
+        let trailer = connect_wrap(br#"{"error":{"message":"nope"}}"#);
+        let mut flagged = trailer.clone();
+        flagged[0] = 2;
+        assert_eq!(
+            connect_trailer_error(&connect_frames(&flagged)).as_deref(),
+            Some("nope")
+        );
+    }
+}

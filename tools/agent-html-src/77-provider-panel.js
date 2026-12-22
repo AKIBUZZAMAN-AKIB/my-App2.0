@@ -27,15 +27,16 @@ const ProviderPanel = (() => {
     const out = [];
     const api = (typeof AGENT_PROVIDERS !== 'undefined' ? AGENT_PROVIDERS : []);
     for (const p of api) {
+      if (p.oauth || p.web) continue;
       const method = p.id === 'auto' ? 'Free' : p.id === 'custom' ? 'Custom' : p.local ? 'On device' : 'API key';
       out.push({ id: p.id, name: p.label, method, brand: brandOf(p.id, p.label), kind: 'api', picker: true });
     }
     // DeepSeek has no built-in API-key slot; its API key goes through Custom.
     out.push({ id: 'custom', name: 'DeepSeek API key (via Custom provider)', method: 'API key / Custom', brand: 'DeepSeek', kind: 'api', picker: true, alias: true });
     for (const p of (window.__oauthProviders?.LIST || []))
-      out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name), kind: 'oauth', ref: p, note: p.note });
+      out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name), kind: 'oauth', ref: p, note: p.note, picker: true });
     for (const p of (window.__webCookieProviders?.LIST || []))
-      out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name), kind: 'cookie', ref: p, note: p.note });
+      out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name), kind: 'cookie', ref: p, note: p.note, picker: true });
     return out;
   }
   function connect(e) {

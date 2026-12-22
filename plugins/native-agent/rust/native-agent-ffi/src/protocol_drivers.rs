@@ -191,6 +191,8 @@ pub struct OpenAiResponsesDriver {
     // Some OpenAI-compatible Responses gateways reject this field outright.
     // Keep sequential calls where supported, but omit it for those gateways.
     parallel_tool_calls_supported: bool,
+    extra_headers: Vec<(String, String)>,
+    codex_backend: bool,
 }
 
 impl OpenAiResponsesDriver {
@@ -201,7 +203,21 @@ impl OpenAiResponsesDriver {
             client: client(),
             streaming_supported: true,
             parallel_tool_calls_supported: true,
+            extra_headers: Vec::new(),
+            codex_backend: false,
         }
+    }
+
+    pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    /// ChatGPT Codex backend: stream-only, no max_output_tokens/store/
+    /// temperature, instructions always present.
+    pub fn with_codex_backend(mut self, enabled: bool) -> Self {
+        self.codex_backend = enabled;
+        self
     }
 
     pub fn with_streaming_support(mut self, supported: bool) -> Self {
@@ -326,8 +342,23 @@ impl OpenAiResponsesDriver {
             body["tools"] = json!(tools);
             body["tool_choice"] = json!("auto");
         }
-        if !crate::llm_driver::OpenAiDriver::is_reasoning_model(&req.model) {
+        if !self.codex_backend
+            && !crate::llm_driver::OpenAiDriver::is_reasoning_model(&req.model)
+        {
             body["temperature"] = json!(req.temperature);
+        }
+        if self.codex_backend {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("max_output_tokens");
+                obj.remove("store");
+                obj.remove("temperature");
+            }
+            body["stream"] = json!(true);
+            if instructions.is_empty() {
+                body["instructions"] =
+                    json!("You are Codex, a coding agent. Follow the user's instructions and use tools when needed.");
+            }
+            body["reasoning"] = json!({"effort": if req.minimal_reasoning { "low" } else { "medium" }});
         }
         // Responses API `reasoning.effort` (OpenAI; gpt-oss on OVHcloud takes
         // low/medium/high). Sent only to reasoning models.
@@ -347,6 +378,9 @@ impl OpenAiResponsesDriver {
             .header("content-type", "application/json");
         if !self.api_key.is_empty() {
             builder = builder.bearer_auth(&self.api_key);
+        }
+        for (key, value) in &self.extra_headers {
+            builder = builder.header(key, value);
         }
         builder.json(&self.build_body(req, stream))
     }
@@ -731,6 +765,9 @@ impl ResponsesStreamAccum {
 #[async_trait]
 impl LlmDriver for OpenAiResponsesDriver {
     async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        if self.codex_backend {
+            return self.stream(req, &|_| {}).await;
+        }
         let response = self
             .request(req, false)
             .send()
@@ -756,7 +793,7 @@ impl LlmDriver for OpenAiResponsesDriver {
         req: &CompletionRequest,
         on_event: &(dyn Fn(StreamEvent) + Send + Sync),
     ) -> Result<CompletionResponse, LlmError> {
-        if !self.streaming_supported {
+        if !self.streaming_supported && !self.codex_backend {
             let response = self.complete(req).await?;
             emit_buffered_response(&response, on_event);
             return Ok(response);
@@ -787,6 +824,11 @@ pub struct GeminiDriver {
     base_url: String,
     client: reqwest::Client,
     streaming_supported: bool,
+    /// Cloud Code Assist (Gemini CLI / Antigravity OAuth): Bearer token,
+    /// project discovery, v1internal envelope instead of x-goog-api-key.
+    cloud_code: Option<String>,
+    extra_headers: Vec<(String, String)>,
+    project: std::sync::Mutex<Option<String>>,
 }
 
 impl GeminiDriver {
@@ -796,12 +838,114 @@ impl GeminiDriver {
             base_url,
             client: client(),
             streaming_supported: true,
+            cloud_code: None,
+            extra_headers: Vec::new(),
+            project: std::sync::Mutex::new(None),
         }
     }
 
     pub fn with_streaming_support(mut self, supported: bool) -> Self {
         self.streaming_supported = supported;
         self
+    }
+
+    /// `user_agent_name` is "gemini-cli" or "antigravity" (envelope field).
+    pub fn with_cloud_code(mut self, user_agent_name: &str) -> Self {
+        self.cloud_code = Some(user_agent_name.to_string());
+        self
+    }
+
+    pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    async fn cloud_project(&self) -> Option<String> {
+        if let Ok(guard) = self.project.lock() {
+            if let Some(project) = guard.clone() {
+                return Some(project);
+            }
+        }
+        let mut builder = self
+            .client
+            .post(endpoint(&self.base_url, "v1internal:loadCodeAssist"))
+            .bearer_auth(&self.api_key)
+            .header("content-type", "application/json")
+            .json(&json!({
+                "metadata": {
+                    "ideType": "IDE_UNSPECIFIED",
+                    "platform": "PLATFORM_UNSPECIFIED",
+                    "pluginType": "GEMINI"
+                }
+            }));
+        for (key, value) in &self.extra_headers {
+            builder = builder.header(key, value);
+        }
+        let resp = builder.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body = crate::llm_driver::read_body_capped(resp).await.ok()?;
+        let value: Value = serde_json::from_str(&body).ok()?;
+        let project = value
+            .get("cloudaicompanionProject")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("project").and_then(Value::as_str))
+            .map(str::to_string)
+            .filter(|p| !p.trim().is_empty());
+        if let (Some(project), Ok(mut guard)) = (&project, self.project.lock()) {
+            *guard = Some(project.clone());
+        }
+        project
+    }
+
+    async fn cloud_request(
+        &self,
+        req: &CompletionRequest,
+        stream: bool,
+    ) -> reqwest::RequestBuilder {
+        let project = self.cloud_project().await;
+        let method = if stream {
+            "v1internal:streamGenerateContent?alt=sse"
+        } else {
+            "v1internal:generateContent"
+        };
+        let mut envelope = json!({
+            "model": req.model,
+            "requestId": format!("agent-{}", uuid::Uuid::new_v4()),
+            "userAgent": self.cloud_code.clone().unwrap_or_else(|| "gemini-cli".into()),
+            "requestType": "agent",
+            "request": Self::build_body(req)
+        });
+        if let Some(project) = project {
+            envelope["project"] = json!(project);
+        }
+        if let Some(session) = envelope
+            .get_mut("request")
+            .and_then(Value::as_object_mut)
+        {
+            session.insert(
+                "sessionId".into(),
+                json!(uuid::Uuid::new_v4().to_string()),
+            );
+        }
+        let mut builder = self
+            .client
+            .post(endpoint(&self.base_url, method))
+            .bearer_auth(&self.api_key)
+            .header("content-type", "application/json")
+            .header(
+                "accept",
+                if stream {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                },
+            );
+        for (key, value) in &self.extra_headers {
+            builder = builder.header(key, value);
+        }
+        builder.json(&envelope)
     }
 
     fn model_url(&self, model: &str, stream: bool) -> String {
@@ -1238,14 +1382,23 @@ fn build_gemini_completion(
     })
 }
 
+/// Cloud Code Assist wraps the generateContent payload in `response`.
+fn unwrap_cloud_code(value: Value) -> Value {
+    match value.get("response") {
+        Some(inner) if inner.is_object() => inner.clone(),
+        _ => value,
+    }
+}
+
 #[async_trait]
 impl LlmDriver for GeminiDriver {
     async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
-        let response = self
-            .request(req, false)
-            .send()
-            .await
-            .map_err(map_transport_error)?;
+        let request = if self.cloud_code.is_some() {
+            self.cloud_request(req, false).await
+        } else {
+            self.request(req, false)
+        };
+        let response = request.send().await.map_err(map_transport_error)?;
         let status = response.status().as_u16();
         let retry_after = parse_retry_after_ms(response.headers());
         let body = crate::llm_driver::read_body_capped(response).await?;
@@ -1258,6 +1411,7 @@ impl LlmDriver for GeminiDriver {
                 safe_excerpt(&body, 200)
             ))
         })?;
+        let value = unwrap_cloud_code(value);
         if let Some(prompt_block) = value
             .pointer("/promptFeedback/blockReason")
             .and_then(Value::as_str)
@@ -1288,11 +1442,12 @@ impl LlmDriver for GeminiDriver {
             emit_buffered_response(&response, on_event);
             return Ok(response);
         }
-        let response = self
-            .request(req, true)
-            .send()
-            .await
-            .map_err(map_transport_error)?;
+        let request = if self.cloud_code.is_some() {
+            self.cloud_request(req, true).await
+        } else {
+            self.request(req, true)
+        };
+        let response = request.send().await.map_err(map_transport_error)?;
         let status = response.status().as_u16();
         if status != 200 {
             let retry_after = parse_retry_after_ms(response.headers());
@@ -1304,6 +1459,7 @@ impl LlmDriver for GeminiDriver {
         let mut finish: Option<String> = None;
         let mut usage = TokenUsage::default();
         let stream_result = for_each_sse_json(response, |value| {
+            let value = unwrap_cloud_code(value);
             if let Some(metadata) = value.get("usageMetadata") {
                 usage = gemini_usage(metadata);
             }

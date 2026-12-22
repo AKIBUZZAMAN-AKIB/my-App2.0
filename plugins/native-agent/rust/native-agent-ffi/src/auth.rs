@@ -338,6 +338,58 @@ pub fn mark_account_success(path:&str,provider:&str,account_id:&str){
   profiles.last_good.insert(provider.to_string(),account_id.to_string());
   save_profiles(path,&profiles)});}
 
+/// Non-secret account metadata for chat executors (host, profile ARN,
+/// user/org ids, id_token for Codex workspace claims). Client secrets and
+/// identity internals are not included.
+pub fn account_metadata(
+    path: &str,
+    provider: &str,
+    account_id: Option<&str>,
+) -> std::collections::HashMap<String, String> {
+    let profiles = load_profiles(path);
+    let profile = match account_id {
+        Some(id) => profiles
+            .profiles
+            .get(id)
+            .filter(|p| p.provider == provider),
+        None => sorted_accounts(&profiles, provider)
+            .into_iter()
+            .find(|(_, p)| acct_enabled(p))
+            .map(|(_, p)| p),
+    };
+    let mut out = std::collections::HashMap::new();
+    if let Some(profile) = profile {
+        for key in [
+            "id_token",
+            "user_id",
+            "organization_id",
+            "ghe_host",
+            "profile_arn",
+            "chatgpt_account_id",
+            "account_id",
+            "workspace_id",
+            "email",
+            "name",
+            "uid",
+        ] {
+            let value = acct_str(profile, key);
+            if !value.trim().is_empty() {
+                out.insert(key.to_string(), value);
+            }
+        }
+        if let Some(api) = profile
+            .extra
+            .get("copilot_endpoints")
+            .and_then(|e| e.get("api"))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+        {
+            out.insert("copilot_api".to_string(), api.to_string());
+        }
+    }
+    out
+}
+
 fn resolve_key(profiles: &AuthProfiles, provider: &str) -> Option<(String, bool)> {
     resolve_account(profiles, provider).map(|(_, k, o)| (k, o))
 }
@@ -519,6 +571,43 @@ fn persist_oauth_tokens_locked(
     for (from, to) in [("oauth_client_id", "oauth_client_id"), ("oauth_client_secret", "oauth_client_secret")] {
         if let Some(v) = data.get(from).and_then(|v| v.as_str()) {
             if !v.is_empty() { extra.insert(to.to_string(), serde_json::json!(v)); }
+        }
+    }
+    // Provider account metadata the chat executors need later (Codex
+    // workspace, GHE host, Amazon profile, Qoder/Zed user/org, Copilot
+    // endpoints). Stored with the account, never returned to JS.
+    for (from, to) in [
+        ("id_token", "id_token"),
+        ("idToken", "id_token"),
+        ("user_id", "user_id"),
+        ("userId", "user_id"),
+        ("organization_id", "organization_id"),
+        ("organizationId", "organization_id"),
+        ("__ghe_host", "ghe_host"),
+        ("ghe_host", "ghe_host"),
+        ("profile_arn", "profile_arn"),
+        ("profileArn", "profile_arn"),
+        ("chatgpt_account_id", "chatgpt_account_id"),
+        ("account_id", "account_id"),
+        ("workspace_id", "workspace_id"),
+        ("email", "email"),
+        ("name", "name"),
+        ("uid", "uid"),
+    ] {
+        if let Some(v) = data.get(from).and_then(|v| v.as_str()) {
+            if !v.trim().is_empty() { extra.insert(to.to_string(), serde_json::json!(v.trim())); }
+        }
+    }
+    if let Some(endpoints) = data.get("endpoints") {
+        extra.insert("copilot_endpoints".to_string(), endpoints.clone());
+    }
+    if let Some(user) = data.get("user").filter(|u| u.is_object()) {
+        for (from, to) in [("id", "user_id"), ("uid", "uid"), ("email", "email"), ("name", "name")] {
+            if let Some(v) = user.get(from).and_then(|v| v.as_str()) {
+                if !v.trim().is_empty() {
+                    extra.entry(to.to_string()).or_insert_with(|| serde_json::json!(v.trim()));
+                }
+            }
         }
     }
 
@@ -736,7 +825,17 @@ pub async fn post_exchange_tokens_host(provider: &str, data: &serde_json::Value,
             if let Ok(r) = resp { if r.status().is_success() {
                 if let Ok(v) = r.json::<serde_json::Value>().await {
                     let d = v.get("data").cloned().unwrap_or(v);
-                    if d.get("accessToken").is_some() { return d; }
+                    if d.get("accessToken").is_some() {
+                        let mut out = data.clone();
+                        if let (Some(out_obj), Some(d_obj)) =
+                            (out.as_object_mut(), d.as_object())
+                        {
+                            for (k, value) in d_obj {
+                                out_obj.insert(k.clone(), value.clone());
+                            }
+                        }
+                        return out;
+                    }
                 }
             }}
             data.clone()
@@ -752,8 +851,19 @@ pub async fn post_exchange_tokens_host(provider: &str, data: &serde_json::Value,
             if let Ok(r) = req.send().await { if r.status().is_success() {
                 if let Ok(v) = r.json::<serde_json::Value>().await {
                     if let Some(tok) = v.get("token").and_then(|t| t.as_str()) {
-                        return serde_json::json!({"access_token": tok, "refresh_token": access,
-                            "expires_in": v.get("refresh_in").and_then(|t| t.as_i64()).unwrap_or(1500)});
+                        let mut out = data.clone();
+                        out["access_token"] = serde_json::json!(tok);
+                        out["refresh_token"] = serde_json::json!(access);
+                        out["expires_in"] = serde_json::json!(
+                            v.get("refresh_in").and_then(|t| t.as_i64()).unwrap_or(1500)
+                        );
+                        if let Some(endpoints) = v.get("endpoints") {
+                            out["endpoints"] = endpoints.clone();
+                        }
+                        if let Some(host) = ghe_host {
+                            out["__ghe_host"] = serde_json::json!(host);
+                        }
+                        return out;
                     }
                 }
             }}
@@ -769,7 +879,11 @@ pub async fn post_exchange_tokens_host(provider: &str, data: &serde_json::Value,
                     let key = ["api_key", "apiKey", "key", "access_token", "accessToken"].iter()
                         .find_map(|k| d.get(k).and_then(|t| t.as_str()));
                     if let Some(key) = key {
-                        return serde_json::json!({"access_token": key, "refresh_token": access, "expires_in": 86400});
+                        let mut out = data.clone();
+                        out["access_token"] = serde_json::json!(key);
+                        out["refresh_token"] = serde_json::json!(access);
+                        out["expires_in"] = serde_json::json!(86400);
+                        return out;
                     }
                 }
             }}
@@ -833,7 +947,13 @@ pub async fn refresh_oauth_token(
     // Copilot/Muse "refresh" is a re-exchange/mint with the stored token.
     if matches!(provider.as_str(), "github-copilot" | "ghe-copilot" | "muse-code") {
         let data = serde_json::json!({"access_token": refresh_token});
-        let out = post_exchange_tokens(&provider, &data).await;
+        let ghe_host = acct_str(&profile, "ghe_host");
+        let out = post_exchange_tokens_host(
+            &provider,
+            &data,
+            (!ghe_host.trim().is_empty()).then_some(ghe_host.as_str()),
+        )
+        .await;
         let access = out.get("access_token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         if access.is_empty() || access == refresh_token {
             return Err(NativeAgentError::Auth { msg: format!("{provider} token re-exchange failed; sign in again") });
@@ -854,6 +974,9 @@ pub async fn refresh_oauth_token(
         "cline" | "clinepass" => ("https://api.cline.bot/api/v1/auth/refresh", "", "", true),
         "cursor" => ("https://api2.cursor.sh/oauth/token", "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB", "", true),
         "amazon-q" | "kiro" => ("https://oidc.us-east-1.amazonaws.com/token", "", "", true),
+        "codebuddy-cn" => ("https://copilot.tencent.com/v2/plugin/auth/token/refresh", "", "", true),
+        "devin-cli" | "devin-desktop" => ("https://api.devin.ai/auth/cli/token", "", "", true),
+        "qoder" => ("https://openapi.qoder.sh/api/v1/jobToken/exchange", "", "", true),
         _ => return Err(NativeAgentError::Auth {
             msg: format!("OAuth refresh is not supported for provider '{}'; sign in again", provider),
         }),
@@ -874,7 +997,15 @@ pub async fn refresh_oauth_token(
         .map_err(|e| NativeAgentError::Auth { msg: e.to_string() })?;
     let mut req = client.post(token_url);
     for (k, v) in oauth_headers_for(token_url, Some(&identity)) { req = req.header(k, v); }
-    let req = if matches!(provider.as_str(), "amazon-q" | "kiro") {
+    let req = if provider == "codebuddy-cn" {
+        req.header("x-refresh-token", refresh_token.as_str())
+            .json(&serde_json::json!({}))
+    } else if matches!(provider.as_str(), "devin-cli" | "devin-desktop") {
+        req.json(&serde_json::json!({"refresh_token": refresh_token, "grant_type": "refresh_token"}))
+    } else if provider == "qoder" {
+        req.header("authorization", format!("Bearer {refresh_token}"))
+            .json(&serde_json::json!({}))
+    } else if matches!(provider.as_str(), "amazon-q" | "kiro") {
         req.json(&serde_json::json!({"clientId": client_id, "clientSecret": client_secret,
             "grantType": "refresh_token", "refreshToken": refresh_token}))
     } else if matches!(provider.as_str(), "cline" | "clinepass") {

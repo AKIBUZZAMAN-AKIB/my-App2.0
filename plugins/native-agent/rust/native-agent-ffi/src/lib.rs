@@ -19,6 +19,7 @@ pub mod error_taxonomy;
 pub mod event_bus;
 pub mod json_store;
 pub mod llm_driver;
+pub mod oauth_chat;
 pub mod oauth_providers;
 pub mod protocol_drivers;
 pub mod provider_catalog;
@@ -998,6 +999,7 @@ impl NativeAgentHandle {
                                 if let Some(v) = &add_account { obj.insert("__add_account".into(), v.clone()); }
                                 if let Some(v) = &account_label { obj.insert("__account_label".into(), v.clone()); }
                                 if let Some(v) = &account_id_tag { obj.insert("__account_id".into(), v.clone()); }
+                                if let Some(host) = &ghe_host { obj.insert("__ghe_host".into(), serde_json::json!(host)); }
                             }
                             if let Err(e) = auth::persist_oauth_tokens(&auth_path, &provider, &to_store) {
                                 tracing::warn!(error = %e, "could not persist exchanged OAuth tokens");
@@ -2191,8 +2193,29 @@ impl NativeAgentHandle {
         let runtime = runtime_config::load_agent_runtime_config(&self.config.workspace_path);
         let workspace = self.config.workspace_path.clone();
         let models = self.runtime.block_on(async {
-            provider_catalog::list_models(&provider, auth.api_key.as_deref(), &runtime, &workspace)
+            if oauth_chat::is_oauth_provider(&provider) {
+                // A connected OAuth account must never surface as
+                // "Unsupported provider" or a bare catalog error in the
+                // model picker: live catalog when reachable, otherwise the
+                // labelled fallback list.
+                let (models, _error) = provider_catalog::list_models_or_fallback(
+                    &provider,
+                    auth.api_key.as_deref(),
+                    &runtime,
+                    &workspace,
+                    true,
+                )
+                .await;
+                Ok(models)
+            } else {
+                provider_catalog::list_models(
+                    &provider,
+                    auth.api_key.as_deref(),
+                    &runtime,
+                    &workspace,
+                )
                 .await
+            }
         })?;
         Ok(provider_catalog::list_models_json(&models))
     }

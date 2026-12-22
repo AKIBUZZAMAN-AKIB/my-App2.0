@@ -7907,6 +7907,38 @@ const AGENT_PROVIDERS = [
   { id: 'aihorde', label: 'AI Horde', mark: 'AH', needsKey: true },
   { id: 'custom', label: 'Custom provider', mark: 'C', needsKey: true },
   { id: 'webllm', label: 'WebLLM (on device)', mark: 'W', needsKey: false, local: true },
+  { id: 'gemini-cli', label: 'Gemini CLI', mark: 'GC', needsKey: true, oauth: true },
+  { id: 'antigravity', label: 'Antigravity', mark: 'AG', needsKey: true, oauth: true },
+  { id: 'agy', label: 'Antigravity CLI', mark: 'AG', needsKey: true, oauth: true },
+  { id: 'amazon-q', label: 'Amazon Q', mark: 'AQ', needsKey: true, oauth: true },
+  { id: 'kiro', label: 'Kiro AI', mark: 'KI', needsKey: true, oauth: true },
+  { id: 'claude-code', label: 'Claude Code', mark: 'CC', needsKey: true, oauth: true },
+  { id: 'cline', label: 'Cline', mark: 'CL', needsKey: true, oauth: true },
+  { id: 'clinepass', label: 'ClinePass', mark: 'CP', needsKey: true, oauth: true },
+  { id: 'codebuddy-cn', label: 'CodeBuddy CN', mark: 'CB', needsKey: true, oauth: true },
+  { id: 'codex', label: 'OpenAI Codex', mark: 'CX', needsKey: true, oauth: true },
+  { id: 'cursor', label: 'Cursor', mark: 'CU', needsKey: true, oauth: true },
+  { id: 'devin-cli', label: 'Devin CLI', mark: 'DV', needsKey: true, oauth: true },
+  { id: 'devin-desktop', label: 'Devin Desktop', mark: 'DV', needsKey: true, oauth: true },
+  { id: 'github-copilot', label: 'GitHub Copilot', mark: 'GH', needsKey: true, oauth: true },
+  { id: 'ghe-copilot', label: 'GitHub Enterprise Copilot', mark: 'GH', needsKey: true, oauth: true },
+  { id: 'grok-build', label: 'Grok Build', mark: 'GB', needsKey: true, oauth: true },
+  { id: 'kimi-coding', label: 'Kimi Code', mark: 'KM', needsKey: true, oauth: true },
+  { id: 'muse-code', label: 'Muse Code', mark: 'MC', needsKey: true, oauth: true },
+  { id: 'openference', label: 'Openference', mark: 'OF', needsKey: true, oauth: true },
+  { id: 'qoder', label: 'Qoder', mark: 'QD', needsKey: true, oauth: true },
+  { id: 'xai-oauth', label: 'xAI (Grok)', mark: 'XA', needsKey: true, oauth: true },
+  { id: 'zed-hosted', label: 'Zed Hosted Models', mark: 'ZD', needsKey: true, oauth: true },
+  { id: 'deepseek-web', label: 'DeepSeek Web', mark: 'DS', needsKey: true, web: true },
+  { id: 'claude-web', label: 'Claude Web', mark: 'CW', needsKey: true, web: true },
+  { id: 'kimi-web', label: 'Kimi Web', mark: 'KW', needsKey: true, web: true },
+  { id: 'huggingchat', label: 'HuggingChat', mark: 'HC', needsKey: true, web: true },
+  { id: 'perplexity-web', label: 'Perplexity Web', mark: 'PX', needsKey: true, web: true },
+  { id: 'venice-web', label: 'Venice Web', mark: 'VN', needsKey: true, web: true },
+  { id: 'notion-web', label: 'Notion AI Web', mark: 'NT', needsKey: true, web: true },
+  { id: 'gemini-web', label: 'Gemini Web', mark: 'GW', needsKey: true, web: true },
+  { id: 'blackbox-web', label: 'Blackbox Web', mark: 'BB', needsKey: true, web: true },
+  { id: 't3-web', label: 't3.chat', mark: 'T3', needsKey: true, web: true },
 ];
 
 /**
@@ -7962,7 +7994,7 @@ const agentProvider = (id) => {
   return saved && saved.name !== p.label ? { ...p, label: saved.name } : p;
 };
 /** Providers that take a key through setAuthKey (everything but the router and WebLLM). */
-const KEY_PROVIDERS = AGENT_PROVIDERS.filter((p) => p.needsKey);
+const KEY_PROVIDERS = AGENT_PROVIDERS.filter((p) => p.needsKey && !p.oauth && !p.web);
 
 /** The free routes behind `auto`, exactly as agent.html defines them. */
 const FREE_ROUTES = [
@@ -9205,7 +9237,7 @@ class Settings extends Emitter {
   /** Key status for every key provider, from getAuthStatus. */
   async refreshFromNative() {
     if (!bridge.available) return;
-    await Promise.all(KEY_PROVIDERS.map(async (p) => {
+    await Promise.all(AGENT_PROVIDERS.filter((p) => p.needsKey).map(async (p) => {
       try {
         const r = await bridge.getAuthStatus(p.id);
         this.auth[p.id] = { hasKey: !!r?.hasKey, masked: r?.masked || '' };
@@ -9250,6 +9282,13 @@ class Settings extends Emitter {
     if (p.id === 'custom') {
       if (!customProviderSaved()) return 'Not set up';
       return this.auth[id]?.masked ? `Key ${this.auth[id].masked}` : this.auth[id]?.hasKey ? 'Key saved' : 'Saved, no key';
+    }
+    if (p.oauth || p.web) {
+      switch (this.status(id)) {
+        case 'connected': return 'Connected';
+        case 'error': return 'Status unknown';
+        default: return p.oauth ? 'Sign in' : 'Add cookie';
+      }
     }
     switch (this.status(id)) {
       case 'connected': return this.auth[id]?.masked ? `Key ${this.auth[id].masked}` : 'Key saved';
@@ -12475,7 +12514,7 @@ class App {
         h('ul', { class: 'provider-list', role: 'list' }, providerRow(route, false))));
       const labelId = `pg-keys-${uid(4)}`;
       const ul = h('ul', { class: 'provider-list', role: 'list', 'aria-labelledby': labelId });
-      const ids = () => settings.orderedProviders().filter((p) => p.needsKey && p.id !== 'custom').map((p) => p.id);
+      const ids = () => settings.orderedProviders().filter((p) => p.needsKey && !p.oauth && !p.web && p.id !== 'custom').map((p) => p.id);
       const render = () => ul.replaceChildren(...ids().map((id) => providerRow(agentProvider(id), true)));
       render();
       makeSortable(ul, {
@@ -12488,6 +12527,12 @@ class App {
         },
       });
       out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label', id: labelId }, 'With your API key'), ul));
+      const oauthUl = h('ul', { class: 'provider-list', role: 'list' },
+        ...AGENT_PROVIDERS.filter((p) => p.oauth).map((p) => providerRow(agentProvider(p.id), false)));
+      out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label' }, 'OAuth sign-in'), oauthUl));
+      const webUl = h('ul', { class: 'provider-list', role: 'list' },
+        ...AGENT_PROVIDERS.filter((p) => p.web).map((p) => providerRow(agentProvider(p.id), false)));
+      out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label' }, 'Web Cookie'), webUl));
       // The one custom slot: an add row until saved, then its saved name.
       const savedCustom = customProviderSaved();
       out.push(h('div', { class: 'provider-group' }, h('div', { class: 'provider-group-label' }, 'Custom'),
@@ -12723,6 +12768,39 @@ class App {
           out.push(h('div', { class: 'field' }, h('p', { class: 'field-label' }, 'Models'), modelChips,
             h('p', { class: 'field-hint' }, 'Tap a model to use it. Test connection adds any models the endpoint lists.')));
         }
+        return h('div', { class: 'settings-section' }, out);
+      }
+
+      if (p.oauth || p.web) {
+        out.push(h('p', { class: 'field-hint' }, p.oauth
+          ? 'Connected with OAuth sign-in from the Providers panel. Load models to pick one, or type a model ID.'
+          : 'Connected with a web cookie from the Providers panel. Load models to pick one, or type a model ID.'));
+        const modelList = h('div', { class: 'model-choice-list' });
+        const custom = h('input', { class: 'input', type: 'text', placeholder: 'Or type a model ID', autocomplete: 'off', spellcheck: false, value: settings.get('provider') === id ? settings.get('model') : '' });
+        const useModel = (modelId) => { settings.set({ provider: id, model: modelId }); sync(); renderModels(); toast(`${p.label} · ${modelId} selected.`, { type: 'success' }); };
+        const renderModels = () => {
+          const models = settings.models[id];
+          if (!models) { modelList.replaceChildren(h('p', { class: 'field-hint' }, 'Load the list to see the models this account can use.')); return; }
+          if (!models.length) { modelList.replaceChildren(h('p', { class: 'field-hint' }, 'The app returned no models for this provider. You can still type a model ID.')); return; }
+          modelList.replaceChildren(...models.slice(0, 200).map((m) => {
+            const selected = settings.get('provider') === id && settings.get('model') === m.id;
+            return h('button', { type: 'button', class: 'model-choice', 'aria-pressed': String(selected), onclick: () => useModel(m.id) },
+              h('span', { class: 'truncate' }, m.id),
+              m.metadataSource === 'fallback' && h('span', { class: 'chip chip-muted' }, 'fallback list'),
+              m.toolCalling === false && h('span', { class: 'chip chip-muted' }, 'No tools'),
+              selected && icon('check'));
+          }));
+        };
+        const loadBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async () => {
+          loadBtn.disabled = true;
+          modelList.replaceChildren(loading('Loading models…'));
+          try { await settings.loadModels(id); } catch (e) { toast(errorText(e), { type: 'error' }); }
+          loadBtn.disabled = false;
+          renderModels();
+        } }, icon('refresh-cw'), 'Load models');
+        renderModels();
+        out.push(h('div', { class: 'field' }, h('div', { class: 'field-label-row' }, h('p', { class: 'field-label' }, 'Model'), loadBtn), modelList,
+          h('div', { class: 'input-group' }, custom, h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => { const v = custom.value.trim(); if (v) useModel(v); } }, 'Use'))));
         return h('div', { class: 'settings-section' }, out);
       }
 
@@ -36531,15 +36609,16 @@ const ProviderPanel = (() => {
     const out = [];
     const api = (typeof AGENT_PROVIDERS !== 'undefined' ? AGENT_PROVIDERS : []);
     for (const p of api) {
+      if (p.oauth || p.web) continue;
       const method = p.id === 'auto' ? 'Free' : p.id === 'custom' ? 'Custom' : p.local ? 'On device' : 'API key';
       out.push({ id: p.id, name: p.label, method, brand: brandOf(p.id, p.label), kind: 'api', picker: true });
     }
     // DeepSeek has no built-in API-key slot; its API key goes through Custom.
     out.push({ id: 'custom', name: 'DeepSeek API key (via Custom provider)', method: 'API key / Custom', brand: 'DeepSeek', kind: 'api', picker: true, alias: true });
     for (const p of (window.__oauthProviders?.LIST || []))
-      out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name), kind: 'oauth', ref: p, note: p.note });
+      out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name), kind: 'oauth', ref: p, note: p.note, picker: true });
     for (const p of (window.__webCookieProviders?.LIST || []))
-      out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name), kind: 'cookie', ref: p, note: p.note });
+      out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name), kind: 'cookie', ref: p, note: p.note, picker: true });
     return out;
   }
   function connect(e) {
@@ -36668,17 +36747,27 @@ const Routing = (() => {
   const algoLabel = (a) => (ALGORITHMS.find(([id]) => id === a) || [a, a])[1];
   const algoHint = (a) => (ALGORITHMS.find(([id]) => id === a) || ['', '', ''])[2];
   // Chat-routable provider ids the engine accepts as group members
-  // (provider_catalog::provider_ids). OAuth-only ids have no chat route yet.
+  // (provider_catalog::provider_ids), including every OAuth provider.
   const ROUTABLE = ['anthropic', 'openai', 'gemini', 'openrouter', 'ovhcloud', 'aihorde', 'llm7',
     'opencode_zen', 'kilo', 'pollinations', 'custom', 'webllm', 'deepseek-web', 'claude-web',
     'kimi-web', 'huggingchat', 'perplexity-web', 'venice-web', 'notion-web', 'gemini-web',
-    'blackbox-web', 't3-web'];
+    'blackbox-web', 't3-web', 'gemini-cli', 'antigravity', 'agy', 'amazon-q', 'kiro',
+    'claude-code', 'cline', 'clinepass', 'codebuddy-cn', 'codex', 'cursor', 'devin-cli',
+    'devin-desktop', 'github-copilot', 'ghe-copilot', 'grok-build', 'kimi-coding',
+    'muse-code', 'openference', 'qoder', 'xai-oauth', 'zed-hosted'];
+  const OAUTH_LABELS = { 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', agy: 'Antigravity CLI',
+    'amazon-q': 'Amazon Q', kiro: 'Kiro AI', 'claude-code': 'Claude Code', cline: 'Cline',
+    clinepass: 'ClinePass', 'codebuddy-cn': 'CodeBuddy CN', codex: 'OpenAI Codex', cursor: 'Cursor',
+    'devin-cli': 'Devin CLI', 'devin-desktop': 'Devin Desktop', 'github-copilot': 'GitHub Copilot',
+    'ghe-copilot': 'GitHub Enterprise Copilot', 'grok-build': 'Grok Build', 'kimi-coding': 'Kimi Code',
+    'muse-code': 'Muse Code', openference: 'Openference', qoder: 'Qoder', 'xai-oauth': 'xAI (Grok)',
+    'zed-hosted': 'Zed Hosted Models' };
   const WEB_IDS = new Set(['deepseek-web', 'claude-web', 'kimi-web', 'huggingchat',
     'perplexity-web', 'venice-web', 'notion-web', 'gemini-web', 'blackbox-web', 't3-web']);
   const WEB_LABELS = { 'deepseek-web': 'DeepSeek Web', 'claude-web': 'Claude Web', 'kimi-web': 'Kimi Web',
     huggingchat: 'HuggingChat', 'perplexity-web': 'Perplexity Web', 'venice-web': 'Venice Web',
     'notion-web': 'Notion AI Web', 'gemini-web': 'Gemini Web', 'blackbox-web': 'Blackbox Web', 't3-web': 't3.chat' };
-  const providerLabel = (id) => WEB_LABELS[id]
+  const providerLabel = (id) => WEB_LABELS[id] || OAUTH_LABELS[id]
     || (typeof AGENT_PROVIDERS !== 'undefined' && AGENT_PROVIDERS.find((p) => p.id === id)
       ? (typeof agentProvider === 'function' ? agentProvider(id).label : id) : id);
 

@@ -300,7 +300,7 @@ pub fn validate_group(group: &RoutingGroup) -> Result<(), String> {
     for member in &group.members {
         if provider_catalog::provider_spec(&member.provider).is_none() {
             return Err(format!(
-                "unsupported member provider '{}' (routing members must be chat-routable providers; OAuth-only ids have no chat route yet)",
+                "unsupported member provider '{}' (routing members must be chat-routable providers)",
                 member.provider
             ));
         }
@@ -901,9 +901,12 @@ pub async fn resolve_candidates(
                     // with fallback-labelled, mostly-unknown metadata.
                     let (tools, tools_source) =
                         provider_catalog::tool_capability(provider, model, runtime);
+                    let oauth_fallback = crate::oauth_chat::fallback_model(provider, model);
                     vec![ProviderModelInfo {
                         id: model.clone(),
-                        name: model.clone(),
+                        name: oauth_fallback
+                            .map(|m| m.name.to_string())
+                            .unwrap_or_else(|| model.clone()),
                         description: None,
                         is_default: false,
                         tool_calling: tools,
@@ -923,14 +926,15 @@ pub async fn resolve_candidates(
                         protocol_source: Some("provider_default".into()),
                         context_length: provider_catalog::explicit_context_window(
                             provider, model, runtime,
-                        ),
+                        )
+                        .or_else(|| oauth_fallback.map(|m| m.context_length)),
                         max_output_tokens: None,
                         health: None,
                         input_price_per_million_usd: None,
                         output_price_per_million_usd: None,
                         price_source: None,
-                        vision: None,
-                        reasoning: None,
+                        vision: oauth_fallback.map(|m| m.vision),
+                        reasoning: oauth_fallback.map(|m| m.reasoning),
                         metadata_source: "fallback".to_string(),
                     }]
                 }
@@ -1516,7 +1520,7 @@ mod tests {
         // Validation: unknown provider member, bad id.
         let mut bad = custom.clone();
         bad.id = "bad-1".into();
-        bad.members[0].provider = "claude-code".into();
+        bad.members[0].provider = "not-a-provider".into();
         assert!(upsert_group(&ws, bad, true).is_err());
         // Round-robin cursor + last-known-good persist.
         assert_eq!(advance_round_robin(&ws, "my-group"), 0);
@@ -1525,6 +1529,66 @@ mod tests {
         assert_eq!(last_known_good(&ws, "my-group").as_deref(), Some("openrouter|a|m"));
         delete_group(&ws, "my-group").unwrap();
         assert_eq!(list_groups(&ws).len(), 5);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn connected_antigravity_and_codex_are_coding_candidates() {
+        let root = std::env::temp_dir().join(format!(
+            "nk-routing-oauth-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws = root.join("workspace").to_string_lossy().into_owned();
+        std::fs::create_dir_all(&ws).unwrap();
+        let auth = root.join("auth.json").to_string_lossy().into_owned();
+        for provider in ["antigravity", "codex"] {
+            crate::auth::persist_oauth_tokens(
+                &auth,
+                provider,
+                &serde_json::json!({"access_token": "test-token", "refresh_token": "r"}),
+            )
+            .unwrap();
+        }
+        let group = builtin_groups()
+            .into_iter()
+            .find(|g| g.id == "coding")
+            .unwrap();
+        let mut runtime = AgentRuntimeConfig::default();
+        // Point every catalog at a closed local port: the test proves the
+        // labelled-fallback path, without depending on live endpoints.
+        for provider in [
+            "antigravity",
+            "codex",
+            "kilo",
+            "openrouter",
+            "ovhcloud",
+            "aihorde",
+            "llm7",
+            "pollinations",
+        ] {
+            runtime
+                .provider_base_urls
+                .insert(provider.into(), "http://127.0.0.1:9".into());
+        }
+        let (candidates, skipped) =
+            resolve_candidates(&ws, &auth, None, &runtime, &group, true, false).await;
+        for provider in ["antigravity", "codex"] {
+            assert!(
+                candidates.iter().any(|c| c.provider == provider),
+                "{provider} missing from Coding candidates: {skipped:?}"
+            );
+        }
+        assert!(
+            !skipped.iter().any(|n| n.contains("Unsupported provider")),
+            "unsupported note leaked: {skipped:?}"
+        );
+        // Pin + group validation accept OAuth providers.
+        assert!(parse_pin_provider("pin:antigravity/gemini-3.7-flash").is_some());
+        assert!(parse_pin_provider("pin:codex/gpt-5.5").is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 
