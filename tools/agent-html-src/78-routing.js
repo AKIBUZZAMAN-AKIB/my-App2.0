@@ -182,6 +182,84 @@ const Routing = (() => {
     }
     return modelsCache;
   }
+  /** Drop cached groups/catalog. Called after connect, account changes,
+      key saves and group edits so the picker never paints stale data. */
+  function invalidate(provider) {
+    groupsCache = null;
+    modelsCache = null;
+    if (typeof window !== 'undefined') {
+      window.__routingAccountLabels = {};
+      // Group names are reloaded lazily; keep the old map until then so
+      // the composer label does not flash a raw group id.
+    }
+    if (provider && appRef?.settings?.models) delete appRef.settings.models[provider];
+  }
+  /* Recent + favourite model picks, device-local only. */
+  const PICKS_KEY = 'nativekit.model-picker.v1';
+  function loadPicks() {
+    try {
+      const v = JSON.parse(localStorage.getItem(PICKS_KEY) || 'null');
+      if (v && Array.isArray(v.recent) && Array.isArray(v.favourites)) return v;
+    } catch (e) {}
+    return { recent: [], favourites: [] };
+  }
+  function savePicks(picks) {
+    try { localStorage.setItem(PICKS_KEY, JSON.stringify(picks)); } catch (e) {}
+  }
+  const pickKey = (x) => x.provider + '@' + (x.accountId || '') + '/' + x.model;
+  function recordRecent(pick) {
+    const picks = loadPicks();
+    picks.recent = [pick, ...picks.recent.filter((x) => pickKey(x) !== pickKey(pick))].slice(0, 8);
+    savePicks(picks);
+    return picks;
+  }
+  function toggleFavourite(pick) {
+    const picks = loadPicks();
+    const on = picks.favourites.some((x) => pickKey(x) === pickKey(pick));
+    picks.favourites = on
+      ? picks.favourites.filter((x) => pickKey(x) !== pickKey(pick))
+      : [pick, ...picks.favourites].slice(0, 24);
+    savePicks(picks);
+    return { picks, on: !on };
+  }
+  const isFavourite = (picks, pick) => picks.favourites.some((x) => pickKey(x) === pickKey(pick));
+  /** Client-side group validation mirroring the engine's validate_group,
+      plus the pool/members rule the editor UI promises. Returns an error
+      string, or '' when the draft can be saved. */
+  function validateGroupDraft(draft, existingIds) {
+    const name = String(draft.name || '').trim();
+    if (!name) return 'Give the group a name.';
+    if (name.length > 128) return 'Group name must be at most 128 characters.';
+    if (!/^[a-z0-9_-]{1,64}$/.test(draft.id || ''))
+      return 'Group id must be 1-64 characters of a-z, 0-9, - or _.';
+    if (draft.isNew && (existingIds || []).includes(draft.id))
+      return 'A group with id “' + draft.id + '” already exists. Change the id.';
+    if (!ALGORITHMS.some(([id]) => id === draft.algorithm))
+      return 'Choose a routing algorithm.';
+    const members = draft.members || [];
+    if (!draft.pool && !members.length)
+      return 'Add at least one member, or switch to the all-connected pool.';
+    if (members.length > 64) return 'A group accepts at most 64 members.';
+    for (const m of members) {
+      if (!ROUTABLE.includes(m.provider))
+        return 'Member provider “' + m.provider + '” is not a chat-routable provider.';
+      if (m.model && m.model.length > 512) return 'A member model id is too long (max 512).';
+      if (!Number.isInteger(m.priority)) return 'Member priority must be a whole number.';
+    }
+    const min = draft.requirements && draft.requirements.minContextTokens;
+    if (min && !(min >= 1024 && min <= 10000000))
+      return 'Minimum context must be between 1024 and 10000000 tokens.';
+    return '';
+  }
+  /** A clone draft: same policy, new identity, never builtin. */
+  function cloneDraft(group, existingIds) {
+    const base = slugify(group.name + ' copy');
+    let id = base; let n = 2;
+    while ((existingIds || []).includes(id)) { id = base + '-' + n; n++; }
+    return { id, name: group.name + ' copy', builtin: false,
+      algorithm: group.algorithm, members: JSON.parse(JSON.stringify(group.members || [])),
+      requirements: { ...(group.requirements || {}) }, enabled: group.enabled !== false };
+  }
   const currentProvider = () => String(appRef?.settings?.get?.('provider') || 'auto');
   function selectProviderString(value, label) {
     appRef.settings.set({ provider: value, model: '' });
@@ -243,41 +321,215 @@ const Routing = (() => {
     body: previewBody(group), size: 'lg', align: 'top',
   });
 
+  /* ---------- custom choice sheet (no native dropdowns) ---------- */
+  function choiceSheet(trigger, title, options, onPick, opts) {
+    opts = opts || {};
+    openPopover(trigger, (el, close) => {
+      el.classList.add('choice-sheet');
+      const list = h('div', { class: 'model-popover-list scroll-thin choice-sheet-list',
+        role: 'listbox', 'aria-label': title });
+      const search = h('input', { type: 'search', class: 'input',
+        placeholder: opts.searchPlaceholder || ('Search ' + title.toLowerCase()),
+        'aria-label': 'Search ' + title, autocomplete: 'off', spellcheck: false });
+      const paint = () => {
+        const q = search.value.trim().toLowerCase();
+        const shown = options.filter((o) => !q
+          || (o.label + ' ' + (o.sub || '') + ' ' + o.value).toLowerCase().includes(q));
+        const kids = shown.slice(0, 120).map((o) => menuItem({
+          label: o.label, sub: o.sub, checked: !!o.checked, disabled: !!o.disabled,
+          role: 'option', attrs: { 'data-value': o.value },
+          onSelect: () => onPick(o.value, o),
+        }, close));
+        if (opts.allowCustom && q && !options.some((o) => o.value.toLowerCase() === q)) {
+          const typed = search.value.trim();
+          const item = menuItem({ label: (opts.customLabel || 'Use') + ' “' + typed + '”',
+            icon: 'plus', role: 'option', onSelect: () => onPick(typed, { value: typed, custom: true }) }, close);
+          item.classList.add('is-action');
+          kids.push(item);
+        }
+        if (!kids.length)
+          kids.push(h('div', { class: 'menu-label choice-sheet-empty' },
+            opts.emptyText || 'Nothing matches.'));
+        if (shown.length > 120)
+          kids.push(h('div', { class: 'menu-label' }, (shown.length - 120) + ' more. Keep typing.'));
+        list.replaceChildren(...kids);
+      };
+      search.addEventListener('input', paint);
+      search.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.menu-item')?.focus(); }
+        else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.menu-item:not([aria-disabled="true"])')?.click(); }
+      });
+      paint();
+      el.append(h('div', { class: 'choice-sheet-head' }, title),
+        h('div', { class: 'model-popover-search' }, icon('search'), search), list);
+      el.addEventListener('keydown', (e) => {
+        if (e.target !== search && typeof menuKeys === 'function') menuKeys(el, e);
+      });
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      requestAnimationFrame(() => ((coarse ? null : search)
+        || list.querySelector('.menu-item[aria-selected="true"]') || list.querySelector('.menu-item'))
+        ?.focus({ preventScroll: true }));
+    }, { class: 'model-popover choice-sheet-pop', side: 'bottom', align: 'start', label: title });
+  }
+  const choiceButton = (label, sub, ariaLabel) => h('button', {
+    type: 'button', class: 'input choice-button', 'aria-label': ariaLabel || label,
+    'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+  }, h('span', { class: 'choice-button-text' },
+    h('span', { class: 'truncate choice-button-label' }, label),
+    sub ? h('span', { class: 'truncate choice-button-sub' }, sub) : null),
+    icon('chevron-down', 'choice-button-chev'));
+
+  /* ---------- group actions shared by panel + picker ---------- */
+  async function groupAction(action, extra, onDone) {
+    const out = await cmd(action, extra);
+    const groups = out.groups || [];
+    groupsCache = { groups, algorithms: out.algorithms || [] };
+    if (typeof window !== 'undefined')
+      window.__routingGroupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]));
+    // Dispatch after capturing: the providers-changed listener invalidates
+    // the cache (groupsCache = null) synchronously.
+    try { doc.dispatchEvent(new CustomEvent('providers-changed', { detail: { action } })); } catch (e) {}
+    onDone && onDone(groups);
+    return groups;
+  }
+  function confirmAction(title, description, confirmLabel, fn) {
+    if (typeof confirmDialog === 'function') {
+      confirmDialog({ title, description, confirmLabel, destructive: true,
+        onConfirm: () => Promise.resolve(fn()).catch(errToast) });
+    } else {
+      // No dialog primitive in this build: do nothing rather than
+      // falling back to a native confirm.
+      toast(title + ' unavailable in this build.', { type: 'error' });
+    }
+  }
+  function groupMoreMenu(trigger, group, refresh) {
+    const options = [
+      { value: 'preview', label: 'Preview route', sub: 'Ordered candidates and why' },
+      { value: 'edit', label: 'Edit / rename', sub: 'Algorithm, requirements, members' },
+      { value: 'clone', label: 'Clone group', sub: 'Same policy, new name and id' },
+      { value: 'toggle', label: group.enabled === false ? 'Enable group' : 'Disable group',
+        sub: group.enabled === false ? 'Make it selectable again' : 'Keep it, but do not route to it' },
+      group.builtin
+        ? { value: 'reset', label: 'Reset to defaults', sub: 'Restore the shipped builtin policy' }
+        : { value: 'delete', label: 'Delete group', sub: 'Chats using it fall back to Free Router' },
+    ];
+    choiceSheet(trigger, group.name, options, async (value) => {
+      try {
+        if (value === 'preview') openPreview(group);
+        else if (value === 'edit') openEditor(group, refresh);
+        else if (value === 'clone') {
+          const ids = (groupsCache?.groups || []).map((g) => g.id);
+          const draft = cloneDraft(group, ids);
+          await groupAction('create-group', { group: draft }, refresh);
+          toast('Group “' + draft.name + '” created.', { type: 'success' });
+        } else if (value === 'toggle') {
+          await groupAction('update-group',
+            { group: { ...group, enabled: group.enabled === false } }, refresh);
+          toast('Group “' + group.name + '” ' + (group.enabled === false ? 'enabled.' : 'disabled.'),
+            { type: 'success' });
+        } else if (value === 'reset') {
+          confirmAction('Reset “' + group.name + '”?',
+            'This restores the shipped defaults for this builtin group.', 'Reset group',
+            async () => { await groupAction('reset-group', { id: group.id }, refresh);
+              toast('Group reset.', { type: 'success' }); });
+        } else if (value === 'delete') {
+          confirmAction('Delete group “' + group.name + '”?',
+            'The group is removed. Chats using it fall back to the Free Router.', 'Delete group',
+            async () => { await groupAction('delete-group', { id: group.id }, refresh);
+              toast('Group deleted.', { type: 'success' }); });
+        }
+      } catch (e) { errToast(e); }
+    }, { searchPlaceholder: 'Search actions' });
+  }
+
   /* ---------- group editor ---------- */
-  function memberRow(member, catalog, onRemove) {
-    const provSel = h('select', { class: 'input routing-member-provider', 'aria-label': 'Member provider' },
-      ...ROUTABLE.map((id) => h('option', { value: id, selected: id === member.provider }, providerLabel(id))));
-    const acctSel = h('select', { class: 'input routing-member-account', 'aria-label': 'Member account' });
-    const modelIn = h('input', { class: 'input routing-member-model', type: 'text',
-      placeholder: 'Model id (blank = whole catalog)', value: member.model || '', autocomplete: 'off', spellcheck: false });
+  function memberRow(member, catalog, hooks) {
+    hooks = hooks || {};
+    const state = { provider: member.provider || 'openrouter',
+      accountId: member.accountId || '', model: member.model || '' };
+    const entryOf = () => (catalog || []).find((p) => p.provider === state.provider);
+    const accountLabel = () => {
+      if (!state.accountId) return 'Any account';
+      const a = (entryOf()?.accounts || []).find((x) => x.id === state.accountId);
+      return a ? a.label + (a.enabled ? '' : ' (disabled)') : state.accountId;
+    };
+    const provBtn = choiceButton(providerLabel(state.provider), state.provider, 'Member provider');
+    const acctBtn = choiceButton(accountLabel(), state.accountId ? 'Specific account' : 'Rotate accounts',
+      'Member account');
+    const modelBtn = choiceButton(state.model || 'Whole catalog',
+      state.model ? 'Specific model' : 'Every model this provider lists', 'Member model');
     const prioIn = h('input', { class: 'input routing-member-priority', type: 'number', step: '1',
       value: member.priority ?? 0, 'aria-label': 'Member priority (lower wins)' });
-    const listId = 'routing-models-' + Math.random().toString(36).slice(2, 8);
-    const dataList = h('datalist', { id: listId });
-    modelIn.setAttribute('list', listId);
-    const fill = () => {
-      const entry = (catalog || []).find((p) => p.provider === provSel.value);
-      const accounts = (entry && entry.accounts) || [];
-      acctSel.replaceChildren(
-        h('option', { value: '' }, accounts.length ? 'Any account' : 'Any account (none listed)'),
-        ...accounts.map((a) => h('option', { value: a.id, selected: a.id === member.accountId },
-          a.label + (a.enabled ? '' : ' (disabled)'))));
-      if (member.accountId && !accounts.some((a) => a.id === member.accountId))
-        acctSel.append(h('option', { value: member.accountId, selected: true }, member.accountId));
-      dataList.replaceChildren(...((entry && entry.models) || []).map((m) => h('option', { value: m.id })));
+    const syncLabels = () => {
+      provBtn.querySelector('.choice-button-label').textContent = providerLabel(state.provider);
+      provBtn.querySelector('.choice-button-sub').textContent = state.provider;
+      acctBtn.querySelector('.choice-button-label').textContent = accountLabel();
+      acctBtn.querySelector('.choice-button-sub').textContent =
+        state.accountId ? 'Specific account' : 'Rotate accounts';
+      modelBtn.querySelector('.choice-button-label').textContent = state.model || 'Whole catalog';
+      modelBtn.querySelector('.choice-button-sub').textContent =
+        state.model ? 'Specific model' : 'Every model this provider lists';
     };
-    provSel.addEventListener('change', fill);
-    fill();
-    const row = h('div', { class: 'routing-member' }, provSel, acctSel, modelIn, dataList,
-      h('label', { class: 'routing-prio' }, 'Priority', prioIn),
-      h('button', { type: 'button', class: 'btn btn-default btn-sm',
-        onclick: () => { row.remove(); onRemove && onRemove(); } }, 'Remove'));
+    provBtn.addEventListener('click', () => choiceSheet(provBtn, 'Member provider',
+      ROUTABLE.map((id) => ({ value: id, label: providerLabel(id), sub: id,
+        checked: id === state.provider })),
+      (value) => {
+        if (value !== state.provider) { state.provider = value; state.accountId = ''; state.model = ''; }
+        syncLabels(); hooks.onChange && hooks.onChange();
+      }));
+    acctBtn.addEventListener('click', () => {
+      const accounts = entryOf()?.accounts || [];
+      const options = [{ value: '', label: 'Any account (rotate)',
+        sub: accounts.length ? accounts.length + ' account(s) on this provider' : 'No accounts listed yet',
+        checked: !state.accountId },
+        ...accounts.map((a) => ({ value: a.id,
+          label: a.label + (a.enabled ? '' : ' (disabled)'),
+          sub: a.enabled ? 'Pin this account' : 'Disabled — enable it in Settings to route here',
+          checked: a.id === state.accountId }))];
+      if (state.accountId && !accounts.some((a) => a.id === state.accountId))
+        options.push({ value: state.accountId, label: state.accountId,
+          sub: 'Saved account (not in the current catalog)', checked: true });
+      choiceSheet(acctBtn, 'Member account', options, (value) => {
+        state.accountId = value; syncLabels(); hooks.onChange && hooks.onChange();
+      });
+    });
+    modelBtn.addEventListener('click', () => {
+      const models = entryOf()?.models || [];
+      const options = [{ value: '', label: 'Whole catalog',
+        sub: models.length ? models.length + ' model(s) listed' : 'Catalog not loaded yet',
+        checked: !state.model },
+        ...models.map((m) => ({ value: m.id, label: m.id,
+          sub: capChips(state.provider, m).join(' · ') + ' · ' + priceLabel(m),
+          checked: m.id === state.model }))];
+      choiceSheet(modelBtn, 'Member model', options, (value) => {
+        state.model = value; syncLabels(); hooks.onChange && hooks.onChange();
+      }, { allowCustom: true, customLabel: 'Use model',
+        emptyText: 'No catalog models. Type a model id to use it.' });
+    });
+    const upBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-member-move',
+      'aria-label': 'Move member up', title: 'Move up (higher priority)',
+      onclick: () => hooks.onMove && hooks.onMove(row, -1) }, '↑');
+    const downBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-member-move',
+      'aria-label': 'Move member down', title: 'Move down (lower priority)',
+      onclick: () => hooks.onMove && hooks.onMove(row, 1) }, '↓');
+    const row = h('div', { class: 'routing-member' },
+      h('div', { class: 'routing-member-head' },
+        h('span', { class: 'routing-member-title' }, 'Member'),
+        h('span', { class: 'routing-member-tools' }, upBtn, downBtn,
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm',
+            onclick: () => { row.remove(); hooks.onChange && hooks.onChange(); } }, 'Remove'))),
+      h('label', { class: 'field-label' }, 'Provider', provBtn),
+      h('label', { class: 'field-label' }, 'Account', acctBtn),
+      h('label', { class: 'field-label' }, 'Model', modelBtn),
+      h('label', { class: 'routing-prio' }, 'Priority (lower wins)', prioIn));
     row.read = () => {
-      const m = { provider: provSel.value, priority: Number(prioIn.value) || 0 };
-      if (acctSel.value) m.accountId = acctSel.value;
-      if (modelIn.value.trim()) m.model = modelIn.value.trim();
+      const m = { provider: state.provider, priority: Number(prioIn.value) };
+      if (state.accountId) m.accountId = state.accountId;
+      if (state.model) m.model = state.model;
       return m;
     };
+    row.setPriority = (v) => { prioIn.value = v; };
+    row.priorityValue = () => Number(prioIn.value) || 0;
     return row;
   }
 
@@ -285,15 +537,33 @@ const Routing = (() => {
     const isNew = !group;
     const g = group || { id: '', name: '', builtin: false, algorithm: 'cheapest', members: [],
       requirements: { tools: true }, enabled: true };
+    let algorithm = g.algorithm || 'cheapest';
+    let pool = !g.members || !g.members.length;
+    let minContext = (g.requirements || {}).minContextTokens || 0;
     const nameIn = h('input', { class: 'input', type: 'text', value: g.name, maxlength: '128',
       placeholder: 'e.g. My coding mix', 'aria-label': 'Group name' });
     const idIn = h('input', { class: 'input', type: 'text', value: g.id, disabled: !isNew,
       placeholder: 'auto from name', 'aria-label': 'Group id', autocomplete: 'off', spellcheck: false });
-    if (isNew) nameIn.addEventListener('input', () => { if (!idIn.dataset.touched) idIn.value = slugify(nameIn.value); });
+    if (isNew) nameIn.addEventListener('input', () => {
+      if (!idIn.dataset.touched) idIn.value = slugify(nameIn.value);
+    });
     idIn.addEventListener('input', () => { idIn.dataset.touched = '1'; });
-    const algoSel = h('select', { class: 'input', 'aria-label': 'Algorithm' },
-      ...ALGORITHMS.map(([id, label, hint]) =>
-        h('option', { value: id, selected: id === g.algorithm }, label + ' — ' + hint)));
+    const errorEl = h('p', { class: 'settings-note routing-editor-error', 'data-type': 'error',
+      role: 'alert', hidden: true });
+    const showError = (msg) => {
+      errorEl.hidden = !msg;
+      errorEl.textContent = msg || '';
+      if (msg) errorEl.scrollIntoView({ block: 'nearest' });
+    };
+    const algoHintEl = h('p', { class: 'field-hint' });
+    const algoRow = h('div', { class: 'routing-chip-row', role: 'group', 'aria-label': 'Algorithm' });
+    const paintAlgo = () => {
+      algoRow.replaceChildren(...ALGORITHMS.map(([id, label]) =>
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (algorithm === id ? ' is-active' : ''),
+          'aria-pressed': String(algorithm === id),
+          onclick: () => { algorithm = id; paintAlgo(); } }, label)));
+      algoHintEl.textContent = algoHint(algorithm) + '.';
+    };
     const req = g.requirements || {};
     const mkToggle = (label, checked) => {
       const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: !!checked });
@@ -302,330 +572,746 @@ const Routing = (() => {
     const tTools = mkToggle('Needs tools', req.tools);
     const tVision = mkToggle('Needs vision', req.vision);
     const tReason = mkToggle('Needs reasoning', req.reasoning);
-    const ctxSel = h('select', { class: 'input', 'aria-label': 'Minimum context' },
-      h('option', { value: '' }, 'Any context'),
-      ...[32000, 64000, 128000, 200000, 500000, 1000000].map((n) =>
-        h('option', { value: String(n), selected: req.minContextTokens === n }, 'At least ' + fmtCtx(n))));
     const tEnabled = mkToggle('Group enabled', g.enabled !== false);
-    const poolToggle = mkToggle('All-connected pool (every connected account, dynamic catalog)',
-      !g.members || !g.members.length);
+    const ctxRow = h('div', { class: 'routing-chip-row', role: 'group', 'aria-label': 'Minimum context' });
+    const paintCtx = () => {
+      ctxRow.replaceChildren(...[0, 32000, 64000, 128000, 200000, 500000, 1000000].map((n) =>
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (minContext === n ? ' is-active' : ''),
+          'aria-pressed': String(minContext === n),
+          onclick: () => { minContext = n; paintCtx(); } },
+          n ? '≥' + fmtCtx(n).replace(' ctx', '') : 'Any context')));
+    };
     const membersEl = h('div', { class: 'routing-members' });
+    const poolRow = h('div', { class: 'routing-chip-row', role: 'group', 'aria-label': 'Member pool' });
+    const membersHint = h('p', { class: 'field-hint' });
     let catalog = modelsCache;
-    const syncMembers = () => { membersEl.hidden = poolToggle.input.checked; };
-    poolToggle.input.addEventListener('change', syncMembers);
-    const addMember = (member) => membersEl.append(memberRow(member || { provider: 'openrouter', priority: 0 }, catalog));
+    const syncPool = () => {
+      poolRow.replaceChildren(
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (pool ? ' is-active' : ''),
+          'aria-pressed': String(pool), onclick: () => { pool = true; syncPool(); } },
+          'All-connected pool'),
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (!pool ? ' is-active' : ''),
+          'aria-pressed': String(!pool), onclick: () => { pool = false; syncPool(); } },
+          'Specific members'));
+      membersEl.hidden = pool;
+      addMemberBtn.hidden = pool;
+      membersHint.textContent = pool
+        ? 'Every connected account and its dynamic catalog can serve this group. Connect a provider and it joins automatically.'
+        : 'Only these provider + account + model members can serve this group. Blank model = that provider’s whole catalog. Use ↑ ↓ to change priority order.';
+    };
+    const moveMember = (row, dir) => {
+      const rows = [...membersEl.children];
+      const at = rows.indexOf(row);
+      const to = at + dir;
+      if (to < 0 || to >= rows.length) return;
+      const other = rows[to];
+      const pA = row.priorityValue(); const pB = other.priorityValue();
+      row.setPriority(pB); other.setPriority(pA);
+      if (dir < 0) membersEl.insertBefore(row, other);
+      else membersEl.insertBefore(other, row);
+      row.querySelector('.routing-member-move')?.focus();
+    };
+    const addMember = (member) => membersEl.append(memberRow(
+      member || { provider: 'openrouter', priority: membersEl.children.length }, catalog,
+      { onMove: moveMember, onChange: () => showError('') }));
     (g.members || []).forEach(addMember);
-    syncMembers();
+    const addMemberBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+      onclick: () => { pool = false; syncPool(); addMember(); } }, '+ Add member');
     loadModels(false).then((c) => {
       catalog = c;
-      // Rebuild rows so account/model lists fill in, keeping typed values.
       const current = [...membersEl.children].map((r) => r.read());
       membersEl.replaceChildren();
       current.forEach(addMember);
     }).catch(() => {});
+    paintAlgo(); paintCtx();
+    let dialog = null;
     const save = h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: async () => {
       const name = nameIn.value.trim();
-      const id = (isNew ? idIn.value.trim() || slugify(name) : g.id);
-      if (!name) { toast('Give the group a name.', { type: 'error' }); return; }
+      const id = isNew ? (idIn.value.trim() || slugify(name)) : g.id;
       const requirements = { tools: tTools.input.checked, vision: tVision.input.checked,
         reasoning: tReason.input.checked };
-      if (ctxSel.value) requirements.minContextTokens = Number(ctxSel.value);
-      const payload = { id, name, builtin: !!g.builtin, algorithm: algoSel.value,
-        members: poolToggle.input.checked ? [] : [...membersEl.children].map((r) => r.read()),
+      if (minContext) requirements.minContextTokens = minContext;
+      const payload = { id, name, builtin: !!g.builtin, algorithm,
+        members: pool ? [] : [...membersEl.children].map((r) => r.read()),
         requirements, enabled: tEnabled.input.checked };
+      const problem = validateGroupDraft({ ...payload, pool, isNew },
+        (groupsCache?.groups || []).map((x) => x.id));
+      if (problem) { showError(problem); return; }
+      showError('');
       save.disabled = true;
+      save.textContent = 'Saving…';
       try {
-        const out = await cmd(isNew ? 'create-group' : 'update-group', { group: payload });
-        groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
+        await groupAction(isNew ? 'create-group' : 'update-group', { group: payload });
         toast('Group “' + name + '” saved.', { type: 'success' });
         onSaved && onSaved();
-        doc.querySelector('.dialog-overlay .dialog [data-close]')?.click();
-      } catch (e) { errToast(e); save.disabled = false; }
+        if (dialog) dialog.close();
+      } catch (e) {
+        showError(e?.message || String(e));
+        save.disabled = false;
+        save.textContent = isNew ? 'Create group' : 'Save group';
+      }
     } }, isNew ? 'Create group' : 'Save group');
+    const previewBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+      disabled: isNew, title: isNew ? 'Save the group first, then preview its route'
+        : 'Preview the saved group (unsaved edits are not included)',
+      onclick: () => openPreview(g) }, 'Preview route');
     const field = (label, control, hint) => h('div', { class: 'field' },
       h('label', { class: 'field-label' }, label), control,
       hint ? h('p', { class: 'field-hint' }, hint) : null);
     const body = h('div', { class: 'vault-screen routing-editor' },
-      field('Name', nameIn), field('Id', idIn, isNew ? 'Lowercase letters, digits, - and _.' : 'Builtin/custom id cannot change.'),
-      field('Algorithm', algoSel),
+      errorEl,
+      field('Name', nameIn),
+      field('Id', idIn, isNew ? 'Lowercase letters, digits, - and _.' : 'Builtin/custom id cannot change.'),
+      field('Algorithm', h('div', null, algoRow, algoHintEl)),
       h('div', { class: 'routing-toggles' }, tTools.el, tVision.el, tReason.el, tEnabled.el),
-      field('Minimum context', ctxSel, 'Unknown context never satisfies a minimum.'),
-      h('div', { class: 'routing-toggles' }, poolToggle.el),
-      h('p', { class: 'field-hint' }, 'Members: provider + optional account + optional model. '
-        + 'Blank model = that provider’s whole dynamic catalog. Lower priority wins under Priority / Fill first.'),
+      field('Minimum context', ctxRow, 'Unknown context never satisfies a minimum.'),
+      field('Members', h('div', null, poolRow, membersHint)),
       membersEl,
-      h('div', { class: 'row-actions' },
-        h('button', { type: 'button', class: 'btn btn-default btn-sm',
-          onclick: () => { poolToggle.input.checked = false; syncMembers(); addMember(); } }, 'Add member'),
-        save));
-    openDialog({ title: isNew ? 'New routing group' : 'Edit group — ' + g.name,
-      description: 'The engine stores the group; chat sends group:' + (g.id || '<id>') + ' and it resolves per request.',
+      h('div', { class: 'row-actions routing-editor-actions' }, previewBtn, addMemberBtn, save));
+    syncPool();
+    dialog = openDialog({ title: isNew ? 'New routing group' : 'Edit group — ' + g.name,
+      description: 'The engine stores the group; chat sends group:' + (g.id || '<id>')
+        + ' and it resolves per request.',
       body, size: 'lg', align: 'top' });
+    requestAnimationFrame(() => nameIn.focus({ preventScroll: true }));
+    return dialog;
   }
 
-  /* ---------- Providers-panel section ---------- */
+  /* ---------- routing groups section (Settings + picker share rows) ---------- */
+  function groupRow(group, opts) {
+    opts = opts || {};
+    const cur = parseProviderString(currentProvider());
+    const inUse = cur.kind === 'group' && cur.id === group.id;
+    const disabled = group.enabled === false;
+    const refresh = opts.refresh || (() => {});
+    const main = h('button', { type: 'button', class: 'routing-group-main',
+      disabled: disabled && !opts.allowDisabledTap,
+      'aria-label': (inUse ? 'In use: ' : 'Use group ') + group.name
+        + (disabled ? ' (disabled)' : ''),
+      onclick: () => {
+        if (disabled) { toast('Group “' + group.name + '” is disabled. Enable it from More.', { type: 'error' }); return; }
+        selectGroup(group);
+        opts.onSelect && opts.onSelect(group);
+        refresh();
+      } },
+      h('span', { class: 'vault-row-text' },
+        h('span', { class: 'vault-row-name routing-group-name' },
+          h('span', { class: 'truncate' }, group.name),
+          h('span', { class: 'chip chip-muted' }, group.builtin ? 'builtin' : 'custom'),
+          disabled ? h('span', { class: 'chip routing-chip-warn' }, 'disabled') : null,
+          inUse ? h('span', { class: 'chip' }, 'In use') : null),
+        h('span', { class: 'vault-row-sub' }, groupSummary(group) + ' · group:' + group.id)),
+      inUse ? icon('check', 'routing-group-check') : icon('chevron-right', 'chevron-end'));
+    const moreBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+      'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+      onclick: () => groupMoreMenu(moreBtn, group, refresh) }, 'More');
+    return h('li', { class: 'vault-row routing-group-row' + (disabled ? ' is-disabled' : ''),
+      'data-group-id': group.id },
+      main,
+      h('div', { class: 'vault-row-actions routing-group-actions' },
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+          onclick: () => openPreview(group) }, 'Preview'),
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+          onclick: () => openEditor(group, refresh) }, 'Edit'),
+        moreBtn));
+  }
   function panelSection() {
-    const wrap = h('section', { class: 'routing-panel', 'aria-label': 'Auto-routing' });
+    const wrap = h('section', { class: 'routing-panel', 'aria-label': 'Auto-routing groups' });
     const listEl = h('ul', { class: 'vault-list routing-groups' });
-    const statusEl = h('p', { class: 'field-hint', role: 'status' }, 'Loading routing groups…');
-    const paint = (groups) => {
-      const cur = parseProviderString(currentProvider());
-      listEl.replaceChildren(...groups.map((g) => {
-        const inUse = cur.kind === 'group' && cur.id === g.id;
-        const btn = (label, fn) => h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: fn }, label);
-        return h('li', { class: 'vault-row routing-group-row', 'data-group-id': g.id },
+    const statusEl = h('p', { class: 'field-hint routing-panel-status', role: 'status' },
+      'Loading routing groups…');
+    let groups = null;
+    let loadError = '';
+    const paint = () => {
+      if (groups === null) {
+        statusEl.textContent = 'Loading routing groups…';
+        listEl.replaceChildren(h('li', { class: 'vault-row account-empty', 'aria-hidden': 'true' },
           h('div', { class: 'vault-row-text' },
-            h('p', { class: 'vault-row-name' }, g.name, ' ',
-              h('span', { class: 'chip routing-chip' }, g.builtin ? 'builtin' : 'custom'),
-              g.enabled === false ? h('span', { class: 'chip routing-chip-warn' }, 'disabled') : null,
-              inUse ? h('span', { class: 'chip' }, 'In use') : null),
-            h('p', { class: 'vault-row-sub' }, groupSummary(g) + ' · group:' + g.id)),
+            h('p', { class: 'skeleton-line' }), h('p', { class: 'skeleton-line is-short' }))));
+        return;
+      }
+      if (loadError) {
+        statusEl.textContent = '';
+        listEl.replaceChildren(h('li', { class: 'vault-row account-empty' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'vault-row-name' }, 'Auto-routing unavailable'),
+            h('p', { class: 'vault-row-sub' }, loadError)),
           h('div', { class: 'vault-row-actions' },
-            btn(inUse ? 'In use' : 'Use', () => { selectGroup(g); paint(groups); }),
-            btn('Preview', () => openPreview(g)),
-            btn('Edit', () => openEditor(g, () => refresh(true))),
-            g.builtin
-              ? btn('Reset', async () => {
-                  if (!confirm('Reset “' + g.name + '” to its shipped defaults?')) return;
-                  try { const out = await cmd('reset-group', { id: g.id });
-                    groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
-                    paint(groupsCache.groups); toast('Group reset.', { type: 'success' }); } catch (e) { errToast(e); }
-                })
-              : btn('Delete', async () => {
-                  if (!confirm('Delete group “' + g.name + '”?')) return;
-                  try { const out = await cmd('delete-group', { id: g.id });
-                    groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
-                    paint(groupsCache.groups); toast('Group deleted.', { type: 'success' }); } catch (e) { errToast(e); }
-                }),
-            btn(g.enabled === false ? 'Enable' : 'Disable', async () => {
-              try { const out = await cmd('update-group', { group: { ...g, enabled: g.enabled === false } });
-                groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
-                paint(groupsCache.groups); } catch (e) { errToast(e); }
-            })));
-      }));
-      statusEl.textContent = groups.length + ' groups · selecting one sends group:<id> for new chats; '
+            h('button', { type: 'button', class: 'btn btn-default btn-sm',
+              onclick: () => refresh(true) }, 'Retry'))));
+        return;
+      }
+      if (!groups.length) {
+        statusEl.textContent = '';
+        listEl.replaceChildren(h('li', { class: 'vault-row account-empty' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'vault-row-name' }, 'No routing groups yet'),
+            h('p', { class: 'vault-row-sub' },
+              'Create one to route across your connected accounts by price, speed or priority.'))));
+        return;
+      }
+      statusEl.textContent = groups.length + ' groups · tap a group to use it for your next message; '
         + 'the engine picks a candidate per request and falls back on quota/auth errors.';
+      listEl.replaceChildren(...groups.map((g) => groupRow(g, { refresh: () => refresh(true) })));
     };
     const refresh = async (force) => {
-      try { paint((await loadGroups(force)).groups); }
-      catch (e) {
-        statusEl.textContent = 'Auto-routing unavailable in this build: ' + (e?.message || e);
-        listEl.replaceChildren();
+      try {
+        groups = (await loadGroups(force)).groups;
+        loadError = '';
+      } catch (e) {
+        groups = [];
+        loadError = 'The engine did not return routing groups. ' + (e?.message || e);
       }
+      paint();
     };
     wrap.append(
-      h('div', { class: 'provider-group-label routing-panel-head' }, 'Auto-routing groups',
+      h('div', { class: 'provider-group-label routing-panel-head' },
+        h('span', null, 'Auto-routing groups'),
         h('span', { class: 'routing-panel-actions' },
-          h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => refresh(true) }, 'Refresh'),
+          h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+            onclick: () => refresh(true) }, 'Refresh'),
           h('button', { type: 'button', class: 'btn btn-default btn-sm',
-            onclick: () => openEditor(null, () => refresh(true)) }, 'New group'))),
-      h('p', { class: 'field-hint' }, 'A group is a routing policy over your connected accounts. '
-        + 'Prices and capabilities come from each provider’s catalog; unknown stays labelled unknown.'),
+            onclick: () => openEditor(null, () => refresh(true)) }, '+ New group'))),
+      h('p', { class: 'field-hint' },
+        'A group is a routing policy over your connected accounts. Prices and capabilities come '
+        + 'from each provider’s catalog; unknown stays labelled unknown.'),
       statusEl, listEl);
+    paint();
     refresh(false);
+    wrap.refresh = refresh;
     return wrap;
   }
 
-  /* ---------- model picker ---------- */
+  /* ---------- model picker (bottom sheet on phones) ---------- */
   function openPicker(trigger, fallback) {
     const settings = appRef.settings;
     if (!appRef.chat.ready) { fallback(trigger); return; }
     openPopover(trigger, (el, close) => {
-      const list = h('div', { class: 'model-popover-list scroll-thin', role: 'listbox', 'aria-label': 'Models and routing groups' });
-      const status = h('div', { class: 'menu-label', role: 'status', hidden: true });
-      const filters = { query: '', tools: false, vision: false, reasoning: false,
-        minContext: 0, format: '', provider: '' };
+      const cur0 = parseProviderString(currentProvider());
+      let tab = cur0.kind === 'group' ? 'groups' : 'models';
+      let drill = null; // { provider, accountId: null|id, accountLabel }
+      let expandedKey = '';
       let groups = groupsCache ? groupsCache.groups : null;
-      let catalog = modelsCache;   // null = loading, [] = unavailable
+      let groupsError = '';
+      let catalog = modelsCache; // null = loading
       let catalogError = '';
+      let picks = loadPicks();
+      const filters = { query: '', tools: false, vision: false, reasoning: false,
+        free: false, minContext: 0, format: '', provider: '' };
+      const list = h('div', { class: 'model-popover-list scroll-thin routing-picker-list',
+        role: 'listbox', 'aria-label': 'Models and routing groups' });
+      const status = h('div', { class: 'menu-label routing-picker-status', role: 'status', hidden: true });
       const searchInput = h('input', { type: 'search', class: 'input',
-        placeholder: 'Search groups or models, or type a model ID',
-        'aria-label': 'Search groups and models', autocomplete: 'off', spellcheck: false,
+        placeholder: 'Search provider, account or model',
+        'aria-label': 'Search provider, account and model', autocomplete: 'off', spellcheck: false,
         oninput: () => { filters.query = searchInput.value.trim(); render(); },
         onkeydown: (e) => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.menu-item')?.focus(); }
-          else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.menu-item')?.click(); }
+          if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.menu-item, .routing-row-main')?.focus(); }
+          else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.menu-item:not([aria-disabled="true"]), .routing-row-main')?.click(); }
         } });
-      const chipBtn = (key, label) => {
-        const b = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-filter-chip',
-          'aria-pressed': 'false', onclick: () => { filters[key] = !filters[key]; render(); } }, label);
-        b.dataset.filterKey = key;
-        return b;
-      };
-      const ctxSel = h('select', { class: 'input routing-filter-select', 'aria-label': 'Minimum context',
-        onchange: () => { filters.minContext = Number(ctxSel.value) || 0; render(); } },
-        h('option', { value: '' }, 'Any ctx'),
-        ...[64000, 128000, 200000, 1000000].map((n) => h('option', { value: String(n) }, '≥' + fmtCtx(n))));
-      const fmtSel = h('select', { class: 'input routing-filter-select', 'aria-label': 'Format',
-        onchange: () => { filters.format = fmtSel.value; render(); } },
-        h('option', { value: '' }, 'Any format'),
-        ...['anthropic', 'openai', 'gemini', 'web', 'on-device'].map((f) => h('option', { value: f }, f)));
-      const provSel = h('select', { class: 'input routing-filter-select', 'aria-label': 'Provider',
-        onchange: () => { filters.provider = provSel.value; render(); } },
-        h('option', { value: '' }, 'Any provider'));
-      const filterRow = h('div', { class: 'routing-filter-row', role: 'group', 'aria-label': 'Model filters' },
-        chipBtn('tools', 'Tools'), chipBtn('vision', 'Vision'), chipBtn('reasoning', 'Reasoning'),
-        ctxSel, fmtSel, provSel);
-      const groupHead = (label) => h('div', { class: 'menu-label', 'aria-hidden': 'true' },
-        h('span', { class: 'truncate' }, label));
-      const choose = (provider, model) => settings.set({ provider, model: model || '' });
+      const tabsEl = h('div', { class: 'routing-picker-tabs', role: 'tablist', 'aria-label': 'Picker sections' });
+      const currentEl = h('div', { class: 'routing-picker-current' });
+      const chipsEl = h('div', { class: 'routing-picker-chips' });
 
-      function dynamicRow(entry, m) {
-        const accounts = (entry.accounts || []).filter((a) => a.enabled);
-        const cur = parseProviderString(currentProvider());
-        const pinnedHere = cur.kind === 'pin' && cur.provider === entry.provider && cur.model === m.id;
-        const plainHere = currentProvider() === entry.provider && settings.get('model') === m.id;
-        const sub = capChips(entry.provider, m).join(' · ') + ' · ' + priceLabel(m);
-        const main = menuItem({ label: m.id, sub, checked: pinnedHere || plainHere, role: 'option',
-          attrs: { 'data-provider': entry.provider, 'data-model': m.id },
-          onSelect: () => choose(entry.provider, m.id) }, close);
-        main.classList.add('routing-model-main');
-        const pinBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-pin-btn',
-          title: accounts.length > 1 ? 'Pin a specific account + this model'
-            : 'Pin this exact account + model (no substitution)',
+      const choose = (provider, model) => settings.set({ provider, model: model || '' });
+      function selectPick(pick) {
+        picks = recordRecent(pick);
+        if (pick.accountId) {
+          selectProviderString(pinString(pick.provider, pick.accountId, pick.model),
+            providerLabel(pick.provider) + ' · ' + (pick.accountLabel || pick.accountId) + ' · ' + pick.model);
+        } else {
+          choose(pick.provider, pick.model);
+          toast(providerLabel(pick.provider) + ' · ' + pick.model
+            + ' selected (any account). It applies to your next message.', { type: 'success' });
+        }
+        close(true);
+      }
+      function entries() {
+        const out = [...(catalog || [])];
+        const seen = new Set(out.map((e) => e.provider));
+        for (const p of settings.orderedProviders()) {
+          if (!p.needsKey || seen.has(p.id)) continue;
+          if (settings.status(p.id) !== 'connected') continue;
+          out.push({ provider: p.id, accounts: [], models: settings.modelsFor(p.id), fallback: true });
+        }
+        return out;
+      }
+      const entryOf = (provider) => entries().find((e) => e.provider === provider);
+      const modelFree = (m) => m.isFree === true
+        || (m.inputPricePerMillionUsd === 0 && m.outputPricePerMillionUsd === 0);
+      const matches = (provider, m, accountLabels) => {
+        if (filters.free && !modelFree(m)) return false;
+        if (modelMatches(provider, m, { ...filters, query: '' }) === false) return false;
+        const q = filters.query.toLowerCase();
+        if (!q) return true;
+        const hay = (provider + ' ' + providerLabel(provider) + ' ' + m.id + ' '
+          + (m.name || '') + ' ' + (accountLabels || []).join(' ')).toLowerCase();
+        return hay.includes(q);
+      };
+      const head = (label, action) => h('div', { class: 'menu-label routing-list-head' },
+        h('span', { class: 'truncate' }, label), action || null);
+      const emptyState = (title, sub, actionLabel, actionFn) => h('div', { class: 'routing-empty' },
+        h('p', { class: 'routing-empty-title' }, title),
+        h('p', { class: 'field-hint' }, sub),
+        actionLabel ? h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+          onclick: actionFn }, actionLabel) : null);
+      const loadingRows = (label) => h('div', { class: 'routing-loading', role: 'status' },
+        h('p', { class: 'field-hint' }, label),
+        h('p', { class: 'skeleton-line' }), h('p', { class: 'skeleton-line is-short' }),
+        h('p', { class: 'skeleton-line' }));
+
+      function starButton(pick) {
+        const on = isFavourite(picks, pick);
+        return h('button', { type: 'button',
+          class: 'btn btn-ghost btn-sm routing-star' + (on ? ' is-on' : ''),
+          'aria-pressed': String(on),
+          'aria-label': (on ? 'Remove favourite ' : 'Favourite ') + pick.model,
+          title: on ? 'Remove from favourites' : 'Add to favourites',
           onclick: (e) => {
             e.stopPropagation();
-            if (accounts.length <= 1) {
-              selectProviderString(pinString(entry.provider, accounts[0]?.id || null, m.id),
-                'Pinned ' + providerLabel(entry.provider) + ' / ' + m.id);
-              close(true);
+            const out = toggleFavourite(pick);
+            picks = out.picks;
+            render();
+          } }, on ? '★' : '☆');
+      }
+      function modelRow(entry, m, opts) {
+        opts = opts || {};
+        const cur = parseProviderString(currentProvider());
+        const accountId = opts.accountId || null;
+        const selected = accountId
+          ? cur.kind === 'pin' && cur.provider === entry.provider
+            && cur.accountId === accountId && cur.model === m.id
+          : (cur.kind === 'provider' && cur.id === entry.provider && settings.get('model') === m.id)
+            || (cur.kind === 'pin' && cur.provider === entry.provider && !cur.accountId && cur.model === m.id);
+        const pick = { provider: entry.provider, accountId,
+          accountLabel: opts.accountLabel || '', model: m.id };
+        const sub = [opts.showProvider ? providerLabel(entry.provider) : '',
+          accountId ? (opts.accountLabel || accountId) : 'Any account',
+          capChips(entry.provider, m).join(' · '), priceLabel(m)].filter(Boolean).join(' · ');
+        const main = menuItem({ label: m.id, sub, checked: selected, role: 'option',
+          attrs: { 'data-provider': entry.provider, 'data-model': m.id,
+            'data-account': accountId || '' },
+          onSelect: () => {
+            if (opts.disabledAccount) {
+              toast('That account is disabled. Enable it above, or pick Any account.', { type: 'error' });
               return;
             }
-            // Expand account choices under the row.
-            const holder = pinBtn.closest('.routing-model-row');
-            let sub2 = holder.querySelector('.routing-account-rows');
-            if (sub2) { sub2.remove(); return; }
-            sub2 = h('div', { class: 'routing-account-rows' }, ...accounts.map((a) =>
-              menuItem({ label: 'Pin ' + a.label, sub: pinString(entry.provider, a.id, m.id),
-                role: 'option', checked: pinnedHere && cur.accountId === a.id,
-                onSelect: () => selectProviderString(pinString(entry.provider, a.id, m.id),
-                  'Pinned ' + a.label + ' / ' + m.id) }, close)));
-            holder.append(sub2);
-          } }, 'Pin');
+            selectPick(pick);
+          } }, () => {});
+        main.classList.add('routing-model-main');
+        const kids = [h('div', { class: 'routing-model-line' }, main, starButton(pick))];
+        if (opts.expandable && (entry.accounts || []).length) {
+          const key = entry.provider + '/' + m.id;
+          const acctBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-account-btn',
+            'aria-expanded': String(expandedKey === key),
+            onclick: (e) => {
+              e.stopPropagation();
+              expandedKey = expandedKey === key ? '' : key;
+              render();
+            } }, 'Account…');
+          kids[0].append(acctBtn);
+          if (expandedKey === key) {
+            kids.push(h('div', { class: 'routing-account-rows' },
+              h('div', { class: 'routing-chip-row' },
+                h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip',
+                  onclick: () => selectPick({ ...pick, accountId: null, accountLabel: '' }) },
+                  'Any account (rotate)'),
+                ...(entry.accounts || []).map((a) =>
+                  h('button', { type: 'button',
+                    class: 'btn btn-default btn-sm choice-chip' + (a.enabled ? '' : ' is-disabled-chip'),
+                    disabled: !a.enabled,
+                    title: a.enabled ? 'Pin ' + a.label : a.label + ' is disabled — enable it in Settings',
+                    onclick: () => selectPick({ ...pick, accountId: a.id, accountLabel: a.label }) },
+                    a.label + (a.enabled ? '' : ' (disabled)'))))));
+          }
+        }
+        return h('div', { class: 'routing-model-row' }, ...kids);
+      }
+      function pickRow(pick, section) {
+        const cur = parseProviderString(currentProvider());
+        const selected = pick.accountId
+          ? cur.kind === 'pin' && cur.provider === pick.provider
+            && cur.accountId === pick.accountId && cur.model === pick.model
+          : cur.kind === 'provider' && cur.id === pick.provider && settings.get('model') === pick.model;
+        const main = menuItem({
+          label: pick.model,
+          sub: providerLabel(pick.provider) + ' · '
+            + (pick.accountId ? (pick.accountLabel || pick.accountId) : 'Any account')
+            + ' · ' + section,
+          checked: selected, role: 'option',
+          attrs: { 'data-provider': pick.provider, 'data-model': pick.model },
+          onSelect: () => selectPick(pick),
+        }, () => {});
+        main.classList.add('routing-model-main');
         return h('div', { class: 'routing-model-row' },
-          h('div', { class: 'routing-model-line' }, main, pinBtn));
+          h('div', { class: 'routing-model-line' }, main, starButton(pick)));
+      }
+      function addAccount(entry) {
+        const label = 'Account ' + ((entry.accounts || []).length + 1);
+        const oauth = (window.__oauthProviders?.LIST || []).find((p) => p.id === entry.provider);
+        const web = (window.__webCookieProviders?.LIST || []).find((p) => p.id === entry.provider);
+        if (oauth) window.__oauthProviders.connect(oauth, { add: true, label });
+        else if (web) window.__webCookieProviders.connect(web, { add: true, label });
+        else appRef.openSettings('providers', entry.provider);
       }
 
-      function render() {
-        for (const b of filterRow.querySelectorAll('[data-filter-key]')) {
-          const on = !!filters[b.dataset.filterKey];
-          b.classList.toggle('is-active', on);
-          b.setAttribute('aria-pressed', String(on));
+      function renderCurrent() {
+        const raw = currentProvider();
+        const label = settings.modelLabel ? settings.modelLabel() : raw;
+        const kind = raw === 'auto' ? 'Auto' : raw.startsWith('group:') ? 'Group'
+          : raw.startsWith('pin:') ? 'Pinned account' : 'Provider';
+        setChildren(currentEl,
+          h('span', { class: 'routing-current-text' },
+            h('span', { class: 'routing-current-label' }, 'Next message'),
+            h('span', { class: 'truncate routing-current-value', title: settings.selectionTitle?.() || label }, label),
+            h('span', { class: 'chip chip-muted' }, kind)),
+          raw === 'auto' ? null : h('button', { type: 'button',
+            class: 'btn btn-ghost btn-sm routing-clear-selection',
+            onclick: () => { choose('auto', ''); toast('Selection cleared. Free Router will be used.', { type: 'success' }); render(); } },
+            'Clear'));
+      }
+      function renderTabs() {
+        tabsEl.replaceChildren(...[['auto', 'Auto'], ['groups', 'Groups'], ['models', 'Models']]
+          .map(([id, label]) => h('button', { type: 'button', role: 'tab',
+            class: 'routing-picker-tab' + (tab === id ? ' is-active' : ''),
+            'aria-selected': String(tab === id),
+            onclick: () => { tab = id; if (id !== 'models') drill = null; render(); list.scrollTop = 0; } }, label)));
+      }
+      function renderChips() {
+        if (tab !== 'models') { chipsEl.replaceChildren(); chipsEl.hidden = true; return; }
+        chipsEl.hidden = false;
+        const toggle = (key, label) => h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip' + (filters[key] ? ' is-active' : ''),
+          'aria-pressed': String(!!filters[key]),
+          onclick: () => { filters[key] = !filters[key]; render(); } }, label);
+        const ctxChip = (n, label) => h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip' + (filters.minContext === n ? ' is-active' : ''),
+          'aria-pressed': String(filters.minContext === n),
+          onclick: () => { filters.minContext = n; render(); } }, label);
+        const fmtChip = (f, label) => h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip' + (filters.format === f ? ' is-active' : ''),
+          'aria-pressed': String(filters.format === f),
+          onclick: () => { filters.format = f; render(); } }, label);
+        chipsEl.replaceChildren(
+          h('div', { class: 'routing-chip-row routing-chip-scroll', role: 'group', 'aria-label': 'Capability filters' },
+            toggle('tools', 'Tools'), toggle('vision', 'Vision'),
+            toggle('reasoning', 'Reasoning'), toggle('free', 'Free')),
+          h('div', { class: 'routing-chip-row routing-chip-scroll', role: 'group', 'aria-label': 'Context and format filters' },
+            ctxChip(0, 'Any ctx'), ctxChip(64000, '≥64k'), ctxChip(128000, '≥128k'),
+            ctxChip(200000, '≥200k'), ctxChip(1000000, '≥1M'),
+            fmtChip('', 'Any format'), fmtChip('openai', 'OpenAI'),
+            fmtChip('anthropic', 'Anthropic'), fmtChip('gemini', 'Gemini'), fmtChip('web', 'Web')));
+      }
+
+      function autoChildren() {
+        const q = filters.query.toLowerCase();
+        const kids = [];
+        if (!q || 'free router auto'.includes(q)) {
+          const auto = typeof agentProvider === 'function'
+            ? agentProvider('auto') : { label: 'Free Router', sub: '' };
+          const main = menuItem({ label: 'Free Router (auto)',
+            sub: (auto.sub || 'Verified free models only') + ' · no account needed',
+            checked: currentProvider() === 'auto', role: 'option',
+            attrs: { 'data-provider': 'auto' },
+            onSelect: () => { choose('auto', ''); close(true); } }, () => {});
+          kids.push(head('Auto'), main);
+          kids.push(h('p', { class: 'field-hint routing-auto-note' },
+            'Auto tries verified free routes only. For your own accounts, use Groups '
+            + '(routing policy) or Models (exact provider, account and model).'));
+          kids.push(h('div', { class: 'routing-auto-actions' },
+            h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+              onclick: () => { tab = 'groups'; render(); } }, 'Routing groups'),
+            h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+              onclick: () => { tab = 'models'; render(); } }, 'Choose a model')));
+        }
+        const fav = picks.favourites.filter((x) => !q
+          || (x.provider + x.model + (x.accountLabel || '')).toLowerCase().includes(q));
+        if (fav.length) kids.push(head('Favourites'), ...fav.map((x) => pickRow(x, 'favourite')));
+        const recent = picks.recent.filter((x) => !q
+          || (x.provider + x.model + (x.accountLabel || '')).toLowerCase().includes(q));
+        if (recent.length) kids.push(head('Recent'), ...recent.map((x) => pickRow(x, 'recent')));
+        if (!kids.length)
+          kids.push(emptyState('Nothing matches', 'Clear the search, or browse Models.',
+            'Clear search', () => { searchInput.value = ''; filters.query = ''; render(); }));
+        return kids;
+      }
+      function groupChildren() {
+        const q = filters.query.toLowerCase();
+        const kids = [h('div', { class: 'routing-groups-head' },
+          head('Auto-routing groups'),
+          h('button', { type: 'button', class: 'btn btn-default btn-sm',
+            onclick: () => openEditor(null, () => reloadGroups()) }, '+ New group'))];
+        if (groups === null) { kids.push(loadingRows('Loading routing groups…')); return kids; }
+        if (groupsError) {
+          kids.push(emptyState('Groups unavailable', groupsError, 'Retry', () => reloadGroups()));
+          return kids;
+        }
+        const shown = groups.filter((g) => !q
+          || (g.name + ' ' + g.id + ' ' + g.algorithm).toLowerCase().includes(q));
+        if (!shown.length) {
+          kids.push(emptyState(q ? 'No groups match' : 'No routing groups yet',
+            q ? 'Try another search.' : 'Create a group to route across connected accounts.',
+            q ? 'Clear search' : 'New group',
+            q ? () => { searchInput.value = ''; filters.query = ''; render(); }
+              : () => openEditor(null, () => reloadGroups())));
+          return kids;
+        }
+        const ul = h('ul', { class: 'vault-list routing-groups routing-picker-groups' },
+          ...shown.map((g) => groupRow(g, {
+            refresh: () => reloadGroups(),
+            onSelect: () => close(true),
+          })));
+        kids.push(ul);
+        return kids;
+      }
+      function providerRow(entry) {
+        const cur = parseProviderString(currentProvider());
+        const inUse = (cur.kind === 'provider' && cur.id === entry.provider)
+          || (cur.kind === 'pin' && cur.provider === entry.provider);
+        const accounts = entry.accounts || [];
+        const enabled = accounts.filter((a) => a.enabled).length;
+        const statusText = typeof AGENT_PROVIDERS !== 'undefined'
+          && AGENT_PROVIDERS.some((p) => p.id === entry.provider)
+          ? settings.statusLabel(entry.provider) : '';
+        const sub = [statusText,
+          accounts.length ? accounts.length + ' account(s)' + (enabled < accounts.length
+            ? ' · ' + (accounts.length - enabled) + ' disabled' : '') : 'Any account',
+          (entry.models || []).length + ' model(s)',
+          entry.catalogError ? 'catalog: ' + entry.catalogError : '',
+          entry.fallback ? 'saved model list' : ''].filter(Boolean).join(' · ');
+        const mark = typeof agentProvider === 'function'
+          ? agentProvider(entry.provider).mark : '?';
+        return h('button', { type: 'button', class: 'routing-row-main routing-provider-row',
+          'data-provider': entry.provider,
+          'aria-label': providerLabel(entry.provider) + ', ' + sub,
+          onclick: () => {
+            drill = { provider: entry.provider, accountId: null, accountLabel: '' };
+            expandedKey = '';
+            render();
+            list.scrollTop = 0;
+            list.querySelector('.routing-drill-back')?.focus({ preventScroll: true });
+          } },
+          h('span', { class: 'provider-mark', 'aria-hidden': 'true' }, mark),
+          h('span', { class: 'vault-row-text' },
+            h('span', { class: 'vault-row-name routing-group-name' },
+              h('span', { class: 'truncate' }, providerLabel(entry.provider)),
+              inUse ? h('span', { class: 'chip' }, 'In use') : null),
+            h('span', { class: 'vault-row-sub' }, sub)),
+          icon('chevron-right', 'chevron-end'));
+      }
+      function drillChildren(entry) {
+        const kids = [];
+        const accounts = entry.accounts || [];
+        const selectedAccount = accounts.find((a) => a.id === drill.accountId) || null;
+        kids.push(h('div', { class: 'routing-drill-head' },
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm routing-drill-back',
+            onclick: () => { drill = null; render(); list.scrollTop = 0; } }, '‹ Providers'),
+          h('span', { class: 'routing-drill-title truncate' }, providerLabel(entry.provider))));
+        // Account chips: Any (rotate) first, then every account incl.
+        // disabled (labelled), then Add account. Provider tap -> account
+        // chip tap -> model tap = specific account+model in 3 taps.
+        kids.push(h('div', { class: 'routing-chip-row routing-chip-scroll routing-account-chips',
+          role: 'group', 'aria-label': 'Account' },
+          h('button', { type: 'button',
+            class: 'btn btn-default btn-sm choice-chip' + (!drill.accountId ? ' is-active' : ''),
+            'aria-pressed': String(!drill.accountId),
+            onclick: () => { drill.accountId = null; drill.accountLabel = ''; render(); } },
+            'Any account (rotate)'),
+          ...accounts.map((a) => h('button', { type: 'button',
+            class: 'btn btn-default btn-sm choice-chip'
+              + (drill.accountId === a.id ? ' is-active' : '')
+              + (a.enabled ? '' : ' is-disabled-chip'),
+            'aria-pressed': String(drill.accountId === a.id),
+            title: a.enabled ? 'Pin ' + a.label : a.label + ' is disabled',
+            onclick: () => { drill.accountId = a.id; drill.accountLabel = a.label; render(); } },
+            a.label + (a.enabled ? '' : ' (disabled)'))),
+          h('button', { type: 'button', class: 'btn btn-outline btn-sm choice-chip',
+            onclick: () => addAccount(entry) }, '+ Add account')));
+        if (selectedAccount && !selectedAccount.enabled) {
+          kids.push(h('div', { class: 'routing-account-warning', role: 'alert' },
+            h('span', null, '“' + selectedAccount.label + '” is disabled, so it cannot serve a request.'),
+            h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: async () => {
+              try {
+                await MultiAccounts.cmd('enable', entry.provider, { id: selectedAccount.id });
+                toast('Account enabled.', { type: 'success' });
+                await reloadCatalog(true);
+              } catch (e) { errToast(e); }
+            } }, 'Enable account')));
+        }
+        if (entry.catalogError)
+          kids.push(h('p', { class: 'field-hint' },
+            'Catalog note: ' + entry.catalogError + ' Saved/typed models still work.'));
+        const labels = accounts.map((a) => a.label);
+        const models = (entry.models || []).filter((m) => matches(entry.provider, m, labels));
+        const q = filters.query;
+        const exact = (entry.models || []).some((m) => m.id.toLowerCase() === q.toLowerCase());
+        if (!models.length && !q) {
+          kids.push(emptyState('No models listed',
+            'Load the catalog, add an account, or type a model id in search.',
+            'Refresh catalog', () => reloadCatalog(true)));
+        } else if (!models.length && q && exact) {
+          kids.push(emptyState('Model filtered out',
+            'It exists, but the capability filters hide it.', 'Clear filters', clearFilters));
+        }
+        kids.push(...models.slice(0, 160).map((m) => modelRow(entry, m, {
+          accountId: drill.accountId, accountLabel: drill.accountLabel,
+          disabledAccount: !!(selectedAccount && !selectedAccount.enabled),
+        })));
+        if (models.length > 160)
+          kids.push(h('div', { class: 'menu-label' },
+            (models.length - 160) + ' more models. Use search or filters.'));
+        if (q && !exact) {
+          const typed = q;
+          const item = menuItem({
+            label: 'Use “' + typed + '” with ' + providerLabel(entry.provider)
+              + (drill.accountId ? ' · ' + drill.accountLabel : ' · any account'),
+            icon: 'plus', role: 'option',
+            onSelect: () => selectPick({ provider: entry.provider,
+              accountId: drill.accountId, accountLabel: drill.accountLabel, model: typed }),
+          }, () => {});
+          item.classList.add('is-action');
+          kids.push(item);
+        }
+        return kids;
+      }
+      function clearFilters() {
+        filters.tools = filters.vision = filters.reasoning = filters.free = false;
+        filters.minContext = 0; filters.format = '';
+        render();
+      }
+      function modelChildren() {
+        const kids = [];
+        const all = entries();
+        if (drill) {
+          const entry = entryOf(drill.provider);
+          if (entry) return drillChildren(entry);
+          drill = null;
         }
         const q = filters.query.toLowerCase();
-        const children = [];
-        let shown = 0; let hidden = 0; let exact = false;
-        const cur = parseProviderString(currentProvider());
-        // 1) Routing groups first.
-        const gWrap = h('div', { role: 'group', 'aria-label': 'Routing groups' }, groupHead('Auto-routing groups'));
-        if (groups === null) gWrap.append(h('div', { class: 'menu-label' }, 'Loading groups…'));
-        else if (!groups.length) gWrap.append(h('div', { class: 'menu-label' }, 'No groups (engine unavailable)'));
-        else for (const g of groups) {
-          if (q && !(g.name + ' ' + g.id + ' ' + g.algorithm).toLowerCase().includes(q)) continue;
-          gWrap.append(menuItem({ label: g.name + (g.enabled === false ? ' (disabled)' : ''),
-            sub: groupSummary(g), checked: cur.kind === 'group' && cur.id === g.id,
-            disabled: g.enabled === false, role: 'option',
-            attrs: { 'data-group-id': g.id },
-            onSelect: () => selectGroup(g) }, close));
+        if (catalog === null && !all.length) {
+          kids.push(loadingRows('Loading model catalogs…'));
+          return kids;
         }
-        if (gWrap.children.length > 1) children.push(gWrap);
-        // 2) Free Router (unchanged behaviour).
-        if (!q || 'free router'.includes(q)) {
-          const auto = typeof agentProvider === 'function' ? agentProvider('auto') : { label: 'Free Router', sub: '' };
-          children.push(h('div', { role: 'group', 'aria-label': 'Free Router' }, groupHead('Free'),
-            menuItem({ label: 'Free Router (auto)', sub: auto.sub, checked: currentProvider() === 'auto',
-              role: 'option', onSelect: () => choose('auto', '') }, close)));
-        }
-        // 3) Dynamic catalog per connected/anonymous provider.
-        if (catalog === null) {
-          children.push(h('div', { role: 'group', 'aria-label': 'Dynamic catalog' },
-            groupHead('Dynamic catalog'), h('div', { class: 'menu-label' }, 'Loading model catalogs…')));
-        } else if (catalog.length) {
-          for (const entry of catalog) {
-            const models = (entry.models || []).filter((m) => modelMatches(entry.provider, m, filters));
-            if ((entry.models || []).some((m) => m.id.toLowerCase() === q)) exact = true;
-            if (!models.length) continue;
-            const wrap = h('div', { role: 'group', 'aria-label': providerLabel(entry.provider) },
-              groupHead(providerLabel(entry.provider)
-                + ((entry.accounts || []).length ? ' · ' + entry.accounts.length + ' account(s)' : '')
-                + (entry.catalogError ? ' · catalog: ' + entry.catalogError : '')));
-            for (const m of models) {
+        if (catalogError)
+          kids.push(h('div', { class: 'routing-account-warning', role: 'alert' },
+            h('span', null, 'Dynamic catalog unavailable: ' + catalogError),
+            h('button', { type: 'button', class: 'btn btn-default btn-sm',
+              onclick: () => reloadCatalog(true) }, 'Retry')));
+        if (q) {
+          // Flat search across provider / account / model.
+          const provHits = all.filter((e) => (e.provider + ' ' + providerLabel(e.provider))
+            .toLowerCase().includes(q));
+          if (provHits.length) kids.push(head('Providers'), ...provHits.map(providerRow));
+          const acctHits = [];
+          for (const e of all) for (const a of e.accounts || [])
+            if (a.label.toLowerCase().includes(q)) acctHits.push([e, a]);
+          if (acctHits.length) {
+            kids.push(head('Accounts'), ...acctHits.map(([e, a]) =>
+              h('button', { type: 'button', class: 'routing-row-main routing-provider-row',
+                onclick: () => {
+                  drill = { provider: e.provider, accountId: a.id, accountLabel: a.label };
+                  render();
+                  list.scrollTop = 0;
+                } },
+                h('span', { class: 'vault-row-text' },
+                  h('span', { class: 'vault-row-name' },
+                    a.label + (a.enabled ? '' : ' (disabled)')),
+                  h('span', { class: 'vault-row-sub' },
+                    providerLabel(e.provider) + ' · tap to choose its model')),
+                icon('chevron-right', 'chevron-end'))));
+          }
+          let shown = 0; let hidden = 0;
+          const modelKids = [];
+          for (const e of all) {
+            const labels = (e.accounts || []).map((a) => a.label);
+            for (const m of e.models || []) {
+              if (!matches(e.provider, m, labels)) continue;
               if (shown >= 120) { hidden++; continue; }
               shown++;
-              wrap.append(dynamicRow(entry, m));
+              modelKids.push(modelRow(e, m, { showProvider: true, expandable: true }));
             }
-            children.push(wrap);
           }
-        } else {
-          // Catalog unavailable: fall back to the classic per-provider lists.
-          const keyed = settings.orderedProviders().filter((p) => p.needsKey && settings.status(p.id) === 'connected');
-          for (const provider of keyed) {
-            const models = settings.modelsFor(provider.id)
-              .filter((m) => !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q));
-            if (!models.length) continue;
-            const wrap = h('div', { role: 'group', 'aria-label': provider.label }, groupHead(provider.label));
-            for (const m of models.slice(0, 80)) {
-              shown++;
-              wrap.append(menuItem({ label: m.id,
-                sub: [m.isFree ? 'Free' : '', m.toolCalling === false ? 'No tools' : ''].filter(Boolean).join(' · ') || undefined,
-                checked: provider.id === currentProvider() && m.id === settings.get('model'), role: 'option',
-                onSelect: () => choose(provider.id, m.id) }, close));
-            }
-            children.push(wrap);
+          if (modelKids.length) kids.push(head('Models'), ...modelKids);
+          if (hidden) kids.push(h('div', { class: 'menu-label' },
+            hidden + ' more. Use the filters or keep typing.'));
+          if (!kids.length || (kids.length === 1 && catalogError)) {
+            kids.push(emptyState('No provider, account or model matches',
+              'Check the spelling, clear filters, or connect another provider.',
+              'Clear search', () => { searchInput.value = ''; filters.query = ''; render(); }));
           }
-          if (catalogError) children.push(h('div', { class: 'menu-label' },
-            'Dynamic catalog unavailable: ' + catalogError));
+          return kids;
         }
-        // Typed model id for a keyed provider (preserved from the old picker).
-        const keyed = settings.orderedProviders().filter((p) => p.needsKey && settings.status(p.id) === 'connected');
-        const target = settings.provider.needsKey && settings.status(settings.provider.id) === 'connected'
-          ? settings.provider : keyed[0];
-        if (q && !exact && target) {
-          const typed = filters.query;
-          const item = menuItem({ label: 'Use “' + typed + '” with ' + target.label, icon: 'plus',
-            role: 'option', onSelect: () => choose(target.id, typed) }, close);
-          item.classList.add('is-action');
-          children.push(h('div', { role: 'group', 'aria-label': 'Custom model' }, item));
+        const fav = picks.favourites;
+        if (fav.length) kids.push(head('Favourites'), ...fav.map((x) => pickRow(x, 'favourite')));
+        const recent = picks.recent;
+        if (recent.length) kids.push(head('Recent'), ...recent.map((x) => pickRow(x, 'recent')));
+        if (!all.length) {
+          kids.push(emptyState('No connected provider yet',
+            'Connect an API key, OAuth account or web cookie, then its models appear here.',
+            'Manage providers', () => appRef.openSettings('providers')));
+          return kids;
         }
-        if (!keyed.length && !(catalog || []).length && !q)
-          children.push(h('div', { role: 'group', 'aria-label': 'Add a provider' },
-            menuItem({ label: 'Add an API key for another provider…', icon: 'key-round', role: 'option',
-              onSelect: () => appRef.openSettings('providers') }, close)));
-        const note = !children.length ? 'No groups or models match'
-          : hidden ? hidden + ' more. Use the filters or keep typing.' : '';
-        status.textContent = note;
-        status.hidden = !note;
-        list.replaceChildren(...children);
+        kids.push(head('Providers — tap one, then account, then model'));
+        kids.push(...all.map(providerRow));
+        return kids;
+      }
+      function render() {
+        renderCurrent();
+        renderTabs();
+        renderChips();
+        const kids = tab === 'auto' ? autoChildren()
+          : tab === 'groups' ? groupChildren() : modelChildren();
+        list.replaceChildren(...kids);
+        status.hidden = true;
+        status.textContent = '';
+      }
+      async function reloadGroups() {
+        try {
+          groups = (await loadGroups(true)).groups;
+          groupsError = '';
+        } catch (e) {
+          groups = [];
+          groupsError = e?.message || String(e);
+        }
+        render();
+      }
+      async function reloadCatalog(force) {
+        try {
+          catalog = await loadModels(force);
+          catalogError = '';
+        } catch (e) {
+          catalog = catalog || [];
+          catalogError = e?.message || String(e);
+        }
+        render();
       }
       render();
-      el.append(h('div', { class: 'model-popover-search' }, icon('search'), searchInput),
-        filterRow, list, status,
+      el.append(currentEl, tabsEl,
+        h('div', { class: 'model-popover-search' }, icon('search'), searchInput),
+        chipsEl, list, status,
         h('div', { class: 'model-popover-footer routing-picker-footer' },
-          menuItem({ label: 'Routing groups & preview…', icon: 'settings', role: null,
-            onSelect: () => window.__providerPanel?.open() }, close),
           menuItem({ label: 'Manage providers…', icon: 'settings', role: null,
-            onSelect: () => appRef.openSettings('providers') }, close)));
+            onSelect: () => appRef.openSettings('providers') }, close),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm routing-refresh-catalog',
+            onclick: () => { reloadCatalog(true); reloadGroups(); } }, 'Refresh')));
       el.addEventListener('keydown', (e) => {
         if (e.target === searchInput) return;
-        if (e.key === 'ArrowUp' && doc.activeElement === el.querySelector('.model-popover-list .menu-item')) {
+        if (e.key === 'ArrowUp' && doc.activeElement === list.querySelector('.menu-item, .routing-row-main')) {
           e.preventDefault(); searchInput.focus(); return;
         }
         if (typeof menuKeys === 'function') menuKeys(el, e);
       });
       const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
       requestAnimationFrame(() => ((coarse ? null : searchInput)
-        || list.querySelector('.menu-item[aria-selected="true"]') || el.querySelector('.menu-item'))
+        || list.querySelector('.menu-item[aria-selected="true"]')
+        || list.querySelector('.routing-row-main, .menu-item'))
         ?.focus({ preventScroll: true }));
-      loadGroups(false).then(() => { groups = groupsCache.groups; render(); })
-        .catch(() => { groups = []; render(); });
-      loadModels(false).then((c) => {
-        catalog = c;
-        const ids = [...new Set(c.map((p) => p.provider))];
-        provSel.replaceChildren(h('option', { value: '' }, 'Any provider'),
-          ...ids.map((id) => h('option', { value: id }, providerLabel(id))));
-        render();
-      }).catch((e) => { catalog = []; catalogError = e?.message || String(e); render(); });
-    }, { class: 'model-popover routing-picker', side: 'top', align: 'start', label: 'Choose a group or model' });
+      loadGroups(false).then((c) => { groups = c.groups; render(); })
+        .catch((e) => { groups = []; groupsError = e?.message || String(e); render(); });
+      loadModels(false).then((c) => { catalog = c; catalogError = ''; render(); })
+        .catch((e) => { catalog = []; catalogError = e?.message || String(e); render(); });
+    }, { class: 'model-popover routing-picker', side: 'top', align: 'start',
+      label: 'Choose auto, a routing group, or a model' });
   }
 
   function install(app) {
@@ -635,12 +1321,23 @@ const Routing = (() => {
       app.__routingPicker = true;
       app.openModelPicker = (trigger) => openPicker(trigger, fallback);
     }
+    // Any connect/account/key change drops the cached catalog.
+    if (typeof doc !== 'undefined' && doc.addEventListener && !install.__bound) {
+      install.__bound = true;
+      doc.addEventListener('providers-changed', () => invalidate());
+    }
+    if (app?.settings?.on && !install.__settingsBound) {
+      install.__settingsBound = true;
+      app.settings.on('change', (patch) => { if (patch && patch.auth) invalidate(); });
+    }
     // Warm the group-name cache so the composer label can show the name.
     loadGroups(false).catch(() => {});
   }
-  const api = { install, cmd, loadGroups, loadModels, panelSection, openPreview, openEditor,
-    selectGroup, priceLabel, formatOf, capChips, modelMatches, candidateWhy, groupSummary,
-    reqSummary, membersSummary, pinString, parseProviderString, slugify, algoLabel, ROUTABLE };
+  const api = { install, cmd, loadGroups, loadModels, invalidate, panelSection, openPreview,
+    openEditor, openPicker, groupRow, choiceSheet, selectGroup, priceLabel, formatOf, capChips,
+    modelMatches, candidateWhy, groupSummary, reqSummary, membersSummary, pinString,
+    parseProviderString, slugify, algoLabel, validateGroupDraft, cloneDraft,
+    loadPicks, recordRecent, toggleFavourite, ROUTABLE };
   if (typeof window !== 'undefined') window.__routing = api;
   return api;
 })();

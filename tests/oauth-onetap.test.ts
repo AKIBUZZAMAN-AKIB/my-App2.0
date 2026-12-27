@@ -14,8 +14,11 @@ describe('oauth one-tap ux',()=>{
   it('hides advanced fields collapsed for one-tap providers',()=>{
     expect(src).toContain("h('details'");
     expect(src).toContain('if(!p.oneTap)details.open=true');
-    expect(src).toContain('if(p.oneTap)openBtn.click()');
-    expect(src).toContain('if(p.oneTap)start.click()');
+    expect(src).toContain('if(p.oneTap&&!opts.add)openBtn.click()');
+    expect(src).toContain('if(p.oneTap&&!opts.add)start.click()');
+    // Add-account never auto-opens: the account name field comes first.
+    expect(src).toContain('Name this account first, then tap Open browser');
+    expect(src).toContain('provider-account-name');
   });
   it('aws registers dynamically, no client id to fill',()=>{
     expect(src).toContain('/client/register');
@@ -106,7 +109,7 @@ describe('oauth completion latency',()=>{
     expect(authRs.match(/\.timeout\(std::time::Duration::from_secs\(20\)\)/g)?.length).toBeGreaterThanOrEqual(2);
     expect(src).toContain('Exchanging code for tokens');
     expect(src).toContain('gives up at 20s');
-    expect(src).toContain('setInterval(tick,1000)');
+    expect(src).toContain('setInterval(tick,500)');
     expect(androidSrc).toContain('setTcpNoDelay(true)');
   });
 });

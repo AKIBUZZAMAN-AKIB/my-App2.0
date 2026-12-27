@@ -21,8 +21,9 @@ describe('unified provider panel', () => {
     expect(src).toContain('__webCookieProviders');
     expect(src).toContain('Search providers');
     expect(src).toContain("'Connected'");
-    expect(src).toContain('getAuthStatus');
-    expect(src).toContain('MultiAccounts.open');
+    expect(src).toContain('refreshFromNative');
+    expect(src).toContain('statusLabel');
+    expect(src).toContain('MultiAccounts.render');
     expect(src).toContain('in model picker');
     // OAuth/Web Cookie rows are in the model picker too, without duplicating
     // the AGENT_PROVIDERS rows that now carry them into settings/picker.
@@ -30,6 +31,18 @@ describe('unified provider panel', () => {
     expect(src).toContain('if (p.oauth || p.web) continue;');
     expect(html).toContain("oauth: true");
     expect(html).toContain("web: true");
+  });
+
+  it('is the Settings > Providers single home, not a duplicate dialog', () => {
+    expect(src).toContain('settingsSection');
+    expect(src).toContain('Current selection');
+    expect(src).toContain('panelSection');
+    expect(src).toContain('makeSortable');
+    expect(src).toContain('Reorder API providers');
+    expect(src).toContain("appRef.openSettings('providers')");
+    expect(src).not.toContain("openDialog({ title: 'Providers'");
+    expect(html).toContain('__providerPanel?.settingsSection');
+    expect(html).toContain('providerDetail');
   });
 
   it('replaces separate sidebar buttons with one Providers button', () => {

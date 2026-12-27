@@ -5804,60 +5804,226 @@ details.tool-group[open] > summary::before { content: '▾ '; }
 .ag-zoom .ag-line:active{cursor:grabbing}
 /* @@END css:75-analysis-graphs */
 /* @@BEGIN css:77-provider-panel */
-.provider-filter-row { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0.5rem 0; }
-.provider-filter-chip.is-active { background: var(--primary, #111); color: var(--primary-foreground, #fff); }
-.provider-panel-group { margin-top: 0.75rem; }
-.provider-method-chip { font-size: 0.6875rem; vertical-align: middle; }
-.provider-panel-row .vault-row-actions { flex-wrap: wrap; justify-content: flex-end; }
-@media (max-width: 420px) {
-  .provider-panel-row { align-items: flex-start; }
-  .provider-panel-row .vault-row-actions { flex-direction: column; }
+/* Settings > Providers home + detail connect box. Theme tokens only. */
+.provider-home { gap: 0.875rem; }
+.provider-current-card {
+  display: flex; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--fg-4); padding: 0.75rem 0.875rem; min-width: 0;
 }
-.provider-filter-chip:not(.is-active) { opacity: 0.55; }
+.provider-current-text { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: 0.125rem; }
+.provider-current-label {
+  margin: 0; font-size: 0.6875rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground);
+}
+.provider-current-value { margin: 0; font-size: 1rem; font-weight: 650; overflow-wrap: anywhere; }
+.provider-current-text .field-hint { margin: 0; }
+.provider-current-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.provider-current-actions .btn { min-height: 2.25rem; }
+.provider-search-wrap { position: relative; }
+.provider-search-wrap .icon {
+  position: absolute; inset-inline-start: 0.625rem; top: 50%; translate: 0 -50%;
+  width: 1rem; height: 1rem; color: var(--muted-foreground); pointer-events: none;
+}
+.provider-search { padding-inline-start: 2rem; min-height: 2.5rem; }
+.provider-filter-row { display: flex; gap: 0.375rem; }
+.provider-filter-chip.is-active { background: var(--primary); color: var(--primary-foreground); }
+.provider-count { margin: 0; }
+.provider-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
+}
+.provider-panel-list { display: flex; flex-direction: column; gap: 0.875rem; min-width: 0; }
+.provider-panel-group { margin: 0; }
+.provider-method-chip { font-size: 0.6875rem; vertical-align: middle; }
+.provider-panel-row .provider-name { flex-wrap: wrap; }
+.provider-panel-row .provider-row-main:active { transform: translateY(1px); }
+.provider-empty { border: 1px dashed var(--border); border-radius: var(--radius); }
+.provider-connect-box {
+  display: flex; flex-direction: column; gap: 0.5rem; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 0.75rem 0.875rem; background: var(--background);
+}
+.provider-connect-box .field-label { margin: 0; }
+.provider-connect-box .field-hint { margin: 0; }
+.provider-connect-actions .btn, .provider-form-actions .btn { min-height: 2.25rem; }
+.provider-connect-form { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.provider-connect-form .field-label { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; }
+.provider-connect-form .field-hint { margin: 0; }
+.oauth-connect-form { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.oauth-connect-form .field-label { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; }
+.oauth-status { font-size: 0.875rem; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }
+.oauth-capture-log { overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .provider-current-actions, .provider-connect-actions, .provider-form-actions { width: 100%; }
+  .provider-current-actions .btn, .provider-connect-actions .btn,
+  .provider-form-actions .btn { flex: 1 1 auto; }
+}
 /* @@END css:77-provider-panel */
 /* @@BEGIN css:78-routing */
-/* Auto-routing: groups panel, editor, preview, picker filters/chips. */
-.routing-panel { margin-bottom: 1rem; }
+/* Auto-routing: groups panel, editor, preview, model picker sheet.
+   Theme tokens only (light/dark), phone-first down to 320px. */
+.routing-panel { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .routing-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
-.routing-panel-actions { display: inline-flex; gap: 0.375rem; }
-.routing-group-row .vault-row-actions { flex-wrap: wrap; justify-content: flex-end; }
-.routing-chip { font-size: 0.6875rem; vertical-align: middle; background: var(--muted, #e5e7eb); color: var(--foreground, #111); }
-.routing-chip-warn { background: var(--destructive, #b91c1c); color: #fff; }
-.routing-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.25rem; }
-.routing-toggles { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; margin: 0.5rem 0; }
-.routing-toggle { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; }
-.routing-members { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.5rem 0; }
-.routing-member { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: center; }
-.routing-member .input { flex: 1 1 9rem; min-width: 0; }
-.routing-member-model { flex: 2 1 12rem; }
-.routing-prio { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.8125rem; }
-.routing-prio .input { width: 4.5rem; flex: none; }
-.routing-candidates { margin: 0.5rem 0; }
-.routing-skipped-list { margin: 0.25rem 0 0.75rem; padding-inline-start: 1.25rem; font-size: 0.8125rem; color: var(--muted-foreground, #555); }
-.routing-filter-row { display: flex; flex-wrap: wrap; gap: 0.375rem; padding: 0.5rem; border-bottom: 1px solid var(--border, #ddd); }
-.routing-filter-chip.is-active { background: var(--primary, #111); color: var(--primary-foreground, #fff); }
-.routing-filter-chip:not(.is-active) { opacity: 0.65; }
-.routing-filter-select { width: auto; flex: 1 1 6.5rem; min-width: 0; height: 2rem; font-size: 0.8125rem; }
-.routing-picker { width: min(26rem, calc(100vw - 1rem)); }
-.routing-model-line { display: flex; align-items: stretch; gap: 0.25rem; }
-.routing-model-main { flex: 1; min-width: 0; }
-.routing-pin-btn { align-self: center; flex: none; }
-.routing-account-rows { margin-inline-start: 1rem; border-inline-start: 2px solid var(--border, #ddd); }
-.routing-picker-footer { display: flex; flex-wrap: wrap; }
-@media (max-width: 420px) {
-  .routing-group-row { align-items: flex-start; }
-  .routing-group-row .vault-row-actions { justify-content: flex-start; }
-  .routing-member .input { flex-basis: 100%; }
-  .routing-filter-select { flex-basis: 45%; }
+.routing-panel-actions { display: inline-flex; gap: 0.375rem; flex-wrap: wrap; }
+.routing-panel-status { margin: 0; }
+.routing-groups { margin: 0; }
+.routing-group-row { align-items: stretch; padding: 0.375rem 0.5rem; gap: 0.375rem; flex-wrap: wrap; }
+.routing-group-row.is-disabled .routing-group-main { opacity: 0.62; }
+.routing-group-main {
+  display: flex; align-items: center; gap: 0.5rem; flex: 1 1 12rem; min-width: 0;
+  min-height: 2.75rem; padding: 0.375rem 0.5rem; text-align: start;
+  border-radius: calc(var(--radius) - 4px);
 }
+.routing-group-main:hover, .routing-group-main:focus-visible,
+.routing-row-main:hover, .routing-row-main:focus-visible { background: var(--accent); outline: none; }
+.routing-group-main:active, .routing-row-main:active { transform: translateY(1px); }
+.routing-group-name { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; min-width: 0; }
+.routing-group-check, .routing-group-main .chevron-end { flex: none; width: 1rem; height: 1rem; color: var(--muted-foreground); }
+.routing-group-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: center; justify-content: flex-end; }
+.routing-group-actions .btn { min-height: 2.25rem; }
+.routing-chip { font-size: 0.6875rem; vertical-align: middle; background: var(--muted); color: var(--foreground); }
+.routing-chip-warn { background: var(--destructive); color: var(--primary-foreground); }
+.routing-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.25rem; }
+.routing-chip-row { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.routing-chip-scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 0.125rem; }
+.routing-chip-scroll::-webkit-scrollbar { display: none; }
+.routing-chip-scroll .choice-chip { flex: none; }
+.is-disabled-chip { opacity: 0.55 !important; text-decoration: line-through; }
+.routing-toggles { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; margin: 0.5rem 0; }
+.routing-toggle { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; min-height: 2.25rem; }
+.routing-members { display: flex; flex-direction: column; gap: 0.625rem; margin: 0.5rem 0; }
+.routing-member {
+  display: flex; flex-direction: column; gap: 0.5rem;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 0.625rem 0.75rem; background: var(--background); min-width: 0;
+}
+.routing-member-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.routing-member-title { font-size: 0.8125rem; font-weight: 600; }
+.routing-member-tools { display: inline-flex; gap: 0.375rem; align-items: center; }
+.routing-member-move { min-width: 2.25rem; min-height: 2.25rem; padding-inline: 0.375rem; }
+.routing-member .field-label { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; }
+.routing-prio { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; flex-wrap: wrap; }
+.routing-prio .input { width: 5rem; flex: none; }
+.routing-editor-error { margin: 0; }
+.routing-editor-actions { align-items: center; }
+.routing-candidates { margin: 0.5rem 0; }
+.routing-skipped-list { margin: 0.25rem 0 0.75rem; padding-inline-start: 1.25rem; font-size: 0.8125rem; color: var(--muted-foreground); }
+.choice-button {
+  display: flex; align-items: center; gap: 0.5rem; width: 100%; min-width: 0;
+  min-height: 2.5rem; text-align: start; cursor: pointer;
+}
+.choice-button-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.25; }
+.choice-button-label { font-size: 0.875rem; font-weight: 500; }
+.choice-button-sub { font-size: 0.75rem; color: var(--muted-foreground); font-weight: 400; }
+.choice-button-chev { flex: none; width: 1rem; height: 1rem; color: var(--muted-foreground); }
+.choice-sheet-head { padding: 0.625rem 0.75rem 0.25rem; font-size: 0.875rem; font-weight: 600; }
+.choice-sheet-list { max-height: min(20rem, 55dvh); }
+.choice-sheet-empty { padding: 0.75rem; }
+
+/* Model picker sheet */
+.routing-picker { width: min(27rem, calc(100vw - 1rem)); display: flex; flex-direction: column; }
+.routing-picker-current {
+  display: flex; align-items: center; gap: 0.5rem; min-width: 0;
+  padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border);
+  background: var(--fg-4);
+}
+.routing-current-text { display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 0; flex-wrap: wrap; }
+.routing-current-label { font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); }
+.routing-current-value { font-size: 0.8125rem; font-weight: 600; min-width: 0; }
+.routing-picker-tabs {
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.25rem;
+  padding: 0.375rem; border-bottom: 1px solid var(--border);
+}
+.routing-picker-tab {
+  min-height: 2.5rem; min-width: 0; padding-inline: 0.5rem; text-align: center;
+  border-radius: calc(var(--radius) - 4px);
+  font-size: 0.875rem; font-weight: 500; color: var(--muted-foreground);
+}
+.routing-picker-chips .choice-chip, .provider-filter-row .choice-chip {
+  min-height: 2rem; font-size: 0.8125rem; padding-inline: 0.625rem;
+}
+.routing-picker-tab.is-active { background: var(--primary); color: var(--primary-foreground); }
+.routing-picker-tab:active { transform: translateY(1px); }
+.routing-picker-chips { display: flex; flex-direction: column; gap: 0.375rem; padding: 0.5rem; border-bottom: 1px solid var(--border); }
+.routing-picker-list { max-height: min(24rem, 52dvh); }
+.routing-list-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.routing-groups-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-inline-end: 0.375rem; }
+.routing-picker-groups { border: 0; }
+.routing-row-main {
+  display: flex; align-items: center; gap: 0.625rem; width: 100%; min-width: 0;
+  min-height: 3rem; padding: 0.5rem 0.625rem; text-align: start;
+  border-radius: calc(var(--radius) - 4px);
+}
+.routing-row-main .chevron-end { margin-inline-start: auto; flex: none; width: 1rem; height: 1rem; color: var(--muted-foreground); }
+.routing-model-line { display: flex; align-items: stretch; gap: 0.125rem; min-width: 0; }
+.routing-model-main { flex: 1; min-width: 0; }
+.routing-model-main .menu-item-sub { white-space: normal; }
+.routing-star { flex: none; align-self: center; min-width: 2.25rem; min-height: 2.25rem; font-size: 1rem; color: var(--muted-foreground); }
+.routing-star.is-on { color: var(--warning); }
+.routing-account-btn { align-self: center; flex: none; min-height: 2.25rem; }
+.routing-account-rows { margin: 0.25rem 0 0.5rem 1rem; padding-inline-start: 0.625rem; border-inline-start: 2px solid var(--border); }
+.routing-account-chips { padding: 0.375rem 0.375rem 0.5rem; }
+.routing-drill-head { display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding: 0.125rem 0.375rem; }
+.routing-drill-title { font-size: 0.9375rem; font-weight: 600; min-width: 0; }
+.routing-account-warning {
+  display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+  margin: 0.375rem; padding: 0.625rem 0.75rem; font-size: 0.8125rem;
+  border: 1px solid color-mix(in oklab, var(--destructive) 35%, var(--border));
+  border-radius: calc(var(--radius) - 4px); color: var(--destructive);
+}
+.routing-empty, .routing-loading { display: flex; flex-direction: column; gap: 0.375rem; padding: 1rem 0.75rem; align-items: flex-start; }
+.routing-empty-title { font-size: 0.9375rem; font-weight: 600; margin: 0; }
+.routing-auto-note { padding: 0.375rem 0.625rem; margin: 0; }
+.routing-auto-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; padding: 0.375rem 0.625rem 0.625rem; }
+.routing-picker-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem; }
+.routing-picker-footer .menu-item { flex: 1; }
 @media (max-width: 640px) {
   .routing-group-row, .routing-candidate { flex-direction: column; align-items: stretch; }
-  .routing-group-row .vault-row-actions, .routing-candidate .vault-row-actions {
-    justify-content: flex-start; flex-wrap: wrap; }
-  .routing-group-row .vault-row-text, .routing-candidate .vault-row-text { min-width: 0; }
+  .routing-group-actions { justify-content: flex-start; }
+  .routing-picker-list { max-height: none; }
 }
-.routing-model-main .menu-item-sub { white-space: normal; }
+@media (max-width: 420px) {
+  .routing-group-actions .btn { flex: 1 1 auto; }
+  .routing-editor-actions .btn { flex: 1 1 auto; }
+}
 /* @@END css:78-routing */
+/* @@BEGIN css:73-multi-accounts */
+/* Accounts inline + shared choice chips (Batch 2 providers UI).
+   Phone-first: everything wraps inside 320px, tap targets stay >= 2.25rem,
+   pressed state is visible in light and dark through theme tokens only. */
+.choice-chip { border-radius: 999px; min-height: 2.25rem; padding-inline: 0.75rem; white-space: nowrap; }
+.choice-chip.is-active { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.btn.choice-chip:not(.is-active) {
+  background: var(--muted); color: var(--foreground);
+  border: 1px solid var(--border); opacity: 1;
+}
+.btn.choice-chip:not(.is-active):hover { background: var(--accent); }
+.choice-chip:active, .account-actions .btn:active, .provider-home .btn:active,
+.routing-picker .btn:active, .routing-editor .btn:active { transform: translateY(1px); }
+.multi-accounts { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.multi-accounts .field-label { margin: 0; }
+.account-rotation-label { margin-top: 0.25rem !important; }
+.account-strategy { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.account-status { margin: 0; min-height: 1rem; }
+.account-list { margin: 0; }
+.account-row { align-items: flex-start; padding: 0.625rem 0.75rem; gap: 0.5rem; flex-wrap: wrap; }
+.account-row .vault-row-text { flex: 1 1 10rem; min-width: 0; }
+.account-row.is-disabled .vault-row-name, .account-row.is-disabled .vault-row-sub { opacity: 0.62; }
+.account-name { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; min-width: 0; }
+.account-name .truncate { min-width: 0; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; justify-content: flex-end; align-items: center; }
+.account-actions .btn { min-height: 2.25rem; }
+.account-rename { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: center; }
+.account-rename-input { flex: 1 1 8rem; min-width: 0; }
+.account-empty { padding: 0.75rem; align-items: center; }
+.skeleton-line { height: 0.75rem; width: min(12rem, 80%); border-radius: 999px; background: var(--muted); margin: 0.25rem 0; }
+.skeleton-line.is-short { width: min(7rem, 55%); }
+@media (max-width: 420px) {
+  .account-row { flex-direction: column; align-items: stretch; }
+  .account-actions { justify-content: flex-start; }
+  .account-actions .btn { flex: 1 1 auto; }
+}
+/* @@END css:73-multi-accounts */
 </style>
 </head>
 <body>
@@ -13269,7 +13435,15 @@ class App {
     };
 
     const sections = {
-      providers: () => (detail ? providerDetail(detail) : providerList()),
+      // Settings > Providers single home (module 77): brand-grouped list,
+      // current selection, routing groups, Connect/Accounts inline. The
+      // core list/detail above remain the fallback and the detail form.
+      providers: () => (window.__providerPanel?.settingsSection
+        ? window.__providerPanel.settingsSection({
+            app: this, settings, chat, detail, openDetail, closeDetail,
+            providerList, providerDetail,
+          })
+        : (detail ? providerDetail(detail) : providerList())),
       agent: () => (chat.ready ? agentSection() : appOnly()),
       mcp: () => (chat.ready ? mcpSection() : appOnly()),
       automations: () => (chat.ready ? automationsSection() : appOnly()),
@@ -35825,6 +35999,16 @@ const OAuthProviders = (() => {
   const b64url=(buf)=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   async function pkce(){const v=b64url(crypto.getRandomValues(new Uint8Array(32)));const c=b64url(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));return{v,c};}
   const parse=(r)=>{try{return typeof r==='string'?JSON.parse(r):r;}catch{return{};}};
+  let appRef=null;
+  // Plain, honest note: Google's consent screen names the OAuth client,
+  // and this connection uses the Antigravity client identity (its public
+  // client id + localhost redirect). That name/warning cannot be renamed
+  // to this app; pretending otherwise would mislead the user.
+  const ANTIGRAVITY_NOTE='Google may show “Antigravity” — and possibly a warning — on the sign-in screen. '
+    +'That is because this sign-in uses the Antigravity client identity; the name cannot be changed to this app. '
+    +'Continue only if you accept signing in under that name.';
+  const isAntigravity=(p)=>p.id==='antigravity'||p.id==='agy';
+  const labelOf=(s,opts)=>((s&&s.name&&s.name.value.trim())||(opts&&opts.label)||'');
   // Open sign-in in the SYSTEM browser. window.open is silently swallowed
   // by the Capacitor WebView (build-192 bug: sheet said "Browser opened"
   // and asked for a code, but nothing opened). Native path first, popup
@@ -35878,14 +36062,49 @@ const OAuthProviders = (() => {
     if(!p.oneTap)details.open=true;
     return{client,auth,token,redirect,details};
   }
-  function shell(p,extra){
-    const status=h('p',{class:'oauth-status',role:'status'},'Tap Connect. A browser sign-in page opens; approve there and come back.');
+  function shell(p,extra,opts){
+    opts=opts||{};
+    // Account name BEFORE the browser opens: prefilled "Account N",
+    // editable, and the saved account label is exactly this text.
+    const name=h('input',{class:'input provider-account-name',type:'text',
+      value:opts.label||(opts.add?'Account 1':''),maxlength:'80',autocomplete:'off',
+      'aria-label':'Account name',placeholder:opts.add?'Account name':'Keep current account name'});
+    let nameTouched=!!opts.label;
+    name.addEventListener('input',()=>{nameTouched=true;});
+    if(!opts.label&&typeof MultiAccounts!=='undefined'){
+      // Add-account (or the very first account) gets "Account N";
+      // a reconnect leaves the field empty so the existing name is kept.
+      MultiAccounts.cmd('list',p.id).then((out)=>{
+        const count=(out.accounts||[]).length;
+        if(!nameTouched&&name.isConnected&&(opts.add||count===0))
+          name.value=MultiAccounts.nextLabel(count);
+      }).catch(()=>{});
+    }
+    const status=h('p',{class:'oauth-status',role:'status'},
+      opts.add?'Name this account first, then tap Open browser. Sign in with the new account there; this screen finishes by itself.'
+        :'Tap Open browser. A sign-in page opens; approve there and come back.');
     const err=h('p',{class:'field-hint',role:'alert'});
     const f=advanced(p);
-    const body=h('div',{class:'vault-form'},status,...(extra||[]),f.details,err);
-    return{f,status,err,body};
+    const body=h('div',{class:'vault-form oauth-connect-form'},
+      h('label',{class:'field-label'},'Account name',name),
+      h('p',{class:'field-hint'},opts.add||opts.label
+        ?'The saved account uses this name. Rename it any time under Accounts.'
+        :'Leave empty to keep the current account name, or type a new name for this sign-in.'),
+      isAntigravity(p)?h('p',{class:'settings-note oauth-antigravity-note','data-type':'info'},ANTIGRAVITY_NOTE):null,
+      status,...(extra||[]),f.details,err);
+    return{f,status,err,body,name,dialog:null};
   }
-  function done(p,s){s.status.textContent=`✓ ${p.name} connected.`;s.err.textContent='Token is stored in the engine key store, never shown here.';}
+  function done(p,s,opts){
+    const label=labelOf(s,opts);
+    s.status.textContent=`✓ ${p.name} connected${label?` as “${label}”`:''}. Returning…`;
+    s.err.textContent='Token is stored in the engine key store, never shown here. '
+      +'If the browser tab is still open, you can close it — sign-in is already captured.';
+    // Fresh accounts/models everywhere: picker + Settings repaint.
+    if(typeof MultiAccounts!=='undefined')MultiAccounts.announce(p.id,'connect');
+    else{try{window.__routing?.invalidate?.(p.id);}catch(e){}}
+    if(opts&&opts.onSaved)opts.onSaved();
+    setTimeout(()=>{if(s.dialog)s.dialog.close();},1100);
+  }
   function connectPkce(p,opts){opts=opts||{};
     const code=h('input',{class:'input',type:'text',placeholder:'Paste the code, or the full address from the browser','aria-label':'Authorization code',autocomplete:'off'});
     // Paste fallback is visible from the start, never hidden behind a
@@ -35893,7 +36112,7 @@ const OAuthProviders = (() => {
     // pasting the full localhost address from the browser address bar.
     const codeRow=h('label',{class:'field-label oauth-code-row'},'Paste fallback (always available): paste the code, or the full browser address',code);
     const captureLog=h('p',{class:'field-hint oauth-capture-log',role:'status'},'');
-    const s=shell(p,[codeRow,captureLog]);
+    const s=shell(p,[codeRow,captureLog],opts);
     let verifier='',state='',callback=null,finishing=false,opening=false,captureTimer=null;
     function stopCaptureTimer(){if(captureTimer){clearInterval(captureTimer);captureTimer=null;}}
     function watchCapture(mine,port){
@@ -35908,7 +36127,7 @@ const OAuthProviders = (() => {
         if(left<=0){stopCaptureTimer();captureLog.textContent='Automatic capture timed out after 3 minutes'+detail+'. Paste the full localhost address above and tap Finish, or tap Retry sign-in.';return;}
         captureLog.textContent=`Waiting for browser callback on localhost:${port}… ${left}s left${detail}. If the browser page keeps loading, return here and paste its full address above.`;
       };
-      tick();captureTimer=setInterval(tick,1000);
+      tick();captureTimer=setInterval(tick,500);
     }
     async function finishWith(rawValue){
       if(finishing)return;
@@ -35924,10 +36143,10 @@ const OAuthProviders = (() => {
       const exchangeTimer=setInterval(()=>{
         s.status.textContent=`Exchanging code for tokens… ${Math.floor((Date.now()-exchangeStarted)/1000)}s (gives up at 20s)`;
       },1000);
-      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
+      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts)}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts)};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
       try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),p.kind==='devin'?'application/json':'application/x-www-form-urlencoded'));
-        if(r.success){code.value='';done(p,s);}
+        if(r.success){code.value='';done(p,s,opts);}
         else{s.status.textContent='Sign-in did not finish.';s.err.textContent=`Sign-in exchange failed (status ${r.status||'?'}${r.error?': '+r.error:''}). The code may have expired; tap Open browser and try again.`;}
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
       finally{clearInterval(exchangeTimer);finishing=false;}
@@ -35992,8 +36211,8 @@ const OAuthProviders = (() => {
       captureLog.textContent='';
       s.status.textContent='Automatic capture cancelled. Tap Retry sign-in to start again, or paste the full browser address above and tap Finish.';
     }},'Cancel capture');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,cancel,finish]});
-    if(p.oneTap)openBtn.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,cancel,finish]});
+    if(p.oneTap&&!opts.add)openBtn.click();
   }
   async function deviceFlow(p,s,clientId,clientSecret,extraStart,opts){opts=opts||{};
     const aws=p.kind==='aws';
@@ -36007,28 +36226,28 @@ const OAuthProviders = (() => {
     s.status.textContent=`Browser opened. If asked, enter this code: ${userCode}. Approve there; this screen finishes by itself.`;
     const interval=Math.max(2,(d.interval||5))*1000;let tries=0;
     const poll=async()=>{tries++;
-      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||'',...Object.fromEntries(Object.entries(extraStart||{}).filter(([k])=>k.startsWith('__')))};
+      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts),...Object.fromEntries(Object.entries(extraStart||{}).filter(([k])=>k.startsWith('__')))};
         if(clientSecret)body.client_secret=clientSecret;
         const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(body),'application/x-www-form-urlencoded'));
-        if(r.success){done(p,s);return;}
+        if(r.success){done(p,s,opts);return;}
         if(r.error==='authorization_pending'||r.error==='slow_down'||r.error==='AuthorizationPendingException'||r.status===400&&aws){if(tries<120)setTimeout(poll,interval+(r.error==='slow_down'?5000:0));return;}
         s.err.textContent=`Sign-in stopped: ${r.error||('status '+(r.status||'?'))}. Tap Open browser to try again.`;
       }catch(e){if(tries<120)setTimeout(poll,interval);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
     };
     setTimeout(poll,interval);
   }
-  function connectDevice(p,opts){
-    const s=shell(p);
+  function connectDevice(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{await deviceFlow(p,s,s.f.client.value.trim(),null,null,opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    if(p.oneTap)start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(p.oneTap&&!opts.add)start.click();
   }
-  function connectAws(p,opts){
-    const s=shell(p);
+  function connectAws(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Registering this app with AWS, then opening sign-in…';s.err.textContent='';
       try{
@@ -36044,11 +36263,11 @@ const OAuthProviders = (() => {
         await deviceFlow(p,s,cid,csec,{startUrl:'https://view.awsapps.com/start'},opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
   function connectCursor(p,opts){opts=opts||{};
-    const s=shell(p);
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       const{v,c}=await pkce();const uuid=crypto.randomUUID?crypto.randomUUID():b64url(crypto.getRandomValues(new Uint8Array(16)));
       const u=new URL(s.f.auth.value.trim());u.search=new URLSearchParams({challenge:c,uuid,mode:'login',redirectTarget:'cli'});
@@ -36057,25 +36276,25 @@ const OAuthProviders = (() => {
       let tries=0;const poll=async()=>{tries++;
         try{const r=await fetch(`${s.f.token.value.trim()}?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(v)}`);
           if(r.ok){const data=await r.json().catch(()=>({}));
-            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');done(p,s);return;}}
+            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data,__add_account:!!opts.add,__account_label:labelOf(s,opts)}),'application/json');done(p,s,opts);return;}}
           if(tries<60)setTimeout(poll,3000);else s.err.textContent='Timed out waiting for Cursor sign-in. Tap Open browser to try again.';
         }catch(e){if(tries<60)setTimeout(poll,3000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
       };setTimeout(poll,3000);
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
 
   async function pollToken(p,s,url,opts){opts=opts||{};let tries=0;
     const poll=async()=>{tries++;
-      try{const r=parse(await bridge.exchangeOAuthCode(url,JSON.stringify({__method:'GET',__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json'));
-        if(r.success&&r.has_token){done(p,s);return;}
+      try{const r=parse(await bridge.exchangeOAuthCode(url,JSON.stringify({__method:'GET',__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts)}),'application/json'));
+        if(r.success&&r.has_token){done(p,s,opts);return;}
         if(tries<180)setTimeout(poll,1000);else s.err.textContent='Timed out waiting for sign-in. Tap Open browser to try again.';
       }catch(e){if(tries<180)setTimeout(poll,1000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
     };setTimeout(poll,1000);
   }
-  function connectCodeBuddy(p,opts){
-    const s=shell(p);
+  function connectCodeBuddy(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{const d=parse(await bridge.exchangeOAuthCode(s.f.auth.value.trim(),JSON.stringify({__provider:p.id}),'application/json'));
@@ -36086,11 +36305,11 @@ const OAuthProviders = (() => {
         pollToken(p,s,`${s.f.token.value.trim()}?state=${encodeURIComponent(d.state)}`,opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
-  function connectQoder(p,opts){
-    const s=shell(p);
+  function connectQoder(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{const{v,c}=await pkce();const nonce=crypto.randomUUID(),machine=crypto.randomUUID();
@@ -36101,12 +36320,12 @@ const OAuthProviders = (() => {
         pollToken(p,s,`${s.f.token.value.trim()}?nonce=${encodeURIComponent(nonce)}&verifier=${encodeURIComponent(v)}&challenge_method=S256`,opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
-  function connectGhe(p,opts){
+  function connectGhe(p,opts){opts=opts||{};
     const host=h('input',{class:'input',type:'text',placeholder:'yourcompany.ghe.com','aria-label':'GitHub Enterprise host',autocomplete:'off'});
-    const s=shell(p,[h('label',{class:'field-label'},'Company GitHub host',host)]);
+    const s=shell(p,[h('label',{class:'field-label'},'Company GitHub host',host)],opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       const raw=host.value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
       if(!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(raw)){s.err.textContent='Enter your company GitHub host, for example yourcompany.ghe.com.';return;}
@@ -36116,12 +36335,12 @@ const OAuthProviders = (() => {
       try{await deviceFlow(p,s,p.client,null,{__ghe_host:raw},opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
   }
   function connectZedHosted(p,opts){opts=opts||{};
     const cb=h('input',{class:'input',type:'text',placeholder:'Paste the full 127.0.0.1 address from the browser','aria-label':'Zed callback address',autocomplete:'off'});
     const cbRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: after sign-in, paste the full address the browser lands on',cb);
-    const s=shell(p,[cbRow]);let priv=null,callback=null,finishing=false;
+    const s=shell(p,[cbRow],opts);let priv=null,callback=null,finishing=false;
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.err.textContent='';
       if(callback){callback.cancel();callback=null;}
@@ -36148,14 +36367,14 @@ const OAuthProviders = (() => {
         if(!priv||!enc){s.err.textContent='Tap Open browser first, sign in, then paste the full address.';return;}
         const bytes=Uint8Array.from(atob(enc.replace(/-/g,'+').replace(/_/g,'/')),ch=>ch.charCodeAt(0));
         const plain=new TextDecoder().decode(await crypto.subtle.decrypt({name:'RSA-OAEP'},priv,bytes));
-        await bridge.exchangeOAuthCode('https://cloud.zed.dev/oauth/token',JSON.stringify({__provider:p.id,__persist:{access_token:plain,user_id:uid},__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');
-        cb.value='';done(p,s);
+        await bridge.exchangeOAuthCode('https://cloud.zed.dev/oauth/token',JSON.stringify({__provider:p.id,__persist:{access_token:plain,user_id:uid},__add_account:!!opts.add,__account_label:labelOf(s,opts)}),'application/json');
+        cb.value='';done(p,s,opts);
       }catch(e){s.err.textContent='Could not read that address. Copy the full address after Zed sign-in and try again.';}
       finally{finishing=false;}
     }
     const finish=h('button',{type:'button',class:'btn btn-default',onclick:()=>finishZed()},'Finish');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start,finish]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start,finish]});
+    if(!opts.add)start.click();
   }
   function connect(p,opts){
     if(p.kind==='device')connectDevice(p,opts);
@@ -36168,10 +36387,8 @@ const OAuthProviders = (() => {
     else connectPkce(p,opts);
   }
   function accounts(p){
-    MultiAccounts.open(p.id,p.name,()=>{
-      const label=prompt('Label for the new account (optional)','')||'';
-      connect(p,{add:true,label});
-    });
+    if(appRef?.openSettings){appRef.openSettings('providers',p.id);return;}
+    MultiAccounts.open(p.id,p.name,(label)=>connect(p,{add:true,label}));
   }
   async function paintConnected(listEl){
     for(const p of LIST){
@@ -36185,11 +36402,13 @@ const OAuthProviders = (() => {
     }
   }
   function open(){
+    // Single home: Settings > Providers (brand-grouped, all methods).
+    if(appRef?.openSettings){appRef.openSettings('providers');return;}
     const list=h('ul',{class:'vault-list'},...LIST.map(p=>h('li',{class:'vault-row','data-oauth-id':p.id},
       h('div',{class:'vault-row-text'},h('p',{class:'vault-row-name'},p.name),h('p',{class:'vault-row-sub'},p.note)),
       h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>accounts(p)},'Accounts'),h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect')))));
     const body=h('div',{class:'vault-screen'},
-      h('p',{class:'field-hint'},'Tap Connect, sign in in the browser, approve, done. Nothing to fill in.'),
+      h('p',{class:'field-hint'},'OAuth providers live in Settings > Providers, grouped by brand with every other method.'),
       list);
     openDialog({title:'OAuth providers',description:'Sign in with a provider account instead of pasting an API key.',body,size:'lg',align:'top'});
     paintConnected(list);
@@ -36213,6 +36432,7 @@ const OAuthProviders = (() => {
     }};
   }
   function install(app){
+    appRef=app;
     try{installRoutedModel();}catch(e){}
     for(const footer of doc.querySelectorAll('.sidebar-footer')){
       if(footer.querySelector('.oauth-open'))continue;
@@ -36220,7 +36440,7 @@ const OAuthProviders = (() => {
       footer.appendChild(btn);
     }
   }
-  const api={install,open,LIST,connect,accounts};
+  const api={install,open,LIST,connect,accounts,ANTIGRAVITY_NOTE,isAntigravity};
   if(typeof window!=='undefined')window.__oauthProviders=api;
   return api;
 })();
@@ -36574,65 +36794,189 @@ const AnalysisGraphs = (() => {
    Stored only in the engine key store (auth type web_cookie), never shown
    back. Only providers with a real engine chat executor are listed.
    Warning shown before saving: using a web session outside the site may
-   violate provider terms and can get the account flagged or banned. */
+   violate provider terms and can get the account flagged or banned.
+   The account name field sits FIRST, before Open site, prefilled
+   "Account N" and editable; the saved account uses exactly that label.
+   Settings > Providers is the single home: open() redirects there, and
+   renderForm() is the inline detail form (connect() is the same form in
+   a sheet for picker/add-account entry points). */
 const WebCookieProviders = (() => {
   const LIST = [{"id": "blackbox-web", "name": "Blackbox Web (Subscription)", "site": "https://app.blackbox.ai", "label": "session cookie", "how": "Copy __Secure-authjs.session-token value or the full Cookie header from app.blackbox.ai.", "ready": true, "note": "Chat ready: session cookie + validated-token executor."}, {"id": "claude-web", "name": "Claude Web", "site": "https://claude.ai", "label": "sessionKey cookie", "how": "DevTools > Application > Cookies > claude.ai: copy the sessionKey value.", "ready": true, "note": "Chat ready. Paste the full Cookie header if sessionKey alone gets 403. Paid accounts risk a ban (provider warning)."}, {"id": "deepseek-web", "name": "DeepSeek Web", "site": "https://chat.deepseek.com", "label": "userToken", "how": "chat.deepseek.com logged in > DevTools > Application > Local Storage > https://chat.deepseek.com > userToken. Full JSON or raw value both work.", "ready": true, "note": "Chat ready: native proof-of-work executor."}, {"id": "gemini-web", "name": "Gemini Web (Free)", "site": "https://gemini.google.com", "label": "cookie header / __Secure-1PSID", "how": "Paste full cookie header, __Secure-1PSID value, or JSON cookie export from gemini.google.com; include __Secure-1PSIDTS/__Secure-1PSIDCC when available.", "ready": true, "note": "Chat ready: full cookie jar executor. Paste ALL gemini.google.com cookies, not only __Secure-1PSID."}, {"id": "huggingchat", "name": "HuggingChat (Free)", "site": "https://huggingface.co/chat", "label": "full Cookie header", "how": "Paste full Cookie header from huggingface.co/chat including hf-chat.", "ready": true, "note": "Chat ready: conversation + JSONL stream executor."}, {"id": "kimi-web", "name": "Kimi Web", "site": "https://www.kimi.ai", "label": "access_token", "how": "Paste access_token from www.kimi.ai DevTools > Application > Local Storage; legacy kimi-auth cookie also accepted.", "ready": true, "note": "Chat ready: Connect-RPC executor with your kimi-auth JWT."}, {"id": "notion-web", "name": "Notion AI Web (Experimental)", "site": "https://www.notion.so", "label": "token_v2 value", "how": "Paste only token_v2 cookie VALUE from app.notion.com, not token_v2= or full header.", "ready": true, "note": "Chat ready: token_v2 transcript executor. May 403 if used from a different network than login."}, {"id": "perplexity-web", "name": "Perplexity Web (Pro/Max)", "site": "https://www.perplexity.ai", "label": "session cookie header", "how": "Paste Perplexity session cookie header (__Secure-pplx.session. and pplx.session-id) or legacy __Secure-next-auth.session-token.", "ready": true, "note": "Chat ready. Include cf_clearance in the cookie header; Cloudflare may still block."}, {"id": "t3-web", "name": "t3.chat (Pro/Free)", "site": "https://t3.chat", "label": "convex-session-id + Cookie", "how": "Copy convex-session-id from t3.chat Local Storage plus Cookie header from any request; paste both.", "ready": true, "note": "Chat ready: Cookie + convex-session-id executor. Paid t3.chat account required."}, {"id": "venice-web", "name": "Venice Web (Privacy)", "site": "https://venice.ai", "label": "__client cookie", "how": "Paste __client cookie value from .clerk.venice.ai (DevTools > Application > Cookies).", "ready": true, "note": "Chat ready: Clerk session + attestation executor. Cloudflare may block non-browser TLS."}];
-  const parse=(r)=>{try{return typeof r==='string'?JSON.parse(r):r;}catch{return{};}};
-  function connect(p){
-    const cred=h('textarea',{class:'input',rows:'4',placeholder:p.label,'aria-label':p.label,autocomplete:'off',spellcheck:'false'});
-    const err=h('p',{class:'field-hint',role:'alert'});
-    const status=h('p',{class:'field-hint'});
-    const accountsEl=MultiAccounts.render(p.id,()=>{cred.focus();err.textContent='Paste the new account credential, then tap Save as new account.';});
-    const body=h('div',{class:'vault-form'},accountsEl,
-      h('p',{class:'field-hint'},p.how),
-      h('p',{class:'field-hint'},'Warning: using your web session outside the site may violate the provider terms and can get your account flagged or banned. The credential is short-lived; re-paste when it expires. Never share it with anyone.'),
-      h('p',{class:'field-hint'},p.note||'Chat route implemented in this app.'),
-      h('label',{class:'field-label'},p.label,cred),status,err);
-    const openSite=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{try{const kit=window.NativeKit||window.nativeKit?.();if(kit?.browser?.openExternal)await kit.browser.openExternal(p.site);else if(window.Capacitor?.Plugins?.NativeKitCustom?.openUrl)await window.Capacitor.Plugins.NativeKitCustom.openUrl({url:p.site});else window.open(p.site,'_blank','noopener');}catch(e){}}},'Open site');
-    const save=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
-      const v=cred.value.trim();
-      if(!v){err.textContent='Paste the credential first.';return;}
-      try{await bridge.setAuthKey(v,p.id,'web_cookie');cred.value='';
-        err.textContent=`${p.name} connected. Credential stays in the engine key store.`;
-        refreshStatus();accountsEl.refresh&&accountsEl.refresh();
-      }catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
-    }},'Save credential');
-    const remove=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
-      try{await bridge.deleteAuth(p.id);err.textContent=`${p.name} credential removed.`;refreshStatus();}
-      catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
-    }},'Remove');
-    async function refreshStatus(){
-      try{const s=parse(await bridge.getAuthStatus(p.id));
-        status.textContent=s.hasKey||s.has_key?`Saved credential: ${s.masked||'***'}`:'No credential saved yet.';
-      }catch(e){status.textContent='';}
+  const parse = (r) => { try { return typeof r === 'string' ? JSON.parse(r) : r; } catch { return {}; } };
+  let appRef = null;
+  function announce(p, action) {
+    if (typeof MultiAccounts !== 'undefined') MultiAccounts.announce(p.id, action);
+  }
+  function renderForm(p, opts) {
+    opts = opts || {};
+    const nameIn = h('input', { class: 'input provider-account-name', type: 'text',
+      value: opts.label || (opts.add ? 'Account 1' : ''), maxlength: '80', autocomplete: 'off',
+      'aria-label': 'Account name',
+      placeholder: opts.add ? 'Account name' : 'Keep current account name' });
+    let nameTouched = !!opts.label;
+    nameIn.addEventListener('input', () => { nameTouched = true; });
+    // Prefill the real next number once the engine answers, unless typed.
+    if (!opts.label && typeof MultiAccounts !== 'undefined') {
+      MultiAccounts.cmd('list', p.id).then((out) => {
+        const count = (out.accounts || []).length;
+        if (!nameTouched && nameIn.isConnected && (opts.add || count === 0))
+          nameIn.value = MultiAccounts.nextLabel(count);
+      }).catch(() => {});
     }
+    const cred = h('textarea', { class: 'input provider-credential', rows: '4', placeholder: p.label,
+      'aria-label': p.label, autocomplete: 'off', spellcheck: 'false' });
+    const err = h('p', { class: 'field-hint provider-form-error', role: 'alert' });
+    const status = h('p', { class: 'field-hint provider-form-status', role: 'status' }, 'Checking saved credential…');
+    let busy = false;
+    const buttons = [];
+    const setBusy = (v) => { busy = v; for (const b of buttons) b.disabled = v; };
+    async function refreshStatus() {
+      try {
+        const s = parse(await bridge.getAuthStatus(p.id));
+        status.textContent = s.hasKey || s.has_key
+          ? 'Saved credential: ' + (s.masked || '***') + ' · paste a new one to replace it.'
+          : 'No credential saved yet.';
+        return !!(s.hasKey || s.has_key);
+      } catch (e) {
+        status.textContent = 'Could not check the saved credential in this build.';
+        return false;
+      }
+    }
+    const labelOf = () => nameIn.value.trim();
+    async function renameActive(label) {
+      // Primary save replaces the active account's credential; apply the
+      // typed name to that same account so the label is never lost.
+      try {
+        const out = await MultiAccounts.cmd('list', p.id);
+        const accounts = out.accounts || [];
+        const active = accounts.find((a) => a.active) || accounts[0];
+        if (active && active.label !== label)
+          await MultiAccounts.cmd('rename', p.id, { id: active.id, label });
+      } catch (e) { /* credential is saved; renaming is best-effort */ }
+    }
+    const openSite = h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async () => {
+      err.textContent = '';
+      status.textContent = 'Opening ' + p.site + ' — sign in there, copy the credential, then come back and paste it below.';
+      try {
+        const kit = window.NativeKit || window.nativeKit?.();
+        if (kit?.browser?.openExternal) await kit.browser.openExternal(p.site);
+        else if (window.Capacitor?.Plugins?.NativeKitCustom?.openUrl)
+          await window.Capacitor.Plugins.NativeKitCustom.openUrl({ url: p.site });
+        else window.open(p.site, '_blank', 'noopener');
+      } catch (e) {
+        err.textContent = 'Could not open the site: ' + redactSecrets(e?.message || String(e), 160);
+      }
+    } }, 'Open site');
+    const save = h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: async () => {
+      const v = cred.value.trim();
+      if (!v) { err.textContent = 'Paste the credential first.'; cred.focus(); return; }
+      if (busy) return;
+      setBusy(true); err.textContent = ''; status.textContent = 'Saving credential…';
+      try {
+        await bridge.setAuthKey(v, p.id, 'web_cookie');
+        cred.value = '';
+        if (labelOf()) await renameActive(labelOf());
+        status.textContent = '✓ ' + p.name + ' connected'
+          + (labelOf() ? ' as “' + labelOf() + '”' : '') + '. Credential stays in the engine key store.';
+        announce(p, 'connect');
+        await refreshStatus();
+        opts.onSaved && opts.onSaved();
+      } catch (e) {
+        err.textContent = redactSecrets(e?.message || String(e), 200);
+        status.textContent = '';
+      } finally { setBusy(false); }
+    } }, opts.add ? 'Save as this account' : 'Save credential');
+    const saveNew = h('button', { type: 'button', class: 'btn ' + (opts.add ? 'btn-default' : 'btn-outline') + ' btn-sm',
+      onclick: async () => {
+        const v = cred.value.trim();
+        if (!v) { err.textContent = 'Paste the credential first.'; cred.focus(); return; }
+        if (!labelOf()) { err.textContent = 'Name the new account first (top field).'; nameIn.focus(); return; }
+        if (busy) return;
+        setBusy(true); err.textContent = ''; status.textContent = 'Adding account…';
+        try {
+          await MultiAccounts.cmd('add', p.id, { authType: 'web_cookie', key: v, label: labelOf() });
+          cred.value = '';
+          status.textContent = '✓ ' + p.name + ' account “' + labelOf() + '” added with its own device identity.';
+          await refreshStatus();
+          opts.onSaved && opts.onSaved();
+        } catch (e) {
+          err.textContent = redactSecrets(e?.message || String(e), 200);
+          status.textContent = '';
+        } finally { setBusy(false); }
+      } }, 'Save as new account');
+    const remove = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        await bridge.deleteAuth(p.id);
+        status.textContent = p.name + ' credential removed.';
+        err.textContent = '';
+        announce(p, 'disconnect');
+        await refreshStatus();
+        opts.onSaved && opts.onSaved();
+      } catch (e) { err.textContent = redactSecrets(e?.message || String(e), 200); }
+      finally { setBusy(false); }
+    } }, 'Remove');
+    buttons.push(openSite, save, saveNew, remove);
+    const el = h('div', { class: 'vault-form provider-connect-form', 'data-provider-id': p.id },
+      h('label', { class: 'field-label' }, 'Account name', nameIn),
+      h('p', { class: 'field-hint' }, opts.add || opts.label
+        ? 'Name this account first. The saved account uses this name; you can rename it later under Accounts.'
+        : 'Leave empty to keep the current account name. For a new account, type its name here first.'),
+      h('p', { class: 'field-hint' }, p.how),
+      h('p', { class: 'settings-note', 'data-type': 'info' },
+        'Warning: using your web session outside the site may violate the provider terms and can get your account flagged or banned. '
+        + 'The credential is short-lived; re-paste when it expires. Never share it with anyone.'),
+      h('p', { class: 'field-hint' }, p.note || 'Chat route implemented in this app.'),
+      h('label', { class: 'field-label' }, p.label, cred),
+      status, err,
+      h('div', { class: 'row-actions provider-form-actions' }, openSite, remove, saveNew, save));
+    el.focusCredential = () => { cred.focus(); cred.scrollIntoView({ block: 'center' }); };
+    el.focusName = () => { nameIn.focus(); nameIn.select(); };
+    el.setAddLabel = (label) => { if (label) { nameIn.value = label; nameTouched = true; } };
+    el.refreshStatus = refreshStatus;
     refreshStatus();
-    const saveNew=h('button',{type:'button',class:'btn btn-default',onclick:async()=>{
-      const v=cred.value.trim();if(!v){err.textContent='Paste the credential first.';return;}
-      const label=prompt('Label for the new account (optional)','')||'';
-      try{await MultiAccounts.cmd('add',p.id,{authType:'web_cookie',key:v,label});cred.value='';
-        err.textContent=`${p.name} account added with its own device identity.`;refreshStatus();accountsEl.refresh&&accountsEl.refresh();
-      }catch(e){err.textContent=redactSecrets(e?.message||String(e),200);}
-    }},'Save as new account');
-    openDialog({title:`Connect ${p.name}`,description:'Paste your own web session credential.',size:'lg',body,footer:[openSite,remove,saveNew,save]});
+    return el;
   }
-  function open(){
-    const body=h('div',{class:'vault-screen'},
-      h('p',{class:'field-hint'},'Web-cookie providers use your browser web session instead of an API key. Every provider listed here has a working chat route in this app. Using a web session outside the site may violate provider terms and risk your account.'),
-      h('ul',{class:'vault-list'},...LIST.map(p=>h('li',{class:'vault-row'},
-        h('div',{class:'vault-row-text'},h('p',{class:'vault-row-name'},p.name),h('p',{class:'vault-row-sub'},'Chat ready. '+(p.note?p.note+' ':'')+p.how)),
-        h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect'))))));
-    openDialog({title:'Web Cookie providers',description:'Connect with a web session cookie/token instead of an API key.',body,size:'lg',align:'top'});
+  function connect(p, opts) {
+    opts = opts || {};
+    let dialog = null;
+    const form = renderForm(p, { ...opts, onSaved: () => {
+      accountsEl.refresh && accountsEl.refresh();
+      opts.onSaved && opts.onSaved();
+      // Return to where the user was (Settings detail / picker) by itself.
+      setTimeout(() => dialog && dialog.close(), 900);
+    } });
+    const accountsEl = MultiAccounts.render(p.id, (label) => {
+      form.setAddLabel(label);
+      form.focusName();
+    });
+    const body = h('div', { class: 'vault-screen' }, form,
+      h('div', { class: 'divider' }), accountsEl);
+    dialog = openDialog({ title: (opts.add ? 'Add account — ' : 'Connect ') + p.name,
+      description: 'Name the account, open the site, paste your own web session credential.',
+      size: 'lg', body, align: 'top' });
+    if (opts.add) requestAnimationFrame(() => form.focusName());
+    return dialog;
   }
-  function install(app){
-    for(const footer of doc.querySelectorAll('.sidebar-footer')){
-      if(footer.querySelector('.web-cookie-open'))continue;
-      const btn=h('button',{type:'button',class:'btn btn-ghost btn-sm web-cookie-open',onclick:()=>{app.setMobileSidebar?.(false);open();}},'Web Cookie');
+  function open() {
+    // Single home: Settings > Providers (brand-grouped, all methods).
+    if (appRef?.openSettings) { appRef.openSettings('providers'); return; }
+    const body = h('div', { class: 'vault-screen' },
+      h('p', { class: 'field-hint' }, 'Web Cookie providers live in Settings > Providers, grouped by brand with every other method.'));
+    openDialog({ title: 'Web Cookie providers', description: 'Connect with a web session cookie/token instead of an API key.', body, size: 'lg', align: 'top' });
+  }
+  function install(app) {
+    appRef = app;
+    for (const footer of doc.querySelectorAll('.sidebar-footer')) {
+      if (footer.querySelector('.web-cookie-open')) continue;
+      const btn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm web-cookie-open',
+        onclick: () => { app.setMobileSidebar?.(false); open(); } }, 'Web Cookie');
       footer.appendChild(btn);
     }
   }
-  const api={install,open,LIST,connect};
-  if(typeof window!=='undefined')window.__webCookieProviders=api;
+  const api = { install, open, LIST, connect, renderForm };
+  if (typeof window !== 'undefined') window.__webCookieProviders = api;
   return api;
 })();
 /* @@END js:76-web-cookie-providers */
@@ -36640,63 +36984,206 @@ const WebCookieProviders = (() => {
 /* Multiple accounts per provider (OmniRoute-style connections).
    Each account has its own stable device identity in the engine, so
    accounts present as separate devices. This reduces account linking;
-   it cannot guarantee a provider will not detect or ban an account. */
+   it cannot guarantee a provider will not detect or ban an account.
+   Inline everywhere (Settings detail, connect sheets): rotation chips,
+   rename in place, enable/disable, delete with an inline confirm — no
+   native select/prompt/confirm. Every mutation invalidates the routing
+   catalog cache and announces `providers-changed`, so the model picker
+   and Settings never paint a stale account list. */
 const MultiAccounts = (() => {
-  const parse=(r)=>{try{return typeof r==='string'?JSON.parse(r):r;}catch{return{};}};
-  async function cmd(action,provider,extra){
-    return parse(await bridge.exchangeOAuthCode('https://accounts.local/action',
-      JSON.stringify({__account_action:{action,provider,...(extra||{})}}),'application/json'));
+  const parse = (r) => { try { return typeof r === 'string' ? JSON.parse(r) : r; } catch { return {}; } };
+  const nextLabel = (count) => 'Account ' + (Number(count || 0) + 1);
+  function announce(provider, action) {
+    try { window.__routing?.invalidate?.(provider); } catch (e) {}
+    try {
+      doc.dispatchEvent(new CustomEvent('providers-changed', { detail: { provider, action } }));
+    } catch (e) {}
+    try { window.__app?.settings?.refreshFromNative?.(); } catch (e) {}
   }
-  function render(provider,onAdd){
-    const wrap=h('div',{class:'multi-accounts'});
-    const list=h('ul',{class:'vault-list'});
-    const note=h('p',{class:'field-hint'},'Accounts rotate least-used first; on auth/quota error the next account is tried automatically. Each account has its own stable device identity, which reduces linking but cannot guarantee no detection or ban.');
-    const strat=h('select',{class:'input','aria-label':'Account rotation strategy',onchange:async()=>{await cmd('set-strategy',provider,{strategy:strat.value});paint();}},
-      h('option',{value:'least-used'},'Least used (round-robin)'),
-      h('option',{value:'fill-first'},'Fill first (active account first)'));
-    const addBtn=h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>onAdd&&onAdd()},'Add account');
-    async function paint(){
-      list.replaceChildren(h('li',{class:'vault-row'},'Loading accounts…'));
-      try{
-        const out=await cmd('list',provider);
-        strat.value=out.strategy||'least-used';
-        const accounts=out.accounts||[];
-        if(!accounts.length){list.replaceChildren(h('li',{class:'vault-row'},'No account yet. Connect the first one.'));return;}
-        list.replaceChildren(...accounts.map(a=>h('li',{class:'vault-row'},
-          h('div',{class:'vault-row-text'},
-            h('p',{class:'vault-row-name'},(a.active?'● ':'')+a.label+(a.enabled?'':' (disabled)')),
-            h('p',{class:'vault-row-sub'},`${a.masked} · device ${a.deviceId||'—'} · used ${a.useCount||0}×${a.cooldownUntil&&a.cooldownUntil*1000>Date.now()?' · cooling down':''}`)),
-          h('div',{class:'vault-row-actions'},
-            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{await cmd('set-active',provider,{id:a.id});paint();}},'Active'),
-            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{
-              const label=prompt('Account label',a.label);if(label){await cmd('rename',provider,{id:a.id,label});paint();}}},'Rename'),
-            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{await cmd(a.enabled?'disable':'enable',provider,{id:a.id});paint();}},a.enabled?'Disable':'Enable'),
-            h('button',{type:'button',class:'btn btn-default btn-sm',onclick:async()=>{
-              if(confirm(`Delete ${a.label}?`)){await cmd('delete',provider,{id:a.id});paint();}}},'Delete')))));
-      }catch(e){list.replaceChildren(h('li',{class:'vault-row'},'Accounts unavailable in this build.'));}
+  async function cmd(action, provider, extra) {
+    const out = parse(await bridge.exchangeOAuthCode('https://accounts.local/action',
+      JSON.stringify({ __account_action: { action, provider, ...(extra || {}) } }), 'application/json'));
+    if (out && (out.success === false || out.error))
+      throw new Error(out.error || out.message || 'Account action failed.');
+    if (action !== 'list') announce(provider, action);
+    return out;
+  }
+  async function nextAccountLabel(provider) {
+    try {
+      const out = await cmd('list', provider);
+      return nextLabel((out.accounts || []).length);
+    } catch (e) { return 'Account 1'; }
+  }
+  const STRATEGIES = [
+    ['least-used', 'Least used', 'Round-robin: the account used least goes first'],
+    ['fill-first', 'Fill first', 'The active account goes first until it fails'],
+  ];
+  function render(provider, onAdd) {
+    const wrap = h('section', { class: 'multi-accounts', 'aria-label': 'Accounts' });
+    const list = h('ul', { class: 'vault-list account-list' });
+    const status = h('p', { class: 'field-hint account-status', role: 'status' }, 'Loading accounts…');
+    let strategy = 'least-used';
+    let accounts = null; // null = loading
+    let loadError = '';
+    let editingId = null;
+    let confirmDeleteId = null;
+    let busy = false;
+    const stratRow = h('div', { class: 'account-strategy', role: 'group', 'aria-label': 'Account rotation strategy' });
+    const paintStrategy = () => {
+      stratRow.replaceChildren(...STRATEGIES.map(([id, label, hint]) =>
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (strategy === id ? ' is-active' : ''),
+          'aria-pressed': String(strategy === id), title: hint, disabled: busy || !accounts?.length,
+          onclick: async () => {
+            if (strategy === id || busy) return;
+            busy = true; paintStrategy();
+            try { const out = await cmd('set-strategy', provider, { strategy: id }); strategy = out.strategy || id; }
+            catch (e) { status.textContent = 'Could not save rotation: ' + redactSecrets(e?.message || String(e), 160); }
+            busy = false; renderState();
+          } }, label)));
+    };
+    const act = async (fn) => {
+      if (busy) return;
+      busy = true; renderState();
+      try { await fn(); editingId = null; confirmDeleteId = null; await load(); }
+      catch (e) {
+        status.textContent = redactSecrets(e?.message || String(e), 200);
+        busy = false; renderState();
+      }
+    };
+    function accountRow(a) {
+      const cooling = a.cooldownUntil && a.cooldownUntil * 1000 > Date.now();
+      const sub = [a.masked, a.deviceId ? 'device ' + a.deviceId : '', 'used ' + (a.useCount || 0) + '×',
+        cooling ? 'cooling down' : ''].filter(Boolean).join(' · ');
+      let nameEl;
+      if (editingId === a.id) {
+        const input = h('input', { class: 'input account-rename-input', type: 'text', value: a.label,
+          maxlength: '80', 'aria-label': 'Account name', autocomplete: 'off' });
+        const save = h('button', { type: 'button', class: 'btn btn-default btn-sm', disabled: busy,
+          onclick: () => {
+            const label = input.value.trim();
+            if (!label) { status.textContent = 'Give the account a name.'; input.focus(); return; }
+            act(() => cmd('rename', provider, { id: a.id, label }));
+          } }, 'Save name');
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); save.click(); }
+          if (e.key === 'Escape') { editingId = null; renderState(); }
+        });
+        const cancel = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: busy,
+          onclick: () => { editingId = null; renderState(); } }, 'Cancel');
+        requestAnimationFrame(() => { input.focus(); input.select(); });
+        nameEl = h('div', { class: 'account-rename' }, input, save, cancel);
+      } else {
+        nameEl = h('p', { class: 'vault-row-name account-name' },
+          h('span', { class: 'truncate' }, a.label),
+          a.active ? h('span', { class: 'chip' }, 'Active') : null,
+          a.enabled ? null : h('span', { class: 'chip chip-muted' }, 'Disabled'),
+          cooling ? h('span', { class: 'chip chip-muted' }, 'Cooling down') : null);
+      }
+      const actions = confirmDeleteId === a.id
+        ? h('div', { class: 'vault-row-actions account-actions' },
+            h('span', { class: 'field-hint' }, 'Delete ' + a.label + '?'),
+            h('button', { type: 'button', class: 'btn btn-destructive btn-sm', disabled: busy,
+              onclick: () => act(() => cmd('delete', provider, { id: a.id })) }, 'Confirm delete'),
+            h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: busy,
+              onclick: () => { confirmDeleteId = null; renderState(); } }, 'Keep'))
+        : h('div', { class: 'vault-row-actions account-actions' },
+            a.active ? null : h('button', { type: 'button', class: 'btn btn-outline btn-sm', disabled: busy || !a.enabled,
+              title: a.enabled ? 'Use this account first' : 'Enable this account first',
+              onclick: () => act(() => cmd('set-active', provider, { id: a.id })) }, 'Make active'),
+            h('button', { type: 'button', class: 'btn btn-default btn-sm', disabled: busy,
+              onclick: () => { editingId = a.id; confirmDeleteId = null; renderState(); } }, 'Rename'),
+            h('button', { type: 'button', class: 'btn btn-default btn-sm', disabled: busy,
+              'aria-pressed': String(!!a.enabled),
+              onclick: () => act(() => cmd(a.enabled ? 'disable' : 'enable', provider, { id: a.id })) },
+              a.enabled ? 'Disable' : 'Enable'),
+            h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: busy,
+              onclick: () => { confirmDeleteId = a.id; editingId = null; renderState(); } }, 'Delete'));
+      return h('li', { class: 'vault-row account-row' + (a.enabled ? '' : ' is-disabled'), 'data-account-id': a.id },
+        h('div', { class: 'vault-row-text' }, nameEl, h('p', { class: 'vault-row-sub' }, sub)),
+        actions);
     }
-    wrap.append(h('p',{class:'field-label'},'Accounts'),note,
-      h('label',{class:'field-label'},'Rotation',strat),list,addBtn);
-    paint();
-    wrap.refresh=paint;
+    function renderState() {
+      paintStrategy();
+      if (accounts === null) {
+        status.textContent = 'Loading accounts…';
+        list.replaceChildren(h('li', { class: 'vault-row account-empty', 'aria-hidden': 'true' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'skeleton-line' }), h('p', { class: 'skeleton-line is-short' }))));
+        return;
+      }
+      if (loadError) {
+        status.textContent = '';
+        list.replaceChildren(h('li', { class: 'vault-row account-empty' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'vault-row-name' }, 'Accounts unavailable'),
+            h('p', { class: 'vault-row-sub' }, loadError)),
+          h('div', { class: 'vault-row-actions' },
+            h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => load() }, 'Retry'))));
+        return;
+      }
+      if (!accounts.length) {
+        status.textContent = '';
+        list.replaceChildren(h('li', { class: 'vault-row account-empty' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'vault-row-name' }, 'No account yet'),
+            h('p', { class: 'vault-row-sub' }, 'Connect the first account above. It will appear here.'))));
+        return;
+      }
+      status.textContent = accounts.length + (accounts.length === 1 ? ' account' : ' accounts')
+        + ' · rotation: ' + (STRATEGIES.find(([id]) => id === strategy) || [])[1];
+      list.replaceChildren(...accounts.map(accountRow));
+    }
+    async function load() {
+      try {
+        const out = await cmd('list', provider);
+        strategy = out.strategy || 'least-used';
+        accounts = out.accounts || [];
+        loadError = '';
+      } catch (e) {
+        accounts = [];
+        loadError = 'The engine did not return accounts for this provider. '
+          + redactSecrets(e?.message || String(e), 140);
+      }
+      busy = false;
+      renderState();
+      return accounts;
+    }
+    const addBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm account-add',
+      onclick: () => onAdd && onAdd(nextLabel((accounts || []).length)) }, '+ Add account');
+    wrap.append(
+      h('div', { class: 'field-label-row' },
+        h('p', { class: 'field-label' }, 'Accounts'), addBtn),
+      h('p', { class: 'field-hint' },
+        'Accounts rotate automatically; on an auth or quota error the next account is tried. '
+        + 'Each account has its own stable device identity, which reduces linking but cannot guarantee no detection or ban.'),
+      h('p', { class: 'field-label account-rotation-label' }, 'Rotation'),
+      stratRow, status, list);
+    renderState();
+    load();
+    wrap.refresh = load;
+    wrap.accounts = () => accounts;
     return wrap;
   }
-  function open(provider,name,onAdd){
-    const body=h('div',{class:'vault-screen'},render(provider,onAdd));
-    openDialog({title:`${name} accounts`,description:'Multiple accounts, automatic fallback, separate device identity per account.',body,size:'lg',align:'top'});
+  function open(provider, name, onAdd) {
+    const body = h('div', { class: 'vault-screen' }, render(provider, onAdd));
+    openDialog({ title: name + ' accounts',
+      description: 'Multiple accounts, automatic fallback, separate device identity per account.',
+      body, size: 'lg', align: 'top' });
   }
-  const api={cmd,render,open};
-  if(typeof window!=='undefined')window.__multiAccounts=api;
+  const api = { cmd, render, open, nextLabel, nextAccountLabel, announce };
+  if (typeof window !== 'undefined') window.__multiAccounts = api;
   return api;
 })();
 /* @@END js:73-multi-accounts */
 /* @@BEGIN js:77-provider-panel */
-/* Unified provider panel: every provider in ONE place, grouped by brand
-   so the same provider's different connect methods sit together and are
-   clearly labelled (API key / OAuth / Web Cookie / Custom / Free).
-   Existing flows are reused as-is: API key + Custom + Free Router open the
-   Settings detail, OAuth uses OAuthProviders.connect, Web Cookie uses
-   WebCookieProviders.connect, accounts use MultiAccounts. */
+/* Settings > Providers is the single home for every provider method.
+   Brand-grouped search/filter list (API key / OAuth 22 / Web Cookie 10 /
+   Custom / Free Router / On device), current-selection card, routing
+   groups, and a provider detail that reuses the core Settings detail
+   (API key, Custom form, Free Router config, models — nothing lost)
+   with Connect/Reconnect and Accounts inline on top.
+   The sidebar Providers button and the model-picker footer both open
+   Settings > Providers; there is no duplicate panel dialog any more. */
 const ProviderPanel = (() => {
   let appRef = null;
   const parse = (r) => { try { return typeof r === 'string' ? JSON.parse(r) : r; } catch { return {}; } };
@@ -36716,110 +37203,431 @@ const ProviderPanel = (() => {
     'amazon-q': 'Amazon / AWS', kiro: 'Amazon / AWS',
   };
   const brandOf = (id, name) => BRAND[id] || name.replace(/ Web.*$/, '').replace(/ \(.*\)$/, '');
+  const markOf = (id) => (typeof AGENT_PROVIDERS !== 'undefined'
+    && AGENT_PROVIDERS.find((p) => p.id === id)?.mark) || '?';
   function entries() {
     const out = [];
     const api = (typeof AGENT_PROVIDERS !== 'undefined' ? AGENT_PROVIDERS : []);
     for (const p of api) {
       if (p.oauth || p.web) continue;
       const method = p.id === 'auto' ? 'Free' : p.id === 'custom' ? 'Custom' : p.local ? 'On device' : 'API key';
-      out.push({ id: p.id, name: p.label, method, brand: brandOf(p.id, p.label), kind: 'api', picker: true });
+      out.push({ id: p.id, name: p.label, method, brand: brandOf(p.id, p.label),
+        kind: p.id === 'auto' ? 'free' : p.local ? 'local' : 'api', picker: true });
     }
     // DeepSeek has no built-in API-key slot; its API key goes through Custom.
-    out.push({ id: 'custom', name: 'DeepSeek API key (via Custom provider)', method: 'API key / Custom', brand: 'DeepSeek', kind: 'api', picker: true, alias: true });
+    out.push({ id: 'custom', name: 'DeepSeek API key (via Custom provider)', method: 'API key / Custom',
+      brand: 'DeepSeek', kind: 'api', picker: true, alias: true });
     for (const p of (window.__oauthProviders?.LIST || []))
-      out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name), kind: 'oauth', ref: p, note: p.note, picker: true });
+      out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name),
+        kind: 'oauth', ref: p, note: p.note, picker: true });
     for (const p of (window.__webCookieProviders?.LIST || []))
-      out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name), kind: 'cookie', ref: p, note: p.note, picker: true });
+      out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name),
+        kind: 'cookie', ref: p, note: p.note, picker: true });
     return out;
   }
-  function connect(e) {
-    if (e.kind === 'oauth') window.__oauthProviders.connect(e.ref);
-    else if (e.kind === 'cookie') window.__webCookieProviders.connect(e.ref);
-    else if (appRef?.openSettings) appRef.openSettings('providers', e.id);
+  const FILTERS = ['All', 'Connected', 'API key', 'OAuth', 'Web Cookie', 'Custom', 'Free'];
+  /** Pure list logic (unit-tested): filter + search + brand grouping. */
+  function groupEntries(all, filter, query, connectedIds) {
+    const q = String(query || '').trim().toLowerCase();
+    const connected = connectedIds instanceof Set ? connectedIds : new Set(connectedIds || []);
+    const shown = all.filter((e) => {
+      if (filter === 'Connected' && !connected.has(e.id)) return false;
+      if (filter && filter !== 'All' && filter !== 'Connected' && !e.method.includes(filter)) return false;
+      if (q && !(e.brand + ' ' + e.name + ' ' + e.method + ' ' + e.id).toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const groups = new Map();
+    for (const e of shown) {
+      if (!groups.has(e.brand)) groups.set(e.brand, []);
+      groups.get(e.brand).push(e);
+    }
+    const order = [...groups.keys()].sort((a, b) =>
+      (a === 'Free Router' ? -1 : b === 'Free Router' ? 1 : a.localeCompare(b)));
+    return { shown, groups: order.map((brand) => ({ brand, entries: groups.get(brand) })) };
   }
-  function accounts(e) {
-    const add = () => {
-      if (e.kind === 'oauth') {
-        const label = prompt('Label for the new account (optional)', '') || '';
-        window.__oauthProviders.connect(e.ref, { add: true, label });
-      } else connect(e);
-    };
-    MultiAccounts.open(e.id, e.name, add);
+  function selectionKind(raw) {
+    const s = String(raw || 'auto');
+    return s === 'auto' ? 'Auto · Free Router'
+      : s.startsWith('group:') ? 'Routing group'
+      : s.startsWith('pin:') ? 'Pinned account + model' : 'Provider + model';
   }
   function open() {
+    // No duplicate panel: the sidebar button lands in Settings.
+    if (appRef?.openSettings) appRef.openSettings('providers');
+  }
+  function openProvider(id) {
+    if (appRef?.openSettings) appRef.openSettings('providers', id);
+  }
+  function connectEntry(e, opts) {
+    if (e.kind === 'oauth') window.__oauthProviders.connect(e.ref, opts);
+    else if (e.kind === 'cookie') window.__webCookieProviders.connect(e.ref, opts);
+    else openProvider(e.id);
+  }
+
+  /* ---------- Settings > Providers home ---------- */
+  function homeSection(ctx) {
+    const settings = ctx.settings;
     const all = entries();
-    let filter = 'All', query = '';
-    const connected = new Set();
+    let filter = 'All';
+    let query = '';
+    let checking = true;
+    let checkError = '';
+    const connected = new Set(['auto', 'webllm']);
+    const syncConnected = () => {
+      for (const e of all)
+        if (settings.status(e.id) === 'connected') connected.add(e.id);
+        else if (e.id !== 'auto' && e.id !== 'webllm') connected.delete(e.id);
+    };
+    syncConnected();
+    const wrap = h('div', { class: 'settings-section provider-home' });
+    const currentCard = h('section', { class: 'provider-current-card', 'aria-label': 'Current selection' });
+    const search = h('input', { class: 'input provider-search', type: 'search',
+      placeholder: 'Search providers, brands or methods…',
+      'aria-label': 'Search providers', autocomplete: 'off', spellcheck: false,
+      oninput: () => { query = search.value; renderList(); } });
+    const chipsEl = h('div', { class: 'provider-filter-row routing-chip-row routing-chip-scroll',
+      role: 'group', 'aria-label': 'Filter providers by method' });
+    const countEl = h('p', { class: 'field-hint provider-count', role: 'status' });
     const listEl = h('div', { class: 'provider-panel-list' });
-    const countEl = h('p', { class: 'field-hint', role: 'status' });
-    const chips = ['All', 'API key', 'OAuth', 'Web Cookie', 'Connected'].map((f) =>
-      h('button', { type: 'button', class: 'btn btn-default btn-sm provider-filter-chip', 'data-filter': f,
-        onclick: () => { filter = f; render(); } }, f));
-    const search = h('input', { class: 'input', type: 'search', placeholder: 'Search providers…',
-      'aria-label': 'Search providers', autocomplete: 'off',
-      oninput: () => { query = search.value.trim().toLowerCase(); render(); } });
-    function matches(e) {
-      if (filter === 'Connected' && !connected.has(e.id)) return false;
-      if (filter !== 'All' && filter !== 'Connected' && !e.method.includes(filter)) return false;
-      if (query && !(e.brand + ' ' + e.name + ' ' + e.method).toLowerCase().includes(query)) return false;
-      return true;
+    const routingSection = window.__routing?.panelSection
+      ? window.__routing.panelSection() : null;
+
+    function paintCurrent() {
+      const raw = String(settings.get('provider') || 'auto');
+      const label = settings.modelLabel ? settings.modelLabel() : raw;
+      currentCard.replaceChildren(
+        h('div', { class: 'provider-current-text' },
+          h('p', { class: 'provider-current-label' }, 'Current selection · next message'),
+          h('p', { class: 'provider-current-value', title: settings.selectionTitle?.() || label }, label),
+          h('p', { class: 'field-hint' }, selectionKind(raw)
+            + ' — change it any time from the model picker in chat.')),
+        h('div', { class: 'provider-current-actions' },
+          routingSection ? h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+            onclick: () => routingSection.scrollIntoView({ block: 'start', behavior: 'smooth' }) },
+            'Routing groups') : null,
+          raw === 'auto' ? null : h('button', { type: 'button', class: 'btn btn-ghost btn-sm',
+            onclick: () => {
+              settings.set({ provider: 'auto', model: '' });
+              toast('Selection cleared. Free Router will be used.', { type: 'success' });
+              paintCurrent(); renderList();
+            } }, 'Clear')));
     }
-    function row(e) {
-      const isConn = connected.has(e.id) || e.id === 'auto' || e.id === 'webllm';
-      const inUse = appRef?.settings?.get?.('provider') === e.id && !e.alias;
-      return h('li', { class: 'vault-row provider-panel-row', 'data-provider-id': e.id, 'data-method': e.method },
-        h('div', { class: 'vault-row-text' },
-          h('p', { class: 'vault-row-name' }, e.name, ' ',
-            h('span', { class: 'chip provider-method-chip' }, e.method),
-            inUse ? h('span', { class: 'chip' }, 'In use') : null),
-          h('p', { class: 'vault-row-sub provider-panel-status' },
-            isConn ? '✓ Connected' : 'Not connected',
-            e.picker ? ' · in model picker' : '')),
-        h('div', { class: 'vault-row-actions' },
-          e.id === 'auto' || e.id === 'webllm' ? null :
-            h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => accounts(e) }, 'Accounts'),
-          h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => connect(e) },
-            e.kind === 'api' ? 'Open' : isConn ? 'Reconnect' : 'Connect')));
+    function paintChips() {
+      chipsEl.replaceChildren(...FILTERS.map((f) =>
+        h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip provider-filter-chip' + (filter === f ? ' is-active' : ''),
+          'data-filter': f, 'aria-pressed': String(filter === f),
+          onclick: () => { filter = f; renderList(); } }, f)));
     }
-    function render() {
-      for (const c of chips) c.classList.toggle('is-active', c.dataset.filter === filter);
-      const shown = all.filter(matches);
-      const groups = new Map();
-      for (const e of shown) {
-        if (!groups.has(e.brand)) groups.set(e.brand, []);
-        groups.get(e.brand).push(e);
+    function row(e, sortable) {
+      const isConn = connected.has(e.id);
+      const raw = String(settings.get('provider') || 'auto');
+      const inUse = !e.alias && (raw === e.id
+        || (raw.startsWith('pin:') && raw.slice(4).split(/[@/]/)[0] === e.id));
+      const model = raw === e.id && e.id !== 'auto' ? settings.get('model') : '';
+      const statusText = e.alias
+        ? (isConn ? 'Custom provider saved' : 'Opens the Custom provider form')
+        : settings.statusLabel(e.id);
+      return h('li', { class: 'provider-row provider-panel-row', 'data-id': e.id,
+        'data-provider-id': e.id, 'data-method': e.method, 'data-brand': e.brand },
+        sortable
+          ? h('button', { type: 'button', class: 'drag-handle',
+              'aria-label': 'Move ' + e.name + '. Use the up and down arrow keys.',
+              'data-tooltip': 'Drag to reorder' }, icon('grip-vertical'))
+          : h('span', { class: 'drag-handle is-placeholder', 'aria-hidden': 'true' }),
+        h('button', { type: 'button', class: 'provider-row-main',
+          'aria-label': e.name + ', ' + e.method + ', ' + statusText + (inUse ? ', in use' : ''),
+          onclick: () => ctx.openDetail(e.id) },
+          h('span', { class: 'provider-mark', 'aria-hidden': 'true' }, markOf(e.id)),
+          h('span', { class: 'provider-text' },
+            h('span', { class: 'provider-name' },
+              h('span', { class: 'truncate' }, e.name),
+              h('span', { class: 'chip chip-muted provider-method-chip' }, e.method),
+              inUse ? h('span', { class: 'chip' }, 'In use') : null),
+            h('span', { class: 'provider-sub truncate provider-panel-status' },
+              h('span', { class: 'status-dot', 'data-status': isConn ? 'connected' : 'off' },
+                isConn ? 'Connected' : 'Not connected'),
+              ' · ' + statusText + (model ? ' · ' + model : '') + ' · in model picker')),
+          icon('chevron-right', 'chevron-end')));
+    }
+    function renderList() {
+      paintChips();
+      syncConnected();
+      const { shown, groups } = groupEntries(all, filter, query, connected);
+      countEl.textContent = checking
+        ? 'Checking connections…'
+        : shown.length + ' of ' + all.length + ' provider methods · '
+          + [...connected].filter((id) => id !== 'auto' && id !== 'webllm').length + ' connected'
+          + (checkError ? ' · ' + checkError : '');
+      if (!shown.length) {
+        listEl.replaceChildren(h('div', { class: 'routing-empty provider-empty' },
+          h('p', { class: 'routing-empty-title' }, 'No providers match'),
+          h('p', { class: 'field-hint' },
+            filter === 'Connected'
+              ? 'Nothing is connected yet under this search. Connect a provider first.'
+              : 'Try another search or filter.'),
+          h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: () => {
+            query = ''; search.value = ''; filter = 'All'; renderList();
+          } }, 'Clear search and filters')));
+        return;
       }
-      const order = [...groups.keys()].sort((a, b) =>
-        (a === 'Free Router' ? -1 : b === 'Free Router' ? 1 : a.localeCompare(b)));
-      listEl.replaceChildren(...order.map((brand) =>
+      if (filter === 'API key' && !query.trim()) {
+        // Drag-reorder lives here: one sortable list in picker order.
+        const ids = () => settings.orderedProviders()
+          .filter((p) => p.needsKey && !p.oauth && !p.web && p.id !== 'custom')
+          .map((p) => p.id);
+        const byId = new Map(all.filter((e) => e.method === 'API key').map((e) => [e.id, e]));
+        const ul = h('ul', { class: 'provider-list', role: 'list',
+          'aria-label': 'API key providers in model picker order' });
+        const paintRows = () => ul.replaceChildren(
+          ...ids().map((id) => byId.get(id)).filter(Boolean).map((e) => row(e, true)));
+        paintRows();
+        if (typeof makeSortable === 'function') {
+          makeSortable(ul, {
+            item: '.provider-row', handle: '.drag-handle',
+            onReorder: (from, to, opts) => {
+              const before = ids();
+              settings.set({ providerOrder: moveItem(before, from, to) });
+              paintRows();
+              toast('Model picker order saved.', { type: 'success' });
+              if (opts?.keyboard)
+                ul.querySelector('[data-id="' + before[from] + '"] .drag-handle')?.focus();
+            },
+          });
+        }
+        listEl.replaceChildren(
+          h('p', { class: 'field-hint' },
+            'Drag the handle (or focus it and use ↑ ↓) to change the order the model picker shows API-key providers in.'),
+          h('div', { class: 'provider-group provider-panel-group', 'data-brand': 'API key' },
+            h('div', { class: 'provider-group-label' }, 'With your API key'), ul));
+        return;
+      }
+      listEl.replaceChildren(...groups.map(({ brand, entries: rows }) =>
         h('div', { class: 'provider-group provider-panel-group', 'data-brand': brand },
           h('div', { class: 'provider-group-label' }, brand),
-          h('ul', { class: 'vault-list' }, ...groups.get(brand).map(row)))));
-      if (!shown.length) listEl.replaceChildren(h('p', { class: 'field-hint' }, 'No providers match.'));
-      countEl.textContent = `${shown.length} of ${all.length} provider methods · ${connected.size} connected`;
+          h('ul', { class: 'provider-list', role: 'list' }, ...rows.map((e) => row(e, false))))));
     }
-    const routingSection = window.__routing?.panelSection ? window.__routing.panelSection() : null;
-    const body = h('div', { class: 'vault-screen provider-panel' },
+    if (ctx.chat && !ctx.chat.ready)
+      wrap.append(h('p', { class: 'settings-note', 'data-type': 'info' },
+        ctx.chat.native?.message || 'Providers need the app engine. Open this in the app to connect.'));
+    wrap.append(
+      currentCard,
+      h('p', { class: 'field-hint' },
+        'Every provider in one place. Same provider, different ways to connect — API key, '
+        + 'OAuth sign-in, or web cookie — grouped by brand. Tap a provider for Connect, accounts and models.'),
+      h('div', { class: 'provider-search-wrap' }, icon('search'), search),
+      chipsEl, countEl,
       routingSection,
-      h('p', { class: 'field-hint' }, 'Every provider in one place. Same provider, different ways to connect — API key, OAuth sign-in, or web cookie — grouped together.'),
-      search,
-      h('div', { class: 'provider-filter-row', role: 'group', 'aria-label': 'Filter by method' }, ...chips),
-      countEl, listEl);
-    render();
-    openDialog({ title: 'Providers', description: 'API key, OAuth, Web Cookie, Custom and Free Router — all here.', body, size: 'lg', align: 'top' });
-    // Connected status from the engine key store, painted when it arrives.
+      h('div', { class: 'provider-list-head' },
+        h('span', { class: 'provider-group-label' }, 'Providers'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm',
+          onclick: () => { filter = 'API key'; query = ''; search.value = ''; renderList();
+            listEl.scrollIntoView({ block: 'start' }); } }, 'Reorder API providers')),
+      listEl);
+    paintCurrent();
+    renderList();
+    // Fresh connected status from the engine, then repaint in place.
     (async () => {
-      const ids = [...new Set(all.map((e) => e.id))];
-      await Promise.all(ids.map(async (id) => {
-        try { const s = parse(await bridge.getAuthStatus(id)); if (s.hasKey || s.has_key) connected.add(id); } catch (e) {}
-      }));
-      render();
+      try {
+        await settings.refreshFromNative();
+        checkError = '';
+      } catch (e) {
+        checkError = 'status check failed';
+      }
+      checking = false;
+      if (wrap.isConnected) { paintCurrent(); renderList(); }
     })();
+    const onChanged = () => { if (wrap.isConnected) { paintCurrent(); renderList(); } };
+    doc.addEventListener('providers-changed', onChanged);
+    return wrap;
+  }
+
+  /* ---------- provider detail: core form + Connect/Accounts inline ---------- */
+  function detailSection(ctx) {
+    const id = ctx.detail;
+    const settings = ctx.settings;
+    const el = ctx.providerDetail(id);
+    if (ctx.chat && !ctx.chat.ready) return el;
+    const entry = entries().find((e) => e.id === id && !e.alias);
+    if (!entry || id === 'webllm') return el;
+    const section = el.querySelector('.settings-section') || el;
+    const head = section.querySelector('.provider-detail-head');
+    const insertAfterHead = (node) => {
+      if (head && head.nextSibling) section.insertBefore(node, head.nextSibling);
+      else if (head) section.append(node);
+      else section.prepend(node);
+    };
+    // The core hint used to send OAuth/Web users to a separate panel.
+    for (const p of section.querySelectorAll('.field-hint')) {
+      if (/from the Providers panel/.test(p.textContent))
+        p.textContent = 'Connect below, manage accounts inline, then load models or type a model ID.';
+    }
+    if (id === 'auto') {
+      const groups = window.__routing?.panelSection
+        ? window.__routing.panelSection() : null;
+      if (groups) section.append(h('div', { class: 'divider' }), groups);
+      return el;
+    }
+    const connectBox = h('section', { class: 'provider-connect-box', 'aria-label': 'Connect' });
+    let accountsEl = null;
+    const refreshAccounts = () => { accountsEl?.refresh && accountsEl.refresh(); };
+    const onAddAccount = (label) => {
+      if (entry.kind === 'oauth') {
+        window.__oauthProviders.connect(entry.ref, { add: true, label });
+      } else if (entry.kind === 'cookie') {
+        const form = connectBox.querySelector('.provider-connect-form');
+        form?.setAddLabel && form.setAddLabel(label);
+        form?.focusName && form.focusName();
+        toast('Name is set. Open the site, paste the new credential, then Save as new account.',
+          { type: 'success' });
+      } else {
+        const nameIn = connectBox.querySelector('.provider-account-name');
+        if (nameIn && label) nameIn.value = label;
+        const keyIn = section.querySelector('input[type="password"]');
+        keyIn?.focus();
+        keyIn?.scrollIntoView({ block: 'center' });
+        toast('Paste the new API key, then tap “Save key as new account”.', { type: 'success' });
+      }
+    };
+    accountsEl = (typeof MultiAccounts !== 'undefined')
+      ? MultiAccounts.render(id, onAddAccount) : null;
+
+    if (entry.kind === 'oauth') {
+      const isConn = () => settings.status(id) === 'connected';
+      const nameIn = h('input', { class: 'input provider-account-name', type: 'text',
+        value: '', maxlength: '80', autocomplete: 'off', 'aria-label': 'New account name',
+        placeholder: 'Account name for a new sign-in' });
+      let touched = false;
+      nameIn.addEventListener('input', () => { touched = true; });
+      const syncName = async () => {
+        try {
+          const out = await MultiAccounts.cmd('list', id);
+          const count = (out.accounts || []).length;
+          if (!touched && nameIn.isConnected) nameIn.value = MultiAccounts.nextLabel(count);
+        } catch (e) {}
+      };
+      const statusEl = h('p', { class: 'field-hint', role: 'status' });
+      const paintStatus = () => {
+        statusEl.textContent = isConn()
+          ? 'Connected. Reconnect replaces the active account’s sign-in; Add account keeps every account and rotates.'
+          : 'Not connected yet. Name the account, then Connect — the browser sign-in opens next.';
+        connectBtn.textContent = isConn() ? 'Reconnect' : 'Connect';
+        addBtn.hidden = !isConn();
+      };
+      const connectBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm',
+        onclick: () => {
+          // First connect uses the typed name; reconnect keeps the
+          // existing account name (empty label = engine keeps it).
+          window.__oauthProviders.connect(entry.ref,
+            isConn() ? {} : { label: nameIn.value.trim() });
+        } }, 'Connect');
+      const addBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+        onclick: () => window.__oauthProviders.connect(entry.ref,
+          { add: true, label: nameIn.value.trim() }) }, '+ Add account');
+      appendKids(connectBox,
+        h('div', { class: 'field-label-row' },
+          h('p', { class: 'field-label' }, 'Connect'),
+          h('span', { class: 'chip chip-muted provider-method-chip' }, 'OAuth')),
+        window.__oauthProviders?.isAntigravity?.(entry.ref)
+          ? h('p', { class: 'settings-note oauth-antigravity-note', 'data-type': 'info' },
+              window.__oauthProviders.ANTIGRAVITY_NOTE)
+          : null,
+        entry.note ? h('p', { class: 'field-hint' }, entry.note) : null,
+        h('label', { class: 'field-label' }, 'Account name', nameIn),
+        h('p', { class: 'field-hint' },
+          'Name for the next new account — set it before the browser opens; the saved account uses exactly this name. Reconnect keeps the current account name (rename under Accounts).'),
+        statusEl,
+        h('div', { class: 'row-actions provider-connect-actions' }, addBtn, connectBtn));
+      paintStatus();
+      syncName();
+      const onChanged = (e) => {
+        if (!connectBox.isConnected) return;
+        if (e.detail?.provider && e.detail.provider !== id) return;
+        paintStatus(); syncName(); refreshAccounts();
+      };
+      doc.addEventListener('providers-changed', onChanged);
+    } else if (entry.kind === 'cookie') {
+      const form = window.__webCookieProviders.renderForm(entry.ref, {
+        onSaved: refreshAccounts,
+      });
+      appendKids(connectBox,
+        h('div', { class: 'field-label-row' },
+          h('p', { class: 'field-label' }, 'Connect'),
+          h('span', { class: 'chip chip-muted provider-method-chip' }, 'Web Cookie')),
+        form);
+    } else {
+      // API key / Custom: core key form stays; add named multi-account save.
+      const nameIn = h('input', { class: 'input provider-account-name', type: 'text',
+        value: '', maxlength: '80', autocomplete: 'off', 'aria-label': 'New account name',
+        placeholder: 'Account name for a new key' });
+      let touched = false;
+      nameIn.addEventListener('input', () => { touched = true; });
+      const errEl = h('p', { class: 'field-hint', role: 'alert' });
+      const saveNew = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+        onclick: async () => {
+          const keyIn = section.querySelector('input[type="password"]');
+          const key = keyIn?.value.trim() || '';
+          const label = nameIn.value.trim();
+          if (!label) { errEl.textContent = 'Name the new account first.'; nameIn.focus(); return; }
+          if (!key) {
+            errEl.textContent = 'Paste the new API key in the API key field first.';
+            keyIn?.focus();
+            return;
+          }
+          saveNew.disabled = true;
+          try {
+            await MultiAccounts.cmd('add', id, { authType: 'api_key', key, label });
+            if (keyIn) keyIn.value = '';
+            errEl.textContent = '';
+            toast(entry.name + ' account “' + label + '” added.', { type: 'success' });
+            touched = false;
+            syncName();
+            refreshAccounts();
+          } catch (e) {
+            errEl.textContent = redactSecrets(e?.message || String(e), 200);
+          } finally { saveNew.disabled = false; }
+        } }, 'Save key as new account');
+      const syncName = async () => {
+        try {
+          const out = await MultiAccounts.cmd('list', id);
+          if (!touched && nameIn.isConnected)
+            nameIn.value = MultiAccounts.nextLabel((out.accounts || []).length);
+        } catch (e) {}
+      };
+      connectBox.append(
+        h('div', { class: 'field-label-row' },
+          h('p', { class: 'field-label' }, 'More accounts'),
+          h('span', { class: 'chip chip-muted provider-method-chip' }, entry.method)),
+        h('p', { class: 'field-hint' },
+          'The form below saves the main key. To keep several keys for this provider, '
+          + 'name the account here, paste its key below, then save it as a new account. '
+          + 'Accounts rotate automatically.'),
+        h('label', { class: 'field-label' }, 'Account name', nameIn),
+        errEl,
+        h('div', { class: 'row-actions provider-connect-actions' }, saveNew));
+      syncName();
+    }
+    insertAfterHead(connectBox);
+    if (accountsEl) {
+      // Accounts inline, right under Connect and above Models.
+      connectBox.after(accountsEl);
+      const onChanged = (e) => {
+        if (!accountsEl.isConnected) return;
+        if (e.detail?.provider && e.detail.provider !== id) return;
+        refreshAccounts();
+      };
+      doc.addEventListener('providers-changed', onChanged);
+    }
+    return el;
+  }
+  function settingsSection(ctx) {
+    appRef = ctx.app || appRef;
+    return ctx.detail ? detailSection(ctx) : homeSection(ctx);
   }
   function install(app) {
     appRef = app;
     for (const footer of doc.querySelectorAll('.sidebar-footer')) {
-      // One panel replaces the separate OAuth / Web Cookie buttons.
+      // One home replaces the separate OAuth / Web Cookie buttons.
       footer.querySelector('.oauth-open')?.remove();
       footer.querySelector('.web-cookie-open')?.remove();
       if (footer.querySelector('.providers-open')) continue;
@@ -36828,7 +37636,8 @@ const ProviderPanel = (() => {
       footer.appendChild(btn);
     }
   }
-  const api = { install, open, entries };
+  const api = { install, open, openProvider, entries, groupEntries, selectionKind,
+    settingsSection, FILTERS };
   if (typeof window !== 'undefined') window.__providerPanel = api;
   return api;
 })();
@@ -37018,6 +37827,84 @@ const Routing = (() => {
     }
     return modelsCache;
   }
+  /** Drop cached groups/catalog. Called after connect, account changes,
+      key saves and group edits so the picker never paints stale data. */
+  function invalidate(provider) {
+    groupsCache = null;
+    modelsCache = null;
+    if (typeof window !== 'undefined') {
+      window.__routingAccountLabels = {};
+      // Group names are reloaded lazily; keep the old map until then so
+      // the composer label does not flash a raw group id.
+    }
+    if (provider && appRef?.settings?.models) delete appRef.settings.models[provider];
+  }
+  /* Recent + favourite model picks, device-local only. */
+  const PICKS_KEY = 'nativekit.model-picker.v1';
+  function loadPicks() {
+    try {
+      const v = JSON.parse(localStorage.getItem(PICKS_KEY) || 'null');
+      if (v && Array.isArray(v.recent) && Array.isArray(v.favourites)) return v;
+    } catch (e) {}
+    return { recent: [], favourites: [] };
+  }
+  function savePicks(picks) {
+    try { localStorage.setItem(PICKS_KEY, JSON.stringify(picks)); } catch (e) {}
+  }
+  const pickKey = (x) => x.provider + '@' + (x.accountId || '') + '/' + x.model;
+  function recordRecent(pick) {
+    const picks = loadPicks();
+    picks.recent = [pick, ...picks.recent.filter((x) => pickKey(x) !== pickKey(pick))].slice(0, 8);
+    savePicks(picks);
+    return picks;
+  }
+  function toggleFavourite(pick) {
+    const picks = loadPicks();
+    const on = picks.favourites.some((x) => pickKey(x) === pickKey(pick));
+    picks.favourites = on
+      ? picks.favourites.filter((x) => pickKey(x) !== pickKey(pick))
+      : [pick, ...picks.favourites].slice(0, 24);
+    savePicks(picks);
+    return { picks, on: !on };
+  }
+  const isFavourite = (picks, pick) => picks.favourites.some((x) => pickKey(x) === pickKey(pick));
+  /** Client-side group validation mirroring the engine's validate_group,
+      plus the pool/members rule the editor UI promises. Returns an error
+      string, or '' when the draft can be saved. */
+  function validateGroupDraft(draft, existingIds) {
+    const name = String(draft.name || '').trim();
+    if (!name) return 'Give the group a name.';
+    if (name.length > 128) return 'Group name must be at most 128 characters.';
+    if (!/^[a-z0-9_-]{1,64}$/.test(draft.id || ''))
+      return 'Group id must be 1-64 characters of a-z, 0-9, - or _.';
+    if (draft.isNew && (existingIds || []).includes(draft.id))
+      return 'A group with id “' + draft.id + '” already exists. Change the id.';
+    if (!ALGORITHMS.some(([id]) => id === draft.algorithm))
+      return 'Choose a routing algorithm.';
+    const members = draft.members || [];
+    if (!draft.pool && !members.length)
+      return 'Add at least one member, or switch to the all-connected pool.';
+    if (members.length > 64) return 'A group accepts at most 64 members.';
+    for (const m of members) {
+      if (!ROUTABLE.includes(m.provider))
+        return 'Member provider “' + m.provider + '” is not a chat-routable provider.';
+      if (m.model && m.model.length > 512) return 'A member model id is too long (max 512).';
+      if (!Number.isInteger(m.priority)) return 'Member priority must be a whole number.';
+    }
+    const min = draft.requirements && draft.requirements.minContextTokens;
+    if (min && !(min >= 1024 && min <= 10000000))
+      return 'Minimum context must be between 1024 and 10000000 tokens.';
+    return '';
+  }
+  /** A clone draft: same policy, new identity, never builtin. */
+  function cloneDraft(group, existingIds) {
+    const base = slugify(group.name + ' copy');
+    let id = base; let n = 2;
+    while ((existingIds || []).includes(id)) { id = base + '-' + n; n++; }
+    return { id, name: group.name + ' copy', builtin: false,
+      algorithm: group.algorithm, members: JSON.parse(JSON.stringify(group.members || [])),
+      requirements: { ...(group.requirements || {}) }, enabled: group.enabled !== false };
+  }
   const currentProvider = () => String(appRef?.settings?.get?.('provider') || 'auto');
   function selectProviderString(value, label) {
     appRef.settings.set({ provider: value, model: '' });
@@ -37079,41 +37966,215 @@ const Routing = (() => {
     body: previewBody(group), size: 'lg', align: 'top',
   });
 
+  /* ---------- custom choice sheet (no native dropdowns) ---------- */
+  function choiceSheet(trigger, title, options, onPick, opts) {
+    opts = opts || {};
+    openPopover(trigger, (el, close) => {
+      el.classList.add('choice-sheet');
+      const list = h('div', { class: 'model-popover-list scroll-thin choice-sheet-list',
+        role: 'listbox', 'aria-label': title });
+      const search = h('input', { type: 'search', class: 'input',
+        placeholder: opts.searchPlaceholder || ('Search ' + title.toLowerCase()),
+        'aria-label': 'Search ' + title, autocomplete: 'off', spellcheck: false });
+      const paint = () => {
+        const q = search.value.trim().toLowerCase();
+        const shown = options.filter((o) => !q
+          || (o.label + ' ' + (o.sub || '') + ' ' + o.value).toLowerCase().includes(q));
+        const kids = shown.slice(0, 120).map((o) => menuItem({
+          label: o.label, sub: o.sub, checked: !!o.checked, disabled: !!o.disabled,
+          role: 'option', attrs: { 'data-value': o.value },
+          onSelect: () => onPick(o.value, o),
+        }, close));
+        if (opts.allowCustom && q && !options.some((o) => o.value.toLowerCase() === q)) {
+          const typed = search.value.trim();
+          const item = menuItem({ label: (opts.customLabel || 'Use') + ' “' + typed + '”',
+            icon: 'plus', role: 'option', onSelect: () => onPick(typed, { value: typed, custom: true }) }, close);
+          item.classList.add('is-action');
+          kids.push(item);
+        }
+        if (!kids.length)
+          kids.push(h('div', { class: 'menu-label choice-sheet-empty' },
+            opts.emptyText || 'Nothing matches.'));
+        if (shown.length > 120)
+          kids.push(h('div', { class: 'menu-label' }, (shown.length - 120) + ' more. Keep typing.'));
+        list.replaceChildren(...kids);
+      };
+      search.addEventListener('input', paint);
+      search.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.menu-item')?.focus(); }
+        else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.menu-item:not([aria-disabled="true"])')?.click(); }
+      });
+      paint();
+      el.append(h('div', { class: 'choice-sheet-head' }, title),
+        h('div', { class: 'model-popover-search' }, icon('search'), search), list);
+      el.addEventListener('keydown', (e) => {
+        if (e.target !== search && typeof menuKeys === 'function') menuKeys(el, e);
+      });
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      requestAnimationFrame(() => ((coarse ? null : search)
+        || list.querySelector('.menu-item[aria-selected="true"]') || list.querySelector('.menu-item'))
+        ?.focus({ preventScroll: true }));
+    }, { class: 'model-popover choice-sheet-pop', side: 'bottom', align: 'start', label: title });
+  }
+  const choiceButton = (label, sub, ariaLabel) => h('button', {
+    type: 'button', class: 'input choice-button', 'aria-label': ariaLabel || label,
+    'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+  }, h('span', { class: 'choice-button-text' },
+    h('span', { class: 'truncate choice-button-label' }, label),
+    sub ? h('span', { class: 'truncate choice-button-sub' }, sub) : null),
+    icon('chevron-down', 'choice-button-chev'));
+
+  /* ---------- group actions shared by panel + picker ---------- */
+  async function groupAction(action, extra, onDone) {
+    const out = await cmd(action, extra);
+    const groups = out.groups || [];
+    groupsCache = { groups, algorithms: out.algorithms || [] };
+    if (typeof window !== 'undefined')
+      window.__routingGroupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]));
+    // Dispatch after capturing: the providers-changed listener invalidates
+    // the cache (groupsCache = null) synchronously.
+    try { doc.dispatchEvent(new CustomEvent('providers-changed', { detail: { action } })); } catch (e) {}
+    onDone && onDone(groups);
+    return groups;
+  }
+  function confirmAction(title, description, confirmLabel, fn) {
+    if (typeof confirmDialog === 'function') {
+      confirmDialog({ title, description, confirmLabel, destructive: true,
+        onConfirm: () => Promise.resolve(fn()).catch(errToast) });
+    } else {
+      // No dialog primitive in this build: do nothing rather than
+      // falling back to a native confirm.
+      toast(title + ' unavailable in this build.', { type: 'error' });
+    }
+  }
+  function groupMoreMenu(trigger, group, refresh) {
+    const options = [
+      { value: 'preview', label: 'Preview route', sub: 'Ordered candidates and why' },
+      { value: 'edit', label: 'Edit / rename', sub: 'Algorithm, requirements, members' },
+      { value: 'clone', label: 'Clone group', sub: 'Same policy, new name and id' },
+      { value: 'toggle', label: group.enabled === false ? 'Enable group' : 'Disable group',
+        sub: group.enabled === false ? 'Make it selectable again' : 'Keep it, but do not route to it' },
+      group.builtin
+        ? { value: 'reset', label: 'Reset to defaults', sub: 'Restore the shipped builtin policy' }
+        : { value: 'delete', label: 'Delete group', sub: 'Chats using it fall back to Free Router' },
+    ];
+    choiceSheet(trigger, group.name, options, async (value) => {
+      try {
+        if (value === 'preview') openPreview(group);
+        else if (value === 'edit') openEditor(group, refresh);
+        else if (value === 'clone') {
+          const ids = (groupsCache?.groups || []).map((g) => g.id);
+          const draft = cloneDraft(group, ids);
+          await groupAction('create-group', { group: draft }, refresh);
+          toast('Group “' + draft.name + '” created.', { type: 'success' });
+        } else if (value === 'toggle') {
+          await groupAction('update-group',
+            { group: { ...group, enabled: group.enabled === false } }, refresh);
+          toast('Group “' + group.name + '” ' + (group.enabled === false ? 'enabled.' : 'disabled.'),
+            { type: 'success' });
+        } else if (value === 'reset') {
+          confirmAction('Reset “' + group.name + '”?',
+            'This restores the shipped defaults for this builtin group.', 'Reset group',
+            async () => { await groupAction('reset-group', { id: group.id }, refresh);
+              toast('Group reset.', { type: 'success' }); });
+        } else if (value === 'delete') {
+          confirmAction('Delete group “' + group.name + '”?',
+            'The group is removed. Chats using it fall back to the Free Router.', 'Delete group',
+            async () => { await groupAction('delete-group', { id: group.id }, refresh);
+              toast('Group deleted.', { type: 'success' }); });
+        }
+      } catch (e) { errToast(e); }
+    }, { searchPlaceholder: 'Search actions' });
+  }
+
   /* ---------- group editor ---------- */
-  function memberRow(member, catalog, onRemove) {
-    const provSel = h('select', { class: 'input routing-member-provider', 'aria-label': 'Member provider' },
-      ...ROUTABLE.map((id) => h('option', { value: id, selected: id === member.provider }, providerLabel(id))));
-    const acctSel = h('select', { class: 'input routing-member-account', 'aria-label': 'Member account' });
-    const modelIn = h('input', { class: 'input routing-member-model', type: 'text',
-      placeholder: 'Model id (blank = whole catalog)', value: member.model || '', autocomplete: 'off', spellcheck: false });
+  function memberRow(member, catalog, hooks) {
+    hooks = hooks || {};
+    const state = { provider: member.provider || 'openrouter',
+      accountId: member.accountId || '', model: member.model || '' };
+    const entryOf = () => (catalog || []).find((p) => p.provider === state.provider);
+    const accountLabel = () => {
+      if (!state.accountId) return 'Any account';
+      const a = (entryOf()?.accounts || []).find((x) => x.id === state.accountId);
+      return a ? a.label + (a.enabled ? '' : ' (disabled)') : state.accountId;
+    };
+    const provBtn = choiceButton(providerLabel(state.provider), state.provider, 'Member provider');
+    const acctBtn = choiceButton(accountLabel(), state.accountId ? 'Specific account' : 'Rotate accounts',
+      'Member account');
+    const modelBtn = choiceButton(state.model || 'Whole catalog',
+      state.model ? 'Specific model' : 'Every model this provider lists', 'Member model');
     const prioIn = h('input', { class: 'input routing-member-priority', type: 'number', step: '1',
       value: member.priority ?? 0, 'aria-label': 'Member priority (lower wins)' });
-    const listId = 'routing-models-' + Math.random().toString(36).slice(2, 8);
-    const dataList = h('datalist', { id: listId });
-    modelIn.setAttribute('list', listId);
-    const fill = () => {
-      const entry = (catalog || []).find((p) => p.provider === provSel.value);
-      const accounts = (entry && entry.accounts) || [];
-      acctSel.replaceChildren(
-        h('option', { value: '' }, accounts.length ? 'Any account' : 'Any account (none listed)'),
-        ...accounts.map((a) => h('option', { value: a.id, selected: a.id === member.accountId },
-          a.label + (a.enabled ? '' : ' (disabled)'))));
-      if (member.accountId && !accounts.some((a) => a.id === member.accountId))
-        acctSel.append(h('option', { value: member.accountId, selected: true }, member.accountId));
-      dataList.replaceChildren(...((entry && entry.models) || []).map((m) => h('option', { value: m.id })));
+    const syncLabels = () => {
+      provBtn.querySelector('.choice-button-label').textContent = providerLabel(state.provider);
+      provBtn.querySelector('.choice-button-sub').textContent = state.provider;
+      acctBtn.querySelector('.choice-button-label').textContent = accountLabel();
+      acctBtn.querySelector('.choice-button-sub').textContent =
+        state.accountId ? 'Specific account' : 'Rotate accounts';
+      modelBtn.querySelector('.choice-button-label').textContent = state.model || 'Whole catalog';
+      modelBtn.querySelector('.choice-button-sub').textContent =
+        state.model ? 'Specific model' : 'Every model this provider lists';
     };
-    provSel.addEventListener('change', fill);
-    fill();
-    const row = h('div', { class: 'routing-member' }, provSel, acctSel, modelIn, dataList,
-      h('label', { class: 'routing-prio' }, 'Priority', prioIn),
-      h('button', { type: 'button', class: 'btn btn-default btn-sm',
-        onclick: () => { row.remove(); onRemove && onRemove(); } }, 'Remove'));
+    provBtn.addEventListener('click', () => choiceSheet(provBtn, 'Member provider',
+      ROUTABLE.map((id) => ({ value: id, label: providerLabel(id), sub: id,
+        checked: id === state.provider })),
+      (value) => {
+        if (value !== state.provider) { state.provider = value; state.accountId = ''; state.model = ''; }
+        syncLabels(); hooks.onChange && hooks.onChange();
+      }));
+    acctBtn.addEventListener('click', () => {
+      const accounts = entryOf()?.accounts || [];
+      const options = [{ value: '', label: 'Any account (rotate)',
+        sub: accounts.length ? accounts.length + ' account(s) on this provider' : 'No accounts listed yet',
+        checked: !state.accountId },
+        ...accounts.map((a) => ({ value: a.id,
+          label: a.label + (a.enabled ? '' : ' (disabled)'),
+          sub: a.enabled ? 'Pin this account' : 'Disabled — enable it in Settings to route here',
+          checked: a.id === state.accountId }))];
+      if (state.accountId && !accounts.some((a) => a.id === state.accountId))
+        options.push({ value: state.accountId, label: state.accountId,
+          sub: 'Saved account (not in the current catalog)', checked: true });
+      choiceSheet(acctBtn, 'Member account', options, (value) => {
+        state.accountId = value; syncLabels(); hooks.onChange && hooks.onChange();
+      });
+    });
+    modelBtn.addEventListener('click', () => {
+      const models = entryOf()?.models || [];
+      const options = [{ value: '', label: 'Whole catalog',
+        sub: models.length ? models.length + ' model(s) listed' : 'Catalog not loaded yet',
+        checked: !state.model },
+        ...models.map((m) => ({ value: m.id, label: m.id,
+          sub: capChips(state.provider, m).join(' · ') + ' · ' + priceLabel(m),
+          checked: m.id === state.model }))];
+      choiceSheet(modelBtn, 'Member model', options, (value) => {
+        state.model = value; syncLabels(); hooks.onChange && hooks.onChange();
+      }, { allowCustom: true, customLabel: 'Use model',
+        emptyText: 'No catalog models. Type a model id to use it.' });
+    });
+    const upBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-member-move',
+      'aria-label': 'Move member up', title: 'Move up (higher priority)',
+      onclick: () => hooks.onMove && hooks.onMove(row, -1) }, '↑');
+    const downBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-member-move',
+      'aria-label': 'Move member down', title: 'Move down (lower priority)',
+      onclick: () => hooks.onMove && hooks.onMove(row, 1) }, '↓');
+    const row = h('div', { class: 'routing-member' },
+      h('div', { class: 'routing-member-head' },
+        h('span', { class: 'routing-member-title' }, 'Member'),
+        h('span', { class: 'routing-member-tools' }, upBtn, downBtn,
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm',
+            onclick: () => { row.remove(); hooks.onChange && hooks.onChange(); } }, 'Remove'))),
+      h('label', { class: 'field-label' }, 'Provider', provBtn),
+      h('label', { class: 'field-label' }, 'Account', acctBtn),
+      h('label', { class: 'field-label' }, 'Model', modelBtn),
+      h('label', { class: 'routing-prio' }, 'Priority (lower wins)', prioIn));
     row.read = () => {
-      const m = { provider: provSel.value, priority: Number(prioIn.value) || 0 };
-      if (acctSel.value) m.accountId = acctSel.value;
-      if (modelIn.value.trim()) m.model = modelIn.value.trim();
+      const m = { provider: state.provider, priority: Number(prioIn.value) };
+      if (state.accountId) m.accountId = state.accountId;
+      if (state.model) m.model = state.model;
       return m;
     };
+    row.setPriority = (v) => { prioIn.value = v; };
+    row.priorityValue = () => Number(prioIn.value) || 0;
     return row;
   }
 
@@ -37121,15 +38182,33 @@ const Routing = (() => {
     const isNew = !group;
     const g = group || { id: '', name: '', builtin: false, algorithm: 'cheapest', members: [],
       requirements: { tools: true }, enabled: true };
+    let algorithm = g.algorithm || 'cheapest';
+    let pool = !g.members || !g.members.length;
+    let minContext = (g.requirements || {}).minContextTokens || 0;
     const nameIn = h('input', { class: 'input', type: 'text', value: g.name, maxlength: '128',
       placeholder: 'e.g. My coding mix', 'aria-label': 'Group name' });
     const idIn = h('input', { class: 'input', type: 'text', value: g.id, disabled: !isNew,
       placeholder: 'auto from name', 'aria-label': 'Group id', autocomplete: 'off', spellcheck: false });
-    if (isNew) nameIn.addEventListener('input', () => { if (!idIn.dataset.touched) idIn.value = slugify(nameIn.value); });
+    if (isNew) nameIn.addEventListener('input', () => {
+      if (!idIn.dataset.touched) idIn.value = slugify(nameIn.value);
+    });
     idIn.addEventListener('input', () => { idIn.dataset.touched = '1'; });
-    const algoSel = h('select', { class: 'input', 'aria-label': 'Algorithm' },
-      ...ALGORITHMS.map(([id, label, hint]) =>
-        h('option', { value: id, selected: id === g.algorithm }, label + ' — ' + hint)));
+    const errorEl = h('p', { class: 'settings-note routing-editor-error', 'data-type': 'error',
+      role: 'alert', hidden: true });
+    const showError = (msg) => {
+      errorEl.hidden = !msg;
+      errorEl.textContent = msg || '';
+      if (msg) errorEl.scrollIntoView({ block: 'nearest' });
+    };
+    const algoHintEl = h('p', { class: 'field-hint' });
+    const algoRow = h('div', { class: 'routing-chip-row', role: 'group', 'aria-label': 'Algorithm' });
+    const paintAlgo = () => {
+      algoRow.replaceChildren(...ALGORITHMS.map(([id, label]) =>
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (algorithm === id ? ' is-active' : ''),
+          'aria-pressed': String(algorithm === id),
+          onclick: () => { algorithm = id; paintAlgo(); } }, label)));
+      algoHintEl.textContent = algoHint(algorithm) + '.';
+    };
     const req = g.requirements || {};
     const mkToggle = (label, checked) => {
       const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: !!checked });
@@ -37138,330 +38217,746 @@ const Routing = (() => {
     const tTools = mkToggle('Needs tools', req.tools);
     const tVision = mkToggle('Needs vision', req.vision);
     const tReason = mkToggle('Needs reasoning', req.reasoning);
-    const ctxSel = h('select', { class: 'input', 'aria-label': 'Minimum context' },
-      h('option', { value: '' }, 'Any context'),
-      ...[32000, 64000, 128000, 200000, 500000, 1000000].map((n) =>
-        h('option', { value: String(n), selected: req.minContextTokens === n }, 'At least ' + fmtCtx(n))));
     const tEnabled = mkToggle('Group enabled', g.enabled !== false);
-    const poolToggle = mkToggle('All-connected pool (every connected account, dynamic catalog)',
-      !g.members || !g.members.length);
+    const ctxRow = h('div', { class: 'routing-chip-row', role: 'group', 'aria-label': 'Minimum context' });
+    const paintCtx = () => {
+      ctxRow.replaceChildren(...[0, 32000, 64000, 128000, 200000, 500000, 1000000].map((n) =>
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (minContext === n ? ' is-active' : ''),
+          'aria-pressed': String(minContext === n),
+          onclick: () => { minContext = n; paintCtx(); } },
+          n ? '≥' + fmtCtx(n).replace(' ctx', '') : 'Any context')));
+    };
     const membersEl = h('div', { class: 'routing-members' });
+    const poolRow = h('div', { class: 'routing-chip-row', role: 'group', 'aria-label': 'Member pool' });
+    const membersHint = h('p', { class: 'field-hint' });
     let catalog = modelsCache;
-    const syncMembers = () => { membersEl.hidden = poolToggle.input.checked; };
-    poolToggle.input.addEventListener('change', syncMembers);
-    const addMember = (member) => membersEl.append(memberRow(member || { provider: 'openrouter', priority: 0 }, catalog));
+    const syncPool = () => {
+      poolRow.replaceChildren(
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (pool ? ' is-active' : ''),
+          'aria-pressed': String(pool), onclick: () => { pool = true; syncPool(); } },
+          'All-connected pool'),
+        h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip' + (!pool ? ' is-active' : ''),
+          'aria-pressed': String(!pool), onclick: () => { pool = false; syncPool(); } },
+          'Specific members'));
+      membersEl.hidden = pool;
+      addMemberBtn.hidden = pool;
+      membersHint.textContent = pool
+        ? 'Every connected account and its dynamic catalog can serve this group. Connect a provider and it joins automatically.'
+        : 'Only these provider + account + model members can serve this group. Blank model = that provider’s whole catalog. Use ↑ ↓ to change priority order.';
+    };
+    const moveMember = (row, dir) => {
+      const rows = [...membersEl.children];
+      const at = rows.indexOf(row);
+      const to = at + dir;
+      if (to < 0 || to >= rows.length) return;
+      const other = rows[to];
+      const pA = row.priorityValue(); const pB = other.priorityValue();
+      row.setPriority(pB); other.setPriority(pA);
+      if (dir < 0) membersEl.insertBefore(row, other);
+      else membersEl.insertBefore(other, row);
+      row.querySelector('.routing-member-move')?.focus();
+    };
+    const addMember = (member) => membersEl.append(memberRow(
+      member || { provider: 'openrouter', priority: membersEl.children.length }, catalog,
+      { onMove: moveMember, onChange: () => showError('') }));
     (g.members || []).forEach(addMember);
-    syncMembers();
+    const addMemberBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+      onclick: () => { pool = false; syncPool(); addMember(); } }, '+ Add member');
     loadModels(false).then((c) => {
       catalog = c;
-      // Rebuild rows so account/model lists fill in, keeping typed values.
       const current = [...membersEl.children].map((r) => r.read());
       membersEl.replaceChildren();
       current.forEach(addMember);
     }).catch(() => {});
+    paintAlgo(); paintCtx();
+    let dialog = null;
     const save = h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: async () => {
       const name = nameIn.value.trim();
-      const id = (isNew ? idIn.value.trim() || slugify(name) : g.id);
-      if (!name) { toast('Give the group a name.', { type: 'error' }); return; }
+      const id = isNew ? (idIn.value.trim() || slugify(name)) : g.id;
       const requirements = { tools: tTools.input.checked, vision: tVision.input.checked,
         reasoning: tReason.input.checked };
-      if (ctxSel.value) requirements.minContextTokens = Number(ctxSel.value);
-      const payload = { id, name, builtin: !!g.builtin, algorithm: algoSel.value,
-        members: poolToggle.input.checked ? [] : [...membersEl.children].map((r) => r.read()),
+      if (minContext) requirements.minContextTokens = minContext;
+      const payload = { id, name, builtin: !!g.builtin, algorithm,
+        members: pool ? [] : [...membersEl.children].map((r) => r.read()),
         requirements, enabled: tEnabled.input.checked };
+      const problem = validateGroupDraft({ ...payload, pool, isNew },
+        (groupsCache?.groups || []).map((x) => x.id));
+      if (problem) { showError(problem); return; }
+      showError('');
       save.disabled = true;
+      save.textContent = 'Saving…';
       try {
-        const out = await cmd(isNew ? 'create-group' : 'update-group', { group: payload });
-        groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
+        await groupAction(isNew ? 'create-group' : 'update-group', { group: payload });
         toast('Group “' + name + '” saved.', { type: 'success' });
         onSaved && onSaved();
-        doc.querySelector('.dialog-overlay .dialog [data-close]')?.click();
-      } catch (e) { errToast(e); save.disabled = false; }
+        if (dialog) dialog.close();
+      } catch (e) {
+        showError(e?.message || String(e));
+        save.disabled = false;
+        save.textContent = isNew ? 'Create group' : 'Save group';
+      }
     } }, isNew ? 'Create group' : 'Save group');
+    const previewBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+      disabled: isNew, title: isNew ? 'Save the group first, then preview its route'
+        : 'Preview the saved group (unsaved edits are not included)',
+      onclick: () => openPreview(g) }, 'Preview route');
     const field = (label, control, hint) => h('div', { class: 'field' },
       h('label', { class: 'field-label' }, label), control,
       hint ? h('p', { class: 'field-hint' }, hint) : null);
     const body = h('div', { class: 'vault-screen routing-editor' },
-      field('Name', nameIn), field('Id', idIn, isNew ? 'Lowercase letters, digits, - and _.' : 'Builtin/custom id cannot change.'),
-      field('Algorithm', algoSel),
+      errorEl,
+      field('Name', nameIn),
+      field('Id', idIn, isNew ? 'Lowercase letters, digits, - and _.' : 'Builtin/custom id cannot change.'),
+      field('Algorithm', h('div', null, algoRow, algoHintEl)),
       h('div', { class: 'routing-toggles' }, tTools.el, tVision.el, tReason.el, tEnabled.el),
-      field('Minimum context', ctxSel, 'Unknown context never satisfies a minimum.'),
-      h('div', { class: 'routing-toggles' }, poolToggle.el),
-      h('p', { class: 'field-hint' }, 'Members: provider + optional account + optional model. '
-        + 'Blank model = that provider’s whole dynamic catalog. Lower priority wins under Priority / Fill first.'),
+      field('Minimum context', ctxRow, 'Unknown context never satisfies a minimum.'),
+      field('Members', h('div', null, poolRow, membersHint)),
       membersEl,
-      h('div', { class: 'row-actions' },
-        h('button', { type: 'button', class: 'btn btn-default btn-sm',
-          onclick: () => { poolToggle.input.checked = false; syncMembers(); addMember(); } }, 'Add member'),
-        save));
-    openDialog({ title: isNew ? 'New routing group' : 'Edit group — ' + g.name,
-      description: 'The engine stores the group; chat sends group:' + (g.id || '<id>') + ' and it resolves per request.',
+      h('div', { class: 'row-actions routing-editor-actions' }, previewBtn, addMemberBtn, save));
+    syncPool();
+    dialog = openDialog({ title: isNew ? 'New routing group' : 'Edit group — ' + g.name,
+      description: 'The engine stores the group; chat sends group:' + (g.id || '<id>')
+        + ' and it resolves per request.',
       body, size: 'lg', align: 'top' });
+    requestAnimationFrame(() => nameIn.focus({ preventScroll: true }));
+    return dialog;
   }
 
-  /* ---------- Providers-panel section ---------- */
+  /* ---------- routing groups section (Settings + picker share rows) ---------- */
+  function groupRow(group, opts) {
+    opts = opts || {};
+    const cur = parseProviderString(currentProvider());
+    const inUse = cur.kind === 'group' && cur.id === group.id;
+    const disabled = group.enabled === false;
+    const refresh = opts.refresh || (() => {});
+    const main = h('button', { type: 'button', class: 'routing-group-main',
+      disabled: disabled && !opts.allowDisabledTap,
+      'aria-label': (inUse ? 'In use: ' : 'Use group ') + group.name
+        + (disabled ? ' (disabled)' : ''),
+      onclick: () => {
+        if (disabled) { toast('Group “' + group.name + '” is disabled. Enable it from More.', { type: 'error' }); return; }
+        selectGroup(group);
+        opts.onSelect && opts.onSelect(group);
+        refresh();
+      } },
+      h('span', { class: 'vault-row-text' },
+        h('span', { class: 'vault-row-name routing-group-name' },
+          h('span', { class: 'truncate' }, group.name),
+          h('span', { class: 'chip chip-muted' }, group.builtin ? 'builtin' : 'custom'),
+          disabled ? h('span', { class: 'chip routing-chip-warn' }, 'disabled') : null,
+          inUse ? h('span', { class: 'chip' }, 'In use') : null),
+        h('span', { class: 'vault-row-sub' }, groupSummary(group) + ' · group:' + group.id)),
+      inUse ? icon('check', 'routing-group-check') : icon('chevron-right', 'chevron-end'));
+    const moreBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+      'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+      onclick: () => groupMoreMenu(moreBtn, group, refresh) }, 'More');
+    return h('li', { class: 'vault-row routing-group-row' + (disabled ? ' is-disabled' : ''),
+      'data-group-id': group.id },
+      main,
+      h('div', { class: 'vault-row-actions routing-group-actions' },
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+          onclick: () => openPreview(group) }, 'Preview'),
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+          onclick: () => openEditor(group, refresh) }, 'Edit'),
+        moreBtn));
+  }
   function panelSection() {
-    const wrap = h('section', { class: 'routing-panel', 'aria-label': 'Auto-routing' });
+    const wrap = h('section', { class: 'routing-panel', 'aria-label': 'Auto-routing groups' });
     const listEl = h('ul', { class: 'vault-list routing-groups' });
-    const statusEl = h('p', { class: 'field-hint', role: 'status' }, 'Loading routing groups…');
-    const paint = (groups) => {
-      const cur = parseProviderString(currentProvider());
-      listEl.replaceChildren(...groups.map((g) => {
-        const inUse = cur.kind === 'group' && cur.id === g.id;
-        const btn = (label, fn) => h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: fn }, label);
-        return h('li', { class: 'vault-row routing-group-row', 'data-group-id': g.id },
+    const statusEl = h('p', { class: 'field-hint routing-panel-status', role: 'status' },
+      'Loading routing groups…');
+    let groups = null;
+    let loadError = '';
+    const paint = () => {
+      if (groups === null) {
+        statusEl.textContent = 'Loading routing groups…';
+        listEl.replaceChildren(h('li', { class: 'vault-row account-empty', 'aria-hidden': 'true' },
           h('div', { class: 'vault-row-text' },
-            h('p', { class: 'vault-row-name' }, g.name, ' ',
-              h('span', { class: 'chip routing-chip' }, g.builtin ? 'builtin' : 'custom'),
-              g.enabled === false ? h('span', { class: 'chip routing-chip-warn' }, 'disabled') : null,
-              inUse ? h('span', { class: 'chip' }, 'In use') : null),
-            h('p', { class: 'vault-row-sub' }, groupSummary(g) + ' · group:' + g.id)),
+            h('p', { class: 'skeleton-line' }), h('p', { class: 'skeleton-line is-short' }))));
+        return;
+      }
+      if (loadError) {
+        statusEl.textContent = '';
+        listEl.replaceChildren(h('li', { class: 'vault-row account-empty' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'vault-row-name' }, 'Auto-routing unavailable'),
+            h('p', { class: 'vault-row-sub' }, loadError)),
           h('div', { class: 'vault-row-actions' },
-            btn(inUse ? 'In use' : 'Use', () => { selectGroup(g); paint(groups); }),
-            btn('Preview', () => openPreview(g)),
-            btn('Edit', () => openEditor(g, () => refresh(true))),
-            g.builtin
-              ? btn('Reset', async () => {
-                  if (!confirm('Reset “' + g.name + '” to its shipped defaults?')) return;
-                  try { const out = await cmd('reset-group', { id: g.id });
-                    groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
-                    paint(groupsCache.groups); toast('Group reset.', { type: 'success' }); } catch (e) { errToast(e); }
-                })
-              : btn('Delete', async () => {
-                  if (!confirm('Delete group “' + g.name + '”?')) return;
-                  try { const out = await cmd('delete-group', { id: g.id });
-                    groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
-                    paint(groupsCache.groups); toast('Group deleted.', { type: 'success' }); } catch (e) { errToast(e); }
-                }),
-            btn(g.enabled === false ? 'Enable' : 'Disable', async () => {
-              try { const out = await cmd('update-group', { group: { ...g, enabled: g.enabled === false } });
-                groupsCache = { groups: out.groups || [], algorithms: out.algorithms || [] };
-                paint(groupsCache.groups); } catch (e) { errToast(e); }
-            })));
-      }));
-      statusEl.textContent = groups.length + ' groups · selecting one sends group:<id> for new chats; '
+            h('button', { type: 'button', class: 'btn btn-default btn-sm',
+              onclick: () => refresh(true) }, 'Retry'))));
+        return;
+      }
+      if (!groups.length) {
+        statusEl.textContent = '';
+        listEl.replaceChildren(h('li', { class: 'vault-row account-empty' },
+          h('div', { class: 'vault-row-text' },
+            h('p', { class: 'vault-row-name' }, 'No routing groups yet'),
+            h('p', { class: 'vault-row-sub' },
+              'Create one to route across your connected accounts by price, speed or priority.'))));
+        return;
+      }
+      statusEl.textContent = groups.length + ' groups · tap a group to use it for your next message; '
         + 'the engine picks a candidate per request and falls back on quota/auth errors.';
+      listEl.replaceChildren(...groups.map((g) => groupRow(g, { refresh: () => refresh(true) })));
     };
     const refresh = async (force) => {
-      try { paint((await loadGroups(force)).groups); }
-      catch (e) {
-        statusEl.textContent = 'Auto-routing unavailable in this build: ' + (e?.message || e);
-        listEl.replaceChildren();
+      try {
+        groups = (await loadGroups(force)).groups;
+        loadError = '';
+      } catch (e) {
+        groups = [];
+        loadError = 'The engine did not return routing groups. ' + (e?.message || e);
       }
+      paint();
     };
     wrap.append(
-      h('div', { class: 'provider-group-label routing-panel-head' }, 'Auto-routing groups',
+      h('div', { class: 'provider-group-label routing-panel-head' },
+        h('span', null, 'Auto-routing groups'),
         h('span', { class: 'routing-panel-actions' },
-          h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: () => refresh(true) }, 'Refresh'),
+          h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+            onclick: () => refresh(true) }, 'Refresh'),
           h('button', { type: 'button', class: 'btn btn-default btn-sm',
-            onclick: () => openEditor(null, () => refresh(true)) }, 'New group'))),
-      h('p', { class: 'field-hint' }, 'A group is a routing policy over your connected accounts. '
-        + 'Prices and capabilities come from each provider’s catalog; unknown stays labelled unknown.'),
+            onclick: () => openEditor(null, () => refresh(true)) }, '+ New group'))),
+      h('p', { class: 'field-hint' },
+        'A group is a routing policy over your connected accounts. Prices and capabilities come '
+        + 'from each provider’s catalog; unknown stays labelled unknown.'),
       statusEl, listEl);
+    paint();
     refresh(false);
+    wrap.refresh = refresh;
     return wrap;
   }
 
-  /* ---------- model picker ---------- */
+  /* ---------- model picker (bottom sheet on phones) ---------- */
   function openPicker(trigger, fallback) {
     const settings = appRef.settings;
     if (!appRef.chat.ready) { fallback(trigger); return; }
     openPopover(trigger, (el, close) => {
-      const list = h('div', { class: 'model-popover-list scroll-thin', role: 'listbox', 'aria-label': 'Models and routing groups' });
-      const status = h('div', { class: 'menu-label', role: 'status', hidden: true });
-      const filters = { query: '', tools: false, vision: false, reasoning: false,
-        minContext: 0, format: '', provider: '' };
+      const cur0 = parseProviderString(currentProvider());
+      let tab = cur0.kind === 'group' ? 'groups' : 'models';
+      let drill = null; // { provider, accountId: null|id, accountLabel }
+      let expandedKey = '';
       let groups = groupsCache ? groupsCache.groups : null;
-      let catalog = modelsCache;   // null = loading, [] = unavailable
+      let groupsError = '';
+      let catalog = modelsCache; // null = loading
       let catalogError = '';
+      let picks = loadPicks();
+      const filters = { query: '', tools: false, vision: false, reasoning: false,
+        free: false, minContext: 0, format: '', provider: '' };
+      const list = h('div', { class: 'model-popover-list scroll-thin routing-picker-list',
+        role: 'listbox', 'aria-label': 'Models and routing groups' });
+      const status = h('div', { class: 'menu-label routing-picker-status', role: 'status', hidden: true });
       const searchInput = h('input', { type: 'search', class: 'input',
-        placeholder: 'Search groups or models, or type a model ID',
-        'aria-label': 'Search groups and models', autocomplete: 'off', spellcheck: false,
+        placeholder: 'Search provider, account or model',
+        'aria-label': 'Search provider, account and model', autocomplete: 'off', spellcheck: false,
         oninput: () => { filters.query = searchInput.value.trim(); render(); },
         onkeydown: (e) => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.menu-item')?.focus(); }
-          else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.menu-item')?.click(); }
+          if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.menu-item, .routing-row-main')?.focus(); }
+          else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.menu-item:not([aria-disabled="true"]), .routing-row-main')?.click(); }
         } });
-      const chipBtn = (key, label) => {
-        const b = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-filter-chip',
-          'aria-pressed': 'false', onclick: () => { filters[key] = !filters[key]; render(); } }, label);
-        b.dataset.filterKey = key;
-        return b;
-      };
-      const ctxSel = h('select', { class: 'input routing-filter-select', 'aria-label': 'Minimum context',
-        onchange: () => { filters.minContext = Number(ctxSel.value) || 0; render(); } },
-        h('option', { value: '' }, 'Any ctx'),
-        ...[64000, 128000, 200000, 1000000].map((n) => h('option', { value: String(n) }, '≥' + fmtCtx(n))));
-      const fmtSel = h('select', { class: 'input routing-filter-select', 'aria-label': 'Format',
-        onchange: () => { filters.format = fmtSel.value; render(); } },
-        h('option', { value: '' }, 'Any format'),
-        ...['anthropic', 'openai', 'gemini', 'web', 'on-device'].map((f) => h('option', { value: f }, f)));
-      const provSel = h('select', { class: 'input routing-filter-select', 'aria-label': 'Provider',
-        onchange: () => { filters.provider = provSel.value; render(); } },
-        h('option', { value: '' }, 'Any provider'));
-      const filterRow = h('div', { class: 'routing-filter-row', role: 'group', 'aria-label': 'Model filters' },
-        chipBtn('tools', 'Tools'), chipBtn('vision', 'Vision'), chipBtn('reasoning', 'Reasoning'),
-        ctxSel, fmtSel, provSel);
-      const groupHead = (label) => h('div', { class: 'menu-label', 'aria-hidden': 'true' },
-        h('span', { class: 'truncate' }, label));
-      const choose = (provider, model) => settings.set({ provider, model: model || '' });
+      const tabsEl = h('div', { class: 'routing-picker-tabs', role: 'tablist', 'aria-label': 'Picker sections' });
+      const currentEl = h('div', { class: 'routing-picker-current' });
+      const chipsEl = h('div', { class: 'routing-picker-chips' });
 
-      function dynamicRow(entry, m) {
-        const accounts = (entry.accounts || []).filter((a) => a.enabled);
-        const cur = parseProviderString(currentProvider());
-        const pinnedHere = cur.kind === 'pin' && cur.provider === entry.provider && cur.model === m.id;
-        const plainHere = currentProvider() === entry.provider && settings.get('model') === m.id;
-        const sub = capChips(entry.provider, m).join(' · ') + ' · ' + priceLabel(m);
-        const main = menuItem({ label: m.id, sub, checked: pinnedHere || plainHere, role: 'option',
-          attrs: { 'data-provider': entry.provider, 'data-model': m.id },
-          onSelect: () => choose(entry.provider, m.id) }, close);
-        main.classList.add('routing-model-main');
-        const pinBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-pin-btn',
-          title: accounts.length > 1 ? 'Pin a specific account + this model'
-            : 'Pin this exact account + model (no substitution)',
+      const choose = (provider, model) => settings.set({ provider, model: model || '' });
+      function selectPick(pick) {
+        picks = recordRecent(pick);
+        if (pick.accountId) {
+          selectProviderString(pinString(pick.provider, pick.accountId, pick.model),
+            providerLabel(pick.provider) + ' · ' + (pick.accountLabel || pick.accountId) + ' · ' + pick.model);
+        } else {
+          choose(pick.provider, pick.model);
+          toast(providerLabel(pick.provider) + ' · ' + pick.model
+            + ' selected (any account). It applies to your next message.', { type: 'success' });
+        }
+        close(true);
+      }
+      function entries() {
+        const out = [...(catalog || [])];
+        const seen = new Set(out.map((e) => e.provider));
+        for (const p of settings.orderedProviders()) {
+          if (!p.needsKey || seen.has(p.id)) continue;
+          if (settings.status(p.id) !== 'connected') continue;
+          out.push({ provider: p.id, accounts: [], models: settings.modelsFor(p.id), fallback: true });
+        }
+        return out;
+      }
+      const entryOf = (provider) => entries().find((e) => e.provider === provider);
+      const modelFree = (m) => m.isFree === true
+        || (m.inputPricePerMillionUsd === 0 && m.outputPricePerMillionUsd === 0);
+      const matches = (provider, m, accountLabels) => {
+        if (filters.free && !modelFree(m)) return false;
+        if (modelMatches(provider, m, { ...filters, query: '' }) === false) return false;
+        const q = filters.query.toLowerCase();
+        if (!q) return true;
+        const hay = (provider + ' ' + providerLabel(provider) + ' ' + m.id + ' '
+          + (m.name || '') + ' ' + (accountLabels || []).join(' ')).toLowerCase();
+        return hay.includes(q);
+      };
+      const head = (label, action) => h('div', { class: 'menu-label routing-list-head' },
+        h('span', { class: 'truncate' }, label), action || null);
+      const emptyState = (title, sub, actionLabel, actionFn) => h('div', { class: 'routing-empty' },
+        h('p', { class: 'routing-empty-title' }, title),
+        h('p', { class: 'field-hint' }, sub),
+        actionLabel ? h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+          onclick: actionFn }, actionLabel) : null);
+      const loadingRows = (label) => h('div', { class: 'routing-loading', role: 'status' },
+        h('p', { class: 'field-hint' }, label),
+        h('p', { class: 'skeleton-line' }), h('p', { class: 'skeleton-line is-short' }),
+        h('p', { class: 'skeleton-line' }));
+
+      function starButton(pick) {
+        const on = isFavourite(picks, pick);
+        return h('button', { type: 'button',
+          class: 'btn btn-ghost btn-sm routing-star' + (on ? ' is-on' : ''),
+          'aria-pressed': String(on),
+          'aria-label': (on ? 'Remove favourite ' : 'Favourite ') + pick.model,
+          title: on ? 'Remove from favourites' : 'Add to favourites',
           onclick: (e) => {
             e.stopPropagation();
-            if (accounts.length <= 1) {
-              selectProviderString(pinString(entry.provider, accounts[0]?.id || null, m.id),
-                'Pinned ' + providerLabel(entry.provider) + ' / ' + m.id);
-              close(true);
+            const out = toggleFavourite(pick);
+            picks = out.picks;
+            render();
+          } }, on ? '★' : '☆');
+      }
+      function modelRow(entry, m, opts) {
+        opts = opts || {};
+        const cur = parseProviderString(currentProvider());
+        const accountId = opts.accountId || null;
+        const selected = accountId
+          ? cur.kind === 'pin' && cur.provider === entry.provider
+            && cur.accountId === accountId && cur.model === m.id
+          : (cur.kind === 'provider' && cur.id === entry.provider && settings.get('model') === m.id)
+            || (cur.kind === 'pin' && cur.provider === entry.provider && !cur.accountId && cur.model === m.id);
+        const pick = { provider: entry.provider, accountId,
+          accountLabel: opts.accountLabel || '', model: m.id };
+        const sub = [opts.showProvider ? providerLabel(entry.provider) : '',
+          accountId ? (opts.accountLabel || accountId) : 'Any account',
+          capChips(entry.provider, m).join(' · '), priceLabel(m)].filter(Boolean).join(' · ');
+        const main = menuItem({ label: m.id, sub, checked: selected, role: 'option',
+          attrs: { 'data-provider': entry.provider, 'data-model': m.id,
+            'data-account': accountId || '' },
+          onSelect: () => {
+            if (opts.disabledAccount) {
+              toast('That account is disabled. Enable it above, or pick Any account.', { type: 'error' });
               return;
             }
-            // Expand account choices under the row.
-            const holder = pinBtn.closest('.routing-model-row');
-            let sub2 = holder.querySelector('.routing-account-rows');
-            if (sub2) { sub2.remove(); return; }
-            sub2 = h('div', { class: 'routing-account-rows' }, ...accounts.map((a) =>
-              menuItem({ label: 'Pin ' + a.label, sub: pinString(entry.provider, a.id, m.id),
-                role: 'option', checked: pinnedHere && cur.accountId === a.id,
-                onSelect: () => selectProviderString(pinString(entry.provider, a.id, m.id),
-                  'Pinned ' + a.label + ' / ' + m.id) }, close)));
-            holder.append(sub2);
-          } }, 'Pin');
+            selectPick(pick);
+          } }, () => {});
+        main.classList.add('routing-model-main');
+        const kids = [h('div', { class: 'routing-model-line' }, main, starButton(pick))];
+        if (opts.expandable && (entry.accounts || []).length) {
+          const key = entry.provider + '/' + m.id;
+          const acctBtn = h('button', { type: 'button', class: 'btn btn-default btn-sm routing-account-btn',
+            'aria-expanded': String(expandedKey === key),
+            onclick: (e) => {
+              e.stopPropagation();
+              expandedKey = expandedKey === key ? '' : key;
+              render();
+            } }, 'Account…');
+          kids[0].append(acctBtn);
+          if (expandedKey === key) {
+            kids.push(h('div', { class: 'routing-account-rows' },
+              h('div', { class: 'routing-chip-row' },
+                h('button', { type: 'button', class: 'btn btn-default btn-sm choice-chip',
+                  onclick: () => selectPick({ ...pick, accountId: null, accountLabel: '' }) },
+                  'Any account (rotate)'),
+                ...(entry.accounts || []).map((a) =>
+                  h('button', { type: 'button',
+                    class: 'btn btn-default btn-sm choice-chip' + (a.enabled ? '' : ' is-disabled-chip'),
+                    disabled: !a.enabled,
+                    title: a.enabled ? 'Pin ' + a.label : a.label + ' is disabled — enable it in Settings',
+                    onclick: () => selectPick({ ...pick, accountId: a.id, accountLabel: a.label }) },
+                    a.label + (a.enabled ? '' : ' (disabled)'))))));
+          }
+        }
+        return h('div', { class: 'routing-model-row' }, ...kids);
+      }
+      function pickRow(pick, section) {
+        const cur = parseProviderString(currentProvider());
+        const selected = pick.accountId
+          ? cur.kind === 'pin' && cur.provider === pick.provider
+            && cur.accountId === pick.accountId && cur.model === pick.model
+          : cur.kind === 'provider' && cur.id === pick.provider && settings.get('model') === pick.model;
+        const main = menuItem({
+          label: pick.model,
+          sub: providerLabel(pick.provider) + ' · '
+            + (pick.accountId ? (pick.accountLabel || pick.accountId) : 'Any account')
+            + ' · ' + section,
+          checked: selected, role: 'option',
+          attrs: { 'data-provider': pick.provider, 'data-model': pick.model },
+          onSelect: () => selectPick(pick),
+        }, () => {});
+        main.classList.add('routing-model-main');
         return h('div', { class: 'routing-model-row' },
-          h('div', { class: 'routing-model-line' }, main, pinBtn));
+          h('div', { class: 'routing-model-line' }, main, starButton(pick)));
+      }
+      function addAccount(entry) {
+        const label = 'Account ' + ((entry.accounts || []).length + 1);
+        const oauth = (window.__oauthProviders?.LIST || []).find((p) => p.id === entry.provider);
+        const web = (window.__webCookieProviders?.LIST || []).find((p) => p.id === entry.provider);
+        if (oauth) window.__oauthProviders.connect(oauth, { add: true, label });
+        else if (web) window.__webCookieProviders.connect(web, { add: true, label });
+        else appRef.openSettings('providers', entry.provider);
       }
 
-      function render() {
-        for (const b of filterRow.querySelectorAll('[data-filter-key]')) {
-          const on = !!filters[b.dataset.filterKey];
-          b.classList.toggle('is-active', on);
-          b.setAttribute('aria-pressed', String(on));
+      function renderCurrent() {
+        const raw = currentProvider();
+        const label = settings.modelLabel ? settings.modelLabel() : raw;
+        const kind = raw === 'auto' ? 'Auto' : raw.startsWith('group:') ? 'Group'
+          : raw.startsWith('pin:') ? 'Pinned account' : 'Provider';
+        setChildren(currentEl,
+          h('span', { class: 'routing-current-text' },
+            h('span', { class: 'routing-current-label' }, 'Next message'),
+            h('span', { class: 'truncate routing-current-value', title: settings.selectionTitle?.() || label }, label),
+            h('span', { class: 'chip chip-muted' }, kind)),
+          raw === 'auto' ? null : h('button', { type: 'button',
+            class: 'btn btn-ghost btn-sm routing-clear-selection',
+            onclick: () => { choose('auto', ''); toast('Selection cleared. Free Router will be used.', { type: 'success' }); render(); } },
+            'Clear'));
+      }
+      function renderTabs() {
+        tabsEl.replaceChildren(...[['auto', 'Auto'], ['groups', 'Groups'], ['models', 'Models']]
+          .map(([id, label]) => h('button', { type: 'button', role: 'tab',
+            class: 'routing-picker-tab' + (tab === id ? ' is-active' : ''),
+            'aria-selected': String(tab === id),
+            onclick: () => { tab = id; if (id !== 'models') drill = null; render(); list.scrollTop = 0; } }, label)));
+      }
+      function renderChips() {
+        if (tab !== 'models') { chipsEl.replaceChildren(); chipsEl.hidden = true; return; }
+        chipsEl.hidden = false;
+        const toggle = (key, label) => h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip' + (filters[key] ? ' is-active' : ''),
+          'aria-pressed': String(!!filters[key]),
+          onclick: () => { filters[key] = !filters[key]; render(); } }, label);
+        const ctxChip = (n, label) => h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip' + (filters.minContext === n ? ' is-active' : ''),
+          'aria-pressed': String(filters.minContext === n),
+          onclick: () => { filters.minContext = n; render(); } }, label);
+        const fmtChip = (f, label) => h('button', { type: 'button',
+          class: 'btn btn-default btn-sm choice-chip' + (filters.format === f ? ' is-active' : ''),
+          'aria-pressed': String(filters.format === f),
+          onclick: () => { filters.format = f; render(); } }, label);
+        chipsEl.replaceChildren(
+          h('div', { class: 'routing-chip-row routing-chip-scroll', role: 'group', 'aria-label': 'Capability filters' },
+            toggle('tools', 'Tools'), toggle('vision', 'Vision'),
+            toggle('reasoning', 'Reasoning'), toggle('free', 'Free')),
+          h('div', { class: 'routing-chip-row routing-chip-scroll', role: 'group', 'aria-label': 'Context and format filters' },
+            ctxChip(0, 'Any ctx'), ctxChip(64000, '≥64k'), ctxChip(128000, '≥128k'),
+            ctxChip(200000, '≥200k'), ctxChip(1000000, '≥1M'),
+            fmtChip('', 'Any format'), fmtChip('openai', 'OpenAI'),
+            fmtChip('anthropic', 'Anthropic'), fmtChip('gemini', 'Gemini'), fmtChip('web', 'Web')));
+      }
+
+      function autoChildren() {
+        const q = filters.query.toLowerCase();
+        const kids = [];
+        if (!q || 'free router auto'.includes(q)) {
+          const auto = typeof agentProvider === 'function'
+            ? agentProvider('auto') : { label: 'Free Router', sub: '' };
+          const main = menuItem({ label: 'Free Router (auto)',
+            sub: (auto.sub || 'Verified free models only') + ' · no account needed',
+            checked: currentProvider() === 'auto', role: 'option',
+            attrs: { 'data-provider': 'auto' },
+            onSelect: () => { choose('auto', ''); close(true); } }, () => {});
+          kids.push(head('Auto'), main);
+          kids.push(h('p', { class: 'field-hint routing-auto-note' },
+            'Auto tries verified free routes only. For your own accounts, use Groups '
+            + '(routing policy) or Models (exact provider, account and model).'));
+          kids.push(h('div', { class: 'routing-auto-actions' },
+            h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+              onclick: () => { tab = 'groups'; render(); } }, 'Routing groups'),
+            h('button', { type: 'button', class: 'btn btn-outline btn-sm',
+              onclick: () => { tab = 'models'; render(); } }, 'Choose a model')));
+        }
+        const fav = picks.favourites.filter((x) => !q
+          || (x.provider + x.model + (x.accountLabel || '')).toLowerCase().includes(q));
+        if (fav.length) kids.push(head('Favourites'), ...fav.map((x) => pickRow(x, 'favourite')));
+        const recent = picks.recent.filter((x) => !q
+          || (x.provider + x.model + (x.accountLabel || '')).toLowerCase().includes(q));
+        if (recent.length) kids.push(head('Recent'), ...recent.map((x) => pickRow(x, 'recent')));
+        if (!kids.length)
+          kids.push(emptyState('Nothing matches', 'Clear the search, or browse Models.',
+            'Clear search', () => { searchInput.value = ''; filters.query = ''; render(); }));
+        return kids;
+      }
+      function groupChildren() {
+        const q = filters.query.toLowerCase();
+        const kids = [h('div', { class: 'routing-groups-head' },
+          head('Auto-routing groups'),
+          h('button', { type: 'button', class: 'btn btn-default btn-sm',
+            onclick: () => openEditor(null, () => reloadGroups()) }, '+ New group'))];
+        if (groups === null) { kids.push(loadingRows('Loading routing groups…')); return kids; }
+        if (groupsError) {
+          kids.push(emptyState('Groups unavailable', groupsError, 'Retry', () => reloadGroups()));
+          return kids;
+        }
+        const shown = groups.filter((g) => !q
+          || (g.name + ' ' + g.id + ' ' + g.algorithm).toLowerCase().includes(q));
+        if (!shown.length) {
+          kids.push(emptyState(q ? 'No groups match' : 'No routing groups yet',
+            q ? 'Try another search.' : 'Create a group to route across connected accounts.',
+            q ? 'Clear search' : 'New group',
+            q ? () => { searchInput.value = ''; filters.query = ''; render(); }
+              : () => openEditor(null, () => reloadGroups())));
+          return kids;
+        }
+        const ul = h('ul', { class: 'vault-list routing-groups routing-picker-groups' },
+          ...shown.map((g) => groupRow(g, {
+            refresh: () => reloadGroups(),
+            onSelect: () => close(true),
+          })));
+        kids.push(ul);
+        return kids;
+      }
+      function providerRow(entry) {
+        const cur = parseProviderString(currentProvider());
+        const inUse = (cur.kind === 'provider' && cur.id === entry.provider)
+          || (cur.kind === 'pin' && cur.provider === entry.provider);
+        const accounts = entry.accounts || [];
+        const enabled = accounts.filter((a) => a.enabled).length;
+        const statusText = typeof AGENT_PROVIDERS !== 'undefined'
+          && AGENT_PROVIDERS.some((p) => p.id === entry.provider)
+          ? settings.statusLabel(entry.provider) : '';
+        const sub = [statusText,
+          accounts.length ? accounts.length + ' account(s)' + (enabled < accounts.length
+            ? ' · ' + (accounts.length - enabled) + ' disabled' : '') : 'Any account',
+          (entry.models || []).length + ' model(s)',
+          entry.catalogError ? 'catalog: ' + entry.catalogError : '',
+          entry.fallback ? 'saved model list' : ''].filter(Boolean).join(' · ');
+        const mark = typeof agentProvider === 'function'
+          ? agentProvider(entry.provider).mark : '?';
+        return h('button', { type: 'button', class: 'routing-row-main routing-provider-row',
+          'data-provider': entry.provider,
+          'aria-label': providerLabel(entry.provider) + ', ' + sub,
+          onclick: () => {
+            drill = { provider: entry.provider, accountId: null, accountLabel: '' };
+            expandedKey = '';
+            render();
+            list.scrollTop = 0;
+            list.querySelector('.routing-drill-back')?.focus({ preventScroll: true });
+          } },
+          h('span', { class: 'provider-mark', 'aria-hidden': 'true' }, mark),
+          h('span', { class: 'vault-row-text' },
+            h('span', { class: 'vault-row-name routing-group-name' },
+              h('span', { class: 'truncate' }, providerLabel(entry.provider)),
+              inUse ? h('span', { class: 'chip' }, 'In use') : null),
+            h('span', { class: 'vault-row-sub' }, sub)),
+          icon('chevron-right', 'chevron-end'));
+      }
+      function drillChildren(entry) {
+        const kids = [];
+        const accounts = entry.accounts || [];
+        const selectedAccount = accounts.find((a) => a.id === drill.accountId) || null;
+        kids.push(h('div', { class: 'routing-drill-head' },
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm routing-drill-back',
+            onclick: () => { drill = null; render(); list.scrollTop = 0; } }, '‹ Providers'),
+          h('span', { class: 'routing-drill-title truncate' }, providerLabel(entry.provider))));
+        // Account chips: Any (rotate) first, then every account incl.
+        // disabled (labelled), then Add account. Provider tap -> account
+        // chip tap -> model tap = specific account+model in 3 taps.
+        kids.push(h('div', { class: 'routing-chip-row routing-chip-scroll routing-account-chips',
+          role: 'group', 'aria-label': 'Account' },
+          h('button', { type: 'button',
+            class: 'btn btn-default btn-sm choice-chip' + (!drill.accountId ? ' is-active' : ''),
+            'aria-pressed': String(!drill.accountId),
+            onclick: () => { drill.accountId = null; drill.accountLabel = ''; render(); } },
+            'Any account (rotate)'),
+          ...accounts.map((a) => h('button', { type: 'button',
+            class: 'btn btn-default btn-sm choice-chip'
+              + (drill.accountId === a.id ? ' is-active' : '')
+              + (a.enabled ? '' : ' is-disabled-chip'),
+            'aria-pressed': String(drill.accountId === a.id),
+            title: a.enabled ? 'Pin ' + a.label : a.label + ' is disabled',
+            onclick: () => { drill.accountId = a.id; drill.accountLabel = a.label; render(); } },
+            a.label + (a.enabled ? '' : ' (disabled)'))),
+          h('button', { type: 'button', class: 'btn btn-outline btn-sm choice-chip',
+            onclick: () => addAccount(entry) }, '+ Add account')));
+        if (selectedAccount && !selectedAccount.enabled) {
+          kids.push(h('div', { class: 'routing-account-warning', role: 'alert' },
+            h('span', null, '“' + selectedAccount.label + '” is disabled, so it cannot serve a request.'),
+            h('button', { type: 'button', class: 'btn btn-default btn-sm', onclick: async () => {
+              try {
+                await MultiAccounts.cmd('enable', entry.provider, { id: selectedAccount.id });
+                toast('Account enabled.', { type: 'success' });
+                await reloadCatalog(true);
+              } catch (e) { errToast(e); }
+            } }, 'Enable account')));
+        }
+        if (entry.catalogError)
+          kids.push(h('p', { class: 'field-hint' },
+            'Catalog note: ' + entry.catalogError + ' Saved/typed models still work.'));
+        const labels = accounts.map((a) => a.label);
+        const models = (entry.models || []).filter((m) => matches(entry.provider, m, labels));
+        const q = filters.query;
+        const exact = (entry.models || []).some((m) => m.id.toLowerCase() === q.toLowerCase());
+        if (!models.length && !q) {
+          kids.push(emptyState('No models listed',
+            'Load the catalog, add an account, or type a model id in search.',
+            'Refresh catalog', () => reloadCatalog(true)));
+        } else if (!models.length && q && exact) {
+          kids.push(emptyState('Model filtered out',
+            'It exists, but the capability filters hide it.', 'Clear filters', clearFilters));
+        }
+        kids.push(...models.slice(0, 160).map((m) => modelRow(entry, m, {
+          accountId: drill.accountId, accountLabel: drill.accountLabel,
+          disabledAccount: !!(selectedAccount && !selectedAccount.enabled),
+        })));
+        if (models.length > 160)
+          kids.push(h('div', { class: 'menu-label' },
+            (models.length - 160) + ' more models. Use search or filters.'));
+        if (q && !exact) {
+          const typed = q;
+          const item = menuItem({
+            label: 'Use “' + typed + '” with ' + providerLabel(entry.provider)
+              + (drill.accountId ? ' · ' + drill.accountLabel : ' · any account'),
+            icon: 'plus', role: 'option',
+            onSelect: () => selectPick({ provider: entry.provider,
+              accountId: drill.accountId, accountLabel: drill.accountLabel, model: typed }),
+          }, () => {});
+          item.classList.add('is-action');
+          kids.push(item);
+        }
+        return kids;
+      }
+      function clearFilters() {
+        filters.tools = filters.vision = filters.reasoning = filters.free = false;
+        filters.minContext = 0; filters.format = '';
+        render();
+      }
+      function modelChildren() {
+        const kids = [];
+        const all = entries();
+        if (drill) {
+          const entry = entryOf(drill.provider);
+          if (entry) return drillChildren(entry);
+          drill = null;
         }
         const q = filters.query.toLowerCase();
-        const children = [];
-        let shown = 0; let hidden = 0; let exact = false;
-        const cur = parseProviderString(currentProvider());
-        // 1) Routing groups first.
-        const gWrap = h('div', { role: 'group', 'aria-label': 'Routing groups' }, groupHead('Auto-routing groups'));
-        if (groups === null) gWrap.append(h('div', { class: 'menu-label' }, 'Loading groups…'));
-        else if (!groups.length) gWrap.append(h('div', { class: 'menu-label' }, 'No groups (engine unavailable)'));
-        else for (const g of groups) {
-          if (q && !(g.name + ' ' + g.id + ' ' + g.algorithm).toLowerCase().includes(q)) continue;
-          gWrap.append(menuItem({ label: g.name + (g.enabled === false ? ' (disabled)' : ''),
-            sub: groupSummary(g), checked: cur.kind === 'group' && cur.id === g.id,
-            disabled: g.enabled === false, role: 'option',
-            attrs: { 'data-group-id': g.id },
-            onSelect: () => selectGroup(g) }, close));
+        if (catalog === null && !all.length) {
+          kids.push(loadingRows('Loading model catalogs…'));
+          return kids;
         }
-        if (gWrap.children.length > 1) children.push(gWrap);
-        // 2) Free Router (unchanged behaviour).
-        if (!q || 'free router'.includes(q)) {
-          const auto = typeof agentProvider === 'function' ? agentProvider('auto') : { label: 'Free Router', sub: '' };
-          children.push(h('div', { role: 'group', 'aria-label': 'Free Router' }, groupHead('Free'),
-            menuItem({ label: 'Free Router (auto)', sub: auto.sub, checked: currentProvider() === 'auto',
-              role: 'option', onSelect: () => choose('auto', '') }, close)));
-        }
-        // 3) Dynamic catalog per connected/anonymous provider.
-        if (catalog === null) {
-          children.push(h('div', { role: 'group', 'aria-label': 'Dynamic catalog' },
-            groupHead('Dynamic catalog'), h('div', { class: 'menu-label' }, 'Loading model catalogs…')));
-        } else if (catalog.length) {
-          for (const entry of catalog) {
-            const models = (entry.models || []).filter((m) => modelMatches(entry.provider, m, filters));
-            if ((entry.models || []).some((m) => m.id.toLowerCase() === q)) exact = true;
-            if (!models.length) continue;
-            const wrap = h('div', { role: 'group', 'aria-label': providerLabel(entry.provider) },
-              groupHead(providerLabel(entry.provider)
-                + ((entry.accounts || []).length ? ' · ' + entry.accounts.length + ' account(s)' : '')
-                + (entry.catalogError ? ' · catalog: ' + entry.catalogError : '')));
-            for (const m of models) {
+        if (catalogError)
+          kids.push(h('div', { class: 'routing-account-warning', role: 'alert' },
+            h('span', null, 'Dynamic catalog unavailable: ' + catalogError),
+            h('button', { type: 'button', class: 'btn btn-default btn-sm',
+              onclick: () => reloadCatalog(true) }, 'Retry')));
+        if (q) {
+          // Flat search across provider / account / model.
+          const provHits = all.filter((e) => (e.provider + ' ' + providerLabel(e.provider))
+            .toLowerCase().includes(q));
+          if (provHits.length) kids.push(head('Providers'), ...provHits.map(providerRow));
+          const acctHits = [];
+          for (const e of all) for (const a of e.accounts || [])
+            if (a.label.toLowerCase().includes(q)) acctHits.push([e, a]);
+          if (acctHits.length) {
+            kids.push(head('Accounts'), ...acctHits.map(([e, a]) =>
+              h('button', { type: 'button', class: 'routing-row-main routing-provider-row',
+                onclick: () => {
+                  drill = { provider: e.provider, accountId: a.id, accountLabel: a.label };
+                  render();
+                  list.scrollTop = 0;
+                } },
+                h('span', { class: 'vault-row-text' },
+                  h('span', { class: 'vault-row-name' },
+                    a.label + (a.enabled ? '' : ' (disabled)')),
+                  h('span', { class: 'vault-row-sub' },
+                    providerLabel(e.provider) + ' · tap to choose its model')),
+                icon('chevron-right', 'chevron-end'))));
+          }
+          let shown = 0; let hidden = 0;
+          const modelKids = [];
+          for (const e of all) {
+            const labels = (e.accounts || []).map((a) => a.label);
+            for (const m of e.models || []) {
+              if (!matches(e.provider, m, labels)) continue;
               if (shown >= 120) { hidden++; continue; }
               shown++;
-              wrap.append(dynamicRow(entry, m));
+              modelKids.push(modelRow(e, m, { showProvider: true, expandable: true }));
             }
-            children.push(wrap);
           }
-        } else {
-          // Catalog unavailable: fall back to the classic per-provider lists.
-          const keyed = settings.orderedProviders().filter((p) => p.needsKey && settings.status(p.id) === 'connected');
-          for (const provider of keyed) {
-            const models = settings.modelsFor(provider.id)
-              .filter((m) => !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q));
-            if (!models.length) continue;
-            const wrap = h('div', { role: 'group', 'aria-label': provider.label }, groupHead(provider.label));
-            for (const m of models.slice(0, 80)) {
-              shown++;
-              wrap.append(menuItem({ label: m.id,
-                sub: [m.isFree ? 'Free' : '', m.toolCalling === false ? 'No tools' : ''].filter(Boolean).join(' · ') || undefined,
-                checked: provider.id === currentProvider() && m.id === settings.get('model'), role: 'option',
-                onSelect: () => choose(provider.id, m.id) }, close));
-            }
-            children.push(wrap);
+          if (modelKids.length) kids.push(head('Models'), ...modelKids);
+          if (hidden) kids.push(h('div', { class: 'menu-label' },
+            hidden + ' more. Use the filters or keep typing.'));
+          if (!kids.length || (kids.length === 1 && catalogError)) {
+            kids.push(emptyState('No provider, account or model matches',
+              'Check the spelling, clear filters, or connect another provider.',
+              'Clear search', () => { searchInput.value = ''; filters.query = ''; render(); }));
           }
-          if (catalogError) children.push(h('div', { class: 'menu-label' },
-            'Dynamic catalog unavailable: ' + catalogError));
+          return kids;
         }
-        // Typed model id for a keyed provider (preserved from the old picker).
-        const keyed = settings.orderedProviders().filter((p) => p.needsKey && settings.status(p.id) === 'connected');
-        const target = settings.provider.needsKey && settings.status(settings.provider.id) === 'connected'
-          ? settings.provider : keyed[0];
-        if (q && !exact && target) {
-          const typed = filters.query;
-          const item = menuItem({ label: 'Use “' + typed + '” with ' + target.label, icon: 'plus',
-            role: 'option', onSelect: () => choose(target.id, typed) }, close);
-          item.classList.add('is-action');
-          children.push(h('div', { role: 'group', 'aria-label': 'Custom model' }, item));
+        const fav = picks.favourites;
+        if (fav.length) kids.push(head('Favourites'), ...fav.map((x) => pickRow(x, 'favourite')));
+        const recent = picks.recent;
+        if (recent.length) kids.push(head('Recent'), ...recent.map((x) => pickRow(x, 'recent')));
+        if (!all.length) {
+          kids.push(emptyState('No connected provider yet',
+            'Connect an API key, OAuth account or web cookie, then its models appear here.',
+            'Manage providers', () => appRef.openSettings('providers')));
+          return kids;
         }
-        if (!keyed.length && !(catalog || []).length && !q)
-          children.push(h('div', { role: 'group', 'aria-label': 'Add a provider' },
-            menuItem({ label: 'Add an API key for another provider…', icon: 'key-round', role: 'option',
-              onSelect: () => appRef.openSettings('providers') }, close)));
-        const note = !children.length ? 'No groups or models match'
-          : hidden ? hidden + ' more. Use the filters or keep typing.' : '';
-        status.textContent = note;
-        status.hidden = !note;
-        list.replaceChildren(...children);
+        kids.push(head('Providers — tap one, then account, then model'));
+        kids.push(...all.map(providerRow));
+        return kids;
+      }
+      function render() {
+        renderCurrent();
+        renderTabs();
+        renderChips();
+        const kids = tab === 'auto' ? autoChildren()
+          : tab === 'groups' ? groupChildren() : modelChildren();
+        list.replaceChildren(...kids);
+        status.hidden = true;
+        status.textContent = '';
+      }
+      async function reloadGroups() {
+        try {
+          groups = (await loadGroups(true)).groups;
+          groupsError = '';
+        } catch (e) {
+          groups = [];
+          groupsError = e?.message || String(e);
+        }
+        render();
+      }
+      async function reloadCatalog(force) {
+        try {
+          catalog = await loadModels(force);
+          catalogError = '';
+        } catch (e) {
+          catalog = catalog || [];
+          catalogError = e?.message || String(e);
+        }
+        render();
       }
       render();
-      el.append(h('div', { class: 'model-popover-search' }, icon('search'), searchInput),
-        filterRow, list, status,
+      el.append(currentEl, tabsEl,
+        h('div', { class: 'model-popover-search' }, icon('search'), searchInput),
+        chipsEl, list, status,
         h('div', { class: 'model-popover-footer routing-picker-footer' },
-          menuItem({ label: 'Routing groups & preview…', icon: 'settings', role: null,
-            onSelect: () => window.__providerPanel?.open() }, close),
           menuItem({ label: 'Manage providers…', icon: 'settings', role: null,
-            onSelect: () => appRef.openSettings('providers') }, close)));
+            onSelect: () => appRef.openSettings('providers') }, close),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm routing-refresh-catalog',
+            onclick: () => { reloadCatalog(true); reloadGroups(); } }, 'Refresh')));
       el.addEventListener('keydown', (e) => {
         if (e.target === searchInput) return;
-        if (e.key === 'ArrowUp' && doc.activeElement === el.querySelector('.model-popover-list .menu-item')) {
+        if (e.key === 'ArrowUp' && doc.activeElement === list.querySelector('.menu-item, .routing-row-main')) {
           e.preventDefault(); searchInput.focus(); return;
         }
         if (typeof menuKeys === 'function') menuKeys(el, e);
       });
       const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
       requestAnimationFrame(() => ((coarse ? null : searchInput)
-        || list.querySelector('.menu-item[aria-selected="true"]') || el.querySelector('.menu-item'))
+        || list.querySelector('.menu-item[aria-selected="true"]')
+        || list.querySelector('.routing-row-main, .menu-item'))
         ?.focus({ preventScroll: true }));
-      loadGroups(false).then(() => { groups = groupsCache.groups; render(); })
-        .catch(() => { groups = []; render(); });
-      loadModels(false).then((c) => {
-        catalog = c;
-        const ids = [...new Set(c.map((p) => p.provider))];
-        provSel.replaceChildren(h('option', { value: '' }, 'Any provider'),
-          ...ids.map((id) => h('option', { value: id }, providerLabel(id))));
-        render();
-      }).catch((e) => { catalog = []; catalogError = e?.message || String(e); render(); });
-    }, { class: 'model-popover routing-picker', side: 'top', align: 'start', label: 'Choose a group or model' });
+      loadGroups(false).then((c) => { groups = c.groups; render(); })
+        .catch((e) => { groups = []; groupsError = e?.message || String(e); render(); });
+      loadModels(false).then((c) => { catalog = c; catalogError = ''; render(); })
+        .catch((e) => { catalog = []; catalogError = e?.message || String(e); render(); });
+    }, { class: 'model-popover routing-picker', side: 'top', align: 'start',
+      label: 'Choose auto, a routing group, or a model' });
   }
 
   function install(app) {
@@ -37471,12 +38966,23 @@ const Routing = (() => {
       app.__routingPicker = true;
       app.openModelPicker = (trigger) => openPicker(trigger, fallback);
     }
+    // Any connect/account/key change drops the cached catalog.
+    if (typeof doc !== 'undefined' && doc.addEventListener && !install.__bound) {
+      install.__bound = true;
+      doc.addEventListener('providers-changed', () => invalidate());
+    }
+    if (app?.settings?.on && !install.__settingsBound) {
+      install.__settingsBound = true;
+      app.settings.on('change', (patch) => { if (patch && patch.auth) invalidate(); });
+    }
     // Warm the group-name cache so the composer label can show the name.
     loadGroups(false).catch(() => {});
   }
-  const api = { install, cmd, loadGroups, loadModels, panelSection, openPreview, openEditor,
-    selectGroup, priceLabel, formatOf, capChips, modelMatches, candidateWhy, groupSummary,
-    reqSummary, membersSummary, pinString, parseProviderString, slugify, algoLabel, ROUTABLE };
+  const api = { install, cmd, loadGroups, loadModels, invalidate, panelSection, openPreview,
+    openEditor, openPicker, groupRow, choiceSheet, selectGroup, priceLabel, formatOf, capChips,
+    modelMatches, candidateWhy, groupSummary, reqSummary, membersSummary, pinString,
+    parseProviderString, slugify, algoLabel, validateGroupDraft, cloneDraft,
+    loadPicks, recordRecent, toggleFavourite, ROUTABLE };
   if (typeof window !== 'undefined') window.__routing = api;
   return api;
 })();

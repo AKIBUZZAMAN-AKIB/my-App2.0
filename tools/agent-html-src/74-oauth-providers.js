@@ -37,6 +37,16 @@ const OAuthProviders = (() => {
   const b64url=(buf)=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   async function pkce(){const v=b64url(crypto.getRandomValues(new Uint8Array(32)));const c=b64url(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));return{v,c};}
   const parse=(r)=>{try{return typeof r==='string'?JSON.parse(r):r;}catch{return{};}};
+  let appRef=null;
+  // Plain, honest note: Google's consent screen names the OAuth client,
+  // and this connection uses the Antigravity client identity (its public
+  // client id + localhost redirect). That name/warning cannot be renamed
+  // to this app; pretending otherwise would mislead the user.
+  const ANTIGRAVITY_NOTE='Google may show “Antigravity” — and possibly a warning — on the sign-in screen. '
+    +'That is because this sign-in uses the Antigravity client identity; the name cannot be changed to this app. '
+    +'Continue only if you accept signing in under that name.';
+  const isAntigravity=(p)=>p.id==='antigravity'||p.id==='agy';
+  const labelOf=(s,opts)=>((s&&s.name&&s.name.value.trim())||(opts&&opts.label)||'');
   // Open sign-in in the SYSTEM browser. window.open is silently swallowed
   // by the Capacitor WebView (build-192 bug: sheet said "Browser opened"
   // and asked for a code, but nothing opened). Native path first, popup
@@ -90,14 +100,49 @@ const OAuthProviders = (() => {
     if(!p.oneTap)details.open=true;
     return{client,auth,token,redirect,details};
   }
-  function shell(p,extra){
-    const status=h('p',{class:'oauth-status',role:'status'},'Tap Connect. A browser sign-in page opens; approve there and come back.');
+  function shell(p,extra,opts){
+    opts=opts||{};
+    // Account name BEFORE the browser opens: prefilled "Account N",
+    // editable, and the saved account label is exactly this text.
+    const name=h('input',{class:'input provider-account-name',type:'text',
+      value:opts.label||(opts.add?'Account 1':''),maxlength:'80',autocomplete:'off',
+      'aria-label':'Account name',placeholder:opts.add?'Account name':'Keep current account name'});
+    let nameTouched=!!opts.label;
+    name.addEventListener('input',()=>{nameTouched=true;});
+    if(!opts.label&&typeof MultiAccounts!=='undefined'){
+      // Add-account (or the very first account) gets "Account N";
+      // a reconnect leaves the field empty so the existing name is kept.
+      MultiAccounts.cmd('list',p.id).then((out)=>{
+        const count=(out.accounts||[]).length;
+        if(!nameTouched&&name.isConnected&&(opts.add||count===0))
+          name.value=MultiAccounts.nextLabel(count);
+      }).catch(()=>{});
+    }
+    const status=h('p',{class:'oauth-status',role:'status'},
+      opts.add?'Name this account first, then tap Open browser. Sign in with the new account there; this screen finishes by itself.'
+        :'Tap Open browser. A sign-in page opens; approve there and come back.');
     const err=h('p',{class:'field-hint',role:'alert'});
     const f=advanced(p);
-    const body=h('div',{class:'vault-form'},status,...(extra||[]),f.details,err);
-    return{f,status,err,body};
+    const body=h('div',{class:'vault-form oauth-connect-form'},
+      h('label',{class:'field-label'},'Account name',name),
+      h('p',{class:'field-hint'},opts.add||opts.label
+        ?'The saved account uses this name. Rename it any time under Accounts.'
+        :'Leave empty to keep the current account name, or type a new name for this sign-in.'),
+      isAntigravity(p)?h('p',{class:'settings-note oauth-antigravity-note','data-type':'info'},ANTIGRAVITY_NOTE):null,
+      status,...(extra||[]),f.details,err);
+    return{f,status,err,body,name,dialog:null};
   }
-  function done(p,s){s.status.textContent=`✓ ${p.name} connected.`;s.err.textContent='Token is stored in the engine key store, never shown here.';}
+  function done(p,s,opts){
+    const label=labelOf(s,opts);
+    s.status.textContent=`✓ ${p.name} connected${label?` as “${label}”`:''}. Returning…`;
+    s.err.textContent='Token is stored in the engine key store, never shown here. '
+      +'If the browser tab is still open, you can close it — sign-in is already captured.';
+    // Fresh accounts/models everywhere: picker + Settings repaint.
+    if(typeof MultiAccounts!=='undefined')MultiAccounts.announce(p.id,'connect');
+    else{try{window.__routing?.invalidate?.(p.id);}catch(e){}}
+    if(opts&&opts.onSaved)opts.onSaved();
+    setTimeout(()=>{if(s.dialog)s.dialog.close();},1100);
+  }
   function connectPkce(p,opts){opts=opts||{};
     const code=h('input',{class:'input',type:'text',placeholder:'Paste the code, or the full address from the browser','aria-label':'Authorization code',autocomplete:'off'});
     // Paste fallback is visible from the start, never hidden behind a
@@ -105,7 +150,7 @@ const OAuthProviders = (() => {
     // pasting the full localhost address from the browser address bar.
     const codeRow=h('label',{class:'field-label oauth-code-row'},'Paste fallback (always available): paste the code, or the full browser address',code);
     const captureLog=h('p',{class:'field-hint oauth-capture-log',role:'status'},'');
-    const s=shell(p,[codeRow,captureLog]);
+    const s=shell(p,[codeRow,captureLog],opts);
     let verifier='',state='',callback=null,finishing=false,opening=false,captureTimer=null;
     function stopCaptureTimer(){if(captureTimer){clearInterval(captureTimer);captureTimer=null;}}
     function watchCapture(mine,port){
@@ -120,7 +165,7 @@ const OAuthProviders = (() => {
         if(left<=0){stopCaptureTimer();captureLog.textContent='Automatic capture timed out after 3 minutes'+detail+'. Paste the full localhost address above and tap Finish, or tap Retry sign-in.';return;}
         captureLog.textContent=`Waiting for browser callback on localhost:${port}… ${left}s left${detail}. If the browser page keeps loading, return here and paste its full address above.`;
       };
-      tick();captureTimer=setInterval(tick,1000);
+      tick();captureTimer=setInterval(tick,500);
     }
     async function finishWith(rawValue){
       if(finishing)return;
@@ -136,10 +181,10 @@ const OAuthProviders = (() => {
       const exchangeTimer=setInterval(()=>{
         s.status.textContent=`Exchanging code for tokens… ${Math.floor((Date.now()-exchangeStarted)/1000)}s (gives up at 20s)`;
       },1000);
-      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''};
+      const payload=p.kind==='devin'?{code:raw,code_verifier:verifier,__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts)}:{grant_type:'authorization_code',code:raw,client_id:s.f.client.value.trim(),redirect_uri:s.f.redirect.value.trim(),code_verifier:verifier,state:pastedState||state,__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts)};
       if(PUBLIC_SECRETS[p.id])payload.client_secret=PUBLIC_SECRETS[p.id];
       try{const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(payload),p.kind==='devin'?'application/json':'application/x-www-form-urlencoded'));
-        if(r.success){code.value='';done(p,s);}
+        if(r.success){code.value='';done(p,s,opts);}
         else{s.status.textContent='Sign-in did not finish.';s.err.textContent=`Sign-in exchange failed (status ${r.status||'?'}${r.error?': '+r.error:''}). The code may have expired; tap Open browser and try again.`;}
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
       finally{clearInterval(exchangeTimer);finishing=false;}
@@ -204,8 +249,8 @@ const OAuthProviders = (() => {
       captureLog.textContent='';
       s.status.textContent='Automatic capture cancelled. Tap Retry sign-in to start again, or paste the full browser address above and tap Finish.';
     }},'Cancel capture');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,cancel,finish]});
-    if(p.oneTap)openBtn.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[openBtn,cancel,finish]});
+    if(p.oneTap&&!opts.add)openBtn.click();
   }
   async function deviceFlow(p,s,clientId,clientSecret,extraStart,opts){opts=opts||{};
     const aws=p.kind==='aws';
@@ -219,28 +264,28 @@ const OAuthProviders = (() => {
     s.status.textContent=`Browser opened. If asked, enter this code: ${userCode}. Approve there; this screen finishes by itself.`;
     const interval=Math.max(2,(d.interval||5))*1000;let tries=0;
     const poll=async()=>{tries++;
-      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||'',...Object.fromEntries(Object.entries(extraStart||{}).filter(([k])=>k.startsWith('__')))};
+      try{const body={grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:deviceCode,client_id:clientId,__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts),...Object.fromEntries(Object.entries(extraStart||{}).filter(([k])=>k.startsWith('__')))};
         if(clientSecret)body.client_secret=clientSecret;
         const r=parse(await bridge.exchangeOAuthCode(s.f.token.value.trim(),JSON.stringify(body),'application/x-www-form-urlencoded'));
-        if(r.success){done(p,s);return;}
+        if(r.success){done(p,s,opts);return;}
         if(r.error==='authorization_pending'||r.error==='slow_down'||r.error==='AuthorizationPendingException'||r.status===400&&aws){if(tries<120)setTimeout(poll,interval+(r.error==='slow_down'?5000:0));return;}
         s.err.textContent=`Sign-in stopped: ${r.error||('status '+(r.status||'?'))}. Tap Open browser to try again.`;
       }catch(e){if(tries<120)setTimeout(poll,interval);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
     };
     setTimeout(poll,interval);
   }
-  function connectDevice(p,opts){
-    const s=shell(p);
+  function connectDevice(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{await deviceFlow(p,s,s.f.client.value.trim(),null,null,opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    if(p.oneTap)start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(p.oneTap&&!opts.add)start.click();
   }
-  function connectAws(p,opts){
-    const s=shell(p);
+  function connectAws(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Registering this app with AWS, then opening sign-in…';s.err.textContent='';
       try{
@@ -256,11 +301,11 @@ const OAuthProviders = (() => {
         await deviceFlow(p,s,cid,csec,{startUrl:'https://view.awsapps.com/start'},opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
   function connectCursor(p,opts){opts=opts||{};
-    const s=shell(p);
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       const{v,c}=await pkce();const uuid=crypto.randomUUID?crypto.randomUUID():b64url(crypto.getRandomValues(new Uint8Array(16)));
       const u=new URL(s.f.auth.value.trim());u.search=new URLSearchParams({challenge:c,uuid,mode:'login',redirectTarget:'cli'});
@@ -269,25 +314,25 @@ const OAuthProviders = (() => {
       let tries=0;const poll=async()=>{tries++;
         try{const r=await fetch(`${s.f.token.value.trim()}?uuid=${encodeURIComponent(uuid)}&verifier=${encodeURIComponent(v)}`);
           if(r.ok){const data=await r.json().catch(()=>({}));
-            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');done(p,s);return;}}
+            if(data.accessToken||data.access_token){await bridge.exchangeOAuthCode('https://api2.cursor.sh/oauth/token',JSON.stringify({__provider:'cursor',__persist:data,__add_account:!!opts.add,__account_label:labelOf(s,opts)}),'application/json');done(p,s,opts);return;}}
           if(tries<60)setTimeout(poll,3000);else s.err.textContent='Timed out waiting for Cursor sign-in. Tap Open browser to try again.';
         }catch(e){if(tries<60)setTimeout(poll,3000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
       };setTimeout(poll,3000);
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
 
   async function pollToken(p,s,url,opts){opts=opts||{};let tries=0;
     const poll=async()=>{tries++;
-      try{const r=parse(await bridge.exchangeOAuthCode(url,JSON.stringify({__method:'GET',__provider:p.id,__add_account:!!opts.add,__account_label:opts.label||''}),'application/json'));
-        if(r.success&&r.has_token){done(p,s);return;}
+      try{const r=parse(await bridge.exchangeOAuthCode(url,JSON.stringify({__method:'GET',__provider:p.id,__add_account:!!opts.add,__account_label:labelOf(s,opts)}),'application/json'));
+        if(r.success&&r.has_token){done(p,s,opts);return;}
         if(tries<180)setTimeout(poll,1000);else s.err.textContent='Timed out waiting for sign-in. Tap Open browser to try again.';
       }catch(e){if(tries<180)setTimeout(poll,1000);else s.err.textContent=redactSecrets(e?.message||String(e),200);}
     };setTimeout(poll,1000);
   }
-  function connectCodeBuddy(p,opts){
-    const s=shell(p);
+  function connectCodeBuddy(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{const d=parse(await bridge.exchangeOAuthCode(s.f.auth.value.trim(),JSON.stringify({__provider:p.id}),'application/json'));
@@ -298,11 +343,11 @@ const OAuthProviders = (() => {
         pollToken(p,s,`${s.f.token.value.trim()}?state=${encodeURIComponent(d.state)}`,opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
-  function connectQoder(p,opts){
-    const s=shell(p);
+  function connectQoder(p,opts){opts=opts||{};
+    const s=shell(p,null,opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.status.textContent='Opening browser sign-in…';s.err.textContent='';
       try{const{v,c}=await pkce();const nonce=crypto.randomUUID(),machine=crypto.randomUUID();
@@ -313,12 +358,12 @@ const OAuthProviders = (() => {
         pollToken(p,s,`${s.f.token.value.trim()}?nonce=${encodeURIComponent(nonce)}&verifier=${encodeURIComponent(v)}&challenge_method=S256`,opts);
       }catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    if(!opts.add)start.click();
   }
-  function connectGhe(p,opts){
+  function connectGhe(p,opts){opts=opts||{};
     const host=h('input',{class:'input',type:'text',placeholder:'yourcompany.ghe.com','aria-label':'GitHub Enterprise host',autocomplete:'off'});
-    const s=shell(p,[h('label',{class:'field-label'},'Company GitHub host',host)]);
+    const s=shell(p,[h('label',{class:'field-label'},'Company GitHub host',host)],opts);
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       const raw=host.value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
       if(!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(raw)){s.err.textContent='Enter your company GitHub host, for example yourcompany.ghe.com.';return;}
@@ -328,12 +373,12 @@ const OAuthProviders = (() => {
       try{await deviceFlow(p,s,p.client,null,{__ghe_host:raw},opts);}
       catch(e){s.err.textContent=redactSecrets(e?.message||String(e),200);}
     }},'Open browser');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start]});
   }
   function connectZedHosted(p,opts){opts=opts||{};
     const cb=h('input',{class:'input',type:'text',placeholder:'Paste the full 127.0.0.1 address from the browser','aria-label':'Zed callback address',autocomplete:'off'});
     const cbRow=h('label',{class:'field-label oauth-code-row',hidden:true},'Step 2: after sign-in, paste the full address the browser lands on',cb);
-    const s=shell(p,[cbRow]);let priv=null,callback=null,finishing=false;
+    const s=shell(p,[cbRow],opts);let priv=null,callback=null,finishing=false;
     const start=h('button',{type:'button',class:'btn btn-primary',onclick:async()=>{
       s.err.textContent='';
       if(callback){callback.cancel();callback=null;}
@@ -360,14 +405,14 @@ const OAuthProviders = (() => {
         if(!priv||!enc){s.err.textContent='Tap Open browser first, sign in, then paste the full address.';return;}
         const bytes=Uint8Array.from(atob(enc.replace(/-/g,'+').replace(/_/g,'/')),ch=>ch.charCodeAt(0));
         const plain=new TextDecoder().decode(await crypto.subtle.decrypt({name:'RSA-OAEP'},priv,bytes));
-        await bridge.exchangeOAuthCode('https://cloud.zed.dev/oauth/token',JSON.stringify({__provider:p.id,__persist:{access_token:plain,user_id:uid},__add_account:!!opts.add,__account_label:opts.label||''}),'application/json');
-        cb.value='';done(p,s);
+        await bridge.exchangeOAuthCode('https://cloud.zed.dev/oauth/token',JSON.stringify({__provider:p.id,__persist:{access_token:plain,user_id:uid},__add_account:!!opts.add,__account_label:labelOf(s,opts)}),'application/json');
+        cb.value='';done(p,s,opts);
       }catch(e){s.err.textContent='Could not read that address. Copy the full address after Zed sign-in and try again.';}
       finally{finishing=false;}
     }
     const finish=h('button',{type:'button',class:'btn btn-default',onclick:()=>finishZed()},'Finish');
-    openDialog({title:`Connect ${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start,finish]});
-    start.click();
+    s.dialog=openDialog({title:`${opts.add?'Add account — ':'Connect '}${p.name}`,description:p.note,size:'sm',body:s.body,footer:[start,finish]});
+    if(!opts.add)start.click();
   }
   function connect(p,opts){
     if(p.kind==='device')connectDevice(p,opts);
@@ -380,10 +425,8 @@ const OAuthProviders = (() => {
     else connectPkce(p,opts);
   }
   function accounts(p){
-    MultiAccounts.open(p.id,p.name,()=>{
-      const label=prompt('Label for the new account (optional)','')||'';
-      connect(p,{add:true,label});
-    });
+    if(appRef?.openSettings){appRef.openSettings('providers',p.id);return;}
+    MultiAccounts.open(p.id,p.name,(label)=>connect(p,{add:true,label}));
   }
   async function paintConnected(listEl){
     for(const p of LIST){
@@ -397,11 +440,13 @@ const OAuthProviders = (() => {
     }
   }
   function open(){
+    // Single home: Settings > Providers (brand-grouped, all methods).
+    if(appRef?.openSettings){appRef.openSettings('providers');return;}
     const list=h('ul',{class:'vault-list'},...LIST.map(p=>h('li',{class:'vault-row','data-oauth-id':p.id},
       h('div',{class:'vault-row-text'},h('p',{class:'vault-row-name'},p.name),h('p',{class:'vault-row-sub'},p.note)),
       h('div',{class:'vault-row-actions'},h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>accounts(p)},'Accounts'),h('button',{type:'button',class:'btn btn-default btn-sm',onclick:()=>connect(p)},'Connect')))));
     const body=h('div',{class:'vault-screen'},
-      h('p',{class:'field-hint'},'Tap Connect, sign in in the browser, approve, done. Nothing to fill in.'),
+      h('p',{class:'field-hint'},'OAuth providers live in Settings > Providers, grouped by brand with every other method.'),
       list);
     openDialog({title:'OAuth providers',description:'Sign in with a provider account instead of pasting an API key.',body,size:'lg',align:'top'});
     paintConnected(list);
@@ -425,6 +470,7 @@ const OAuthProviders = (() => {
     }};
   }
   function install(app){
+    appRef=app;
     try{installRoutedModel();}catch(e){}
     for(const footer of doc.querySelectorAll('.sidebar-footer')){
       if(footer.querySelector('.oauth-open'))continue;
@@ -432,7 +478,7 @@ const OAuthProviders = (() => {
       footer.appendChild(btn);
     }
   }
-  const api={install,open,LIST,connect,accounts};
+  const api={install,open,LIST,connect,accounts,ANTIGRAVITY_NOTE,isAntigravity};
   if(typeof window!=='undefined')window.__oauthProviders=api;
   return api;
 })();
