@@ -1020,16 +1020,19 @@ pub struct ProviderModelInfo {
     pub max_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<String>,
-    /// Server-reported USD price per 1M input tokens. `None` = not reported;
-    /// never inferred from a model name or another provider's price list.
+    /// USD price per 1M input tokens: server/catalog-reported when present,
+    /// otherwise a labelled public list price (see `price_source`).
+    /// `None` with a subscription/web-cookie/local source means included
+    /// in plan / no per-token price, not unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_price_per_million_usd: Option<f64>,
     /// Server-reported USD price per 1M output tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_price_per_million_usd: Option<f64>,
     /// Where the price came from: `server` (the provider's own /models
-    /// response), `catalog` (a separate public catalog API) or `fallback`
-    /// (predefined, price unknown). Absent when no price is known.
+    /// response), `list:<vendor> <date>` (public list price checked on
+    /// that date), `subscription` / `web_cookie` / `local` (included in
+    /// plan, no per-token price). Absent only when truly unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_source: Option<String>,
     /// Image input support when the catalog states it; `None` = unknown.
@@ -1624,19 +1627,235 @@ fn price_number(value: Option<&Value>) -> Option<f64> {
 /// and flat `input_price`/`output_price`-style fields. Absent stays absent.
 fn catalog_pricing(entry: &Value) -> (Option<f64>, Option<f64>) {
     let pricing = entry.get("pricing");
-    let input = price_number(pricing.and_then(|p| p.get("prompt")))
-        .or_else(|| price_number(pricing.and_then(|p| p.get("input"))))
-        .or_else(|| price_number(entry.get("input_price_per_million")))
-        .or_else(|| price_number(entry.get("input_price")))
-        .or_else(|| price_number(entry.get("inputPrice")))
-        .or_else(|| price_number(entry.get("prompt_price")));
-    let output = price_number(pricing.and_then(|p| p.get("completion")))
-        .or_else(|| price_number(pricing.and_then(|p| p.get("output"))))
-        .or_else(|| price_number(entry.get("output_price_per_million")))
-        .or_else(|| price_number(entry.get("output_price")))
-        .or_else(|| price_number(entry.get("outputPrice")))
-        .or_else(|| price_number(entry.get("completion_price")));
+    let cost = entry.get("cost");
+    let pick = |keys: &[&str]| -> Option<f64> {
+        for key in keys {
+            if let Some(v) = price_number(pricing.and_then(|p| p.get(*key)))
+                .or_else(|| price_number(cost.and_then(|c| c.get(*key))))
+                .or_else(|| price_number(entry.get(*key)))
+            {
+                return Some(v);
+            }
+        }
+        None
+    };
+    let input = pick(&[
+        "prompt", "input", "input_tokens", "prompt_tokens",
+        "input_price_per_million", "input_cost_per_million",
+        "input_price_per_1m", "input_cost", "input_price", "inputPrice",
+        "prompt_price", "prompt_cost",
+    ]);
+    let output = pick(&[
+        "completion", "output", "output_tokens", "completion_tokens",
+        "output_price_per_million", "output_cost_per_million",
+        "output_price_per_1m", "output_cost", "output_price", "outputPrice",
+        "completion_price", "completion_cost",
+    ]);
     (input, output)
+}
+
+/// Date the public list prices below were checked against vendor pricing
+/// pages (via dated summaries of those pages). List prices are a labelled
+/// estimate for cost display; a server/catalog price always wins.
+pub const LIST_PRICE_CHECKED: &str = "2026-12-27";
+
+fn normalize_model_id(model: &str) -> String {
+    let mut id = model.trim().to_ascii_lowercase();
+    if let Some((_, tail)) = id.rsplit_once('/') {
+        id = tail.to_string();
+    }
+    for suffix in [":free", ":batch", ":nitro", ":floor"] {
+        if let Some(stripped) = id.strip_suffix(suffix) {
+            id = stripped.to_string();
+        }
+    }
+    id = id.replace(['.', '_'], "-");
+    for suffix in ["-preview", "-latest"] {
+        if let Some(stripped) = id.strip_suffix(suffix) {
+            id = stripped.to_string();
+        }
+    }
+    // Dated snapshots: claude-sonnet-4-5-20250929 / gpt-5-5-2026-04-23.
+    let parts: Vec<&str> = id.split('-').collect();
+    if parts.len() > 2 {
+        let tail = parts[parts.len() - 1];
+        if tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit()) {
+            id = parts[..parts.len() - 1].join("-");
+        } else if parts.len() > 4 {
+            let (y, m, d) = (
+                parts[parts.len() - 3],
+                parts[parts.len() - 2],
+                parts[parts.len() - 1],
+            );
+            if y.len() == 4 && m.len() == 2 && d.len() == 2
+                && [y, m, d].iter().all(|s| s.chars().all(|c| c.is_ascii_digit()))
+            {
+                id = parts[..parts.len() - 3].join("-");
+            }
+        }
+    }
+    id
+}
+
+/// Public list price (USD per 1M input/output, standard tier, short
+/// context, peak where a vendor splits peak/off-peak) for major models.
+/// `None` = no verified list price recorded; stays unknown.
+pub fn list_price(model: &str) -> Option<(f64, f64, &'static str)> {
+    let id = normalize_model_id(model);
+    let hit = match id.as_str() {
+        // OpenAI
+        "gpt-5-5" => (5.0, 30.0, "OpenAI"),
+        "gpt-5-5-pro" => (30.0, 180.0, "OpenAI"),
+        "gpt-4o" => (2.5, 10.0, "OpenAI"),
+        "gpt-oss-120b" => (0.15, 0.60, "OpenAI"),
+        "gpt-oss-20b" => (0.07, 0.35, "OpenAI"),
+        // Anthropic
+        "claude-opus-5-5" => (4.0, 20.0, "Anthropic"),
+        "claude-sonnet-5-5" | "claude-sonnet-5" => (2.0, 10.0, "Anthropic"),
+        "claude-haiku-5-5" => (0.10, 0.50, "Anthropic"),
+        "claude-opus-5" | "claude-opus-4-6" | "claude-opus-4-5" => (5.0, 25.0, "Anthropic"),
+        "claude-sonnet-4-6" | "claude-sonnet-4-5" => (3.0, 15.0, "Anthropic"),
+        "claude-haiku-4-5" => (1.0, 5.0, "Anthropic"),
+        // Google Gemini (3.6/3.7/3.8 Flash intro rate through 2026)
+        "gemini-3-8-flash" | "gemini-3-7-flash" | "gemini-3-6-flash" => (0.75, 3.75, "Google"),
+        "gemini-3-1-pro" => (2.0, 12.0, "Google"),
+        "gemini-3-flash" => (0.50, 3.0, "Google"),
+        "gemini-3-5-flash-lite" => (0.30, 2.50, "Google"),
+        "gemini-3-1-flash-lite" => (0.25, 1.50, "Google"),
+        "gemini-2-5-flash" => (0.30, 2.50, "Google"),
+        "gemini-2-5-pro" => (1.25, 10.0, "Google"),
+        "gemini-2-5-flash-lite" => (0.10, 0.40, "Google"),
+        // xAI (short context)
+        "grok-4-3" => (1.25, 2.50, "xAI"),
+        // DeepSeek (peak)
+        "deepseek-v4-pro" => (1.32, 3.96, "DeepSeek"),
+        "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-1-flash" => (0.30, 1.20, "DeepSeek"),
+        // Z.ai GLM
+        "glm-5-4" | "glm-5-3" | "glm-5-2" | "glm-5-1" => (1.40, 4.40, "Z.ai"),
+        "glm-5-3-flash" => (0.15, 0.50, "Z.ai"),
+        // Moonshot Kimi
+        "kimi-k3" => (3.0, 15.0, "Moonshot"),
+        "kimi-k3-1-pro" => (2.0, 10.0, "Moonshot"),
+        "kimi-k2-7-code" => (0.95, 4.0, "Moonshot"),
+        // Alibaba Qwen
+        "qwen4-max" => (1.50, 4.50, "Alibaba"),
+        "qwen3-8-max" => (2.0, 6.0, "Alibaba"),
+        "qwen3-7-plus" => (0.276, 1.101, "Alibaba"),
+        // MiniMax
+        "minimax-m3" => (0.30, 1.20, "MiniMax"),
+        _ => {
+            if id.starts_with("grok-4-20") {
+                (1.25, 2.50, "xAI")
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(hit)
+}
+
+/// Providers billed through a plan/session rather than per token.
+pub fn included_plan_source(provider: &str) -> Option<&'static str> {
+    if crate::oauth_chat::is_oauth_provider(provider) {
+        Some("subscription")
+    } else if provider == "deepseek-web" || crate::web_cookie_exec::is_executor_ready(provider) {
+        Some("web_cookie")
+    } else if provider == "webllm" {
+        Some("local")
+    } else {
+        None
+    }
+}
+
+pub fn is_included_plan_source(source: Option<&str>) -> bool {
+    matches!(source, Some("subscription" | "web_cookie" | "local"))
+}
+
+/// Fill a model row's pricing: server/catalog price first, then verified
+/// free, then included-in-plan for subscription/OAuth/web-cookie/local,
+/// then labelled public list price. Unknown only when none apply.
+pub fn apply_pricing(provider: &str, info: &mut ProviderModelInfo) {
+    if info.is_free == Some(true) || is_verified_free_route(provider, &info.id) {
+        info.input_price_per_million_usd.get_or_insert(0.0);
+        info.output_price_per_million_usd.get_or_insert(0.0);
+        if info.price_source.is_none() {
+            info.price_source = Some("server".into());
+        }
+        return;
+    }
+    if info.input_price_per_million_usd.is_some()
+        && info.output_price_per_million_usd.is_some()
+    {
+        if info.price_source.is_none() {
+            info.price_source = Some("server".into());
+        }
+        return;
+    }
+    if let Some(source) = included_plan_source(provider) {
+        info.price_source = Some(source.into());
+        return;
+    }
+    if let Some((input, output, vendor)) = list_price(&info.id) {
+        let had_partial = info.input_price_per_million_usd.is_some()
+            || info.output_price_per_million_usd.is_some();
+        info.input_price_per_million_usd.get_or_insert(input);
+        info.output_price_per_million_usd.get_or_insert(output);
+        info.price_source = Some(if had_partial {
+            format!("server+list:{vendor} {LIST_PRICE_CHECKED}")
+        } else {
+            format!("list:{vendor} {LIST_PRICE_CHECKED}")
+        });
+    }
+}
+
+pub fn apply_pricing_all(provider: &str, models: &mut [ProviderModelInfo]) {
+    for model in models.iter_mut() {
+        apply_pricing(provider, model);
+    }
+}
+
+/// Pricing for a route, whether or not catalog metadata was resolved:
+/// catalog info when present, else subscription/list/free by provider+model.
+pub fn resolve_pricing(
+    provider: &str,
+    model: &str,
+    info: Option<&ProviderModelInfo>,
+) -> (Option<f64>, Option<f64>, Option<String>) {
+    let mut row = info.cloned().unwrap_or_else(|| ProviderModelInfo {
+        id: model.to_string(),
+        name: model.to_string(),
+        description: None,
+        is_default: false,
+        tool_calling: None,
+        tool_calling_source: String::new(),
+        auth_required: None,
+        auth_requirement_source: None,
+        streaming_supported: None,
+        streaming_capability_source: None,
+        is_free: None,
+        free_price_source: None,
+        may_train_on_your_prompts: None,
+        protocol: None,
+        protocol_source: None,
+        context_length: None,
+        max_output_tokens: None,
+        health: None,
+        input_price_per_million_usd: None,
+        output_price_per_million_usd: None,
+        price_source: None,
+        vision: None,
+        reasoning: None,
+        metadata_source: "fallback".into(),
+    });
+    if row.id.is_empty() {
+        row.id = model.to_string();
+    }
+    apply_pricing(provider, &mut row);
+    (
+        row.input_price_per_million_usd,
+        row.output_price_per_million_usd,
+        row.price_source,
+    )
 }
 
 fn modality_list(entry: &Value) -> Option<&Vec<Value>> {
@@ -1859,6 +2078,7 @@ pub fn parse_model_catalog(
     if crate::oauth_chat::is_oauth_provider(provider) {
         enrich_oauth_models(provider, &mut result);
     }
+    apply_pricing_all(provider, &mut result);
     result.sort_by(|a, b| {
         b.is_default
             .cmp(&a.is_default)
@@ -1869,7 +2089,8 @@ pub fn parse_model_catalog(
 
 /// Fill capability/context gaps in a live OAuth catalog row from the
 /// provider's documented client models. The row stays `server`-sourced;
-/// only missing fields are filled, price is never invented, and a model
+/// only missing fields are filled (pricing is applied separately as
+/// included-in-plan for OAuth), and a model
 /// the catalog explicitly marks tool-less keeps that verdict.
 pub fn enrich_oauth_models(provider: &str, models: &mut [ProviderModelInfo]) {
     for model in models.iter_mut() {
@@ -1900,7 +2121,7 @@ pub fn enrich_oauth_models(provider: &str, models: &mut [ProviderModelInfo]) {
 
 /// Server-sourced rows for catalogs that return bare model ids (Cursor /
 /// Devin protobuf): capability/context come from the documented fallback
-/// table, price stays unknown.
+/// table, price is included-in-plan (OAuth subscription).
 pub fn oauth_model_rows(
     provider: &str,
     ids: &[String],
@@ -1945,6 +2166,7 @@ pub fn oauth_model_rows(
             }
         })
         .collect();
+    apply_pricing_all(provider, &mut rows);
     rows.sort_by(|a, b| {
         b.is_default
             .cmp(&a.is_default)
@@ -2213,14 +2435,10 @@ pub async fn list_models(
     let spec = provider_spec(provider).ok_or_else(|| NativeAgentError::Agent {
         msg: format!("Unsupported provider '{provider}'"),
     })?;
-    if provider == "webllm" {
-        return Ok(webllm_models(runtime));
-    }
-    if provider == "deepseek-web" {
-        return Ok(deepseek_web_models());
-    }
-    if crate::web_cookie_exec::is_executor_ready(provider) {
-        return Ok(web_cookie_models(provider));
+    if provider == "webllm" || provider == "deepseek-web"
+        || crate::web_cookie_exec::is_executor_ready(provider)
+    {
+        return Ok(fallback_models(provider, runtime));
     }
     if spec.models_require_auth && api_key.filter(|key| !key.trim().is_empty()).is_none() {
         return Err(NativeAgentError::Auth {
@@ -2427,9 +2645,19 @@ pub async fn list_models_cached(
 
 /// Predefined model rows for when no server catalog is reachable (or the
 /// provider has none): the provider's documented default model, labelled
-/// `fallback`, with unknown price/capabilities rather than invented ones.
+/// `fallback`; pricing is then applied (included-in-plan / list / free),
+/// capabilities stay unknown rather than invented.
 /// WebLLM and the web-cookie executors already ship predefined lists.
 pub fn fallback_models(provider: &str, runtime: &AgentRuntimeConfig) -> Vec<ProviderModelInfo> {
+    let mut models = fallback_models_unpriced(provider, runtime);
+    apply_pricing_all(provider, &mut models);
+    models
+}
+
+fn fallback_models_unpriced(
+    provider: &str,
+    runtime: &AgentRuntimeConfig,
+) -> Vec<ProviderModelInfo> {
     if provider == "webllm" {
         return webllm_models(runtime);
     }
@@ -2803,7 +3031,10 @@ mod tests {
         assert_eq!(models[0].max_output_tokens, Some(64_000));
         assert_eq!(models[0].vision, Some(true));
         assert_eq!(models[0].reasoning, Some(true));
-        assert_eq!(models[0].input_price_per_million_usd, None);
+        // No server pricing: labelled public list price fills in.
+        assert_eq!(models[0].input_price_per_million_usd, Some(2.0));
+        assert_eq!(models[0].output_price_per_million_usd, Some(10.0));
+        assert!(models[0].price_source.as_deref().unwrap().starts_with("list:Anthropic"));
 
         // Gemini shape: models/ prefix + inputTokenLimit, no pricing/caps.
         let gemini = serde_json::json!({"models": [{
@@ -2849,9 +3080,10 @@ mod tests {
                 .find(|m| m.id == default)
                 .expect("default model in fallback list");
             assert_eq!(default_row.reasoning, Some(true), "{provider} default reasoning");
-            assert!(fallback
-                .iter()
-                .all(|m| m.input_price_per_million_usd.is_none() && m.is_free.is_none()));
+            // OAuth = subscription: no per-token price, labelled included.
+            assert!(fallback.iter().all(|m| m.input_price_per_million_usd.is_none()
+                && m.is_free.is_none()
+                && m.price_source.as_deref() == Some("subscription")));
         }
         // Antigravity/Codex defaults specifically (the reported bug).
         assert_eq!(default_model("antigravity"), Some("gemini-3.7-flash"));
@@ -2898,16 +3130,62 @@ mod tests {
     }
 
     #[test]
-    fn fallback_models_are_labelled_and_price_unknown() {
+    fn fallback_models_are_labelled_and_list_priced() {
         let runtime = AgentRuntimeConfig::default();
         let models = fallback_models("anthropic", &runtime);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].metadata_source, "fallback");
-        assert_eq!(models[0].input_price_per_million_usd, None);
+        assert_eq!(models[0].input_price_per_million_usd, Some(2.0));
+        assert!(models[0].price_source.as_deref().unwrap().starts_with("list:"));
         assert_eq!(models[0].is_free, None);
         // No default model and no catalog: honestly empty, not invented.
         assert!(fallback_models("pollinations", &runtime).is_empty());
         assert!(fallback_models("nope", &runtime).is_empty());
+    }
+
+    #[test]
+    fn pricing_free_subscription_server_list_and_unknown() {
+        let runtime = AgentRuntimeConfig::default();
+        // Server price wins over list price for the same model.
+        let root = serde_json::json!({"data": [{
+            "id": "claude-sonnet-5-5",
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"}
+        }]});
+        let models = parse_model_catalog("anthropic", &root, &runtime);
+        assert_eq!(models[0].input_price_per_million_usd, Some(1.0));
+        assert_eq!(models[0].price_source.as_deref(), Some("server"));
+        // Extra catalog shapes: cost{input,output} per-1M.
+        let root = serde_json::json!({"data": [{
+            "id": "vendor/x", "cost": {"input": 0.5, "output": 1.5}
+        }]});
+        let models = parse_model_catalog("openrouter", &root, &runtime);
+        assert_eq!(models[0].input_price_per_million_usd, Some(0.5));
+        assert_eq!(models[0].output_price_per_million_usd, Some(1.5));
+        // List price via vendor prefix + dotted version.
+        let (i, o, s) = resolve_pricing("openrouter", "anthropic/claude-sonnet-5.5", None);
+        assert_eq!((i, o), (Some(2.0), Some(10.0)));
+        assert!(s.unwrap().starts_with("list:Anthropic 2026-"));
+        // Dated snapshot maps to the base list price.
+        assert_eq!(list_price("claude-haiku-4-5-20251001").map(|p| p.0), Some(1.0));
+        // Subscription / web-cookie / local: included, not unknown.
+        for (provider, source) in [
+            ("codex", "subscription"),
+            ("cursor", "subscription"),
+            ("gemini-cli", "subscription"),
+            ("claude-web", "web_cookie"),
+            ("deepseek-web", "web_cookie"),
+            ("webllm", "local"),
+        ] {
+            let (i, o, s) = resolve_pricing(provider, "whatever-model", None);
+            assert_eq!((i, o), (None, None), "{provider}");
+            assert_eq!(s.as_deref(), Some(source), "{provider}");
+        }
+        // Verified free route prices at $0.
+        let (i, o, _) = resolve_pricing("openrouter", "vendor/x:free", None);
+        assert_eq!((i, o), (Some(0.0), Some(0.0)));
+        // Truly unknown stays unknown.
+        let (i, o, s) = resolve_pricing("custom", "some-private-model", None);
+        assert_eq!((i, o, s), (None, None, None));
     }
 
     #[test]

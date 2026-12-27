@@ -25,6 +25,11 @@ const AnalysisGraphs = (() => {
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n) => !isFinite(n) ? '—' : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : Math.abs(n) >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : Math.round(n).toLocaleString('en-US');
   const money = (n) => '$' + (Math.abs(n) >= 0.01 || n === 0 ? Number(n).toFixed(2) : Number(n).toFixed(4));
+  const costLabel = (r) => r.costUsd == null ? 'cost unknown'
+    : (r.costSource === 'subscription' || r.costSource === 'web_cookie')
+      ? 'included in plan · no per-token price'
+      : r.costSource === 'local' ? 'local · no per-token price'
+      : money(r.costUsd) + (r.costSource ? ' (' + r.costSource + ')' : '');
   const ms = (n) => n == null || !isFinite(n) ? '—' : n >= 1000 ? (n / 1000).toFixed(1) + ' s' : Math.round(n) + ' ms';
   const parse = (r) => { try { return typeof r === 'string' ? JSON.parse(r) : (r || {}); } catch (e) { return {}; } };
   const tokensOf = (r) => (r.inputTokens || 0) + (r.outputTokens || 0);
@@ -286,14 +291,16 @@ const AnalysisGraphs = (() => {
         + ' · in ' + fmt(r.inputTokens) + ' out ' + fmt(r.outputTokens)
         + ' cache ' + fmt((r.cacheReadTokens || 0) + (r.cacheWriteTokens || 0))
         + ' · ' + ms(r.latencyMs)
-        + ' · ' + (r.costUsd == null ? 'cost unknown' : money(r.costUsd) + (r.costSource ? ' (' + r.costSource + ')' : ''))
+        + ' · ' + costLabel(r)
         + (r.prompt ? ' · “' + r.prompt + '”' : '');
       return `<li><button type="button" class="ag-log-row" data-ag-row="${esc(r.provider || '__none__')}"${tip(detail)}>
         <span class="ag-log-main"><span class="ag-log-model">${esc(r.model || '(no model)')}</span>
         <span class="ag-log-sub">${esc(when(r.at))} · ${esc(who)}${route ? ' · ' + esc(route) : ''}</span></span>
         <span class="ag-log-nums"><span class="ag-status ag-status-${esc(r.status)}">${esc(r.status)}</span>
         <span>${esc(fmt(r.inputTokens))}→${esc(fmt(r.outputTokens))}</span>
-        <span>${esc(r.costUsd == null ? 'cost ?' : money(r.costUsd))}</span>
+        <span>${esc(r.costUsd == null ? 'cost ?'
+          : (r.costSource === 'subscription' || r.costSource === 'web_cookie' || r.costSource === 'local')
+            ? 'included' : money(r.costUsd))}</span>
         <span>${esc(ms(r.latencyMs))}</span></span>
       </button></li>`;
     }).join('')}</ul>`;

@@ -52,18 +52,32 @@ const Routing = (() => {
   const fmtCtx = (n) => !n ? null : n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M ctx'
     : Math.round(n / 1000) + 'k ctx';
   const fmtPrice = (n) => n === 0 ? '$0' : n < 0.01 ? '$' + n.toFixed(4) : n < 1 ? '$' + n.toFixed(3) : '$' + n.toFixed(2);
-  /** Price text with provenance; unknown stays unknown, never "free". */
-  function priceLabel(m) {
+  const includedLabel = (src) => src === 'local'
+    ? 'Local · no per-token price'
+    : 'Included in plan · no per-token price';
+  const includedSource = (m, provider) => {
+    const src = m.priceSource || null;
+    if (src === 'subscription' || src === 'web_cookie' || src === 'local') return src;
+    if (provider === 'webllm') return 'local';
+    if (provider && WEB_IDS.has(provider)) return 'web_cookie';
+    if (provider && OAUTH_LABELS[provider]) return 'subscription';
+    return null;
+  };
+  /** Price text with provenance; unknown only when truly unknown. */
+  function priceLabel(m, provider) {
+    m = m || {};
     const src = m.priceSource || null;
     const hasIn = typeof m.inputPricePerMillionUsd === 'number';
     const hasOut = typeof m.outputPricePerMillionUsd === 'number';
     if (hasIn && hasOut) {
       if (m.inputPricePerMillionUsd === 0 && m.outputPricePerMillionUsd === 0)
-        return 'Free · price: ' + (src || 'server');
+        return 'Free · $0 · price: ' + (src || 'server');
       return fmtPrice(m.inputPricePerMillionUsd) + ' in / ' + fmtPrice(m.outputPricePerMillionUsd)
         + ' out per 1M · price: ' + (src || 'server');
     }
-    if (m.isFree === true) return 'Free · price: ' + (src || 'catalog');
+    if (m.isFree === true) return 'Free · $0 · price: ' + (src || 'catalog');
+    const included = includedSource(m, provider);
+    if (included) return includedLabel(included);
     if (hasIn || hasOut) return 'Partial price · price: ' + (src || 'unknown');
     return 'Price unknown';
   }
@@ -121,7 +135,7 @@ const Routing = (() => {
   /** Why a candidate sits where it does, from observed facts only. */
   function candidateWhy(c, algorithm) {
     const bits = [];
-    bits.push(priceLabel(c));
+    bits.push(priceLabel(c, c.provider));
     if (typeof c.avgLatencyMs === 'number') bits.push('avg ' + (c.avgLatencyMs >= 10000
       ? (c.avgLatencyMs / 1000).toFixed(1) + 's' : Math.round(c.avgLatencyMs) + 'ms'));
     else bits.push('latency unmeasured');
@@ -130,7 +144,8 @@ const Routing = (() => {
     else bits.push('no history yet');
     if (c.coolingDown) bits.push('cooling down' + (c.cooldownUntil
       ? ' until ' + new Date(c.cooldownUntil * 1000).toLocaleTimeString() : ''));
-    if (algorithm === 'cheapest' && !(typeof c.inputPricePerMillionUsd === 'number'))
+    if (algorithm === 'cheapest' && !(typeof c.inputPricePerMillionUsd === 'number')
+        && !includedSource(c, c.provider))
       bits.push('unknown price sorts after known prices');
     return bits.join(' · ');
   }
@@ -500,7 +515,7 @@ const Routing = (() => {
         sub: models.length ? models.length + ' model(s) listed' : 'Catalog not loaded yet',
         checked: !state.model },
         ...models.map((m) => ({ value: m.id, label: m.id,
-          sub: capChips(state.provider, m).join(' · ') + ' · ' + priceLabel(m),
+          sub: capChips(state.provider, m).join(' · ') + ' · ' + priceLabel(m, state.provider),
           checked: m.id === state.model }))];
       choiceSheet(modelBtn, 'Member model', options, (value) => {
         state.model = value; syncLabels(); hooks.onChange && hooks.onChange();
@@ -905,7 +920,7 @@ const Routing = (() => {
           accountLabel: opts.accountLabel || '', model: m.id };
         const sub = [opts.showProvider ? providerLabel(entry.provider) : '',
           accountId ? (opts.accountLabel || accountId) : 'Any account',
-          capChips(entry.provider, m).join(' · '), priceLabel(m)].filter(Boolean).join(' · ');
+          capChips(entry.provider, m).join(' · '), priceLabel(m, entry.provider)].filter(Boolean).join(' · ');
         const main = menuItem({ label: m.id, sub, checked: selected, role: 'option',
           attrs: { 'data-provider': entry.provider, 'data-model': m.id,
             'data-account': accountId || '' },

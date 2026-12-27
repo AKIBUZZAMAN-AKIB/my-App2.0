@@ -36,6 +36,13 @@ describe('auto-routing UI module', () => {
     expect(api.priceLabel({})).toBe('Price unknown');
     expect(api.priceLabel({ isFree: true, priceSource: 'fallback' })).toContain('fallback');
     expect(api.priceLabel({ inputPricePerMillionUsd: 1 })).toContain('Partial price');
+    expect(api.priceLabel({ priceSource: 'subscription' })).toContain('Included in plan');
+    expect(api.priceLabel({ priceSource: 'web_cookie' })).toContain('no per-token price');
+    expect(api.priceLabel({}, 'codex')).toContain('Included in plan');
+    expect(api.priceLabel({}, 'claude-web')).toContain('Included in plan');
+    expect(api.priceLabel({}, 'webllm')).toContain('Local');
+    expect(api.priceLabel({ inputPricePerMillionUsd: 2, outputPricePerMillionUsd: 10,
+      priceSource: 'list:Anthropic 2026-12-27' })).toContain('list:Anthropic');
   });
 
   it('capability chips and format families are honest tri-state', () => {

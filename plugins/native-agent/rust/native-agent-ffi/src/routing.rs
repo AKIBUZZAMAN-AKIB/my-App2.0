@@ -472,8 +472,12 @@ pub fn pin_provider_string(target: &RouteTarget) -> String {
 // ── Cost ────────────────────────────────────────────────────────────────────
 
 /// Blended price for ordering: input-heavy agent traffic, 3:1 in:out.
-/// `None` unless both sides are server-reported.
+/// Included-in-plan / local routes have no per-token charge, so they
+/// order as zero; `None` only when the price is truly unknown.
 pub fn blended_price(info: &ProviderModelInfo) -> Option<f64> {
+    if crate::provider_catalog::is_included_plan_source(info.price_source.as_deref()) {
+        return Some(0.0);
+    }
     match (
         info.input_price_per_million_usd,
         info.output_price_per_million_usd,
@@ -483,17 +487,24 @@ pub fn blended_price(info: &ProviderModelInfo) -> Option<f64> {
     }
 }
 
-/// Real cost of one request: reported usage x server price. Both prices must
-/// be known; a partial price cannot price a request, so cost stays unknown
-/// and labelled. Cache tokens are priced at the plain input rate (providers
-/// report cache splits inconsistently and catalogs rarely price them), so
-/// this is an upper bound when cache reads are included in input tokens.
+/// Real cost of one request: reported usage x price (server/catalog
+/// first, labelled public list price otherwise). Subscription/OAuth,
+/// web-cookie and local routes are included in plan: known $0 per-token
+/// charge, labelled by source, never "unknown" and never counted as a
+/// free API model. A partial price cannot price a request, so cost stays
+/// unknown and labelled. Cache tokens are priced at the plain input rate
+/// (providers report cache splits inconsistently and catalogs rarely
+/// price them), so this is an upper bound when cache reads are included
+/// in input tokens.
 pub fn compute_cost(
     input_price_per_million_usd: Option<f64>,
     output_price_per_million_usd: Option<f64>,
     price_source: Option<&str>,
     usage: &TokenUsage,
 ) -> (Option<f64>, String) {
+    if crate::provider_catalog::is_included_plan_source(price_source) {
+        return (Some(0.0), price_source.unwrap().to_string());
+    }
     match (input_price_per_million_usd, output_price_per_million_usd) {
         (Some(input), Some(output)) => {
             let cost = usage.input_tokens as f64 * input / 1_000_000.0
@@ -1449,6 +1460,16 @@ mod tests {
         assert_eq!(source, "unknown");
         let (cost, _) = compute_cost(None, None, None, &usage);
         assert_eq!(cost, None);
+        // List price labels through; subscription is known $0 included.
+        let (cost, source) =
+            compute_cost(Some(2.0), Some(10.0), Some("list:Anthropic 2026-12-27"), &usage);
+        assert_eq!(cost, Some(7.0));
+        assert!(source.starts_with("list:"));
+        for source in ["subscription", "web_cookie", "local"] {
+            let (cost, label) = compute_cost(None, None, Some(source), &usage);
+            assert_eq!(cost, Some(0.0));
+            assert_eq!(label, source);
+        }
     }
 
     #[test]

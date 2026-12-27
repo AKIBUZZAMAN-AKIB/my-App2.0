@@ -77,8 +77,9 @@ struct ProviderRoute {
     identity: crate::auth::AccountIdentity,
     base_url: Option<String>,
     streaming_supported: bool,
-    /// Server-reported USD per 1M tokens, when the dynamic catalog knew it.
-    /// Drives the ledger's real cost; `None` stays unknown, never guessed.
+    /// USD per 1M tokens (server/catalog, else labelled list price);
+    /// subscription/web-cookie/local carry a source with no per-token
+    /// price. Drives the ledger's real cost.
     input_price_per_million_usd: Option<f64>,
     output_price_per_million_usd: Option<f64>,
     price_source: Option<String>,
@@ -2024,8 +2025,23 @@ async fn run_agent_turn_inner(
                         route_group: route_plan.group_id.clone(),
                         group_name: route_plan.group_name.clone(),
                         route_algorithm: route_plan.algorithm.clone(),
-                        cost_usd: None,
-                        cost_source: Some("unknown".into()),
+                        cost_usd: failed_route.and_then(|r| {
+                            crate::routing::compute_cost(
+                                r.input_price_per_million_usd,
+                                r.output_price_per_million_usd,
+                                r.price_source.as_deref(),
+                                &crate::types::TokenUsage {
+                                    input_tokens: limits.prompt_tokens.unwrap_or(0).min(u32::MAX as u64) as u32,
+                                    ..Default::default()
+                                },
+                            )
+                            .0
+                        }),
+                        cost_source: Some(
+                            failed_route
+                                .and_then(|r| r.price_source.clone())
+                                .unwrap_or_else(|| "unknown".into()),
+                        ),
                     },
                 );
                 ledger_prompt_logged = true;
@@ -5180,6 +5196,8 @@ fn build_route_candidate_pinned(
             .find(|a| a.id == id)
             .map(|a| a.label)
     });
+    let (input_price, output_price, price_source) =
+        provider_catalog::resolve_pricing(provider, model, info);
     Ok(ProviderRoute {
         provider: provider.to_string(),
         model: model.to_string(),
@@ -5190,9 +5208,9 @@ fn build_route_candidate_pinned(
         identity,
         base_url,
         streaming_supported: provider_catalog::model_streaming_supported(provider, model, runtime),
-        input_price_per_million_usd: info.and_then(|i| i.input_price_per_million_usd),
-        output_price_per_million_usd: info.and_then(|i| i.output_price_per_million_usd),
-        price_source: info.and_then(|i| i.price_source.clone()),
+        input_price_per_million_usd: input_price,
+        output_price_per_million_usd: output_price,
+        price_source,
         pinned_account: account_pin.is_some(),
         metadata,
     })
