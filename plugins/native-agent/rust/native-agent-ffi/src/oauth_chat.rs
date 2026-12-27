@@ -235,10 +235,17 @@ const GROK_MODELS: &[FallbackModel] = &[
 /// Grok CLI (grok-shell) release reported to the CLI chat proxy. The proxy
 /// rejects clients below its floor, so this tracks a current CLI release.
 pub const GROK_SHELL_VERSION: &str = "1.0.41";
+/// Kimi Code plan model ids on the coding endpoint.
 const KIMI_MODELS: &[FallbackModel] = &[
-    fm("kimi-k2.7-code", "Kimi K2.7 Code", 256_000, true, true),
+    fm("kimi-for-coding", "Kimi for Coding", 256_000, true, true),
+    fm(
+        "kimi-for-coding-highspeed",
+        "Kimi for Coding Highspeed",
+        256_000,
+        true,
+        true,
+    ),
     fm("kimi-k3", "Kimi K3", 256_000, true, true),
-    fm("kimi-k2.6", "Kimi K2.6", 256_000, true, true),
 ];
 const MUSE_MODELS: &[FallbackModel] = &[
     fm("muse-spark-1.3", "Muse Spark 1.3", 1_048_576, true, true),
@@ -602,11 +609,14 @@ pub fn headers_for(
             push("user-agent", "MyApp/1.0.0".into());
         }
         "kimi-coding" => {
-            push("x-msh-platform", "MyApp".into());
+            // Kimi Code CLI fingerprint: the coding endpoint gates on the
+            // CLI platform identity, not a generic app name.
+            push("user-agent", "kimi-code-cli/1.0.0".into());
+            push("x-msh-platform", "kimi_code_cli".into());
             push("x-msh-version", "1.0.0".into());
-            push("x-msh-device-name", "MyApp".into());
-            push("x-msh-device-model", "MyApp".into());
-            push("x-msh-os-version", "1".into());
+            push("x-msh-device-name", "kimi-code-cli".into());
+            push("x-msh-device-model", "android".into());
+            push("x-msh-os-version", "android".into());
             push("x-msh-device-id", device_id(identity, token));
         }
         "muse-code" => {
@@ -4174,6 +4184,28 @@ mod tests {
             .collect();
         assert!(ids.contains(&"kimi-k2.7"), "{ids:?}");
         assert!(ids.contains(&"hunyuan-chat"), "{ids:?}");
+    }
+
+    #[test]
+    fn kimi_code_fingerprint_and_models() {
+        let headers = headers_for("kimi-coding", "tok", None, &HashMap::new(), None);
+        let get = |k: &str| {
+            headers
+                .iter()
+                .find(|(name, _)| name == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("x-msh-platform"), Some("kimi_code_cli"));
+        assert!(get("user-agent").unwrap().starts_with("kimi-code-cli/"));
+        assert!(get("x-msh-device-id").is_some_and(|v| !v.is_empty()));
+        let ids: Vec<&str> = fallback_models("kimi-coding")
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["kimi-for-coding", "kimi-for-coding-highspeed", "kimi-k3"]
+        );
     }
 
     #[test]

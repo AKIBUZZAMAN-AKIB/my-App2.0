@@ -566,7 +566,7 @@ const PROVIDERS: &[ProviderSpec] = &[
         models_require_auth: true,
         models_path: Some("models"),
         tools_supported_by_api: Some(true),
-        default_model: Some("kimi-k2.7-code"),
+        default_model: Some("kimi-for-coding"),
     },
     ProviderSpec {
         id: "muse-code",
