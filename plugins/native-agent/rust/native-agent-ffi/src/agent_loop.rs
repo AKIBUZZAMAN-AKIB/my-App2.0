@@ -5101,6 +5101,9 @@ fn build_route_candidate_pinned(
 ) -> Result<ProviderRoute, String> {
     provider_catalog::provider_spec(provider)
         .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
+    if let Some(reason) = crate::oauth_chat::unsupported_reason(provider) {
+        return Err(reason.to_string());
+    }
     if provider == "webllm" && ctx.is_background {
         return Err("WebLLM needs a foreground WebView/WebGPU session and is not available to background jobs".into());
     }

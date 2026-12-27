@@ -27,9 +27,11 @@ const Routing = (() => {
     'opencode_zen', 'kilo', 'pollinations', 'custom', 'webllm', 'deepseek-web', 'claude-web',
     'kimi-web', 'huggingchat', 'perplexity-web', 'venice-web', 'notion-web', 'gemini-web',
     'blackbox-web', 't3-web', 'gemini-cli', 'antigravity', 'agy', 'amazon-q', 'kiro',
-    'claude-code', 'cline', 'clinepass', 'codebuddy-cn', 'codex', 'cursor', 'devin-cli',
+    'claude-code', 'cline', 'clinepass', 'codebuddy-cn', 'codex', 'cursor',
     'devin-desktop', 'github-copilot', 'ghe-copilot', 'grok-build', 'kimi-coding',
-    'muse-code', 'openference', 'qoder', 'xai-oauth', 'zed-hosted'];
+    'muse-code', 'openference', 'xai-oauth', 'zed-hosted'];
+  // Devin CLI (local binary) and Qoder (desktop WASM signing) are
+  // unsupported on mobile and are never routing candidates.
   const OAUTH_LABELS = { 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', agy: 'Antigravity CLI',
     'amazon-q': 'Amazon Q', kiro: 'Kiro AI', 'claude-code': 'Claude Code', cline: 'Cline',
     clinepass: 'ClinePass', 'codebuddy-cn': 'CodeBuddy CN', codex: 'OpenAI Codex', cursor: 'Cursor',

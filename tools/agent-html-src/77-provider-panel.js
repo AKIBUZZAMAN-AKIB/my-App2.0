@@ -41,7 +41,8 @@ const ProviderPanel = (() => {
       brand: 'DeepSeek', kind: 'api', picker: true, alias: true });
     for (const p of (window.__oauthProviders?.LIST || []))
       out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name),
-        kind: 'oauth', ref: p, note: p.note, picker: true });
+        kind: 'oauth', ref: p, note: p.note, unsupported: p.unsupported || null,
+        picker: !p.unsupported });
     for (const p of (window.__webCookieProviders?.LIST || []))
       out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name),
         kind: 'cookie', ref: p, note: p.note, picker: true });
@@ -147,9 +148,9 @@ const ProviderPanel = (() => {
       const inUse = !e.alias && (raw === e.id
         || (raw.startsWith('pin:') && raw.slice(4).split(/[@/]/)[0] === e.id));
       const model = raw === e.id && e.id !== 'auto' ? settings.get('model') : '';
-      const statusText = e.alias
+      const statusText = e.unsupported || (e.alias
         ? (isConn ? 'Custom provider saved' : 'Opens the Custom provider form')
-        : settings.statusLabel(e.id);
+        : settings.statusLabel(e.id));
       return h('li', { class: 'provider-row provider-panel-row', 'data-id': e.id,
         'data-provider-id': e.id, 'data-method': e.method, 'data-brand': e.brand },
         sortable
@@ -168,8 +169,9 @@ const ProviderPanel = (() => {
               inUse ? h('span', { class: 'chip' }, 'In use') : null),
             h('span', { class: 'provider-sub truncate provider-panel-status' },
               h('span', { class: 'status-dot', 'data-status': isConn ? 'connected' : 'off' },
-                isConn ? 'Connected' : 'Not connected'),
-              ' · ' + statusText + (model ? ' · ' + model : '') + ' · in model picker')),
+                e.unsupported ? 'Unsupported' : isConn ? 'Connected' : 'Not connected'),
+              ' · ' + statusText + (model ? ' · ' + model : '')
+              + (e.unsupported ? '' : ' · in model picker'))),
           icon('chevron-right', 'chevron-end')));
     }
     function renderList() {
@@ -317,6 +319,13 @@ const ProviderPanel = (() => {
     accountsEl = (typeof MultiAccounts !== 'undefined')
       ? MultiAccounts.render(id, onAddAccount) : null;
 
+    if (entry.unsupported) {
+      connectBox.append(h('p', { class: 'field-hint', role: 'status' }, entry.unsupported),
+        h('p', { class: 'field-hint' },
+          'It is not offered for chat or routing on this phone.'));
+      insertAfterHead(connectBox);
+      return el;
+    }
     if (entry.kind === 'oauth') {
       const isConn = () => settings.status(id) === 'connected';
       const nameIn = h('input', { class: 'input provider-account-name', type: 'text',

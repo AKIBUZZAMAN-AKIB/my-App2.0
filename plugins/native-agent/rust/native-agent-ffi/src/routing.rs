@@ -298,6 +298,9 @@ pub fn validate_group(group: &RoutingGroup) -> Result<(), String> {
         }
     }
     for member in &group.members {
+        if let Some(reason) = crate::oauth_chat::unsupported_reason(&member.provider) {
+            return Err(format!("{}: {reason}", member.provider));
+        }
         if provider_catalog::provider_spec(&member.provider).is_none() {
             return Err(format!(
                 "unsupported member provider '{}' (routing members must be chat-routable providers)",
@@ -844,6 +847,10 @@ pub async fn resolve_candidates(
     let mut catalogs: HashMap<String, Vec<ProviderModelInfo>> = HashMap::new();
     for (member_index, member) in members.iter().enumerate() {
         let provider = member.provider.as_str();
+        if let Some(reason) = crate::oauth_chat::unsupported_reason(provider) {
+            note(format!("{provider}: {reason}"));
+            continue;
+        }
         let accounts: Vec<Option<AccountSnapshot>> = match &member.account_id {
             Some(account_id) => {
                 match auth::accounts_snapshot(auth_profiles_path, provider)

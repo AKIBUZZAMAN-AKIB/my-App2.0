@@ -503,8 +503,8 @@ const PROVIDERS: &[ProviderSpec] = &[
         chat_requires_auth: true,
         models_require_auth: true,
         models_path: None,
-        tools_supported_by_api: Some(true),
-        default_model: Some("swe-1-6-fast"),
+        tools_supported_by_api: Some(false),
+        default_model: None,
     },
     ProviderSpec {
         id: "devin-desktop",
@@ -601,8 +601,8 @@ const PROVIDERS: &[ProviderSpec] = &[
         chat_requires_auth: true,
         models_require_auth: true,
         models_path: None,
-        tools_supported_by_api: Some(true),
-        default_model: Some("qmodel_latest"),
+        tools_supported_by_api: Some(false),
+        default_model: None,
     },
     ProviderSpec {
         id: "xai-oauth",
@@ -723,7 +723,7 @@ pub fn protocol_supported_for_provider(provider: &str, protocol: ProviderProtoco
                 | ProviderProtocol::AnthropicMessages
         ),
         "amazon-q" | "kiro" | "cline" | "clinepass" | "codebuddy-cn" | "cursor"
-        | "devin-cli" | "devin-desktop" | "kimi-coding" | "qoder" | "zed-hosted" => {
+        | "devin-desktop" | "kimi-coding" | "zed-hosted" => {
             protocol == ProviderProtocol::OpenAiChatCompletions
         }
         _ => false,
@@ -2491,6 +2491,11 @@ pub async fn list_models(
     let spec = provider_spec(provider).ok_or_else(|| NativeAgentError::Agent {
         msg: format!("Unsupported provider '{provider}'"),
     })?;
+    if let Some(reason) = crate::oauth_chat::unsupported_reason(provider) {
+        return Err(NativeAgentError::Agent {
+            msg: reason.to_string(),
+        });
+    }
     if provider == "webllm" || provider == "deepseek-web"
         || crate::web_cookie_exec::is_executor_ready(provider)
     {
@@ -3112,10 +3117,11 @@ mod tests {
             let spec = provider_spec(provider)
                 .unwrap_or_else(|| panic!("{provider} has no provider spec"));
             assert!(provider_ids().contains(provider), "{provider} not in provider_ids");
-            // Zed has no fabricated default/fallback (live catalog only).
-            if *provider == "zed-hosted" {
-                assert_eq!(spec.default_model, None);
-                assert!(fallback_models(provider, &runtime).is_empty());
+            // Zed: live catalog only. Devin CLI/Qoder: unsupported on
+            // mobile. None of them gets a fabricated default/fallback.
+            if matches!(*provider, "zed-hosted" | "devin-cli" | "qoder") {
+                assert_eq!(spec.default_model, None, "{provider}");
+                assert!(fallback_models(provider, &runtime).is_empty(), "{provider}");
                 continue;
             }
             let default = spec.default_model.expect("oauth default model");

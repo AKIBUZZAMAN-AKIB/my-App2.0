@@ -95,12 +95,12 @@ pub const OAUTH_PROVIDERS: &[OAuthProvider] = &[
       "OpenAI OAuth PKCE; needs your own client id. ChatGPT subscription routing is not a public API."),
     p("cursor", "Cursor", AuthorizationCodePkce, ReadyUserClient, None, None, None, "",
       "No public OAuth client registration for third-party apps."),
-    p("devin-cli", "Devin CLI", AuthorizationCodePkce, ReadyUserClient,
+    p("devin-cli", "Devin CLI", AuthorizationCodePkce, NotSupported,
       Some("https://app.devin.ai/auth/cli/continue"), Some("https://api.devin.ai/auth/cli/token"), None, "",
-      "Browser PKCE sign-in with no client id, same as OmniRoute."),
+      "Unsupported on mobile: Devin CLI needs the local Devin binary on a computer."),
     p("devin-desktop", "Devin Desktop", AuthorizationCodePkce, ReadyUserClient,
       Some("https://app.devin.ai/auth/cli/continue"), Some("https://api.devin.ai/auth/cli/token"), None, "",
-      "Browser PKCE sign-in with no client id, same as OmniRoute."),
+      "Browser PKCE sign-in with no client id, same as OmniRoute. Chat schema unverified on a real account."),
     p("github-copilot", "GitHub Copilot", DeviceCode, ReadyDeviceUserClient,
       None, Some("https://github.com/login/oauth/access_token"),
       Some("https://github.com/login/device/code"), "read:user",
@@ -128,10 +128,10 @@ pub const OAUTH_PROVIDERS: &[OAuthProvider] = &[
       Some("https://openference.com/oauth/device"),
       "openid profile email model:invoke offline_access",
       "Device flow with the public omniroute client id from Openference docs."),
-    p("qoder", "Qoder", DeviceCode, ReadyDeviceUserClient,
+    p("qoder", "Qoder", DeviceCode, NotSupported,
       Some("https://qoder.com/device/selectAccounts"),
       Some("https://openapi.qoder.sh/api/v1/deviceToken/poll"), None, "",
-      "Desktop PKCE device flow with its public client id; no user client id."),
+      "Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow)."),
     p("xai-oauth", "xAI (Grok)", AuthorizationCodePkce, ReadyUserClient,
       Some("https://auth.x.ai/oauth2/authorize"),
       Some("https://auth.x.ai/oauth2/token"), None, "openid profile offline_access",
@@ -255,7 +255,12 @@ mod tests {
             assert!(!p.note.is_empty(), "{}", p.id);
             // Every provider has a sign-in path; endpoints are editable in UI
             // where the vendor does not publish them.
-            assert_eq!(p.status == NotSupported, false, "{}", p.id);
+            assert_eq!(
+                p.status == NotSupported,
+                matches!(p.id, "devin-cli" | "qoder"),
+                "{}",
+                p.id
+            );
         }
     }
 

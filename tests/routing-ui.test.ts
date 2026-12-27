@@ -101,8 +101,8 @@ describe('auto-routing UI module', () => {
     // Every OAuth provider is a routable group member with a real label.
     const api = load();
     for (const id of ['gemini-cli','antigravity','agy','amazon-q','kiro','claude-code','cline',
-      'clinepass','codebuddy-cn','codex','cursor','devin-cli','devin-desktop','github-copilot',
-      'ghe-copilot','grok-build','kimi-coding','muse-code','openference','qoder','xai-oauth','zed-hosted'])
+      'clinepass','codebuddy-cn','codex','cursor','devin-desktop','github-copilot',
+      'ghe-copilot','grok-build','kimi-coding','muse-code','openference','xai-oauth','zed-hosted'])
       expect(api.ROUTABLE).toContain(id);
     expect(src).not.toContain('OAuth-only ids have no chat route yet');
     expect(html).toContain("id: 'antigravity'");

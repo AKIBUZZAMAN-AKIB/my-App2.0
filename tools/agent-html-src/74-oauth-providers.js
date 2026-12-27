@@ -19,18 +19,22 @@ const OAuthProviders = (() => {
     ['codebuddy-cn','CodeBuddy CN','codebuddy','https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI','https://copilot.tencent.com/v2/plugin/auth/token','','','','Sign in with your CodeBuddy account, same CLI device flow as OmniRoute. Nothing to fill in.'],
     ['codex','OpenAI Codex','pkce','https://auth.openai.com/oauth/authorize','https://auth.openai.com/oauth/token','openid profile email offline_access','app_EMoamEEZ73f0CkXaXp7hrann','http://localhost:1455/auth/callback','Sign in with your ChatGPT account.'],
     ['cursor','Cursor','cursor','https://cursor.com/loginDeepControl','https://api2.cursor.sh/auth/poll','','','','Sign in with your Cursor account.'],
-    ['devin-cli','Devin CLI','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Nothing to fill in.'],
-    ['devin-desktop','Devin Desktop','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Nothing to fill in.'],
+    ['devin-cli','Devin CLI','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Unsupported on mobile: Devin CLI needs the local Devin binary on a computer.'],
+    ['devin-desktop','Devin Desktop','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Chat is unverified on a real account.'],
     ['github-copilot','GitHub Copilot','device','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','Iv1.b507a08c87ecfe98','','Sign in with GitHub. Copilot plan required.'],
     ['ghe-copilot','GitHub Enterprise Copilot','ghe','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','Iv1.b507a08c87ecfe98','','Only your company GitHub host is needed, same as OmniRoute. No client id to fill in.'],
     ['grok-build','Grok Build','device','https://auth.x.ai/oauth2/device/code','https://auth.x.ai/oauth2/token','openid profile email offline_access grok-cli:access api:access','b1a00492-073a-47ea-816f-4c329264a828','','Sign in with your xAI account.'],
     ['kimi-coding','Kimi Code','device','https://auth.kimi.com/api/oauth/device_authorization','https://auth.kimi.com/api/oauth/token','','17e5f671-d194-4dfb-9706-5516cb48c098','','Sign in with your Kimi account.'],
     ['muse-code','Muse Code','device','https://auth.meta.com/oidc/device/authorization/','https://auth.meta.com/oidc/device/token/','','1031625952748946','','Sign in with your Meta account.'],
     ['openference','Openference','device','https://openference.com/oauth/device','https://openference.com/oauth/token','openid profile email model:invoke offline_access','omniroute','','Sign in with your Openference account. Nothing to fill in.'],
-    ['qoder','Qoder','qoder','https://qoder.com/device/selectAccounts','https://openapi.qoder.sh/api/v1/deviceToken/poll','','e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb','','Sign in with your Qoder account. Nothing to fill in.'],
+    ['qoder','Qoder','qoder','https://qoder.com/device/selectAccounts','https://openapi.qoder.sh/api/v1/deviceToken/poll','','e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb','','Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow).'],
     ['xai-oauth','xAI (Grok)','pkce','https://auth.x.ai/oauth2/authorize','https://auth.x.ai/oauth2/token','openid profile email offline_access grok-cli:access api:access','b1a00492-073a-47ea-816f-4c329264a828','http://127.0.0.1:56121/callback','Sign in with your xAI account.'],
     ['zed-hosted','Zed Hosted Models','zedhosted','https://zed.dev/native_app_signin','https://cloud.zed.dev','','','','Sign in with your Zed account, same native-app sign-in as OmniRoute. Nothing to fill in.'],
-  ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,oneTap:true}));
+  ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,
+    // Honest mobile limits: listed with the plain reason, never chat-ready.
+    unsupported:id==='devin-cli'?'Unsupported on mobile: Devin CLI needs the local Devin binary on a computer.'
+      :id==='qoder'?'Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow).':null,
+    oneTap:id!=='devin-cli'&&id!=='qoder'}));
   // Installed-app client secret published in Google's own open-source
   // gemini-cli; Google treats desktop client secrets as non-confidential.
   const PUBLIC_SECRETS={'gemini-cli':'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','antigravity':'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','agy':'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'};
@@ -415,6 +419,9 @@ const OAuthProviders = (() => {
     if(!opts.add)start.click();
   }
   function connect(p,opts){
+    if(p.unsupported){openDialog({title:p.name,description:p.unsupported,size:'sm',
+      body:h('p',{class:'field-hint'},'It is not offered for chat or routing on this phone.'),
+      footer:[]});return;}
     if(p.kind==='device')connectDevice(p,opts);
     else if(p.kind==='aws')connectAws(p,opts);
     else if(p.kind==='cursor')connectCursor(p,opts);

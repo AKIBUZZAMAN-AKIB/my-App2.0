@@ -8156,15 +8156,15 @@ const AGENT_PROVIDERS = [
   { id: 'codebuddy-cn', label: 'CodeBuddy CN', mark: 'CB', needsKey: true, oauth: true },
   { id: 'codex', label: 'OpenAI Codex', mark: 'CX', needsKey: true, oauth: true },
   { id: 'cursor', label: 'Cursor', mark: 'CU', needsKey: true, oauth: true },
-  { id: 'devin-cli', label: 'Devin CLI', mark: 'DV', needsKey: true, oauth: true },
-  { id: 'devin-desktop', label: 'Devin Desktop', mark: 'DV', needsKey: true, oauth: true },
+  { id: 'devin-cli', label: 'Devin CLI', mark: 'DV', needsKey: true, oauth: true, unsupported: 'Unsupported on mobile: Devin CLI needs the local Devin binary on a computer.' },
+  { id: 'devin-desktop', label: 'Devin Desktop (unverified)', mark: 'DV', needsKey: true, oauth: true },
   { id: 'github-copilot', label: 'GitHub Copilot', mark: 'GH', needsKey: true, oauth: true },
   { id: 'ghe-copilot', label: 'GitHub Enterprise Copilot', mark: 'GH', needsKey: true, oauth: true },
   { id: 'grok-build', label: 'Grok Build', mark: 'GB', needsKey: true, oauth: true },
   { id: 'kimi-coding', label: 'Kimi Code', mark: 'KM', needsKey: true, oauth: true },
   { id: 'muse-code', label: 'Muse Code', mark: 'MC', needsKey: true, oauth: true },
   { id: 'openference', label: 'Openference', mark: 'OF', needsKey: true, oauth: true },
-  { id: 'qoder', label: 'Qoder', mark: 'QD', needsKey: true, oauth: true },
+  { id: 'qoder', label: 'Qoder', mark: 'QD', needsKey: true, oauth: true, unsupported: 'Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow).' },
   { id: 'xai-oauth', label: 'xAI (Grok)', mark: 'XA', needsKey: true, oauth: true },
   { id: 'zed-hosted', label: 'Zed Hosted Models', mark: 'ZD', needsKey: true, oauth: true },
   { id: 'deepseek-web', label: 'DeepSeek Web', mark: 'DS', needsKey: true, web: true },
@@ -12654,7 +12654,7 @@ class App {
     const settings = this.settings;
     if (!this.chat.ready) { toast(this.chat.native.message || NATIVE_ONLY, { type: 'error' }); return; }
     openPopover(trigger, (el, close) => {
-      const keyed = settings.orderedProviders().filter((p) => p.needsKey && settings.status(p.id) === 'connected');
+      const keyed = settings.orderedProviders().filter((p) => p.needsKey && !p.unsupported && settings.status(p.id) === 'connected');
       const groups = [agentProvider('auto'), ...keyed];
       const list = h('div', { class: 'model-popover-list scroll-thin', role: 'listbox', 'aria-label': 'Models' });
       const status = h('div', { class: 'menu-label', role: 'status', hidden: true });
@@ -34874,12 +34874,12 @@ const SubagentModelPicker = (() => {
       };
       const children = [];
       if (hit(q, 'default', 'main agent', provLabel(main.provider))) children.push(group('Default', null, null, opt({ label: 'Default', sub: `Same as the main agent \u00b7 ${provLabel(main.provider)}`, checked: !cur, onSelect: () => pick('') }, close)));
-      const ready = all.filter((p) => !p.local && usable(p.id) && hit(q, p.id, p.label));
+      const ready = all.filter((p) => !p.local && !p.unsupported && usable(p.id) && hit(q, p.id, p.label));
       // An unsaved custom provider needs the Settings form, not just a key.
       const keyless = all.filter((p) => !p.local && !usable(p.id) && !(p.id === 'custom' && !(typeof customProviderSaved === 'function' && customProviderSaved())) && hit(q, p.id, p.label));
       if (ready.length) children.push(group('Ready to use', null, null, ...ready.map((p) => opt({ label: p.label, sub: p.id === 'auto' ? 'Free models only, no key' : `${p.id} \u00b7 key connected`, checked: cur === p.id, attrs: { 'data-provider': p.id }, onSelect: () => pick(p.id) }, close))));
       if (cur && !provOf(cur) && hit(q, cur)) children.push(group('Saved value', null, null, opt({ label: cur, sub: 'Custom provider id', checked: true, onSelect: () => pick(cur) }, close)));
-      if (keyless.length) children.push(group('Needs an API key', null, null, ...keyless.map((p) => opt({ label: p.label, sub: 'Add its key in Settings \u203a Providers', checked: cur === p.id, disabled: true, attrs: { 'data-provider': p.id } }, () => {})),
+      if (keyless.length) children.push(group('Needs an API key', null, null, ...keyless.map((p) => opt({ label: p.label, sub: p.unsupported || 'Add its key in Settings \u203a Providers', checked: cur === p.id, disabled: true, attrs: { 'data-provider': p.id } }, () => {})),
         menuItem({ label: 'Manage providers\u2026', icon: 'settings', role: null, onSelect: () => appOf()?.openSettings?.('providers') }, close)));
       return { children };
     }));
@@ -36058,18 +36058,22 @@ const OAuthProviders = (() => {
     ['codebuddy-cn','CodeBuddy CN','codebuddy','https://copilot.tencent.com/v2/plugin/auth/state?platform=CLI','https://copilot.tencent.com/v2/plugin/auth/token','','','','Sign in with your CodeBuddy account, same CLI device flow as OmniRoute. Nothing to fill in.'],
     ['codex','OpenAI Codex','pkce','https://auth.openai.com/oauth/authorize','https://auth.openai.com/oauth/token','openid profile email offline_access','app_EMoamEEZ73f0CkXaXp7hrann','http://localhost:1455/auth/callback','Sign in with your ChatGPT account.'],
     ['cursor','Cursor','cursor','https://cursor.com/loginDeepControl','https://api2.cursor.sh/auth/poll','','','','Sign in with your Cursor account.'],
-    ['devin-cli','Devin CLI','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Nothing to fill in.'],
-    ['devin-desktop','Devin Desktop','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Nothing to fill in.'],
+    ['devin-cli','Devin CLI','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Unsupported on mobile: Devin CLI needs the local Devin binary on a computer.'],
+    ['devin-desktop','Devin Desktop','devin','https://app.devin.ai/auth/cli/continue','https://api.devin.ai/auth/cli/token','','','http://127.0.0.1:59653/callback','Sign in with your Devin account. Chat is unverified on a real account.'],
     ['github-copilot','GitHub Copilot','device','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','Iv1.b507a08c87ecfe98','','Sign in with GitHub. Copilot plan required.'],
     ['ghe-copilot','GitHub Enterprise Copilot','ghe','https://github.com/login/device/code','https://github.com/login/oauth/access_token','read:user','Iv1.b507a08c87ecfe98','','Only your company GitHub host is needed, same as OmniRoute. No client id to fill in.'],
     ['grok-build','Grok Build','device','https://auth.x.ai/oauth2/device/code','https://auth.x.ai/oauth2/token','openid profile email offline_access grok-cli:access api:access','b1a00492-073a-47ea-816f-4c329264a828','','Sign in with your xAI account.'],
     ['kimi-coding','Kimi Code','device','https://auth.kimi.com/api/oauth/device_authorization','https://auth.kimi.com/api/oauth/token','','17e5f671-d194-4dfb-9706-5516cb48c098','','Sign in with your Kimi account.'],
     ['muse-code','Muse Code','device','https://auth.meta.com/oidc/device/authorization/','https://auth.meta.com/oidc/device/token/','','1031625952748946','','Sign in with your Meta account.'],
     ['openference','Openference','device','https://openference.com/oauth/device','https://openference.com/oauth/token','openid profile email model:invoke offline_access','omniroute','','Sign in with your Openference account. Nothing to fill in.'],
-    ['qoder','Qoder','qoder','https://qoder.com/device/selectAccounts','https://openapi.qoder.sh/api/v1/deviceToken/poll','','e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb','','Sign in with your Qoder account. Nothing to fill in.'],
+    ['qoder','Qoder','qoder','https://qoder.com/device/selectAccounts','https://openapi.qoder.sh/api/v1/deviceToken/poll','','e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb','','Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow).'],
     ['xai-oauth','xAI (Grok)','pkce','https://auth.x.ai/oauth2/authorize','https://auth.x.ai/oauth2/token','openid profile email offline_access grok-cli:access api:access','b1a00492-073a-47ea-816f-4c329264a828','http://127.0.0.1:56121/callback','Sign in with your xAI account.'],
     ['zed-hosted','Zed Hosted Models','zedhosted','https://zed.dev/native_app_signin','https://cloud.zed.dev','','','','Sign in with your Zed account, same native-app sign-in as OmniRoute. Nothing to fill in.'],
-  ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,oneTap:true}));
+  ].map(([id,name,kind,auth,token,scope,client,redirect,note])=>({id,name,kind,auth,token,scope,client,redirect,note,
+    // Honest mobile limits: listed with the plain reason, never chat-ready.
+    unsupported:id==='devin-cli'?'Unsupported on mobile: Devin CLI needs the local Devin binary on a computer.'
+      :id==='qoder'?'Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow).':null,
+    oneTap:id!=='devin-cli'&&id!=='qoder'}));
   // Installed-app client secret published in Google's own open-source
   // gemini-cli; Google treats desktop client secrets as non-confidential.
   const PUBLIC_SECRETS={'gemini-cli':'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','antigravity':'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','agy':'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'};
@@ -36454,6 +36458,9 @@ const OAuthProviders = (() => {
     if(!opts.add)start.click();
   }
   function connect(p,opts){
+    if(p.unsupported){openDialog({title:p.name,description:p.unsupported,size:'sm',
+      body:h('p',{class:'field-hint'},'It is not offered for chat or routing on this phone.'),
+      footer:[]});return;}
     if(p.kind==='device')connectDevice(p,opts);
     else if(p.kind==='aws')connectAws(p,opts);
     else if(p.kind==='cursor')connectCursor(p,opts);
@@ -37744,7 +37751,8 @@ const ProviderPanel = (() => {
       brand: 'DeepSeek', kind: 'api', picker: true, alias: true });
     for (const p of (window.__oauthProviders?.LIST || []))
       out.push({ id: p.id, name: p.name, method: 'OAuth', brand: brandOf(p.id, p.name),
-        kind: 'oauth', ref: p, note: p.note, picker: true });
+        kind: 'oauth', ref: p, note: p.note, unsupported: p.unsupported || null,
+        picker: !p.unsupported });
     for (const p of (window.__webCookieProviders?.LIST || []))
       out.push({ id: p.id, name: p.name, method: 'Web Cookie', brand: brandOf(p.id, p.name),
         kind: 'cookie', ref: p, note: p.note, picker: true });
@@ -37850,9 +37858,9 @@ const ProviderPanel = (() => {
       const inUse = !e.alias && (raw === e.id
         || (raw.startsWith('pin:') && raw.slice(4).split(/[@/]/)[0] === e.id));
       const model = raw === e.id && e.id !== 'auto' ? settings.get('model') : '';
-      const statusText = e.alias
+      const statusText = e.unsupported || (e.alias
         ? (isConn ? 'Custom provider saved' : 'Opens the Custom provider form')
-        : settings.statusLabel(e.id);
+        : settings.statusLabel(e.id));
       return h('li', { class: 'provider-row provider-panel-row', 'data-id': e.id,
         'data-provider-id': e.id, 'data-method': e.method, 'data-brand': e.brand },
         sortable
@@ -37871,8 +37879,9 @@ const ProviderPanel = (() => {
               inUse ? h('span', { class: 'chip' }, 'In use') : null),
             h('span', { class: 'provider-sub truncate provider-panel-status' },
               h('span', { class: 'status-dot', 'data-status': isConn ? 'connected' : 'off' },
-                isConn ? 'Connected' : 'Not connected'),
-              ' · ' + statusText + (model ? ' · ' + model : '') + ' · in model picker')),
+                e.unsupported ? 'Unsupported' : isConn ? 'Connected' : 'Not connected'),
+              ' · ' + statusText + (model ? ' · ' + model : '')
+              + (e.unsupported ? '' : ' · in model picker'))),
           icon('chevron-right', 'chevron-end')));
     }
     function renderList() {
@@ -38020,6 +38029,13 @@ const ProviderPanel = (() => {
     accountsEl = (typeof MultiAccounts !== 'undefined')
       ? MultiAccounts.render(id, onAddAccount) : null;
 
+    if (entry.unsupported) {
+      connectBox.append(h('p', { class: 'field-hint', role: 'status' }, entry.unsupported),
+        h('p', { class: 'field-hint' },
+          'It is not offered for chat or routing on this phone.'));
+      insertAfterHead(connectBox);
+      return el;
+    }
     if (entry.kind === 'oauth') {
       const isConn = () => settings.status(id) === 'connected';
       const nameIn = h('input', { class: 'input provider-account-name', type: 'text',
@@ -38202,9 +38218,11 @@ const Routing = (() => {
     'opencode_zen', 'kilo', 'pollinations', 'custom', 'webllm', 'deepseek-web', 'claude-web',
     'kimi-web', 'huggingchat', 'perplexity-web', 'venice-web', 'notion-web', 'gemini-web',
     'blackbox-web', 't3-web', 'gemini-cli', 'antigravity', 'agy', 'amazon-q', 'kiro',
-    'claude-code', 'cline', 'clinepass', 'codebuddy-cn', 'codex', 'cursor', 'devin-cli',
+    'claude-code', 'cline', 'clinepass', 'codebuddy-cn', 'codex', 'cursor',
     'devin-desktop', 'github-copilot', 'ghe-copilot', 'grok-build', 'kimi-coding',
-    'muse-code', 'openference', 'qoder', 'xai-oauth', 'zed-hosted'];
+    'muse-code', 'openference', 'xai-oauth', 'zed-hosted'];
+  // Devin CLI (local binary) and Qoder (desktop WASM signing) are
+  // unsupported on mobile and are never routing candidates.
   const OAUTH_LABELS = { 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity', agy: 'Antigravity CLI',
     'amazon-q': 'Amazon Q', kiro: 'Kiro AI', 'claude-code': 'Claude Code', cline: 'Cline',
     clinepass: 'ClinePass', 'codebuddy-cn': 'CodeBuddy CN', codex: 'OpenAI Codex', cursor: 'Cursor',

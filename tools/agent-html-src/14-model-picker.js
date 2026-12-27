@@ -114,12 +114,12 @@ const SubagentModelPicker = (() => {
       };
       const children = [];
       if (hit(q, 'default', 'main agent', provLabel(main.provider))) children.push(group('Default', null, null, opt({ label: 'Default', sub: `Same as the main agent \u00b7 ${provLabel(main.provider)}`, checked: !cur, onSelect: () => pick('') }, close)));
-      const ready = all.filter((p) => !p.local && usable(p.id) && hit(q, p.id, p.label));
+      const ready = all.filter((p) => !p.local && !p.unsupported && usable(p.id) && hit(q, p.id, p.label));
       // An unsaved custom provider needs the Settings form, not just a key.
       const keyless = all.filter((p) => !p.local && !usable(p.id) && !(p.id === 'custom' && !(typeof customProviderSaved === 'function' && customProviderSaved())) && hit(q, p.id, p.label));
       if (ready.length) children.push(group('Ready to use', null, null, ...ready.map((p) => opt({ label: p.label, sub: p.id === 'auto' ? 'Free models only, no key' : `${p.id} \u00b7 key connected`, checked: cur === p.id, attrs: { 'data-provider': p.id }, onSelect: () => pick(p.id) }, close))));
       if (cur && !provOf(cur) && hit(q, cur)) children.push(group('Saved value', null, null, opt({ label: cur, sub: 'Custom provider id', checked: true, onSelect: () => pick(cur) }, close)));
-      if (keyless.length) children.push(group('Needs an API key', null, null, ...keyless.map((p) => opt({ label: p.label, sub: 'Add its key in Settings \u203a Providers', checked: cur === p.id, disabled: true, attrs: { 'data-provider': p.id } }, () => {})),
+      if (keyless.length) children.push(group('Needs an API key', null, null, ...keyless.map((p) => opt({ label: p.label, sub: p.unsupported || 'Add its key in Settings \u203a Providers', checked: cur === p.id, disabled: true, attrs: { 'data-provider': p.id } }, () => {})),
         menuItem({ label: 'Manage providers\u2026', icon: 'settings', role: null, onSelect: () => appOf()?.openSettings?.('providers') }, close)));
       return { children };
     }));

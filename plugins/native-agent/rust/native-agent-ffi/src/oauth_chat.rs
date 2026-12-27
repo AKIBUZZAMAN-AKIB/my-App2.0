@@ -67,16 +67,26 @@ pub fn force_stream(provider: &str) -> bool {
     )
 }
 
+/// Providers that cannot honestly run chat on this phone. Devin CLI needs
+/// its local binary on a computer; Qoder's PAT/chat flow needs the desktop
+/// WASM request signing. They stay listed with this plain reason instead of
+/// being presented as chat-ready.
+pub fn unsupported_reason(provider: &str) -> Option<&'static str> {
+    match provider {
+        "devin-cli" => Some(
+            "Unsupported on mobile: Devin CLI needs the local Devin binary on a computer.",
+        ),
+        "qoder" => Some(
+            "Unsupported on mobile: Qoder chat needs its desktop WASM request signing (PAT flow).",
+        ),
+        _ => None,
+    }
+}
+
 pub fn is_special_driver(provider: &str) -> bool {
     matches!(
         provider,
-        "amazon-q"
-            | "kiro"
-            | "cursor"
-            | "devin-cli"
-            | "devin-desktop"
-            | "qoder"
-            | "zed-hosted"
+        "amazon-q" | "kiro" | "cursor" | "devin-desktop" | "zed-hosted"
     )
 }
 
@@ -257,15 +267,6 @@ const OPENFERENCE_MODELS: &[FallbackModel] = &[
     fm("qwen3.8-27b", "Qwen3.8 27B", 256_000, false, true),
     fm("llama-3.2-3b", "Llama 3.2 3B", 128_000, false, false),
 ];
-const QODER_MODELS: &[FallbackModel] = &[
-    fm("qmodel_latest", "Qwen Max (Qoder)", 200_000, true, true),
-    fm("qfmodel", "Qwen Flash (Qoder)", 200_000, true, true),
-    fm("ultimate", "Qoder Ultimate", 200_000, true, true),
-    fm("performance", "Qoder Performance", 200_000, true, true),
-    fm("efficient", "Qoder Efficient", 200_000, false, true),
-    fm("lite", "Qoder Lite", 128_000, false, false),
-    fm("auto", "Qoder Auto", 200_000, true, true),
-];
 /// Zed's live `/models` catalog is authoritative and account-scoped
 /// (plan/organization decide what is served), so there is deliberately no
 /// predefined fallback list: an unreachable catalog is an honest empty
@@ -286,14 +287,15 @@ pub fn fallback_models(provider: &str) -> &'static [FallbackModel] {
         "codebuddy-cn" => CODEBUDDY_MODELS,
         "codex" => CODEX_MODELS,
         "cursor" => CURSOR_MODELS,
-        "devin-cli" | "devin-desktop" => DEVIN_MODELS,
+        "devin-desktop" => DEVIN_MODELS,
         "github-copilot" | "ghe-copilot" => COPILOT_MODELS,
         "grok-build" => GROK_BUILD_MODELS,
         "xai-oauth" => GROK_MODELS,
         "kimi-coding" => KIMI_MODELS,
         "muse-code" => MUSE_MODELS,
         "openference" => OPENFERENCE_MODELS,
-        "qoder" => QODER_MODELS,
+        // Unsupported on mobile: no fallback models are presented.
+        "devin-cli" | "qoder" => &[],
         "zed-hosted" => ZED_MODELS,
         _ => &[],
     }
@@ -1479,11 +1481,16 @@ impl OAuthSpecialDriver {
     }
 
     async fn run(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        if let Some(reason) = unsupported_reason(&self.provider) {
+            return Err(LlmError::Api {
+                status: 400,
+                message: reason.to_string(),
+            });
+        }
         match self.provider.as_str() {
             "amazon-q" | "kiro" => self.amazon(req).await,
             "cursor" => self.cursor(req).await,
-            "devin-cli" | "devin-desktop" => self.devin(req).await,
-            "qoder" => self.qoder(req).await,
+            "devin-desktop" => self.devin(req).await,
             "zed-hosted" => self.zed(req).await,
             other => Err(LlmError::Api {
                 status: 400,
@@ -1705,6 +1712,7 @@ impl OAuthSpecialDriver {
     }
 
     // Qoder: job-token exchange, then the gateway Responses API.
+    #[allow(dead_code)]
     async fn qoder(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
         let job_token = qoder_job_token(&self.token).await;
         let body = qoder_responses_body(req);
@@ -2437,6 +2445,7 @@ fn devin_request(
     payload
 }
 
+#[allow(dead_code)]
 async fn qoder_job_token(token: &str) -> String {
     if token.starts_with("jt-") {
         return token.to_string();
@@ -3427,10 +3436,14 @@ pub async fn fetch_catalog(
     metadata: &HashMap<String, String>,
     runtime: &AgentRuntimeConfig,
 ) -> Option<Result<Vec<ProviderModelInfo>, NativeAgentError>> {
+    if let Some(reason) = unsupported_reason(provider) {
+        return Some(Err(NativeAgentError::Agent {
+            msg: reason.to_string(),
+        }));
+    }
     match provider {
         "cursor" => Some(cursor_catalog(base_url, token, runtime).await),
-        "devin-cli" | "devin-desktop" => Some(devin_catalog(base_url, token, runtime).await),
-        "qoder" => Some(qoder_catalog(base_url, token, runtime).await),
+        "devin-desktop" => Some(devin_catalog(base_url, token, runtime).await),
         "zed-hosted" => Some(zed_catalog(base_url, token, metadata, runtime).await),
         _ => None,
     }
@@ -3593,6 +3606,7 @@ async fn devin_catalog(
     ))
 }
 
+#[allow(dead_code)]
 async fn qoder_catalog(
     base_url: &str,
     token: &str,
@@ -3696,8 +3710,9 @@ mod tests {
     fn every_oauth_provider_has_fallback_models() {
         assert_eq!(OAUTH_PROVIDER_IDS.len(), 22);
         for provider in OAUTH_PROVIDER_IDS {
-            // Zed's live catalog is authoritative; no fabricated fallback.
-            if *provider == "zed-hosted" {
+            // Zed's live catalog is authoritative; Devin CLI/Qoder are
+            // unsupported on mobile. No fabricated fallback for any of them.
+            if matches!(*provider, "zed-hosted" | "devin-cli" | "qoder") {
                 assert!(fallback_models(provider).is_empty());
                 continue;
             }
@@ -4215,6 +4230,21 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(ids, vec!["glm-5.2", "qwen3.8-27b", "llama-3.2-3b"]);
+    }
+
+    #[test]
+    fn devin_cli_and_qoder_are_unsupported_on_mobile() {
+        for provider in ["devin-cli", "qoder"] {
+            assert!(unsupported_reason(provider).is_some(), "{provider}");
+            assert!(!is_special_driver(provider), "{provider}");
+            assert!(fallback_models(provider).is_empty(), "{provider}");
+        }
+        assert!(unsupported_reason("devin-cli").unwrap().contains("local Devin binary"));
+        assert!(unsupported_reason("qoder").unwrap().contains("WASM"));
+        // Devin Desktop stays available (labelled unverified in the UI).
+        assert_eq!(unsupported_reason("devin-desktop"), None);
+        assert!(is_special_driver("devin-desktop"));
+        assert!(!fallback_models("devin-desktop").is_empty());
     }
 
     #[test]

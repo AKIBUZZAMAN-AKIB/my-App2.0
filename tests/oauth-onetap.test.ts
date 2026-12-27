@@ -44,6 +44,12 @@ describe('oauth one-tap ux',()=>{
     for(const id of ['gitlab-duo','kilocode',"'trae',","'zed',"]) expect(src).not.toContain(id);
     expect(src).not.toContain('needs your own client id');
   });
+  it('devin cli and qoder are honestly unsupported on mobile',()=>{
+    expect(src).toContain('Unsupported on mobile: Devin CLI needs the local Devin binary');
+    expect(src).toContain('Unsupported on mobile: Qoder chat needs its desktop WASM request signing');
+    expect(src).toContain("oneTap:id!=='devin-cli'&&id!=='qoder'");
+    expect(src).toContain('Chat is unverified on a real account');
+  });
   it('opens sign-in in system browser, not WebView window.open (build-192 bug)',()=>{
     expect(bridgeSrc).toContain('openExternal');
     expect(bridgeSrc).toContain('NativeKitCustom.openUrl({ url })');
