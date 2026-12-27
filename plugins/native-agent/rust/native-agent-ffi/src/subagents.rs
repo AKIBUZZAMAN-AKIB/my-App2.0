@@ -2999,6 +2999,31 @@ You can hand work to sub-agents with spawn_subagent. Each starts with an empty c
         })
     }
 
+    /// Ledger identity for `session_key`: (chat_id, session_id,
+    /// subagent_id, subagent_label). A sub-agent's chat is its root
+    /// session; the main agent is its own chat/session.
+    pub fn ledger_identity(
+        &self,
+        session_key: &str,
+    ) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+        match self.record_by_session(session_key) {
+            Some(rec) => {
+                let chat = if rec.root_session_key.is_empty() {
+                    self.root_of(session_key)
+                } else {
+                    rec.root_session_key.clone()
+                };
+                (
+                    Some(chat),
+                    Some(session_key.to_string()),
+                    Some(rec.id.clone()),
+                    Some(rec.title.clone().unwrap_or_else(|| rec.name.clone())),
+                )
+            }
+            None => crate::context_tree::request_log::derive_identity(session_key),
+        }
+    }
+
     pub fn temperature_for(&self, session_key: &str) -> Option<f64> {
         self.record_by_session(session_key)
             .and_then(|r| r.temperature)

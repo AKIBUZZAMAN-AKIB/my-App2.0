@@ -91,8 +91,38 @@ pub struct RequestRow {
     /// Real cost in USD from reported usage x server price. `None` = price
     /// unknown, labelled by `cost_source`; never a guessed number.
     pub cost_usd: Option<f64>,
-    /// `server` / `catalog` / `fallback` price provenance, or `unknown`.
+    /// `server` / `list:<vendor> <date>` / `subscription` / `web_cookie`
+    /// / `local` price provenance, or `unknown`.
     pub cost_source: Option<String>,
+    /// Chat this request ultimately belongs to (root session key).
+    /// `None` only for old sub-agent rows whose chat cannot be derived.
+    pub chat_id: Option<String>,
+    /// Session that made the request (`subagent:<id>` for a sub-agent,
+    /// otherwise the chat's own key).
+    pub session_id: Option<String>,
+    /// Sub-agent id when a sub-agent made the request.
+    pub subagent_id: Option<String>,
+    /// Sub-agent display name snapshot.
+    pub subagent_label: Option<String>,
+}
+
+/// Identity derivable from a session key alone: a main session is its own
+/// chat; a `subagent:<id>` session knows its sub-agent but not (from the
+/// key alone) its chat — the caller fills that from the sub-agent record.
+pub fn derive_identity(
+    session_key: &str,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    if let Some(id) = session_key.strip_prefix("subagent:") {
+        if !id.is_empty() {
+            return (None, Some(session_key.into()), Some(id.into()), None);
+        }
+    }
+    (
+        Some(session_key.into()),
+        Some(session_key.into()),
+        None,
+        None,
+    )
 }
 
 pub fn ensure_table(conn: &Connection) -> Result<()> {
@@ -122,6 +152,10 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
             route_algorithm TEXT,
             cost_usd      REAL,
             cost_source   TEXT,
+            chat_id       TEXT,
+            session_id    TEXT,
+            subagent_id   TEXT,
+            subagent_label TEXT,
             at_ms         INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ctx_request_log_turn
@@ -142,6 +176,10 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
         ("route_algorithm", "TEXT"),
         ("cost_usd", "REAL"),
         ("cost_source", "TEXT"),
+        ("chat_id", "TEXT"),
+        ("session_id", "TEXT"),
+        ("subagent_id", "TEXT"),
+        ("subagent_label", "TEXT"),
     ] {
         if conn
             .prepare(&format!("SELECT {column} FROM ctx_request_log LIMIT 0"))
@@ -157,6 +195,18 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
             }
         }
     }
+    // Backfill identity for rows written before these columns existed:
+    // session is the session key; a main session is its own chat; a
+    // `subagent:<id>` key yields the sub-agent id, but its chat is not
+    // derivable from the key, so it stays NULL = unknown, never guessed.
+    conn.execute_batch(
+        "UPDATE ctx_request_log SET session_id = session_key WHERE session_id IS NULL;
+         UPDATE ctx_request_log SET chat_id = session_key
+           WHERE chat_id IS NULL AND session_key NOT LIKE 'subagent:%';
+         UPDATE ctx_request_log SET subagent_id = substr(session_key, 10)
+           WHERE subagent_id IS NULL AND session_key LIKE 'subagent:%'
+             AND length(session_key) > 9;",
+    )?;
     // Analysis (analysis.query) filters and groups across every chat by
     // time first, then by each dimension; these keep that off a full scan
     // as the ledger grows. Created after the column patch above so a
@@ -173,7 +223,13 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS ctx_request_log_model_at
             ON ctx_request_log(model, at_ms);
          CREATE INDEX IF NOT EXISTS ctx_request_log_group_at
-            ON ctx_request_log(route_group, at_ms);",
+            ON ctx_request_log(route_group, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_chat_at
+            ON ctx_request_log(chat_id, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_sessionid_at
+            ON ctx_request_log(session_id, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_subagent_at
+            ON ctx_request_log(subagent_id, at_ms);",
     )?;
     Ok(())
 }
@@ -201,13 +257,19 @@ pub fn record(conn: &Connection, session_key: &str, row: &RequestRow, now_ms: i6
             )
             .unwrap_or(0) as u32,
     };
+    let (d_chat, d_session, d_sub, d_label) = derive_identity(session_key);
+    let chat_id = row.chat_id.clone().or(d_chat);
+    let session_id = row.session_id.clone().or(d_session);
+    let subagent_id = row.subagent_id.clone().or(d_sub);
+    let subagent_label = row.subagent_label.clone().or(d_label);
     conn.execute(
         "INSERT INTO ctx_request_log (session_key, turn, step, kind, status, model,
             full_tokens, sent_tokens, input_tokens, output_tokens,
             cache_read_tokens, cache_write_tokens, latency_ms, prompt, policy,
             provider, account_id, account_label, route_group, group_name,
-            route_algorithm, cost_usd, cost_source, at_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
+            route_algorithm, cost_usd, cost_source, chat_id, session_id,
+            subagent_id, subagent_label, at_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)",
         params![
             session_key,
             turn as i64,
@@ -232,6 +294,10 @@ pub fn record(conn: &Connection, session_key: &str, row: &RequestRow, now_ms: i6
             row.route_algorithm,
             row.cost_usd,
             row.cost_source,
+            chat_id,
+            session_id,
+            subagent_id,
+            subagent_label,
             now_ms,
         ],
     )?;
@@ -344,12 +410,17 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         Option<String>,
         Option<f64>,
         Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
     )> = (|| -> Result<_> {
         let mut stmt = conn.prepare(
             "SELECT turn, step, kind, status, model, full_tokens, sent_tokens, input_tokens,
                     output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, prompt,
                     policy, at_ms, provider, account_id, account_label, route_group,
-                    group_name, route_algorithm, cost_usd, cost_source
+                    group_name, route_algorithm, cost_usd, cost_source,
+                    chat_id, session_id, subagent_id, subagent_label
              FROM ctx_request_log WHERE session_key = ?1 ORDER BY seq ASC",
         )?;
         let it = stmt.query_map(params![session_key], |r| {
@@ -377,6 +448,10 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
                 r.get::<_, Option<String>>(20)?,
                 r.get::<_, Option<f64>>(21)?,
                 r.get::<_, Option<String>>(22)?,
+                r.get::<_, Option<String>>(23)?,
+                r.get::<_, Option<String>>(24)?,
+                r.get::<_, Option<String>>(25)?,
+                r.get::<_, Option<String>>(26)?,
             ))
         })?;
         it.collect()
@@ -412,6 +487,10 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         route_algorithm,
         cost_usd,
         cost_source,
+        chat_id,
+        session_id,
+        subagent_id,
+        subagent_label,
     ) in rows
     {
         let is_summary = kind == "summary";
@@ -487,6 +566,10 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
             "routeAlgorithm": route_algorithm,
             "costUsd": cost_usd,
             "costSource": cost_source,
+            "chatId": chat_id,
+            "sessionId": session_id,
+            "subagentId": subagent_id,
+            "subagentLabel": subagent_label,
             "at": at,
         }));
     }
@@ -648,7 +731,11 @@ const AGG_COLS: &str = "COUNT(*), \
     COALESCE(SUM(CASE WHEN kind <> 'summary' THEN full_tokens ELSE 0 END), 0), \
     COALESCE(SUM(CASE WHEN kind <> 'summary' THEN sent_tokens ELSE 0 END), 0), \
     COALESCE(SUM(cost_usd), 0), SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END), \
-    COALESCE(SUM(latency_ms), 0), SUM(CASE WHEN latency_ms > 0 THEN 1 ELSE 0 END)";
+    COALESCE(SUM(latency_ms), 0), SUM(CASE WHEN latency_ms > 0 THEN 1 ELSE 0 END), \
+    SUM(CASE WHEN cost_source IN ('subscription','web_cookie','local') THEN 1 ELSE 0 END), \
+    SUM(CASE WHEN cost_usd = 0 AND COALESCE(cost_source,'') NOT IN ('subscription','web_cookie','local') THEN 1 ELSE 0 END), \
+    SUM(CASE WHEN cost_source LIKE 'list:%' OR cost_source LIKE 'server+list:%' THEN 1 ELSE 0 END), \
+    SUM(CASE WHEN cost_source IN ('server','catalog') THEN 1 ELSE 0 END)";
 
 fn agg_json(r: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<Value> {
     let requests = r.get::<_, i64>(base)?.max(0) as u64;
@@ -658,6 +745,17 @@ fn agg_json(r: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<Value> {
     let cost_known = r.get::<_, Option<i64>>(base + 11)?.unwrap_or(0).max(0) as u64;
     let latency_total = r.get::<_, i64>(base + 12)?.max(0) as u64;
     let latency_count = r.get::<_, Option<i64>>(base + 13)?.unwrap_or(0).max(0) as u64;
+    let count_at = |offset: usize| -> u64 {
+        r.get::<_, Option<i64>>(base + offset)
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            .max(0) as u64
+    };
+    let input = r.get::<_, i64>(base + 4)?.max(0) as u64;
+    let output = r.get::<_, i64>(base + 5)?.max(0) as u64;
+    let cache_read = r.get::<_, i64>(base + 6)?.max(0) as u64;
+    let errors = r.get::<_, Option<i64>>(base + 2)?.unwrap_or(0).max(0) as u64;
     Ok(json!({
         "requests": requests,
         "ok": r.get::<_, Option<i64>>(base + 1)?.unwrap_or(0).max(0),
@@ -676,6 +774,13 @@ fn agg_json(r: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<Value> {
         "costUnknown": requests.saturating_sub(cost_known),
         "avgLatencyMs": if latency_count > 0 { latency_total as f64 / latency_count as f64 } else { 0.0 },
         "latencyCount": latency_count,
+        "costIncluded": count_at(14),
+        "costFree": count_at(15),
+        "costList": count_at(16),
+        "costServer": count_at(17),
+        "billedTokens": input + output,
+        "errorRatePct": if requests > 0 { (errors as f64 / requests as f64 * 1000.0).round() / 10.0 } else { 0.0 },
+        "cacheHitPct": if input > 0 { (cache_read as f64 / input as f64 * 1000.0).round() / 10.0 } else { 0.0 },
     }))
 }
 
@@ -689,13 +794,21 @@ fn agg_json_empty() -> Value {
     json!({"requests":0,"ok":0,"errors":0,"overflows":0,"inputTokens":0,"outputTokens":0,
         "cacheReadTokens":0,"cacheWriteTokens":0,"fullTokens":0,"sentTokens":0,
         "savedTokens":0,"savedPct":0.0,"costUsd":0.0,"costKnown":0,"costUnknown":0,
-        "avgLatencyMs":0.0,"latencyCount":0})
+        "avgLatencyMs":0.0,"latencyCount":0,"costIncluded":0,"costFree":0,
+        "costList":0,"costServer":0,"billedTokens":0,"errorRatePct":0.0,"cacheHitPct":0.0})
 }
 
 /// Dimension definitions: (result key, key expression, label expression).
 /// Account/group labels are the write-time snapshots; when several snapshots
 /// exist for one id (a rename), MAX keeps the choice stable and sourced.
-const DIMENSIONS: [(&str, &str, &str); 6] = [
+const DIMENSIONS: [(&str, &str, &str); 9] = [
+    ("chat", "chat_id", "chat_id"),
+    ("session", "session_id", "session_id"),
+    (
+        "subagent",
+        "subagent_id",
+        "COALESCE(MAX(NULLIF(subagent_label, '')), subagent_id)",
+    ),
     ("provider", "NULLIF(provider, '')", "NULLIF(provider, '')"),
     (
         "account",
@@ -828,7 +941,7 @@ pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Resu
         .get("limit")
         .and_then(|v| v.as_i64())
         .unwrap_or(100)
-        .clamp(1, 500) as usize;
+        .clamp(1, 5000) as usize;
     let top = req
         .get("top")
         .and_then(|v| v.as_i64())
@@ -837,41 +950,59 @@ pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Resu
 
     // Base = scope + time; facets read the base so a filter can be switched
     // without first clearing it. The full filter set drives everything else.
-    let mut base = Where::default();
-    if scope == "chat" {
-        base.push(
-            "session_key = ?",
-            rusqlite::types::Value::Text(session_key.to_string()),
-        );
-    }
-    if let Some(from) = from_ms {
-        base.push("at_ms >= ?", rusqlite::types::Value::Integer(from));
-    }
-    if let Some(to) = to_ms {
-        base.push("at_ms <= ?", rusqlite::types::Value::Integer(to));
-    }
+    let scoped = |from: Option<i64>, to: Option<i64>| -> Where {
+        let mut base = Where::default();
+        if scope == "chat" {
+            // The chat's own rows plus its sub-agents' rows (chat_id is
+            // the root session); session_key keeps pre-identity rows in.
+            base.params
+                .push(rusqlite::types::Value::Text(session_key.to_string()));
+            let a = base.params.len();
+            base.params
+                .push(rusqlite::types::Value::Text(session_key.to_string()));
+            let b = base.params.len();
+            base.clauses.push(format!("(chat_id = ?{a} OR session_key = ?{b})"));
+        }
+        if let Some(from) = from {
+            base.push("at_ms >= ?", rusqlite::types::Value::Integer(from));
+        }
+        if let Some(to) = to {
+            base.push("at_ms <= ?", rusqlite::types::Value::Integer(to));
+        }
+        base
+    };
+    let apply_filters = |w: &mut Where| {
+        add_filter(w, "chat_id", filter_value(req, "chatId"));
+        add_filter(w, "session_id", filter_value(req, "sessionId"));
+        add_filter(w, "subagent_id", filter_value(req, "subagentId"));
+        add_filter(w, "provider", filter_value(req, "provider"));
+        add_filter(w, "account_id", filter_value(req, "accountId"));
+        add_filter(w, "model", filter_value(req, "model"));
+        add_filter(w, "route_group", filter_value(req, "group"));
+        add_filter(w, "route_algorithm", filter_value(req, "algorithm"));
+        add_filter(w, "status", filter_value(req, "status"));
+        add_filter(w, "kind", filter_value(req, "kind"));
+        add_filter(w, "policy", filter_value(req, "policy"));
+    };
+    let base = scoped(from_ms, to_ms);
     let mut w = base.clone();
-    add_filter(&mut w, "provider", filter_value(req, "provider"));
-    add_filter(&mut w, "account_id", filter_value(req, "accountId"));
-    add_filter(&mut w, "model", filter_value(req, "model"));
-    add_filter(&mut w, "route_group", filter_value(req, "group"));
-    add_filter(&mut w, "route_algorithm", filter_value(req, "algorithm"));
-    add_filter(&mut w, "status", filter_value(req, "status"));
-    add_filter(&mut w, "kind", filter_value(req, "kind"));
-    add_filter(&mut w, "policy", filter_value(req, "policy"));
+    apply_filters(&mut w);
 
     let mut totals = query_agg(conn, &w, "");
-    let chats: i64 = conn
-        .query_row(
+    let distinct = |expr: &str| -> i64 {
+        conn.query_row(
             &format!(
-                "SELECT COUNT(DISTINCT session_key) FROM ctx_request_log{}",
+                "SELECT COUNT(DISTINCT {expr}) FROM ctx_request_log{}",
                 w.sql()
             ),
             w.params(),
             |r| r.get(0),
         )
-        .unwrap_or(0);
-    totals["chats"] = json!(chats);
+        .unwrap_or(0)
+    };
+    totals["chats"] = json!(distinct("COALESCE(chat_id, session_key)"));
+    totals["sessions"] = json!(distinct("session_id"));
+    totals["subagents"] = json!(distinct("subagent_id"));
 
     // Latency percentiles over the newest bounded sample, labelled.
     let mut latencies: Vec<i64> = Vec::new();
@@ -967,6 +1098,43 @@ pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Resu
         }
     }
 
+    // Previous equal-length period, same scope+filters, for comparison.
+    // No bounded range = no previous period (labelled null, not invented).
+    let previous = match (from_ms, to_ms) {
+        (Some(from), Some(to)) if to >= from => {
+            let span = to - from;
+            let mut pw = scoped(Some(from - span - 1), Some(from - 1));
+            apply_filters(&mut pw);
+            let mut agg = query_agg(conn, &pw, "");
+            agg["fromMs"] = json!(from - span - 1);
+            agg["toMs"] = json!(from - 1);
+            agg
+        }
+        _ => Value::Null,
+    };
+
+    // Top tasks: one chat turn (the prompt that started it) by tokens.
+    let mut top_tasks: Vec<Value> = Vec::new();
+    {
+        let sql = format!(
+            "SELECT chat_id, turn, MAX(prompt), {AGG_COLS} FROM ctx_request_log{} \
+             GROUP BY chat_id, turn \
+             ORDER BY (COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0)) DESC, COUNT(*) DESC LIMIT {top}",
+            w.sql()
+        );
+        if let Ok(mut stmt) = conn.prepare(&sql) {
+            if let Ok(it) = stmt.query_map(w.params(), |r| {
+                let mut v = agg_json(r, 3)?;
+                v["chatId"] = json!(r.get::<_, Option<String>>(0)?);
+                v["turn"] = json!(r.get::<_, i64>(1)?);
+                v["label"] = json!(r.get::<_, Option<String>>(2)?);
+                Ok(v)
+            }) {
+                top_tasks = it.flatten().collect();
+            }
+        }
+    }
+
     // Facets over scope+time, so switching a filter never needs a clear first.
     let mut facets = serde_json::Map::new();
     for (name, key_expr, label_expr) in DIMENSIONS {
@@ -987,7 +1155,8 @@ pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Resu
         "SELECT seq, session_key, turn, step, kind, status, model, provider, account_id, \
          account_label, route_group, group_name, route_algorithm, policy, input_tokens, \
          output_tokens, cache_read_tokens, cache_write_tokens, full_tokens, sent_tokens, \
-         latency_ms, cost_usd, cost_source, prompt, at_ms \
+         latency_ms, cost_usd, cost_source, prompt, at_ms, chat_id, session_id, \
+         subagent_id, subagent_label, full_tokens, sent_tokens \
          FROM ctx_request_log{} ORDER BY at_ms DESC, seq DESC LIMIT {row_limit}",
         w.sql()
     );
@@ -1022,6 +1191,12 @@ pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Resu
                 "costSource": r.get::<_, Option<String>>(22)?,
                 "prompt": r.get::<_, Option<String>>(23)?,
                 "at": r.get::<_, i64>(24)?,
+                "chatId": r.get::<_, Option<String>>(25)?,
+                "sessionId": r.get::<_, Option<String>>(26)?,
+                "subagentId": r.get::<_, Option<String>>(27)?,
+                "subagentLabel": r.get::<_, Option<String>>(28)?,
+                "fullTokens": r.get::<_, i64>(29)?.max(0),
+                "sentTokens": r.get::<_, i64>(30)?.max(0),
             }))
         }) {
             rows = it.flatten().collect();
@@ -1034,6 +1209,8 @@ pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Resu
         "toMs": to_ms,
         "totals": totals,
         "dimensions": Value::Object(dimensions),
+        "previous": previous,
+        "topTasks": top_tasks,
         "series": series,
         "seriesTruncated": series_truncated,
         "heatmap": { "today": today, "cells": heat },
@@ -1083,6 +1260,7 @@ mod tests {
             route_algorithm: Some("cheapest".into()),
             cost_usd: Some(0.001),
             cost_source: Some("server".into()),
+            ..Default::default()
         }
     }
 
@@ -1321,6 +1499,73 @@ mod tests {
         assert_eq!(recent["totals"]["requests"], 3);
         assert!(analysis_query(&c, "", &json!({"scope": "chat"})).is_err());
         assert!(analysis_query(&c, "", &json!({"scope": "everything"})).is_err());
+    }
+
+    #[test]
+    fn chat_session_subagent_identity_backfill_and_drilldown() {
+        let c = conn();
+        let day = 86_400_000i64;
+        let base = 20_000 * day;
+        // Main chat row: identity derived from the session key.
+        record(&c, "chat-a", &step(1, 1, 1000, 600), base).unwrap();
+        // Sub-agent row with explicit identity (as the engine now writes).
+        record(&c, "subagent:sa_1", &RequestRow {
+            turn: Some(1), step: 1, kind: "step", status: "ok",
+            model: "m".into(), provider: "codex".into(),
+            input_tokens: 500, output_tokens: 50, latency_ms: 300,
+            prompt: Some("research pricing".into()),
+            cost_usd: Some(0.0), cost_source: Some("subscription".into()),
+            chat_id: Some("chat-a".into()),
+            session_id: Some("subagent:sa_1".into()),
+            subagent_id: Some("sa_1".into()),
+            subagent_label: Some("Researcher".into()),
+            ..Default::default()
+        }, base + 1000).unwrap();
+        // Old sub-agent row without identity: sub-agent derivable, chat not.
+        record(&c, "subagent:sa_old", &RequestRow {
+            turn: Some(1), step: 1, kind: "step", status: "error",
+            model: "m".into(), input_tokens: 10, output_tokens: 0,
+            latency_ms: 50, ..Default::default()
+        }, base + 2000).unwrap();
+
+        let out = analysis_query(&c, "chat-a", &json!({
+            "scope": "all", "fromMs": base - day, "toMs": base + day,
+            "nowMs": base, "tzOffsetMinutes": 0,
+        })).unwrap();
+        let t = &out["totals"];
+        assert_eq!(t["requests"], 3);
+        assert_eq!(t["chats"], 2); // chat-a + unknown-chat legacy session
+        assert_eq!(t["sessions"], 3);
+        assert_eq!(t["subagents"], 2);
+        assert_eq!(t["costIncluded"], 1);
+        assert_eq!(t["costServer"], 1);
+        assert_eq!(t["costUnknown"], 1);
+        let subs = out["dimensions"]["subagent"]["rows"].as_array().unwrap();
+        assert!(subs.iter().any(|r| r["key"] == "sa_1" && r["label"] == "Researcher"
+            && r["inputTokens"] == 500 && r["costIncluded"] == 1));
+        assert!(subs.iter().any(|r| r["key"].is_null()), "main chat is (none) subagent");
+        let chats = out["dimensions"]["chat"]["rows"].as_array().unwrap();
+        assert!(chats.iter().any(|r| r["key"] == "chat-a" && r["requests"] == 2));
+        assert!(chats.iter().any(|r| r["key"].is_null()), "old subagent chat unknown");
+        // Drilldown filters: chat -> session -> subagent.
+        let by_chat = analysis_query(&c, "", &json!({"chatId": "chat-a"})).unwrap();
+        assert_eq!(by_chat["totals"]["requests"], 2);
+        let by_session = analysis_query(&c, "", &json!({
+            "chatId": "chat-a", "sessionId": "subagent:sa_1"})).unwrap();
+        assert_eq!(by_session["totals"]["requests"], 1);
+        let by_sub = analysis_query(&c, "", &json!({"subagentId": "sa_1"})).unwrap();
+        assert_eq!(by_sub["rows"][0]["subagentLabel"], "Researcher");
+        assert_eq!(by_sub["rows"][0]["chatId"], "chat-a");
+        // Scope chat includes its sub-agents.
+        let scoped = analysis_query(&c, "chat-a", &json!({"scope": "chat"})).unwrap();
+        assert_eq!(scoped["totals"]["requests"], 2);
+        // Previous equal period + top tasks.
+        assert_eq!(out["previous"]["requests"], 0);
+        let tasks = out["topTasks"].as_array().unwrap();
+        assert!(tasks.iter().any(|r| r["chatId"] == "chat-a" && r["turn"] == 1));
+        // Facets carry the new filters.
+        assert!(out["facets"]["subagent"]["rows"].as_array().unwrap()
+            .iter().any(|r| r["key"] == "sa_1" && r["label"] == "Researcher"));
     }
 
     #[test]

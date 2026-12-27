@@ -243,6 +243,7 @@ pub(super) struct RouteTextModel {
     /// context_tree/request_log.rs), so a turn's real request count includes
     /// them. `None` keeps them out (background jobs without a database).
     ledger_db: Option<String>,
+    identity: (Option<String>, Option<String>, Option<String>, Option<String>),
 }
 
 impl RouteTextModel {
@@ -260,6 +261,14 @@ impl RouteTextModel {
             Abort::Turn(ctx.abort_flag.clone()),
         )
         .with_ledger(&ctx.config.db_path)
+        .with_identity(super::ledger_identity(ctx))
+    }
+    pub fn with_identity(
+        mut self,
+        identity: (Option<String>, Option<String>, Option<String>, Option<String>),
+    ) -> Self {
+        self.identity = identity;
+        self
     }
     /// File every summarizer request in the request ledger of `db_path`.
     pub fn with_ledger(mut self, db_path: &str) -> Self {
@@ -311,6 +320,10 @@ impl RouteTextModel {
             route_algorithm: self.route_plan.algorithm.clone(),
             cost_usd,
             cost_source: Some(cost_source),
+            chat_id: self.identity.0.clone(),
+            session_id: self.identity.1.clone(),
+            subagent_id: self.identity.2.clone(),
+            subagent_label: self.identity.3.clone(),
             ..Default::default()
         };
         if let Ok(turn) =
@@ -342,6 +355,7 @@ impl RouteTextModel {
         session_key: String,
         abort: Abort,
     ) -> Self {
+        let identity = crate::context_tree::request_log::derive_identity(&session_key);
         Self {
             route_plan,
             runtime_config,
@@ -351,6 +365,7 @@ impl RouteTextModel {
             abort,
             usage: std::sync::Mutex::new(TokenUsage::default()),
             ledger_db: None,
+            identity,
         }
     }
     pub fn take_usage(&self) -> TokenUsage {
@@ -371,6 +386,7 @@ pub(super) fn steer_model(
     let cb = ctx.callback.clone();
     let wl = ctx.webllm_pending.clone();
     let key = ctx.session_key.clone();
+    let identity = super::ledger_identity(ctx);
     let db = ctx.config.db_path.clone();
     // The turn's own abort flag (R-40): Stop ends the interpreter reading
     // too, instead of a fresh never-set flag. `end_turn` also drops the
@@ -385,7 +401,8 @@ pub(super) fn steer_model(
             key.clone(),
             Abort::Turn(abort.clone()),
         )
-        .with_ledger(&db);
+        .with_ledger(&db)
+        .with_identity(identity.clone());
         Box::pin(async move { model.complete(&system, user, max).await })
     })
 }

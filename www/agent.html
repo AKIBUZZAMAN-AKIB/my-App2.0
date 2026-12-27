@@ -5843,6 +5843,36 @@ details.tool-group[open] > summary::before { content: '▾ '; }
 .ag-zoom-btns button{min-width:36px;min-height:32px;border:1px solid var(--border,#ccc);border-radius:8px;background:color-mix(in srgb,var(--background,#fff) 82%,transparent);color:inherit;font-size:14px;cursor:pointer;padding:2px 9px}
 .ag-zoom .ag-line{touch-action:pan-y pinch-zoom;cursor:grab}
 .ag-zoom .ag-line:active{cursor:grabbing}
+.ag-export-note{font-size:11.5px;opacity:.65;white-space:nowrap}
+.ag-compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.ag-compare-cell{border:1px solid var(--border,#ddd);border-radius:10px;padding:8px 10px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ag-compare-cell span{font-size:11px;text-transform:uppercase;letter-spacing:.04em;opacity:.65}
+.ag-compare-cell b{font-size:13.5px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ag-kv-list{display:flex;flex-direction:column}
+.ag-kv{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:7px 2px;border-bottom:1px solid var(--border,#e5e5e5);min-width:0}
+.ag-kv span{font-size:12.5px;opacity:.8}
+.ag-kv b{font-size:13px;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ag-kv small{grid-column:1/-1;font-size:11.5px;opacity:.65;overflow-wrap:anywhere}
+.ag-day-heat{display:grid;grid-template-columns:repeat(auto-fill,minmax(16px,1fr));gap:3px;min-width:0}
+.ag-day-cell{display:block;height:16px;border-radius:4px;background:rgba(79,124,255,0);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 10%,transparent);cursor:pointer}
+.ag-log-detail{border:1px solid var(--border,#ddd);border-radius:10px;padding:8px 10px;margin:2px 0 10px;display:flex;flex-direction:column;gap:5px;background:color-mix(in srgb,currentColor 3%,transparent)}
+.ag-log-detail[hidden]{display:none}
+.ag-detail-row{display:grid;grid-template-columns:110px 1fr;gap:8px;font-size:12px;min-width:0}
+.ag-detail-row span{opacity:.65}
+.ag-detail-row b{font-weight:600;overflow-wrap:anywhere;min-width:0}
+@media(max-width:480px){
+  .ag-compare{grid-template-columns:1fr 1fr}
+  .ag-detail-row{grid-template-columns:92px 1fr}
+  .ag-bar-num{white-space:normal;text-align:right}
+}
+
+.ag-export-row{flex-wrap:wrap;overflow-x:visible}
+.ag-zoom{padding-top:30px}
+@media(max-width:560px){
+  .ag-bar-head{flex-direction:column;gap:1px}
+  .ag-bar-label{white-space:normal;overflow-wrap:anywhere}
+  .ag-bar-num{text-align:left;white-space:normal}
+}
 /* @@END css:75-analysis-graphs */
 /* @@BEGIN css:77-provider-panel */
 /* Settings > Providers home + detail connect box. Theme tokens only. */
@@ -36499,19 +36529,26 @@ const OAuthProviders = (() => {
    or invented data: an empty ledger shows a designed empty state, a failed
    query shows an error with retry, and bounded parts (request list, latency
    sample, day series, facet lists) are labelled where they are cut.
-   Cost is summed only over requests whose price was known; unknown-price
-   requests are counted apart, never treated as free. Saved % is
-   transcript-only. Account/group names are the write-time snapshots the
-   engine recorded; older rows without them read as "(none recorded)". */
+   Cost is summed only over requests whose price was known (server,
+   labelled list price, free $0, or included-in-plan subscription /
+   web-cookie / local); truly unknown-price requests are counted apart,
+   never treated as free. Saved % is transcript-only. Account/group/
+   sub-agent names are write-time snapshots; older rows without them
+   read as "(none recorded)", and old sub-agent rows whose chat cannot
+   be derived keep an unknown chat. Drilldown: chat -> session ->
+   sub-agent -> request log. */
 const AnalysisGraphs = (() => {
   let appRef = null;
   const COLORS = ['#4f7cff', '#22a06b', '#e8a13a', '#b06ee8', '#e05252', '#2aa8b5', '#8a94a6', '#d16ba5', '#7a9e43'];
   const RANGES = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days'], ['all', 'All']];
   const DIMENSIONS = [
+    ['chat', 'Chat'], ['session', 'Session'], ['subagent', 'Sub-agent'],
     ['provider', 'Provider'], ['account', 'Account'], ['model', 'Model'],
     ['group', 'Group'], ['algorithm', 'Algorithm'], ['policy', 'Policy'],
   ];
   const FILTERS = [
+    ['chatId', 'Chat', 'chat'], ['sessionId', 'Session', 'session'],
+    ['subagentId', 'Sub-agent', 'subagent'],
     ['provider', 'Provider', 'provider'], ['accountId', 'Account', 'account'],
     ['model', 'Model', 'model'], ['group', 'Group', 'group'],
     ['algorithm', 'Algorithm', 'algorithm'], ['status', 'Status', 'status'],
@@ -36536,8 +36573,30 @@ const AnalysisGraphs = (() => {
 
   const defaultState = () => ({
     range: '30d', scope: 'all', dimension: 'provider',
+    chatId: '', sessionId: '', subagentId: '',
     provider: '', accountId: '', model: '', group: '', algorithm: '', status: '', kind: '', policy: '',
   });
+  const shortId = (v) => {
+    const s = String(v == null ? '' : v);
+    return s.length > 22 ? s.slice(0, 10) + '…' + s.slice(-6) : s;
+  };
+  const costBreakdown = (t) => {
+    const bits = [];
+    if (t.costServer) bits.push(t.costServer + ' server-priced');
+    if (t.costList) bits.push(t.costList + ' list-priced');
+    if (t.costFree) bits.push(t.costFree + ' free');
+    if (t.costIncluded) bits.push(t.costIncluded + ' included in plan');
+    if (t.costUnknown) bits.push(t.costUnknown + ' price unknown');
+    return bits.join(' · ') || 'no priced requests';
+  };
+  const rowCost = (r) => {
+    if (r.costIncluded && !r.costServer && !r.costList && !r.costFree && !r.costUnknown)
+      return 'included in plan';
+    if (r.costKnown) return money(r.costUsd) + ' known'
+      + (r.costIncluded ? ' · ' + r.costIncluded + ' included' : '')
+      + (r.costUnknown ? ' · ' + r.costUnknown + ' unknown' : '');
+    return 'cost unknown';
+  };
   // Filters survive closing Settings, so the sidebar shortcut lands back on
   // the same view the user left.
   let state = defaultState();
@@ -36670,6 +36729,122 @@ const AnalysisGraphs = (() => {
     return zoomWrap(svg, 'Line: average latency per day. Red bars: failed requests (own scale). Tap a point for exact numbers.');
   }
 
+  // One-metric daily line (cost / error rate), tap for exact values.
+  function trendLine(series, pick, fmtValue, label, color) {
+    const days = downsample(series || []);
+    if (!days.length) return '<p class="ag-note">No days in this view yet.</p>';
+    const W = 320, H = 110, P = 8, base = H - 16;
+    const max = Math.max(0.000001, ...days.map((d) => pick(d) || 0));
+    const x = (i) => days.length === 1 ? W / 2 : P + i * (W - 2 * P) / (days.length - 1);
+    const y = (v) => base - ((v || 0) / max) * (base - 10);
+    const pts = days.map((d, i) => x(i).toFixed(1) + ',' + y(pick(d)).toFixed(1)).join(' ');
+    const dots = days.map((d, i) =>
+      `<circle cx="${x(i).toFixed(1)}" cy="${y(pick(d)).toFixed(1)}" r="3.2" fill="${color}"${tip(dayLabel(d.day) + ': ' + label + ' ' + fmtValue(pick(d)) + ' · ' + d.requests + ' requests · ' + (d.errors || 0) + ' failed')}><title>${esc(dayLabel(d.day))}: ${esc(fmtValue(pick(d)))}</title></circle>`).join('');
+    const labels = days.map((d, i) => (i === 0 || i === days.length - 1)
+      ? `<text x="${x(i)}" y="${H - 3}" text-anchor="${i === 0 ? 'start' : 'end'}" class="ag-axis">${esc(dayLabel(d.day).slice(5))}</text>` : '').join('');
+    const svg = `<svg class="ag-line" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} per day"><g class="ag-view"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round"/>${dots}${labels}</g></svg>`;
+    return zoomWrap(svg, label + ' per day. Tap a point for exact numbers.');
+  }
+
+  function compareSection(data, st) {
+    const prev = data.previous;
+    if (!prev) return '<p class="ag-note">Pick Today / 7 / 30 / 90 days to compare with the previous equal period.</p>';
+    const t = data.totals;
+    const delta = (cur, old, fmtValue) => {
+      if (!old) return fmtValue(cur) + ' (was 0)';
+      const pct = Math.round((cur - old) / Math.abs(old) * 100);
+      return fmtValue(cur) + ' (' + (pct > 0 ? '+' : '') + pct + '% vs ' + fmtValue(old) + ')';
+    };
+    const cell = (label, value) => `<div class="ag-compare-cell"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+    return `<div class="ag-compare">
+      ${cell('Requests', delta(t.requests, prev.requests, fmt))}
+      ${cell('Tokens', delta(tokensOf(t), tokensOf(prev), fmt))}
+      ${cell('Known cost', delta(t.costUsd || 0, prev.costUsd || 0, money))}
+      ${cell('Errors', delta(t.errors || 0, prev.errors || 0, fmt))}
+      ${cell('Avg latency', delta(Math.round(t.avgLatencyMs || 0), Math.round(prev.avgLatencyMs || 0), (v) => ms(v)))}
+      ${cell('Cache hit', (t.cacheHitPct || 0) + '% (was ' + (prev.cacheHitPct || 0) + '%)')}
+    </div><p class="ag-note">Previous equal period, same scope and filters. Cost compares known cost only (${esc(costBreakdown(t))}).</p>`;
+  }
+
+  function cacheSavedSection(t) {
+    const billed = t.billedTokens != null ? t.billedTokens : tokensOf(t);
+    const row = (label, value, sub) =>
+      `<div class="ag-kv"><span>${esc(label)}</span><b>${esc(value)}</b><small>${esc(sub)}</small></div>`;
+    return `<div class="ag-kv-list">
+      ${row('Cache hit', (t.cacheHitPct || 0) + '%', fmt(t.cacheReadTokens) + ' cache-read of ' + fmt(t.inputTokens) + ' input tokens')}
+      ${row('Cache write', fmt(t.cacheWriteTokens), 'provider-reported prompt-cache writes')}
+      ${row('Full transcript', fmt(t.fullTokens), 'what requests would have carried with everything in')}
+      ${row('Sent after policy', fmt(t.sentTokens), fmt(t.savedTokens) + ' saved · ' + (t.savedPct || 0) + '% (transcript-only)')}
+      ${row('Billed / reported', fmt(billed), fmt(t.inputTokens) + ' in + ' + fmt(t.outputTokens) + ' out, provider-reported')}
+      ${row('Cost basis', money(t.costUsd || 0), costBreakdown(t))}
+    </div>`;
+  }
+
+  // Calendar heatmap from the day series (last ~12 weeks present in view).
+  function dailyHeatmap(series) {
+    const days = (series || []).slice(-84);
+    if (!days.length) return '<p class="ag-note">No days in this view yet.</p>';
+    const max = Math.max(1, ...days.map(tokensOf));
+    const cells = days.map((d) => {
+      const v = tokensOf(d);
+      const alpha = v ? (0.18 + 0.82 * v / max).toFixed(2) : 0;
+      const label = dayLabel(d.day) + ': ' + fmt(v) + ' tokens · ' + d.requests
+        + ' requests · ' + money(d.costUsd || 0) + ' known cost'
+        + (d.errors ? ' · ' + d.errors + ' failed' : '');
+      return `<span class="ag-day-cell" style="background:rgba(79,124,255,${alpha})"${tip(label)}></span>`;
+    }).join('');
+    return `<div class="ag-day-heat" role="img" aria-label="Daily activity heatmap">${cells}</div>`
+      + '<p class="ag-note">One cell per day in this view (newest last). Darker = more tokens. Tap a cell for exact numbers.</p>';
+  }
+
+  function topSection(data) {
+    const chats = ((data.dimensions && data.dimensions.chat) || {}).rows || [];
+    const tasks = data.topTasks || [];
+    const chatRows = chats.slice(0, 5).map((r, i) => {
+      const label = r.key == null ? '(unknown chat — old sub-agent rows)' : shortId(r.label || r.key);
+      const drill = r.key === '__other__' ? '' : 'chatId=' + (r.key == null ? '__none__' : r.key);
+      return `<li><button type="button" class="ag-bar" ${drill ? `data-ag-drill="${esc(drill)}"` : 'disabled'}${tip((r.key || 'unknown chat') + ': ' + fmt(tokensOf(r)) + ' tokens · ' + r.requests + ' req · ' + rowCost(r))}>
+        <span class="ag-bar-head"><span class="ag-bar-label">#${i + 1} ${esc(label)}</span>
+        <span class="ag-bar-num">${esc(fmt(tokensOf(r)))} tok · ${esc(r.requests)} req · ${esc(rowCost(r))}</span></span></button></li>`;
+    }).join('');
+    const taskRows = tasks.slice(0, 5).map((r, i) => {
+      const label = r.label || ('Turn ' + r.turn);
+      const drill = r.chatId ? 'chatId=' + r.chatId : '';
+      return `<li><button type="button" class="ag-bar" ${drill ? `data-ag-drill="${esc(drill)}"` : 'disabled'}${tip(label + ': ' + fmt(tokensOf(r)) + ' tokens · ' + r.requests + ' req · ' + rowCost(r) + ' · avg ' + ms(r.avgLatencyMs))}>
+        <span class="ag-bar-head"><span class="ag-bar-label">#${i + 1} ${esc(label)}</span>
+        <span class="ag-bar-num">${esc(fmt(tokensOf(r)))} tok · ${esc(r.requests)} req · ${esc(rowCost(r))}</span></span></button></li>`;
+    }).join('');
+    return `<h4 class="ag-subh">Top chats</h4>`
+      + (chatRows ? `<ol class="ag-bars">${chatRows}</ol>` : '<p class="ag-note">No chats yet.</p>')
+      + `<h4 class="ag-subh">Top tasks (chat turns)</h4>`
+      + (taskRows ? `<ol class="ag-bars">${taskRows}</ol>` : '<p class="ag-note">No tasks yet.</p>')
+      + '<p class="ag-note">Tap a chat to drill into its sessions, then sub-agents, then the request log.</p>';
+  }
+
+  const EXPORT_COLS = ['seq', 'at', 'chatId', 'sessionId', 'subagentId', 'subagentLabel',
+    'turn', 'step', 'kind', 'status', 'provider', 'accountId', 'accountLabel', 'model',
+    'routeGroup', 'groupName', 'routeAlgorithm', 'policy', 'inputTokens', 'outputTokens',
+    'cacheReadTokens', 'cacheWriteTokens', 'fullTokens', 'sentTokens', 'savedTokens',
+    'latencyMs', 'costUsd', 'costSource', 'prompt'];
+  function rowsToCsv(rows) {
+    const cell = (v) => {
+      const s = v == null ? '' : String(v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    return [EXPORT_COLS.join(',')]
+      .concat((rows || []).map((r) => EXPORT_COLS.map((c) => cell(r[c])).join(',')))
+      .join('\n') + '\n';
+  }
+  function exportJson(data) {
+    return JSON.stringify({
+      exportedFrom: 'real request ledger (analysis.query)',
+      scope: data.scope, fromMs: data.fromMs, toMs: data.toMs,
+      totals: data.totals, previous: data.previous || null,
+      rowsTotal: data.rowsTotal, rowsTruncated: !!data.rowsTruncated,
+      rows: data.rows || [],
+    }, null, 2);
+  }
+
   function heatmap(data) {
     const heat = (data && data.heatmap) || { today: 0, cells: [] };
     const byKey = new Map((heat.cells || []).map((c) => [c.day + '|' + c.hour, c]));
@@ -36696,7 +36871,7 @@ const AnalysisGraphs = (() => {
     const value = st[key];
     if (!value) return 'All';
     if (value === '__none__') return '(none recorded)';
-    return (facetLabels[facetKey] && facetLabels[facetKey][value]) || value;
+    return shortId((facetLabels[facetKey] && facetLabels[facetKey][value]) || value);
   }
 
   function controls(st) {
@@ -36715,7 +36890,12 @@ const AnalysisGraphs = (() => {
         }).join('')}
         ${anyFilter ? '<button type="button" class="ag-chip ag-clear" data-ag-clear>Clear filters</button>' : ''}
       </div>
-      <p class="ag-tip" data-ag-tip aria-live="polite">Tap any bar, slice, point or cell for its exact value. Tap a ranked row to filter by it.</p>
+      <div class="ag-controls ag-export-row" role="group" aria-label="Export">
+        <button type="button" class="ag-chip" data-ag-export="csv">Export CSV</button>
+        <button type="button" class="ag-chip" data-ag-export="json">Export JSON</button>
+        <span class="ag-export-note">Filtered ledger, up to 5,000 newest rows</span>
+      </div>
+      <p class="ag-tip" data-ag-tip aria-live="polite">Tap any bar, slice, point or cell for its exact value. Tap a ranked row to filter by it. Chat → session → sub-agent → request log.</p>
     </div>`;
   }
 
@@ -36726,11 +36906,14 @@ const AnalysisGraphs = (() => {
     return `<dl class="ag-tiles">
       ${tile('Requests', fmt(t.requests), (t.ok || 0) + ' ok · ' + (t.errors || 0) + ' failed'
         + (t.overflows ? ' · ' + t.overflows + ' overflow retries' : '')
-        + ' · ' + success + '% success' + (t.chats > 1 ? ' · ' + t.chats + ' chats' : ''))}
+        + ' · ' + success + '% success · ' + (t.errorRatePct || 0) + '% errors')}
+      ${tile('Chats / sessions / sub-agents',
+        fmt(t.chats || 0) + ' / ' + fmt(t.sessions || 0) + ' / ' + fmt(t.subagents || 0),
+        'distinct in this view; old sub-agent rows may have unknown chat')}
       ${tile('Tokens in / out', fmt(t.inputTokens) + ' / ' + fmt(t.outputTokens), fmt(tokensOf(t)) + ' total reported')}
-      ${tile('Cache read / write', fmt(t.cacheReadTokens) + ' / ' + fmt(t.cacheWriteTokens), 'provider-reported prompt cache')}
-      ${tile('Known cost', t.costKnown ? money(t.costUsd) : '—',
-        t.costKnown + ' priced · ' + t.costUnknown + ' price unknown (not counted as free)')}
+      ${tile('Cache read / write', fmt(t.cacheReadTokens) + ' / ' + fmt(t.cacheWriteTokens),
+        (t.cacheHitPct || 0) + '% cache hit of input tokens')}
+      ${tile('Known cost', t.costKnown ? money(t.costUsd) : '—', costBreakdown(t))}
       ${tile('Latency p50 / p95', ms(t.latencyP50Ms) + ' / ' + ms(t.latencyP95Ms),
         'avg ' + ms(t.avgLatencyMs) + (t.latencySampleTruncated
           ? ' · percentiles over newest ' + fmt(t.latencySample) + ' timed requests' : ''))}
@@ -36746,28 +36929,35 @@ const AnalysisGraphs = (() => {
       ${DIMENSIONS.map(([v, l]) => `<button type="button" class="ag-chip${st.dimension === v ? ' ag-chip-on' : ''}" data-ag-dimension="${v}" aria-pressed="${st.dimension === v}">${l}</button>`).join('')}
     </div>`;
     if (!rows.length) return switcher + '<p class="ag-note">Nothing recorded for this breakdown yet.</p>';
-    const filterKey = { provider: 'provider', account: 'accountId', model: 'model', group: 'group', algorithm: 'algorithm', policy: 'policy' }[st.dimension];
+    const filterKey = { chat: 'chatId', session: 'sessionId', subagent: 'subagentId',
+      provider: 'provider', account: 'accountId', model: 'model', group: 'group',
+      algorithm: 'algorithm', policy: 'policy' }[st.dimension];
     const max = Math.max(1, ...rows.map(tokensOf));
     const bars = `<ol class="ag-bars" aria-label="Ranked by tokens">${rows.map((r, i) => {
-      const label = r.label || r.key || '(none recorded)';
+      const rawLabel = r.label || r.key || '(none recorded)';
+      const label = (st.dimension === 'chat' || st.dimension === 'session')
+        ? shortId(rawLabel) : rawLabel;
       const drill = r.key === '__other__' ? '' : filterKey + '=' + (r.key == null ? '__none__' : r.key);
-      const sub = r.requests + ' req · ' + (r.costKnown ? money(r.costUsd) + ' known' : 'cost unknown')
-        + (r.errors ? ' · ' + r.errors + ' failed' : '');
-      return `<li><button type="button" class="ag-bar" ${drill ? `data-ag-drill="${esc(drill)}"` : 'disabled'}${tip(label + ': ' + fmt(tokensOf(r)) + ' tokens · ' + sub + (drill ? ' — tap to filter' : ''))}>
+      const sub = r.requests + ' req · ' + rowCost(r)
+        + ' · avg ' + ms(r.avgLatencyMs)
+        + (r.errors ? ' · ' + r.errors + ' failed ('
+          + (r.errorRatePct != null && r.errorRatePct !== 0 ? r.errorRatePct
+            : Math.round(r.errors / Math.max(1, r.requests) * 1000) / 10) + '%)' : '');
+      return `<li><button type="button" class="ag-bar" ${drill ? `data-ag-drill="${esc(drill)}"` : 'disabled'}${tip(rawLabel + ': ' + fmt(tokensOf(r)) + ' tokens · ' + sub + (drill ? ' — tap to drill down' : ''))}>
         <span class="ag-bar-head"><span class="ag-bar-label"><span class="ag-dot" style="background:${COLORS[i % COLORS.length]}"></span>#${i + 1} ${esc(label)}</span>
         <span class="ag-bar-num">${esc(fmt(tokensOf(r)))} · ${esc(sub)}</span></span>
         <span class="ag-track"><span class="ag-fill" style="width:${Math.max(2, Math.round(tokensOf(r) / max * 100))}%;background:${COLORS[i % COLORS.length]}"></span></span>
       </button></li>`;
     }).join('')}</ol>`;
     const share = donut(rows.map((r, i) => ({
-      label: r.label || r.key || '(none recorded)',
+      label: shortId(r.label || r.key || '(none recorded)'),
       value: tokensOf(r),
       color: COLORS[i % COLORS.length],
       drill: r.key === '__other__' ? '' : filterKey + '=' + (r.key == null ? '__none__' : r.key),
     })), 'tokens');
     return switcher + bars
       + `<h4 class="ag-subh">Share of tokens</h4>` + share
-      + '<p class="ag-note">Account and group names are the snapshots recorded with each request; older rows without them group under “(none recorded)”.</p>';
+      + '<p class="ag-note">Drilldown: tap a chat, then a session, then a sub-agent to reach its request log. Names are snapshots recorded with each request; older rows without them group under “(none recorded)”.</p>';
   }
 
   function requestLog(data) {
@@ -36781,6 +36971,8 @@ const AnalysisGraphs = (() => {
     const list = `<ul class="ag-log">${rows.map((r) => {
       const who = [r.provider || '(no provider)', r.accountLabel || r.accountId].filter(Boolean).join(' · ');
       const route = [r.groupName || r.routeGroup, r.routeAlgorithm, r.policy].filter(Boolean).join(' · ');
+      const agent = r.subagentId
+        ? 'sub-agent ' + (r.subagentLabel || r.subagentId) : 'main agent';
       const detail = when(r.at) + ' — ' + (r.model || '(no model)') + ' via ' + who
         + (route ? ' · ' + route : '') + ' · ' + r.kind + '/' + r.status
         + ' · in ' + fmt(r.inputTokens) + ' out ' + fmt(r.outputTokens)
@@ -36788,21 +36980,36 @@ const AnalysisGraphs = (() => {
         + ' · ' + ms(r.latencyMs)
         + ' · ' + costLabel(r)
         + (r.prompt ? ' · “' + r.prompt + '”' : '');
-      return `<li><button type="button" class="ag-log-row" data-ag-row="${esc(r.provider || '__none__')}"${tip(detail)}>
+      const kv = (k, v) => `<div class="ag-detail-row"><span>${esc(k)}</span><b>${esc(v == null || v === '' ? '—' : v)}</b></div>`;
+      const detailHtml = `<div class="ag-log-detail" hidden>
+        ${kv('Chat', r.chatId || '(unknown — old sub-agent row)')}
+        ${kv('Session', r.sessionId || r.sessionKey)}
+        ${kv('Agent', agent + (r.subagentId ? ' (' + r.subagentId + ')' : ''))}
+        ${kv('Turn / step', r.turn + ' / ' + r.step + ' · ' + r.kind + ' · ' + r.status)}
+        ${kv('Provider / account', who)}
+        ${kv('Route', route || 'plain provider choice')}
+        ${kv('Tokens', fmt(r.inputTokens) + ' in → ' + fmt(r.outputTokens) + ' out · cache '
+          + fmt(r.cacheReadTokens) + ' read / ' + fmt(r.cacheWriteTokens) + ' write')}
+        ${kv('Full / sent / saved', fmt(r.fullTokens) + ' / ' + fmt(r.sentTokens) + ' / ' + fmt(r.savedTokens))}
+        ${kv('Latency', ms(r.latencyMs))}
+        ${kv('Cost', costLabel(r))}
+        ${r.prompt ? kv('Prompt', r.prompt) : ''}
+      </div>`;
+      return `<li><button type="button" class="ag-log-row" data-ag-row="${esc(r.seq == null ? '' : r.seq)}" aria-expanded="false"${tip(detail)}>
         <span class="ag-log-main"><span class="ag-log-model">${esc(r.model || '(no model)')}</span>
-        <span class="ag-log-sub">${esc(when(r.at))} · ${esc(who)}${route ? ' · ' + esc(route) : ''}</span></span>
+        <span class="ag-log-sub">${esc(when(r.at))} · ${esc(who)} · ${esc(agent)}${route ? ' · ' + esc(route) : ''}</span></span>
         <span class="ag-log-nums"><span class="ag-status ag-status-${esc(r.status)}">${esc(r.status)}</span>
         <span>${esc(fmt(r.inputTokens))}→${esc(fmt(r.outputTokens))}</span>
         <span>${esc(r.costUsd == null ? 'cost ?'
           : (r.costSource === 'subscription' || r.costSource === 'web_cookie' || r.costSource === 'local')
             ? 'included' : money(r.costUsd))}</span>
         <span>${esc(ms(r.latencyMs))}</span></span>
-      </button></li>`;
+      </button>${detailHtml}</li>`;
     }).join('')}</ul>`;
     const note = data.rowsTruncated
       ? 'Showing the newest ' + rows.length + ' of ' + fmt(data.rowsTotal) + ' matching requests. Narrow the filters to see older ones.'
       : 'All ' + fmt(data.rowsTotal) + ' matching requests, newest first.';
-    return list + `<p class="ag-note">${esc(note)} Tap a row for full detail; tap again on its provider chip above to filter.</p>`;
+    return list + `<p class="ag-note">${esc(note)} Tap a row to expand its full detail (chat, session, sub-agent, route, tokens, cost basis).</p>`;
   }
 
   function render(data, st) {
@@ -36822,13 +37029,19 @@ const AnalysisGraphs = (() => {
     }
     return `<div class="ag-root">${controls(st)}
       ${kpiTiles(t)}
+      ${section('Compare with previous period', compareSection(data, st))}
       ${section('Breakdown', dimensionSection(data, st))}
+      ${section('Top chats & tasks', topSection(data))}
       ${section('Tokens per day', stackedBars(data.series || []),
         data.seriesTruncated ? 'Day series is cut to the newest 400 days; totals above still cover the whole view.' : '')}
+      ${section('Cost per day', trendLine(data.series || [], (d) => d.costUsd || 0, money, 'Known cost', COLORS[2]))}
       ${section('Latency & failures', latencyTrend(data.series || []))}
+      ${section('Error rate per day', trendLine(data.series || [], (d) => d.errorRatePct || 0, (v) => v + '%', 'Error rate', COLORS[4]))}
+      ${section('Cache efficiency & saved vs billed', cacheSavedSection(t))}
+      ${section('Daily heatmap', dailyHeatmap(data.series || []))}
       ${section('Activity heatmap (last 7 days × hour)', heatmap(data))}
       ${section('Request log', requestLog(data))}
-      <p class="ag-note">Real ledger only: every number is a recorded request. Unknown-price requests are never counted as free, and saved % is transcript-only.</p>
+      <p class="ag-note">Real ledger only: every number is a recorded request. Cost basis: ${esc(costBreakdown(t))}. Unknown-price requests are never counted as free, included-in-plan is not a free API model, and saved % is transcript-only.</p>
     </div>`;
   }
 
@@ -36937,10 +37150,10 @@ const AnalysisGraphs = (() => {
         const [, label, facetKey] = FILTERS.find(([k]) => k === key);
         const facet = (data && data.facets && data.facets[facetKey]) || { rows: [] };
         const options = [
-          { value: '', label: 'All ' + ({ Provider: 'providers', Account: 'accounts', Model: 'models', Group: 'groups', Algorithm: 'algorithms', Status: 'statuses', Kind: 'kinds', Policy: 'policies' }[label] || label.toLowerCase() + 's'), checked: !state[key] },
+          { value: '', label: 'All ' + ({ Chat: 'chats', Session: 'sessions', 'Sub-agent': 'sub-agents', Provider: 'providers', Account: 'accounts', Model: 'models', Group: 'groups', Algorithm: 'algorithms', Status: 'statuses', Kind: 'kinds', Policy: 'policies' }[label] || label.toLowerCase() + 's'), checked: !state[key] },
           ...(facet.rows || []).map((row) => ({
             value: row.key == null ? '__none__' : row.key,
-            label: row.label || row.key || '(none recorded)',
+            label: shortId(row.label || row.key || '(none recorded)'),
             sub: row.requests + ' requests in this range',
             checked: state[key] === (row.key == null ? '__none__' : row.key),
           })),
@@ -36953,12 +37166,53 @@ const AnalysisGraphs = (() => {
         });
         return;
       }
+      const exportBtn = e.target.closest('[data-ag-export]');
+      if (exportBtn) {
+        const kind = exportBtn.getAttribute('data-ag-export');
+        const tipOut = wrap.querySelector('[data-ag-tip]');
+        (async () => {
+          try {
+            const send = sender();
+            if (!send) throw new Error('The app engine is not ready yet.');
+            const out = await send({ ...queryParams(state), limit: 5000 });
+            const body = kind === 'csv' ? rowsToCsv(out.rows || []) : exportJson(out);
+            const blob = new Blob([body], { type: kind === 'csv' ? 'text/csv' : 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = doc.createElement('a');
+            a.href = url;
+            a.download = 'analysis-ledger.' + kind;
+            doc.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            if (tipOut) tipOut.textContent = 'Exported ' + (out.rows || []).length
+              + ' of ' + fmt(out.rowsTotal) + ' matching requests'
+              + (out.rowsTruncated ? ' (newest 5,000; narrow filters for older rows).' : '.');
+          } catch (err) {
+            if (tipOut) tipOut.textContent = 'Export failed: ' + ((err && err.message) || err);
+          }
+        })();
+        return;
+      }
+      const logRow = e.target.closest('[data-ag-row]');
+      if (logRow) {
+        const detail = logRow.parentElement
+          && logRow.parentElement.querySelector('.ag-log-detail');
+        if (detail) {
+          detail.hidden = !detail.hidden;
+          logRow.setAttribute('aria-expanded', String(!detail.hidden));
+        }
+      }
       const drill = e.target.closest('[data-ag-drill]');
       if (drill) {
         const raw = drill.getAttribute('data-ag-drill');
         const eq = raw.indexOf('=');
         if (eq > 0) {
-          state[raw.slice(0, eq)] = raw.slice(eq + 1);
+          const key = raw.slice(0, eq);
+          state[key] = raw.slice(eq + 1);
+          // Hierarchy: chat -> session -> sub-agent -> request log.
+          if (key === 'chatId') { state.sessionId = ''; state.subagentId = ''; state.dimension = 'session'; }
+          if (key === 'sessionId') { state.subagentId = ''; state.dimension = 'subagent'; }
           load();
           return;
         }
@@ -37038,6 +37292,7 @@ const AnalysisGraphs = (() => {
     }
   }
   const api = { install, open, settingsSection, render, queryParams, defaultState, downsample, zoomTransform,
+    rowsToCsv, exportJson, costBreakdown, shortId,
     get state() { return state; }, set state(next) { state = { ...defaultState(), ...next }; } };
   if (typeof window !== 'undefined') window.__analysisGraphs = api;
   return api;

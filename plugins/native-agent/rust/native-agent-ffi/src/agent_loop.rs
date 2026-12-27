@@ -1926,6 +1926,7 @@ async fn run_agent_turn_inner(
             &ctx.config.db_path,
             tree_turns_total,
             iteration as u32,
+            ledger_identity(&ctx),
         )
         .await;
         if let Some(tid) = policy_step_task.as_deref() {
@@ -2042,6 +2043,7 @@ async fn run_agent_turn_inner(
                                 .and_then(|r| r.price_source.clone())
                                 .unwrap_or_else(|| "unknown".into()),
                         ),
+                        ..Default::default()
                     },
                 );
                 ledger_prompt_logged = true;
@@ -2165,6 +2167,7 @@ async fn run_agent_turn_inner(
                 route_algorithm: route_plan.algorithm.clone(),
                 cost_usd,
                 cost_source: Some(cost_source),
+                ..Default::default()
             },
         );
         ledger_prompt_logged = true;
@@ -3724,7 +3727,32 @@ fn safe_context_compaction_boundary(messages: &[Message], mut end: usize) -> usi
 
 /// File one model request in the request ledger and tell the panel. Best
 /// effort: the ledger never blocks or fails a request.
-fn record_request(ctx: &AgentLoopContext<'_>, row: crate::context_tree::request_log::RequestRow) {
+pub(crate) fn ledger_identity(
+    ctx: &AgentLoopContext<'_>,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    match ctx.subagents.as_ref() {
+        Some(sub) => sub.manager.ledger_identity(&ctx.session_key),
+        None => crate::context_tree::request_log::derive_identity(&ctx.session_key),
+    }
+}
+
+fn record_request(
+    ctx: &AgentLoopContext<'_>,
+    mut row: crate::context_tree::request_log::RequestRow,
+) {
+    let (chat_id, session_id, subagent_id, subagent_label) = ledger_identity(ctx);
+    if row.chat_id.is_none() {
+        row.chat_id = chat_id;
+    }
+    if row.session_id.is_none() {
+        row.session_id = session_id;
+    }
+    if row.subagent_id.is_none() {
+        row.subagent_id = subagent_id;
+    }
+    if row.subagent_label.is_none() {
+        row.subagent_label = subagent_label;
+    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -5644,6 +5672,7 @@ async fn call_with_routing(
     db_path: &str,
     ledger_turn: u32,
     ledger_step: u32,
+    identity: (Option<String>, Option<String>, Option<String>, Option<String>),
 ) -> Result<
     (crate::llm_driver::CompletionResponse, ProviderRoute, TokenUsage),
     TurnFailure,
@@ -5819,6 +5848,10 @@ async fn call_with_routing(
                                 route_algorithm: route_plan.algorithm.clone(),
                                 cost_usd,
                                 cost_source: Some(cost_source),
+                                chat_id: identity.0.clone(),
+                                session_id: identity.1.clone(),
+                                subagent_id: identity.2.clone(),
+                                subagent_label: identity.3.clone(),
                                 ..Default::default()
                             },
                             now_ms,
