@@ -5589,10 +5589,18 @@ fn create_driver(
             let driver = GeminiDriver::new(route.api_key.clone(), endpoint)
                 .with_streaming_support(route.streaming_supported)
                 .with_extra_headers(oauth_headers);
-            Box::new(match route.provider.as_str() {
-                "gemini-cli" => driver.with_cloud_code("gemini-cli"),
-                "antigravity" | "agy" => driver.with_cloud_code("antigravity"),
-                _ => driver,
+            Box::new(match crate::protocol_drivers::CloudCodeKind::from_provider(
+                &route.provider,
+            ) {
+                Some(kind) => driver
+                    .with_cloud_code(kind)
+                    .with_configured_project(
+                        ["project_id", "google_cloud_project", "cloudaicompanionProject", "project"]
+                            .iter()
+                            .find_map(|key| route.metadata.get(*key).cloned()),
+                    )
+                    .with_session_key(session_key),
+                None => driver,
             })
         }
         ProviderProtocol::WebLlmChatCompletions => Box::new(WebLlmDriver::new(

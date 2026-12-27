@@ -96,11 +96,22 @@ const fn fm(
     }
 }
 
+/// Gemini CLI has no fetchAvailableModels catalog; these are the models
+/// the CLI itself defaults to on the Code Assist route.
 const GOOGLE_CLI_MODELS: &[FallbackModel] = &[
-    fm("gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, true, true),
-    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
-    fm("gemini-3.1-pro", "Gemini 3.1 Pro", 1_048_576, true, true),
+    fm("gemini-2.5-flash", "Gemini 2.5 Flash", 1_048_576, true, true),
+    fm("gemini-2.5-pro", "Gemini 2.5 Pro", 1_048_576, true, true),
+    fm(
+        "gemini-2.5-flash-lite",
+        "Gemini 2.5 Flash-Lite",
+        1_048_576,
+        true,
+        true,
+    ),
 ];
+
+/// Gemini CLI release reported in the Cloud Code user-agent.
+pub const GEMINI_CLI_VERSION: &str = "0.71.1";
 const ANTIGRAVITY_MODELS: &[FallbackModel] = &[
     fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
     fm("gemini-3.6-flash", "Gemini 3.6 Flash", 1_048_576, true, true),
@@ -426,7 +437,13 @@ pub fn headers_for(
     let mut push = |k: &str, v: String| out.push((k.to_string(), v));
     match provider {
         "gemini-cli" => {
-            push("user-agent", "google-api-nodejs-client/9.15.1".into());
+            push(
+                "user-agent",
+                format!(
+                    "GeminiCLI/{GEMINI_CLI_VERSION}/{} (android; arm64)",
+                    model.filter(|m| !m.trim().is_empty()).unwrap_or("gemini-2.5-flash")
+                ),
+            );
             push("x-goog-api-client", "gl-node/22.14.0".into());
         }
         "antigravity" | "agy" => {

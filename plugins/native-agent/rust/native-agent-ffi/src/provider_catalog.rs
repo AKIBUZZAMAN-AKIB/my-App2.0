@@ -368,9 +368,11 @@ const PROVIDERS: &[ProviderSpec] = &[
         auth_scheme: AuthScheme::Bearer,
         chat_requires_auth: true,
         models_require_auth: true,
-        models_path: Some("v1internal:fetchAvailableModels"),
+        // Gemini CLI has no fetchAvailableModels route; the labelled
+        // fallback list (gemini-2.5-flash/pro/...) is its catalog.
+        models_path: None,
         tools_supported_by_api: Some(true),
-        default_model: Some("gemini-3.8-flash"),
+        default_model: Some("gemini-2.5-flash"),
     },
     ProviderSpec {
         id: "antigravity",
@@ -2230,6 +2232,11 @@ pub async fn list_models(
             msg: format!("No HTTP endpoint is configured for {}", spec.name),
         }
     })?;
+    if provider == "gemini-cli" {
+        // No server catalog exists for Gemini CLI; never call
+        // fetchAvailableModels on this route.
+        return Ok(fallback_models(provider, runtime));
+    }
     // Bespoke OAuth catalogs (Cursor/Devin protobuf, Qoder job token, Zed
     // LLM-token exchange) are fetched by oauth_chat; a failure here is
     // reported so callers degrade to the labelled fallback list.
@@ -2257,7 +2264,7 @@ pub async fn list_models(
         .map_err(|e| NativeAgentError::Llm {
             msg: format!("Could not create model-catalog client: {e}"),
         })?;
-    let is_google_oauth = matches!(provider, "gemini-cli" | "antigravity" | "agy");
+    let is_google_oauth = matches!(provider, "antigravity" | "agy");
     let request = if is_google_oauth {
         // Cloud Code Assist model discovery is a POST, not a GET /models.
         client

@@ -819,20 +819,270 @@ impl LlmDriver for OpenAiResponsesDriver {
 
 // ── Google Gemini generateContent ───────────────────────────────────────────
 
+/// Which Cloud Code Assist client an OAuth account belongs to. The two
+/// kinds share the v1internal host family but not the wire: Gemini CLI
+/// uses the `{model, project, user_prompt_id, request}` envelope and its
+/// own load/onboard entitlement flow; Antigravity keeps the
+/// `{requestId, userAgent, requestType}` envelope and always streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudCodeKind {
+    GeminiCli,
+    Antigravity,
+}
+
+impl CloudCodeKind {
+    pub fn from_provider(provider: &str) -> Option<Self> {
+        match provider {
+            "gemini-cli" => Some(Self::GeminiCli),
+            "antigravity" | "agy" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
+
+/// Plain, non-retryable explanation for a Gemini CLI entitlement refusal.
+/// Personal free / Google AI Pro / Ultra access moved to Antigravity on
+/// 18 June 2026; what still works is Antigravity/agy, a paid Gemini API
+/// key, or a Code Assist Standard/Enterprise license plus a project.
+pub const GEMINI_CLI_ENTITLEMENT_MESSAGE: &str = "Gemini CLI is not available for this account: \
+    personal free, Google AI Pro and Ultra access moved to Antigravity on 18 June 2026. \
+    Use Antigravity/agy, a paid Gemini API key, or a Gemini Code Assist \
+    Standard/Enterprise license with a Google Cloud project.";
+
+/// Classify a Cloud Code error body. Entitlement refusals on the Gemini
+/// CLI route (HTTP 403, or a license/ineligible refusal) become the plain
+/// message above instead of a raw server error the user cannot act on.
+fn cloud_api_error(
+    kind: Option<CloudCodeKind>,
+    status: u16,
+    body: &str,
+    retry_after: Option<u64>,
+) -> LlmError {
+    if kind == Some(CloudCodeKind::GeminiCli) && matches!(status, 400 | 401 | 403) {
+        let lower = body.to_ascii_lowercase();
+        if status == 403
+            || lower.contains("ineligible")
+            || lower.contains("not eligible")
+            || lower.contains("license")
+            || lower.contains("entitlement")
+        {
+            let detail = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| {
+                    v.pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| safe_excerpt(body, 240).to_string());
+            let message = if detail.trim().is_empty() {
+                GEMINI_CLI_ENTITLEMENT_MESSAGE.to_string()
+            } else {
+                format!("{GEMINI_CLI_ENTITLEMENT_MESSAGE} (server said: {detail})")
+            };
+            return LlmError::Api { status, message };
+        }
+    }
+    api_error(status, body, retry_after)
+}
+
+fn cloud_metadata(kind: CloudCodeKind, configured_project: Option<&str>) -> Value {
+    let mut metadata = match kind {
+        CloudCodeKind::GeminiCli => json!({
+            "ideType": "IDE_UNSPECIFIED",
+            "platform": "PLATFORM_UNSPECIFIED",
+            "pluginType": "GEMINI"
+        }),
+        CloudCodeKind::Antigravity => json!({
+            "ideType": "ANTIGRAVITY",
+            "platform": "PLATFORM_UNSPECIFIED",
+            "pluginType": "ANTIGRAVITY"
+        }),
+    };
+    if let Some(project) = configured_project.filter(|p| !p.trim().is_empty()) {
+        metadata["duetProject"] = json!(project);
+    }
+    metadata
+}
+
+fn load_code_assist_body(kind: CloudCodeKind, configured_project: Option<&str>) -> Value {
+    let mut body = json!({ "metadata": cloud_metadata(kind, configured_project) });
+    if let Some(project) = configured_project.filter(|p| !p.trim().is_empty()) {
+        body["cloudaicompanionProject"] = json!(project);
+    }
+    body
+}
+
+fn onboard_user_body(
+    kind: CloudCodeKind,
+    tier_id: &str,
+    configured_project: Option<&str>,
+) -> Value {
+    let mut body = json!({
+        "tierId": tier_id,
+        "metadata": cloud_metadata(kind, configured_project)
+    });
+    if let Some(project) = configured_project.filter(|p| !p.trim().is_empty()) {
+        body["cloudaicompanionProject"] = json!(project);
+    }
+    body
+}
+
+/// Project id out of a `cloudaicompanionProject` value, which the server
+/// sends either as a bare string or as an `{id}` object.
+fn companion_project(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
+        Some(Value::Object(map)) => map
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// What a `loadCodeAssist` response tells us to do next.
+#[derive(Debug, PartialEq, Eq)]
+enum LoadBranch {
+    /// Account is onboarded and this project must be used.
+    Ready(String),
+    /// Account is not onboarded yet; call `onboardUser` with this tier
+    /// (the allowed tier marked default, else the legacy tier).
+    Onboard { tier_id: String },
+    /// Account has a tier but no project anywhere: a Google Cloud
+    /// project is required before any generate call.
+    NeedsProject,
+}
+
+fn load_branch(response: &Value, configured_project: Option<&str>) -> LoadBranch {
+    let configured = configured_project.filter(|p| !p.trim().is_empty());
+    let has_tier = match response.get("currentTier") {
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        _ => false,
+    };
+    if has_tier {
+        if let Some(project) = companion_project(response.get("cloudaicompanionProject"))
+            .or_else(|| {
+                response
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| configured.map(str::to_string))
+        {
+            return LoadBranch::Ready(project);
+        }
+        return LoadBranch::NeedsProject;
+    }
+    let tier_id = response
+        .get("allowedTiers")
+        .and_then(Value::as_array)
+        .and_then(|tiers| {
+            tiers.iter().find(|tier| {
+                tier.get("isDefault").and_then(Value::as_bool) == Some(true)
+            })
+        })
+        .and_then(|tier| tier.get("id").and_then(Value::as_str))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or("legacy-tier")
+        .to_string();
+    LoadBranch::Onboard { tier_id }
+}
+
+/// Project id out of a finished onboard operation, if it carried one.
+fn operation_project(operation: &Value) -> Option<String> {
+    companion_project(
+        operation
+            .pointer("/response/cloudaicompanionProject")
+            .or_else(|| operation.get("cloudaicompanionProject")),
+    )
+}
+
+fn operation_error(operation: &Value) -> Option<String> {
+    let error = operation.get("error").filter(|e| !e.is_null())?;
+    Some(
+        error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| error.to_string()),
+    )
+}
+
+/// The v1internal generate envelope for each kind. Gemini CLI carries no
+/// `requestId`/`userAgent`/`requestType`; Antigravity keeps all three.
+fn cloud_envelope(
+    kind: CloudCodeKind,
+    model: &str,
+    project: &str,
+    prompt_id: &str,
+    session_id: &str,
+    mut request: Value,
+) -> Value {
+    if let Some(object) = request.as_object_mut() {
+        object.insert("sessionId".into(), json!(session_id));
+    }
+    match kind {
+        CloudCodeKind::GeminiCli => json!({
+            "model": model,
+            "project": project,
+            "user_prompt_id": prompt_id,
+            "request": request
+        }),
+        CloudCodeKind::Antigravity => json!({
+            "model": model,
+            "requestId": format!("agent-{prompt_id}"),
+            "userAgent": "antigravity",
+            "requestType": "agent",
+            "project": project,
+            "request": request
+        }),
+    }
+}
+
+/// Deterministic uuid-shaped id from a seed string, so one chat session
+/// (or, failing that, one account) keeps one `sessionId` across turns
+/// instead of minting a fresh one per request.
+fn stable_session_id(seed: &str) -> String {
+    let mut state: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut bytes = [0u8; 16];
+    for (index, slot) in bytes.iter_mut().enumerate() {
+        for byte in seed.bytes().chain(std::iter::once(index as u8)) {
+            state ^= byte as u64;
+            state = state.wrapping_mul(0x0000_0100_0000_01b3);
+            state ^= state >> 29;
+        }
+        *slot = (state >> 32) as u8;
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    )
+}
+
 pub struct GeminiDriver {
     api_key: String,
     base_url: String,
     client: reqwest::Client,
     streaming_supported: bool,
     /// Cloud Code Assist (Gemini CLI / Antigravity OAuth): Bearer token,
-    /// project discovery, v1internal envelope instead of x-goog-api-key.
-    cloud_code: Option<String>,
+    /// load/onboard project discovery, v1internal envelope instead of
+    /// x-goog-api-key.
+    cloud_code: Option<CloudCodeKind>,
     extra_headers: Vec<(String, String)>,
     project: std::sync::Mutex<Option<String>>,
+    configured_project: Option<String>,
+    session_id: String,
 }
 
 impl GeminiDriver {
     pub fn new(api_key: String, base_url: String) -> Self {
+        let session_id = stable_session_id(&api_key);
         Self {
             api_key,
             base_url,
@@ -841,6 +1091,8 @@ impl GeminiDriver {
             cloud_code: None,
             extra_headers: Vec::new(),
             project: std::sync::Mutex::new(None),
+            configured_project: None,
+            session_id,
         }
     }
 
@@ -849,9 +1101,34 @@ impl GeminiDriver {
         self
     }
 
-    /// `user_agent_name` is "gemini-cli" or "antigravity" (envelope field).
-    pub fn with_cloud_code(mut self, user_agent_name: &str) -> Self {
-        self.cloud_code = Some(user_agent_name.to_string());
+    pub fn with_cloud_code(mut self, kind: CloudCodeKind) -> Self {
+        self.cloud_code = Some(kind);
+        self
+    }
+
+    /// Google Cloud project from account metadata, when the user set one
+    /// (enterprise license route). Falls back to the CLI's env vars.
+    pub fn with_configured_project(mut self, project: Option<String>) -> Self {
+        self.configured_project = project
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| {
+                std::env::var("GOOGLE_CLOUD_PROJECT")
+                    .ok()
+                    .filter(|p| !p.trim().is_empty())
+            })
+            .or_else(|| {
+                std::env::var("GOOGLE_CLOUD_PROJECT_ID")
+                    .ok()
+                    .filter(|p| !p.trim().is_empty())
+            });
+        self
+    }
+
+    /// Pin `sessionId` to the chat session so it is stable across turns.
+    pub fn with_session_key(mut self, session_key: &str) -> Self {
+        if !session_key.trim().is_empty() {
+            self.session_id = stable_session_id(session_key);
+        }
         self
     }
 
@@ -860,75 +1137,184 @@ impl GeminiDriver {
         self
     }
 
-    async fn cloud_project(&self) -> Option<String> {
-        if let Ok(guard) = self.project.lock() {
-            if let Some(project) = guard.clone() {
-                return Some(project);
-            }
-        }
+    fn cloud_builder(&self, method: &str) -> reqwest::RequestBuilder {
         let mut builder = self
             .client
-            .post(endpoint(&self.base_url, "v1internal:loadCodeAssist"))
+            .post(endpoint(&self.base_url, method))
             .bearer_auth(&self.api_key)
-            .header("content-type", "application/json")
-            .json(&json!({
-                "metadata": {
-                    "ideType": "IDE_UNSPECIFIED",
-                    "platform": "PLATFORM_UNSPECIFIED",
-                    "pluginType": "GEMINI"
-                }
-            }));
+            .header("content-type", "application/json");
         for (key, value) in &self.extra_headers {
             builder = builder.header(key, value);
         }
-        let resp = builder.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
+        builder
+    }
+
+    async fn cloud_post_json(&self, method: &str, body: &Value) -> Result<Value, LlmError> {
+        let resp = self
+            .cloud_builder(method)
+            .json(body)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let text = crate::llm_driver::read_body_capped(resp).await?;
+        if status != 200 {
+            return Err(cloud_api_error(self.cloud_code, status, &text, retry_after));
         }
-        let body = crate::llm_driver::read_body_capped(resp).await.ok()?;
-        let value: Value = serde_json::from_str(&body).ok()?;
-        let project = value
-            .get("cloudaicompanionProject")
-            .and_then(Value::as_str)
-            .or_else(|| value.get("project").and_then(Value::as_str))
-            .map(str::to_string)
-            .filter(|p| !p.trim().is_empty());
-        if let (Some(project), Ok(mut guard)) = (&project, self.project.lock()) {
+        serde_json::from_str(&text).map_err(|e| {
+            LlmError::Parse(format!(
+                "Invalid Cloud Code Assist JSON from {method}: {e}: {}",
+                safe_excerpt(&text, 200)
+            ))
+        })
+    }
+
+    fn needs_project_error(&self) -> LlmError {
+        let message = match self.cloud_code {
+            Some(CloudCodeKind::GeminiCli) => format!(
+                "Gemini CLI needs a Google Cloud project for this account \
+                 (Gemini Code Assist Standard/Enterprise license). Set \
+                 GOOGLE_CLOUD_PROJECT or add a project_id to the account. \
+                 {GEMINI_CLI_ENTITLEMENT_MESSAGE}"
+            ),
+            _ => "Antigravity needs a Google Cloud project for this account; \
+                  set GOOGLE_CLOUD_PROJECT or add a project_id to the account."
+                .to_string(),
+        };
+        LlmError::Api {
+            status: 400,
+            message,
+        }
+    }
+
+    /// Resolve (and cache) the Cloud Code project, running the full
+    /// loadCodeAssist branch: ready tier, onboardUser with the default
+    /// or legacy tier plus bounded long-running-operation polling, or a
+    /// plain project-required error. Generate is never attempted
+    /// without a project.
+    async fn cloud_project(&self) -> Result<String, LlmError> {
+        if let Ok(guard) = self.project.lock() {
+            if let Some(project) = guard.clone() {
+                return Ok(project);
+            }
+        }
+        let kind = self.cloud_code.unwrap_or(CloudCodeKind::GeminiCli);
+        let configured = self.configured_project.as_deref();
+        let loaded = self
+            .cloud_post_json(
+                "v1internal:loadCodeAssist",
+                &load_code_assist_body(kind, configured),
+            )
+            .await?;
+        let project = match load_branch(&loaded, configured) {
+            LoadBranch::Ready(project) => project,
+            LoadBranch::NeedsProject => return Err(self.needs_project_error()),
+            LoadBranch::Onboard { tier_id } => {
+                let mut operation = self
+                    .cloud_post_json(
+                        "v1internal:onboardUser",
+                        &onboard_user_body(kind, &tier_id, configured),
+                    )
+                    .await?;
+                // Bounded LRO poll: at most ~60s of 2s-interval checks.
+                for _ in 0..30 {
+                    if operation.get("done").and_then(Value::as_bool) == Some(true) {
+                        break;
+                    }
+                    let Some(name) = operation
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|n| !n.trim().is_empty())
+                        .map(str::to_string)
+                    else {
+                        break;
+                    };
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let path = if name.starts_with("v1internal/") {
+                        name.clone()
+                    } else {
+                        format!("v1internal/{name}")
+                    };
+                    let mut builder = self
+                        .client
+                        .get(endpoint(&self.base_url, &path))
+                        .bearer_auth(&self.api_key)
+                        .header("content-type", "application/json");
+                    for (key, value) in &self.extra_headers {
+                        builder = builder.header(key, value);
+                    }
+                    let resp = builder.send().await.map_err(map_transport_error)?;
+                    let status = resp.status().as_u16();
+                    let retry_after = parse_retry_after_ms(resp.headers());
+                    let text = crate::llm_driver::read_body_capped(resp).await?;
+                    if status != 200 {
+                        return Err(cloud_api_error(
+                            self.cloud_code,
+                            status,
+                            &text,
+                            retry_after,
+                        ));
+                    }
+                    operation = serde_json::from_str(&text).map_err(|e| {
+                        LlmError::Parse(format!(
+                            "Invalid Cloud Code Assist operation JSON: {e}"
+                        ))
+                    })?;
+                }
+                if let Some(error) = operation_error(&operation) {
+                    return Err(cloud_api_error(
+                        self.cloud_code,
+                        403,
+                        &json!({ "error": { "message": error } }).to_string(),
+                        None,
+                    ));
+                }
+                if operation.get("done").and_then(Value::as_bool) != Some(true)
+                    && operation_project(&operation).is_none()
+                    && configured.is_none()
+                {
+                    return Err(LlmError::Timeout(
+                        "Cloud Code Assist onboarding did not finish within 60 seconds"
+                            .into(),
+                    ));
+                }
+                match operation_project(&operation)
+                    .or_else(|| configured.map(str::to_string))
+                {
+                    Some(project) => project,
+                    None => return Err(self.needs_project_error()),
+                }
+            }
+        };
+        if let Ok(mut guard) = self.project.lock() {
             *guard = Some(project.clone());
         }
-        project
+        Ok(project)
     }
 
     async fn cloud_request(
         &self,
         req: &CompletionRequest,
         stream: bool,
-    ) -> reqwest::RequestBuilder {
-        let project = self.cloud_project().await;
+    ) -> Result<reqwest::RequestBuilder, LlmError> {
+        let kind = self.cloud_code.unwrap_or(CloudCodeKind::GeminiCli);
+        // Antigravity always streams; complete() aggregates that stream.
+        let stream = stream || kind == CloudCodeKind::Antigravity;
+        let project = self.cloud_project().await?;
         let method = if stream {
             "v1internal:streamGenerateContent?alt=sse"
         } else {
             "v1internal:generateContent"
         };
-        let mut envelope = json!({
-            "model": req.model,
-            "requestId": format!("agent-{}", uuid::Uuid::new_v4()),
-            "userAgent": self.cloud_code.clone().unwrap_or_else(|| "gemini-cli".into()),
-            "requestType": "agent",
-            "request": Self::build_body(req)
-        });
-        if let Some(project) = project {
-            envelope["project"] = json!(project);
-        }
-        if let Some(session) = envelope
-            .get_mut("request")
-            .and_then(Value::as_object_mut)
-        {
-            session.insert(
-                "sessionId".into(),
-                json!(uuid::Uuid::new_v4().to_string()),
-            );
-        }
+        let envelope = cloud_envelope(
+            kind,
+            &req.model,
+            &project,
+            &uuid::Uuid::new_v4().to_string(),
+            &self.session_id,
+            Self::build_body(req),
+        );
         let mut builder = self
             .client
             .post(endpoint(&self.base_url, method))
@@ -945,7 +1331,7 @@ impl GeminiDriver {
         for (key, value) in &self.extra_headers {
             builder = builder.header(key, value);
         }
-        builder.json(&envelope)
+        Ok(builder.json(&envelope))
     }
 
     fn model_url(&self, model: &str, stream: bool) -> String {
@@ -1393,8 +1779,12 @@ fn unwrap_cloud_code(value: Value) -> Value {
 #[async_trait]
 impl LlmDriver for GeminiDriver {
     async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
+        // Antigravity only serves the streaming method; aggregate it.
+        if self.cloud_code == Some(CloudCodeKind::Antigravity) {
+            return self.stream(req, &|_| {}).await;
+        }
         let request = if self.cloud_code.is_some() {
-            self.cloud_request(req, false).await
+            self.cloud_request(req, false).await?
         } else {
             self.request(req, false)
         };
@@ -1403,7 +1793,7 @@ impl LlmDriver for GeminiDriver {
         let retry_after = parse_retry_after_ms(response.headers());
         let body = crate::llm_driver::read_body_capped(response).await?;
         if status != 200 {
-            return Err(api_error(status, &body, retry_after));
+            return Err(cloud_api_error(self.cloud_code, status, &body, retry_after));
         }
         let value: Value = serde_json::from_str(&body).map_err(|e| {
             LlmError::Parse(format!(
@@ -1437,13 +1827,15 @@ impl LlmDriver for GeminiDriver {
         req: &CompletionRequest,
         on_event: &(dyn Fn(StreamEvent) + Send + Sync),
     ) -> Result<CompletionResponse, LlmError> {
-        if !self.streaming_supported {
+        if !self.streaming_supported
+            && self.cloud_code != Some(CloudCodeKind::Antigravity)
+        {
             let response = self.complete(req).await?;
             emit_buffered_response(&response, on_event);
             return Ok(response);
         }
         let request = if self.cloud_code.is_some() {
-            self.cloud_request(req, true).await
+            self.cloud_request(req, true).await?
         } else {
             self.request(req, true)
         };
@@ -1452,7 +1844,12 @@ impl LlmDriver for GeminiDriver {
         if status != 200 {
             let retry_after = parse_retry_after_ms(response.headers());
             let body = crate::llm_driver::read_body_capped(response).await?;
-            return Err(api_error(status, &body, retry_after));
+            return Err(cloud_api_error(
+                self.cloud_code,
+                status,
+                &body,
+                retry_after,
+            ));
         }
         let mut text = String::new();
         let mut calls = BTreeMap::new();
@@ -2012,4 +2409,163 @@ mod protocol_tests {
         assert_eq!(done.tool_calls.len(), 1);
         assert_eq!(done.usage.total_tokens, 15);
     }
+    #[test]
+    fn cloud_code_load_branch_covers_ready_onboard_and_needs_project() {
+        // Onboarded with a companion project (string and object shapes).
+        assert_eq!(
+            load_branch(
+                &json!({"currentTier": {"id": "standard-tier"},
+                        "cloudaicompanionProject": "proj-1"}),
+                None
+            ),
+            LoadBranch::Ready("proj-1".into())
+        );
+        assert_eq!(
+            load_branch(
+                &json!({"currentTier": {"id": "standard-tier"},
+                        "cloudaicompanionProject": {"id": "proj-2"}}),
+                None
+            ),
+            LoadBranch::Ready("proj-2".into())
+        );
+        // Tier but no project: configured project wins, else required.
+        assert_eq!(
+            load_branch(
+                &json!({"currentTier": {"id": "standard-tier"}}),
+                Some("proj-3")
+            ),
+            LoadBranch::Ready("proj-3".into())
+        );
+        assert_eq!(
+            load_branch(&json!({"currentTier": {"id": "standard-tier"}}), None),
+            LoadBranch::NeedsProject
+        );
+        // Not onboarded: default allowed tier, else legacy tier.
+        assert_eq!(
+            load_branch(
+                &json!({"allowedTiers": [
+                    {"id": "free-tier", "isDefault": false},
+                    {"id": "standard-tier", "isDefault": true}
+                ]}),
+                None
+            ),
+            LoadBranch::Onboard {
+                tier_id: "standard-tier".into()
+            }
+        );
+        assert_eq!(
+            load_branch(&json!({"allowedTiers": []}), None),
+            LoadBranch::Onboard {
+                tier_id: "legacy-tier".into()
+            }
+        );
+        assert_eq!(
+            load_branch(&json!({}), Some("proj-4")),
+            LoadBranch::Onboard {
+                tier_id: "legacy-tier".into()
+            }
+        );
+        // Finished onboard operation carries the project.
+        assert_eq!(
+            operation_project(&json!({
+                "done": true,
+                "response": {"cloudaicompanionProject": {"id": "proj-5"}}
+            }))
+            .as_deref(),
+            Some("proj-5")
+        );
+        assert_eq!(
+            operation_error(&json!({"done": true, "error": {"message": "nope"}}))
+                .as_deref(),
+            Some("nope")
+        );
+    }
+
+    #[test]
+    fn cloud_code_metadata_and_bodies_split_by_kind() {
+        let gemini = load_code_assist_body(CloudCodeKind::GeminiCli, Some("proj"));
+        assert_eq!(gemini["cloudaicompanionProject"], "proj");
+        assert_eq!(gemini["metadata"]["pluginType"], "GEMINI");
+        assert_eq!(gemini["metadata"]["duetProject"], "proj");
+        let antigravity = load_code_assist_body(CloudCodeKind::Antigravity, None);
+        assert_eq!(antigravity["metadata"]["ideType"], "ANTIGRAVITY");
+        assert!(antigravity.get("cloudaicompanionProject").is_none());
+        let onboard = onboard_user_body(CloudCodeKind::GeminiCli, "legacy-tier", None);
+        assert_eq!(onboard["tierId"], "legacy-tier");
+    }
+
+    #[test]
+    fn cloud_envelope_gemini_cli_has_no_antigravity_fields() {
+        let body = json!({"contents": []});
+        let gemini = cloud_envelope(
+            CloudCodeKind::GeminiCli,
+            "gemini-2.5-flash",
+            "proj",
+            "prompt-1",
+            "session-1",
+            body.clone(),
+        );
+        assert_eq!(gemini["model"], "gemini-2.5-flash");
+        assert_eq!(gemini["project"], "proj");
+        assert_eq!(gemini["user_prompt_id"], "prompt-1");
+        assert_eq!(gemini["request"]["sessionId"], "session-1");
+        assert!(gemini.get("requestId").is_none());
+        assert!(gemini.get("userAgent").is_none());
+        assert!(gemini.get("requestType").is_none());
+        let antigravity = cloud_envelope(
+            CloudCodeKind::Antigravity,
+            "gemini-3.7-flash",
+            "proj",
+            "prompt-1",
+            "session-1",
+            body,
+        );
+        assert_eq!(antigravity["requestId"], "agent-prompt-1");
+        assert_eq!(antigravity["userAgent"], "antigravity");
+        assert_eq!(antigravity["requestType"], "agent");
+        assert_eq!(antigravity["project"], "proj");
+        // sessionId is stable for one seed and differs across seeds.
+        assert_eq!(stable_session_id("chat-a"), stable_session_id("chat-a"));
+        assert_ne!(stable_session_id("chat-a"), stable_session_id("chat-b"));
+        assert_eq!(stable_session_id("chat-a").len(), 36);
+    }
+
+    #[test]
+    fn gemini_cli_entitlement_errors_are_plain_and_non_retryable() {
+        for (status, body) in [
+            (403, r#"{"error":{"message":"Permission denied"}}"#),
+            (400, r#"{"error":{"message":"User is ineligible for this tier"}}"#),
+            (401, r#"{"error":{"message":"No valid license found"}}"#),
+        ] {
+            let err = cloud_api_error(
+                Some(CloudCodeKind::GeminiCli),
+                status,
+                body,
+                None,
+            );
+            assert!(!err.is_retryable(), "{err}");
+            let text = err.to_string();
+            assert!(text.contains("moved to Antigravity on 18 June 2026"), "{text}");
+            assert!(text.contains("paid Gemini API key"), "{text}");
+            assert!(text.contains("Enterprise license"), "{text}");
+        }
+        // Antigravity and plain Gemini API errors keep the server message.
+        let err = cloud_api_error(
+            Some(CloudCodeKind::Antigravity),
+            403,
+            r#"{"error":{"message":"Permission denied"}}"#,
+            None,
+        );
+        assert!(err.to_string().contains("Permission denied"));
+        assert!(!err.to_string().contains("18 June 2026"));
+        // Rate limits stay rate limits even on the Gemini CLI route.
+        let err = cloud_api_error(
+            Some(CloudCodeKind::GeminiCli),
+            429,
+            r#"{"error":{"message":"license quota"}}"#,
+            Some(1000),
+        );
+        assert!(err.is_retryable());
+    }
+
 }
