@@ -2195,6 +2195,10 @@ impl NativeAgentHandle {
     /// protocol/tool metadata. WebLLM is returned from its local model catalog.
     pub fn get_models(&self, provider: String) -> Result<String, NativeAgentError> {
         let auth = auth::get_auth_token(&self.config.auth_profiles_path, &provider)?;
+        // Account metadata (Zed user/org, GHE host, profile ARN...) so
+        // account-scoped catalogs resolve for the connected account.
+        let metadata =
+            auth::account_metadata(&self.config.auth_profiles_path, &provider, None);
         let runtime = runtime_config::load_agent_runtime_config(&self.config.workspace_path);
         let workspace = self.config.workspace_path.clone();
         let models = self.runtime.block_on(async {
@@ -2203,9 +2207,10 @@ impl NativeAgentHandle {
                 // "Unsupported provider" or a bare catalog error in the
                 // model picker: live catalog when reachable, otherwise the
                 // labelled fallback list.
-                let (models, _error) = provider_catalog::list_models_or_fallback(
+                let (models, _error) = provider_catalog::list_models_or_fallback_with_metadata(
                     &provider,
                     auth.api_key.as_deref(),
+                    &metadata,
                     &runtime,
                     &workspace,
                     true,

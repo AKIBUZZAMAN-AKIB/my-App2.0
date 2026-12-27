@@ -885,18 +885,24 @@ pub async fn resolve_candidates(
         if !catalogs.contains_key(provider) {
             // Peek (no use counted) with the first enabled account's key so
             // account-scoped catalogs resolve; anonymous when none exists.
-            let peek_key = auth::accounts_snapshot(auth_profiles_path, provider)
+            let peek_account = auth::accounts_snapshot(auth_profiles_path, provider)
                 .into_iter()
-                .find(|a| a.enabled)
-                .and_then(|account| {
-                    auth::select_account_token(auth_profiles_path, provider, &account.id, false)
-                        .ok()
-                        .flatten()
-                        .map(|(key, _, _)| key)
-                });
-            let (models, error) = provider_catalog::list_models_or_fallback(
+                .find(|a| a.enabled);
+            let peek_key = peek_account.as_ref().and_then(|account| {
+                auth::select_account_token(auth_profiles_path, provider, &account.id, false)
+                    .ok()
+                    .flatten()
+                    .map(|(key, _, _)| key)
+            });
+            let peek_metadata = auth::account_metadata(
+                auth_profiles_path,
+                provider,
+                peek_account.as_ref().map(|a| a.id.as_str()),
+            );
+            let (models, error) = provider_catalog::list_models_or_fallback_with_metadata(
                 provider,
                 peek_key.as_deref(),
+                &peek_metadata,
                 runtime,
                 workspace_path,
                 force_refresh,
@@ -1128,23 +1134,24 @@ pub async fn routing_action(
                             })
                         })
                         .collect();
-                let peek_key = auth::accounts_snapshot(auth_profiles_path, &provider)
+                let peek_account = auth::accounts_snapshot(auth_profiles_path, &provider)
                     .into_iter()
-                    .find(|a| a.enabled)
-                    .and_then(|account| {
-                        auth::select_account_token(
-                            auth_profiles_path,
-                            &provider,
-                            &account.id,
-                            false,
-                        )
+                    .find(|a| a.enabled);
+                let peek_key = peek_account.as_ref().and_then(|account| {
+                    auth::select_account_token(auth_profiles_path, &provider, &account.id, false)
                         .ok()
                         .flatten()
                         .map(|(key, _, _)| key)
-                    });
-                let (models, error) = provider_catalog::list_models_or_fallback(
+                });
+                let peek_metadata = auth::account_metadata(
+                    auth_profiles_path,
+                    &provider,
+                    peek_account.as_ref().map(|a| a.id.as_str()),
+                );
+                let (models, error) = provider_catalog::list_models_or_fallback_with_metadata(
                     &provider,
                     peek_key.as_deref(),
+                    &peek_metadata,
                     &runtime,
                     workspace_path,
                     force,

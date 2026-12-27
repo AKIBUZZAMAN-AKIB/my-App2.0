@@ -934,10 +934,13 @@ pub fn tool_capability(
         .unwrap_or(model)
         .to_ascii_lowercase();
     if crate::oauth_chat::is_oauth_provider(provider) {
-        // Every OAuth executor carries tools: native function calling where
-        // the wire supports it, the executor tool protocol where it does
-        // not (Cursor/Devin/Qoder/Zed bespoke wires).
-        return (Some(true), "oauth_executor");
+        // The OAuth executors carry tools for the provider's documented
+        // client models. An unknown catalog id is not evidence: unknown
+        // stays unknown instead of an invented tool=true.
+        if crate::oauth_chat::fallback_model(provider, model).is_some() {
+            return (Some(true), "oauth_executor");
+        }
+        return (None, "not_reported");
     }
     let documented = match provider {
         "anthropic" => id.starts_with("claude-"),
@@ -2151,18 +2154,21 @@ pub fn parse_model_catalog(
 pub fn enrich_oauth_models(provider: &str, models: &mut [ProviderModelInfo]) {
     for model in models.iter_mut() {
         let fallback = crate::oauth_chat::fallback_model(provider, &model.id);
-        if model.tool_calling.is_none() {
+        // Only documented fallback metadata fills gaps. Unknown catalog
+        // models keep unknown tool/context/reasoning — never invented
+        // tool=true or a made-up 200k context.
+        if model.tool_calling.is_none() && fallback.is_some() {
             model.tool_calling = Some(true);
             model.tool_calling_source = "oauth_executor".into();
         }
         if model.context_length.is_none() {
-            model.context_length = fallback.map(|m| m.context_length).or(Some(200_000));
+            model.context_length = fallback.map(|m| m.context_length);
         }
         if model.vision.is_none() {
             model.vision = fallback.map(|m| m.vision);
         }
         if model.reasoning.is_none() {
-            model.reasoning = Some(fallback.map(|m| m.reasoning).unwrap_or(true));
+            model.reasoning = fallback.map(|m| m.reasoning);
         }
         if model.protocol.is_none() {
             model.protocol = protocol_for_model(
@@ -2199,8 +2205,12 @@ pub fn oauth_model_rows(
                     .unwrap_or_else(|| {
                         spec.and_then(|s| s.default_model) == Some(id.as_str())
                     }),
-                tool_calling: Some(true),
-                tool_calling_source: "oauth_executor".into(),
+                tool_calling: fallback.map(|_| true),
+                tool_calling_source: if fallback.is_some() {
+                    "oauth_executor".into()
+                } else {
+                    "not_reported".into()
+                },
                 auth_required: Some(true),
                 auth_requirement_source: Some("provider_default".into()),
                 streaming_supported: Some(true),
@@ -2210,14 +2220,14 @@ pub fn oauth_model_rows(
                 may_train_on_your_prompts: None,
                 protocol: protocol_for_model(provider, id, runtime),
                 protocol_source: Some("oauth_provider".into()),
-                context_length: Some(fallback.map(|m| m.context_length).unwrap_or(200_000)),
+                context_length: fallback.map(|m| m.context_length),
                 max_output_tokens: None,
                 health: None,
                 input_price_per_million_usd: None,
                 output_price_per_million_usd: None,
                 price_source: None,
                 vision: fallback.map(|m| m.vision),
-                reasoning: Some(fallback.map(|m| m.reasoning).unwrap_or(true)),
+                reasoning: fallback.map(|m| m.reasoning),
                 metadata_source: "server".into(),
             }
         })
@@ -2488,6 +2498,26 @@ pub async fn list_models(
     runtime: &AgentRuntimeConfig,
     workspace_path: &str,
 ) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    list_models_with_metadata(
+        provider,
+        api_key,
+        &std::collections::HashMap::new(),
+        runtime,
+        workspace_path,
+    )
+    .await
+}
+
+/// `list_models` with the connected account's non-secret metadata (Zed
+/// user/organization, GHE host, profile ARN, CodeBuddy user id...), so
+/// account-scoped catalogs and fingerprint headers resolve correctly.
+pub async fn list_models_with_metadata(
+    provider: &str,
+    api_key: Option<&str>,
+    metadata: &std::collections::HashMap<String, String>,
+    runtime: &AgentRuntimeConfig,
+    workspace_path: &str,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
     let spec = provider_spec(provider).ok_or_else(|| NativeAgentError::Agent {
         msg: format!("Unsupported provider '{provider}'"),
     })?;
@@ -2524,7 +2554,7 @@ pub async fn list_models(
             provider,
             &base,
             api_key.unwrap_or_default(),
-            &std::collections::HashMap::new(),
+            metadata,
             runtime,
         )
         .await
@@ -2559,7 +2589,7 @@ pub async fn list_models(
             provider,
             api_key.unwrap_or_default(),
             None,
-            &std::collections::HashMap::new(),
+            metadata,
             None,
         ) {
             if key != "content-type" {
@@ -2666,7 +2696,36 @@ pub async fn list_models_cached(
     workspace_path: &str,
     force_refresh: bool,
 ) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
-    let key = catalog_cache_key(provider, api_key, runtime, workspace_path);
+    list_models_cached_with_metadata(
+        provider,
+        api_key,
+        &std::collections::HashMap::new(),
+        runtime,
+        workspace_path,
+        force_refresh,
+    )
+    .await
+}
+
+pub async fn list_models_cached_with_metadata(
+    provider: &str,
+    api_key: Option<&str>,
+    metadata: &std::collections::HashMap<String, String>,
+    runtime: &AgentRuntimeConfig,
+    workspace_path: &str,
+    force_refresh: bool,
+) -> Result<Vec<ProviderModelInfo>, NativeAgentError> {
+    let mut key = catalog_cache_key(provider, api_key, runtime, workspace_path);
+    if !metadata.is_empty() {
+        // Account-scoped catalogs differ by metadata; fingerprint it into
+        // the cache key (values themselves are not stored in the key).
+        use std::hash::{Hash, Hasher};
+        let mut pairs: Vec<(&String, &String)> = metadata.iter().collect();
+        pairs.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        pairs.hash(&mut h);
+        key = format!("{key}|{:x}", h.finish());
+    }
     let cache = MODEL_CATALOG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if !force_refresh {
         if let Ok(entries) = cache.lock() {
@@ -2677,7 +2736,10 @@ pub async fn list_models_cached(
             }
         }
     }
-    let models = match list_models(provider, api_key, runtime, workspace_path).await {
+    let models =
+        match list_models_with_metadata(provider, api_key, metadata, runtime, workspace_path)
+            .await
+        {
         Ok(models) => models,
         Err(error) => {
             if crate::oauth_chat::is_oauth_provider(provider) {
@@ -2834,7 +2896,35 @@ pub async fn list_models_or_fallback(
     workspace_path: &str,
     force_refresh: bool,
 ) -> (Vec<ProviderModelInfo>, Option<String>) {
-    match list_models_cached(provider, api_key, runtime, workspace_path, force_refresh).await {
+    list_models_or_fallback_with_metadata(
+        provider,
+        api_key,
+        &std::collections::HashMap::new(),
+        runtime,
+        workspace_path,
+        force_refresh,
+    )
+    .await
+}
+
+pub async fn list_models_or_fallback_with_metadata(
+    provider: &str,
+    api_key: Option<&str>,
+    metadata: &std::collections::HashMap<String, String>,
+    runtime: &AgentRuntimeConfig,
+    workspace_path: &str,
+    force_refresh: bool,
+) -> (Vec<ProviderModelInfo>, Option<String>) {
+    match list_models_cached_with_metadata(
+        provider,
+        api_key,
+        metadata,
+        runtime,
+        workspace_path,
+        force_refresh,
+    )
+    .await
+    {
         Ok(models) => (models, None),
         Err(error) => (fallback_models(provider, runtime), Some(error.to_string())),
     }
@@ -3211,6 +3301,25 @@ mod tests {
         assert_eq!(models[0].id, "claude-sonnet-4.5");
         assert_eq!(models[0].context_length, Some(200_000));
         assert_eq!(models[0].max_output_tokens, Some(64_000));
+        // Unknown catalog model: capability/context/reasoning stay unknown,
+        // never invented tool=true / 200k / reasoning=true.
+        let root = serde_json::json!({"data": [{"id": "brand-new-unknown-model"}]});
+        let models = parse_model_catalog("cline", &root, &runtime);
+        assert_eq!(models[0].tool_calling, None);
+        assert_eq!(models[0].context_length, None);
+        assert_eq!(models[0].reasoning, None);
+        assert_eq!(
+            tool_capability("cline", "brand-new-unknown-model", &runtime).0,
+            None
+        );
+        let rows = oauth_model_rows(
+            "cursor",
+            &["brand-new-unknown-model".to_string()],
+            &runtime,
+        );
+        assert_eq!(rows[0].tool_calling, None);
+        assert_eq!(rows[0].context_length, None);
+        assert_eq!(rows[0].reasoning, None);
     }
 
     #[test]
