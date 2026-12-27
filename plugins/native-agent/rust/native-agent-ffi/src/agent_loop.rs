@@ -5568,7 +5568,7 @@ fn create_driver(
                         "v2/chat/completions",
                     )
                     .with_streaming_support(true)
-                    .with_forced_stream(true)
+                    .with_forced_stream(crate::oauth_chat::force_stream(&route.provider))
                     .with_extra_headers(oauth_headers),
                 )
             } else if openai_first_party {
@@ -5588,6 +5588,9 @@ fn create_driver(
                     )
                     // The AI Horde OpenAI shim explicitly does not implement SSE.
                     .with_streaming_support(route.streaming_supported)
+                    // Cline/ClinePass/GHE only answer streaming requests;
+                    // complete() aggregates that stream.
+                    .with_forced_stream(crate::oauth_chat::force_stream(&route.provider))
                     // Kilo's gateway runs a vLLM-style reasoning parser that
                     // REJECTS a request whose earlier assistant messages are
                     // replayed without the reasoning they produced:
@@ -5617,6 +5620,7 @@ fn create_driver(
             })?;
             let driver = OpenAiResponsesDriver::new(route.api_key.clone(), endpoint)
                 .with_streaming_support(route.streaming_supported)
+                .with_forced_stream(crate::oauth_chat::force_stream(&route.provider))
                 .with_extra_headers(oauth_headers)
                 .with_codex_backend(route.provider == "codex");
             // OVHcloud's GPT-OSS Responses endpoint rejects the otherwise valid

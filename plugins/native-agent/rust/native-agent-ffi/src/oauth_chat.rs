@@ -58,6 +58,15 @@ pub fn is_oauth_provider(provider: &str) -> bool {
 
 /// Providers whose chat wire is bespoke and executed by
 /// [`OAuthSpecialDriver`] instead of a generic protocol driver.
+/// Gateways that only answer streaming requests: a non-streaming
+/// complete() must aggregate the stream instead of posting stream:false.
+pub fn force_stream(provider: &str) -> bool {
+    matches!(
+        provider,
+        "cline" | "clinepass" | "ghe-copilot" | "codebuddy-cn"
+    )
+}
+
 pub fn is_special_driver(provider: &str) -> bool {
     matches!(
         provider,
@@ -151,26 +160,22 @@ const CLINE_MODELS: &[FallbackModel] = &[
     ),
     fm("x-ai/grok-4.3", "Grok 4.3", 256_000, true, true),
 ];
+/// ClinePass serves its own `cline-pass/*` bucket (open-weight coding
+/// models), not pass-prefixed copies of the Cline catalog.
 const CLINEPASS_MODELS: &[FallbackModel] = &[
+    fm("cline-pass/glm-5.2", "GLM-5.2 (ClinePass)", 200_000, false, true),
     fm(
-        "cline-pass/claude-sonnet-4-6",
-        "Claude Sonnet 4.6 (ClinePass)",
+        "cline-pass/kimi-k2.7-code",
+        "Kimi K2.7 Code (ClinePass)",
+        256_000,
+        false,
+        true,
+    ),
+    fm(
+        "cline-pass/minimax-m2.7",
+        "MiniMax M2.7 (ClinePass)",
         200_000,
-        true,
-        true,
-    ),
-    fm(
-        "cline-pass/gpt-5.5",
-        "GPT-5.5 (ClinePass)",
-        272_000,
-        true,
-        true,
-    ),
-    fm(
-        "cline-pass/gemini-3.7-flash",
-        "Gemini 3.7 Flash (ClinePass)",
-        1_048_576,
-        true,
+        false,
         true,
     ),
 ];
@@ -4121,6 +4126,20 @@ mod tests {
         let err = parse_amazon_eventstream(&bytes, &req).unwrap_err();
         assert!(err.to_string().contains("ThrottlingException"), "{err}");
         assert!(err.to_string().contains("slow down"), "{err}");
+    }
+
+    #[test]
+    fn force_stream_covers_stream_only_gateways() {
+        for provider in ["cline", "clinepass", "ghe-copilot", "codebuddy-cn"] {
+            assert!(force_stream(provider), "{provider}");
+        }
+        for provider in ["github-copilot", "grok-build", "claude-code"] {
+            assert!(!force_stream(provider), "{provider}");
+        }
+        assert_eq!(fallback_models("clinepass")[0].id, "cline-pass/glm-5.2");
+        assert!(fallback_models("clinepass")
+            .iter()
+            .all(|m| m.id.starts_with("cline-pass/")));
     }
 
     #[test]

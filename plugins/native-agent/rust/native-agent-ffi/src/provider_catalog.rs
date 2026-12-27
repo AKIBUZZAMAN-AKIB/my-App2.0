@@ -456,7 +456,7 @@ const PROVIDERS: &[ProviderSpec] = &[
         models_require_auth: true,
         models_path: Some("ai/cline/models"),
         tools_supported_by_api: Some(true),
-        default_model: Some("cline-pass/claude-sonnet-4-6"),
+        default_model: Some("cline-pass/glm-5.2"),
     },
     ProviderSpec {
         id: "codebuddy-cn",
@@ -1954,6 +1954,37 @@ fn catalog_reasoning(entry: &Value) -> Option<bool> {
     None
 }
 
+/// Entries of the Cline catalog's recommended-models bucket, wherever it
+/// nests (`recommended`, `recommendedModels`, under `data`, ...). Falls
+/// back to the whole catalog; the `cline-pass/*` filter still applies.
+fn clinepass_entries(root: &Value) -> Vec<Value> {
+    fn find_bucket(value: &Value, depth: usize) -> Option<Vec<Value>> {
+        if depth > 3 {
+            return None;
+        }
+        let Value::Object(map) = value else {
+            return None;
+        };
+        for key in ["recommended", "recommendedModels", "recommended_models"] {
+            if let Some(bucket) = map.get(key) {
+                let entries = model_entries(&serde_json::json!({ "data": bucket }));
+                if !entries.is_empty() {
+                    return Some(entries);
+                }
+            }
+        }
+        for key in ["data", "models", "result"] {
+            if let Some(child) = map.get(key) {
+                if let Some(entries) = find_bucket(child, depth + 1) {
+                    return Some(entries);
+                }
+            }
+        }
+        None
+    }
+    find_bucket(root, 0).unwrap_or_else(|| model_entries(root))
+}
+
 pub fn parse_model_catalog(
     provider: &str,
     root: &Value,
@@ -1964,7 +1995,16 @@ pub fn parse_model_catalog(
         None => return Vec::new(),
     };
     let mut result = Vec::new();
-    for entry in model_entries(root) {
+    // ClinePass models live in the catalog's recommended bucket under
+    // `cline-pass/*` ids; the rest of the shared Cline catalog is not
+    // served on a Pass plan. Plain Cline conversely never serves the
+    // pass bucket.
+    let entries = if provider == "clinepass" {
+        clinepass_entries(root)
+    } else {
+        model_entries(root)
+    };
+    for entry in entries {
         let entry = &entry;
         if !is_text_model(provider, entry) {
             continue;
@@ -1972,6 +2012,12 @@ pub fn parse_model_catalog(
         let Some(id) = model_id(entry) else {
             continue;
         };
+        if provider == "clinepass" && !id.starts_with("cline-pass/") {
+            continue;
+        }
+        if provider == "cline" && id.starts_with("cline-pass/") {
+            continue;
+        }
         let capability = explicit_tools(entry)
             .map(|value| (Some(value), "provider_catalog".to_string()))
             .unwrap_or_else(|| {
@@ -3159,6 +3205,40 @@ mod tests {
         assert_eq!(models[0].id, "claude-sonnet-4.5");
         assert_eq!(models[0].context_length, Some(200_000));
         assert_eq!(models[0].max_output_tokens, Some(64_000));
+    }
+
+    #[test]
+    fn clinepass_catalog_uses_recommended_bucket_only() {
+        let runtime = AgentRuntimeConfig::default();
+        let root = serde_json::json!({"data": {
+            "recommended": [
+                {"id": "cline-pass/glm-5.2", "name": "GLM-5.2"},
+                {"id": "anthropic/claude-sonnet-4-6"}
+            ],
+            "all": [
+                {"id": "cline-pass/kimi-k2.7-code"},
+                {"id": "openai/gpt-5.5"}
+            ]
+        }});
+        let models = parse_model_catalog("clinepass", &root, &runtime);
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["cline-pass/glm-5.2"]
+        );
+        assert!(models[0].is_default);
+        // No bucket: still only cline-pass/* rows.
+        let root = serde_json::json!({"data": [
+            {"id": "cline-pass/glm-5.2"}, {"id": "openai/gpt-5.5"}
+        ]});
+        let models = parse_model_catalog("clinepass", &root, &runtime);
+        assert_eq!(models.len(), 1);
+        // Plain Cline never lists the pass bucket.
+        let models = parse_model_catalog("cline", &root, &runtime);
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["openai/gpt-5.5"]
+        );
+        assert_eq!(default_model("clinepass"), Some("cline-pass/glm-5.2"));
     }
 
     #[test]

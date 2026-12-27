@@ -193,6 +193,7 @@ pub struct OpenAiResponsesDriver {
     parallel_tool_calls_supported: bool,
     extra_headers: Vec<(String, String)>,
     codex_backend: bool,
+    forced_stream: bool,
 }
 
 impl OpenAiResponsesDriver {
@@ -205,6 +206,7 @@ impl OpenAiResponsesDriver {
             parallel_tool_calls_supported: true,
             extra_headers: Vec::new(),
             codex_backend: false,
+            forced_stream: false,
         }
     }
 
@@ -222,6 +224,13 @@ impl OpenAiResponsesDriver {
 
     pub fn with_streaming_support(mut self, supported: bool) -> Self {
         self.streaming_supported = supported;
+        self
+    }
+
+    /// Stream-only gateways (GHE Copilot): complete() aggregates the
+    /// stream instead of posting stream:false.
+    pub fn with_forced_stream(mut self, forced: bool) -> Self {
+        self.forced_stream = forced;
         self
     }
 
@@ -765,7 +774,7 @@ impl ResponsesStreamAccum {
 #[async_trait]
 impl LlmDriver for OpenAiResponsesDriver {
     async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
-        if self.codex_backend {
+        if self.codex_backend || self.forced_stream {
             return self.stream(req, &|_| {}).await;
         }
         let response = self
@@ -793,7 +802,7 @@ impl LlmDriver for OpenAiResponsesDriver {
         req: &CompletionRequest,
         on_event: &(dyn Fn(StreamEvent) + Send + Sync),
     ) -> Result<CompletionResponse, LlmError> {
-        if !self.streaming_supported && !self.codex_backend {
+        if !self.streaming_supported && !self.codex_backend && !self.forced_stream {
             let response = self.complete(req).await?;
             emit_buffered_response(&response, on_event);
             return Ok(response);
