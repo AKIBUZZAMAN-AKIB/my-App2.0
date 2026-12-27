@@ -626,7 +626,9 @@ const PROVIDERS: &[ProviderSpec] = &[
         models_require_auth: true,
         models_path: None,
         tools_supported_by_api: Some(true),
-        default_model: Some("claude-sonnet-5-5"),
+        // No fabricated default: the account's live /models catalog is
+        // authoritative (plan/organization decide what is served).
+        default_model: None,
     },
 ];
 
@@ -3064,6 +3066,12 @@ mod tests {
             let spec = provider_spec(provider)
                 .unwrap_or_else(|| panic!("{provider} has no provider spec"));
             assert!(provider_ids().contains(provider), "{provider} not in provider_ids");
+            // Zed has no fabricated default/fallback (live catalog only).
+            if *provider == "zed-hosted" {
+                assert_eq!(spec.default_model, None);
+                assert!(fallback_models(provider, &runtime).is_empty());
+                continue;
+            }
             let default = spec.default_model.expect("oauth default model");
             let protocol = protocol_for_model(provider, default, &runtime)
                 .unwrap_or_else(|| panic!("{provider} has no protocol"));

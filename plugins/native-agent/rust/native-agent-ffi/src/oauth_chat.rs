@@ -259,13 +259,11 @@ const QODER_MODELS: &[FallbackModel] = &[
     fm("lite", "Qoder Lite", 128_000, false, false),
     fm("auto", "Qoder Auto", 200_000, true, true),
 ];
-const ZED_MODELS: &[FallbackModel] = &[
-    fm("claude-sonnet-5-5", "Claude Sonnet 5.5", 200_000, true, true),
-    fm("claude-opus-5-5", "Claude Opus 5.5", 200_000, true, true),
-    fm("gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true, true),
-    fm("gemini-4-carbon", "Gemini 4 Carbon", 1_048_576, true, true),
-    fm("grok-4.3", "Grok 4.3", 256_000, true, true),
-];
+/// Zed's live `/models` catalog is authoritative and account-scoped
+/// (plan/organization decide what is served), so there is deliberately no
+/// predefined fallback list: an unreachable catalog is an honest empty
+/// result, never invented model ids.
+const ZED_MODELS: &[FallbackModel] = &[];
 
 /// Predefined, labelled fallback rows for an OAuth provider. These are the
 /// models the provider's own client exposes; the live catalog replaces them
@@ -626,6 +624,14 @@ pub fn headers_for(
         "zed-hosted" => {
             push("user-agent", "Zed/1.30.2".into());
             push("x-zed-version", "1.30.2".into());
+            // We parse the NDJSON status events (queued/started/failed/
+            // stream_ended), so tell the cloud it may send them.
+            push("x-zed-client-supports-status-messages", "true".into());
+            push(
+                "x-zed-client-supports-stream-ended-request-completion-status",
+                "true".into(),
+            );
+            push("x-zed-system-id", device_id(identity, token));
             if let Some(uid) = metadata.get("user_id").filter(|v| !v.trim().is_empty()) {
                 push("x-zed-user-id", uid.clone());
             }
@@ -2506,9 +2512,72 @@ pub struct ZedSession {
     pub organization_id: Option<String>,
 }
 
+/// Zed account credential parts. Sign-in stores the user id in account
+/// metadata and the decrypted access token as the credential; some imports
+/// carry both inside the credential itself (JSON object or `[id, token]`).
+fn zed_account_auth(
+    token: &str,
+    metadata: &HashMap<String, String>,
+) -> (Option<String>, String) {
+    let mut user_id = metadata
+        .get("user_id")
+        .or_else(|| metadata.get("userId"))
+        .filter(|v| !v.trim().is_empty())
+        .cloned();
+    let mut access_token = token.trim().to_string();
+    if let Ok(value) = serde_json::from_str::<Value>(&access_token) {
+        match &value {
+            Value::Object(_) => {
+                if user_id.is_none() {
+                    user_id = find_string_field(&value, &["user_id", "userId", "id"]);
+                }
+                if let Some(inner) =
+                    find_string_field(&value, &["access_token", "accessToken", "token"])
+                {
+                    access_token = inner;
+                }
+            }
+            Value::Array(items) => {
+                if let (Some(id), Some(inner)) = (
+                    items.first().and_then(Value::as_str),
+                    items.get(1).and_then(Value::as_str),
+                ) {
+                    if user_id.is_none() {
+                        user_id = Some(id.to_string());
+                    }
+                    access_token = inner.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    (user_id, access_token)
+}
+
+/// `Authorization: <user_id> <access_token>` — Zed's account header is not
+/// a Bearer token.
+fn zed_auth_header(user_id: &str, access_token: &str) -> String {
+    format!("{} {}", user_id.trim(), access_token.trim())
+}
+
+/// LLM token out of the `/client/llm_tokens` answer, whatever shape it
+/// takes: a bare string, an array wrapping one, or an object whose token
+/// field is itself a string/array/object.
+fn zed_llm_token(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Value::Array(items) => items.iter().find_map(zed_llm_token),
+        Value::Object(map) => ["token", "llm_token", "access_token", "accessToken", "data"]
+            .iter()
+            .find_map(|key| map.get(*key).and_then(zed_llm_token)),
+        _ => None,
+    }
+}
+
 /// Exchange the Zed account token for a short-lived hosted-model token.
-/// The organization is discovered from `/client/users/me` when it was not
-/// stored at sign-in.
+/// The organization is required: stored choice first, then the account's
+/// default organization, then its personal one, then the first listed —
+/// discovered from `/client/users/me` whenever it was not stored.
 pub async fn zed_session(
     base_url: &str,
     token: &str,
@@ -2516,47 +2585,61 @@ pub async fn zed_session(
 ) -> Result<ZedSession, LlmError> {
     let base = base_url.trim_end_matches('/');
     let client = http_client(false);
-    let mut user_id = metadata
-        .get("user_id")
-        .filter(|v| !v.trim().is_empty())
-        .cloned();
+    let (mut user_id, access_token) = zed_account_auth(token, metadata);
     let mut organization_id = metadata
         .get("organization_id")
+        .or_else(|| metadata.get("organizationId"))
         .filter(|v| !v.trim().is_empty())
         .cloned();
-    if user_id.is_none() || organization_id.is_none() {
+    let Some(uid) = user_id.clone() else {
+        return Err(LlmError::Api {
+            status: 401,
+            message: "zed-hosted: this account has no stored Zed user id, so the \
+                      sign-in header cannot be formed. Reconnect Zed Hosted Models."
+                .into(),
+        });
+    };
+    let auth = zed_auth_header(&uid, &access_token);
+    if organization_id.is_none() {
         let mut builder = client
             .get(format!("{base}/client/users/me"))
-            .bearer_auth(token)
+            .header("authorization", &auth)
             .header("accept", "application/json");
-        if let Some(uid) = &user_id {
-            builder = builder.header("x-zed-user-id", uid);
+        for (k, v) in headers_for("zed-hosted", &access_token, None, metadata, None) {
+            builder = builder.header(k, v);
         }
-        if let Ok(resp) = builder.send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = read_body_capped(resp).await {
-                    if let Ok(value) = serde_json::from_str::<Value>(&body) {
-                        if user_id.is_none() {
-                            user_id = find_string_field(&value, &["user_id", "id"]);
-                        }
-                        if organization_id.is_none() {
-                            organization_id = zed_organization_id(&value);
-                        }
-                    }
-                }
-            }
+        let resp = builder.send().await.map_err(map_transport_error)?;
+        let status = resp.status().as_u16();
+        let retry_after = parse_retry_after_ms(resp.headers());
+        let body = read_body_capped(resp).await?;
+        if status != 200 {
+            return Err(api_error("zed-hosted", status, &body, retry_after));
         }
+        let value: Value = serde_json::from_str(&body).map_err(|e| {
+            LlmError::Parse(format!("Zed users/me response is not JSON: {e}"))
+        })?;
+        if let Some(id) = find_string_field(&value, &["user_id", "userId"]) {
+            user_id = Some(id);
+        }
+        organization_id = zed_organization_id(&value);
     }
-    let mut body = json!({});
-    if let Some(org) = &organization_id {
-        body["organization_id"] = json!(org);
-    }
+    let Some(organization_id) = organization_id else {
+        return Err(LlmError::Api {
+            status: 400,
+            message: "zed-hosted: no organization on this Zed account; hosted \
+                      models are called per organization."
+                .into(),
+        });
+    };
+    let body = json!({ "organization_id": organization_id });
     let mut builder = client
         .post(format!("{base}/client/llm_tokens"))
-        .bearer_auth(token)
+        .header("authorization", &auth)
         .header("content-type", "application/json");
-    if let Some(uid) = &user_id {
-        builder = builder.header("x-zed-user-id", uid);
+    for (k, v) in headers_for("zed-hosted", &access_token, None, metadata, None) {
+        if k != "content-type" {
+            builder = builder.header(k, v);
+        }
     }
     let resp = builder
         .json(&body)
@@ -2572,45 +2655,78 @@ pub async fn zed_session(
     let value: Value = serde_json::from_str(&text_body).map_err(|e| {
         LlmError::Parse(format!("Zed LLM token response is not JSON: {e}"))
     })?;
-    let llm_token = find_string_field(
-        &value,
-        &["token", "llm_token", "access_token", "accessToken"],
-    )
-    .ok_or_else(|| LlmError::Parse("Zed LLM token response carried no token".into()))?;
+    let llm_token = zed_llm_token(&value)
+        .ok_or_else(|| LlmError::Parse("Zed LLM token response carried no token".into()))?;
     Ok(ZedSession {
         llm_token,
         user_id,
-        organization_id,
+        organization_id: Some(organization_id),
     })
 }
 
 fn zed_organization_id(value: &Value) -> Option<String> {
-    // Prefer an organization whose plan can call hosted models.
+    // An explicit default organization id on the account wins.
+    for pointer in [
+        "/default_organization_id",
+        "/user/default_organization_id",
+        "/defaultOrganizationId",
+        "/organization_id",
+    ] {
+        if let Some(id) = value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
     let orgs = value
         .pointer("/organizations")
         .or_else(|| value.pointer("/user/organizations"))
         .and_then(Value::as_array)?;
-    let mut fallback = None;
-    for org in orgs {
-        let id = org
-            .get("id")
+    let org_id = |org: &Value| {
+        org.get("id")
             .or_else(|| org.get("organization_id"))
             .and_then(Value::as_str)
-            .map(str::to_string);
-        let plan = org
-            .pointer("/plan/name")
-            .or_else(|| org.get("plan"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if id.is_some() && fallback.is_none() {
-            fallback = id.clone();
-        }
-        if id.is_some() && !plan.is_empty() && plan != "free" {
-            return id;
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    };
+    // Default-flagged, then personal, then first listed.
+    for org in orgs {
+        let is_default = org
+            .get("is_default")
+            .or_else(|| org.get("default"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_default {
+            if let Some(id) = org_id(org) {
+                return Some(id);
+            }
         }
     }
-    fallback
+    for org in orgs {
+        let personal = org
+            .get("is_personal")
+            .or_else(|| org.get("personal"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || matches!(
+                org.get("type").and_then(Value::as_str),
+                Some("personal" | "Personal")
+            )
+            || org
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case("personal"));
+        if personal {
+            if let Some(id) = org_id(org) {
+                return Some(id);
+            }
+        }
+    }
+    orgs.iter().find_map(org_id)
 }
 
 fn zed_provider_request(req: &CompletionRequest) -> (&'static str, Value) {
@@ -2748,53 +2864,202 @@ fn zed_provider_request(req: &CompletionRequest) -> (&'static str, Value) {
     }
 }
 
+/// A Zed status failure carried in-band: `{"status":"failed",...}`,
+/// `{"status":{"failed":{...}}}`, `{"failed":{...}}`, or the same nested
+/// under an `event` wrapper. Returns the human message.
+fn zed_status_failure(value: &Value) -> Option<String> {
+    let message_of = |v: &Value| {
+        v.get("message")
+            .or_else(|| v.pointer("/error/message"))
+            .or_else(|| v.get("error"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| "Zed hosted request failed".to_string())
+    };
+    match value {
+        Value::Object(map) => {
+            if let Some(status) = map.get("status") {
+                match status {
+                    Value::String(kind) if kind == "failed" => {
+                        return Some(message_of(value));
+                    }
+                    Value::Object(inner) => {
+                        if let Some(failed) = inner.get("failed") {
+                            return Some(message_of(failed));
+                        }
+                        if inner.get("type").and_then(Value::as_str) == Some("failed")
+                            || inner.get("kind").and_then(Value::as_str) == Some("failed")
+                        {
+                            return Some(message_of(status));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(failed) = map.get("failed") {
+                return Some(message_of(failed));
+            }
+            // Event/status wrappers around the real chunk.
+            for key in ["event", "provider_response", "response", "data"] {
+                if let Some(inner) = map.get(key) {
+                    if let Some(message) = zed_status_failure(inner) {
+                        return Some(message);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Unwrap one NDJSON line to the provider chunk inside it. Lines are
+/// either the chunk itself or `{event|status|provider_response|response|
+/// data: <chunk>}`; pure status lines (queued/started/stream_ended)
+/// unwrap to `None`.
+fn zed_unwrap_event(value: Value) -> Option<Value> {
+    let Value::Object(map) = &value else {
+        return Some(value);
+    };
+    for key in ["event", "provider_response", "response", "data"] {
+        if let Some(inner) = map.get(key) {
+            return zed_unwrap_event(inner.clone());
+        }
+    }
+    if let Some(status) = map.get("status") {
+        match status {
+            // {"status":"stream_ended"} and friends: no provider chunk.
+            Value::String(_) => return None,
+            Value::Object(inner) => {
+                // {"status":{...chunk...}} only when it looks like a chunk.
+                if inner.contains_key("type") || inner.contains_key("choices") {
+                    return zed_unwrap_event(status.clone());
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
 fn parse_zed_ndjson(body: &str, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
     let mut text = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
     let mut usage = TokenUsage::default();
+    // Anthropic tool blocks stream their arguments as input_json_delta
+    // fragments keyed by content-block index; accumulate until the block
+    // stops (or the stream ends) instead of emitting an empty input.
+    let mut pending_tools: Vec<(u64, String, String, String)> = Vec::new();
+    let finish_tool = |pending: &mut Vec<(u64, String, String, String)>,
+                           index: Option<u64>,
+                           calls: &mut Vec<ToolCall>|
+     -> Result<(), LlmError> {
+        let mut done = Vec::new();
+        pending.retain(|(i, id, name, args)| {
+            if index.is_none() || index == Some(*i) {
+                done.push((id.clone(), name.clone(), args.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        for (id, name, args) in done {
+            let input = if args.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&args).map_err(|e| {
+                    LlmError::Parse(format!(
+                        "Zed tool '{name}' arguments are not valid JSON: {e}"
+                    ))
+                })?
+            };
+            if !input.is_object() {
+                return Err(LlmError::Parse(format!(
+                    "Zed tool '{name}' arguments must be a JSON object"
+                )));
+            }
+            calls.push(ToolCall { id, name, input });
+        }
+        Ok(())
+    };
     for line in body.lines() {
         let line = line.trim().trim_start_matches("data:").trim();
         if line.is_empty() || line == "[DONE]" {
             continue;
         }
-        let Ok(event) = serde_json::from_str::<Value>(line) else {
+        let Ok(raw) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        // Lines may wrap the provider chunk.
-        let event = event
-            .get("provider_response")
-            .or_else(|| event.get("response"))
-            .or_else(|| event.get("data"))
-            .cloned()
-            .unwrap_or(event);
+        if let Some(message) = zed_status_failure(&raw) {
+            return Err(LlmError::Api {
+                status: 400,
+                message: format!("zed-hosted: {message}"),
+            });
+        }
+        let Some(event) = zed_unwrap_event(raw) else {
+            continue;
+        };
         match event.get("type").and_then(Value::as_str).unwrap_or("") {
             "content_block_delta" => {
-                if let Some(piece) = event.pointer("/delta/text").and_then(Value::as_str) {
-                    text.push_str(piece);
+                let delta = event.get("delta");
+                match delta
+                    .and_then(|d| d.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                {
+                    "input_json_delta" => {
+                        if let Some(partial) =
+                            delta.and_then(|d| d.get("partial_json")).and_then(Value::as_str)
+                        {
+                            let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                            if let Some(entry) =
+                                pending_tools.iter_mut().find(|(i, ..)| *i == index)
+                            {
+                                entry.3.push_str(partial);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(piece) =
+                            event.pointer("/delta/text").and_then(Value::as_str)
+                        {
+                            text.push_str(piece);
+                        }
+                    }
                 }
             }
             "content_block_start" => {
                 if let Some(block) = event.get("content_block") {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use") {
                         if let Some(name) = block.get("name").and_then(Value::as_str) {
-                            calls.push(ToolCall {
-                                id: block
+                            let index =
+                                event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                            let initial = block
+                                .get("input")
+                                .cloned()
+                                .filter(|v| v.is_object() && !v.as_object().unwrap().is_empty())
+                                .map(|v| v.to_string())
+                                .unwrap_or_default();
+                            pending_tools.push((
+                                index,
+                                block
                                     .get("id")
                                     .and_then(Value::as_str)
                                     .map(str::to_string)
                                     .unwrap_or_else(|| {
                                         format!("zed-{}", uuid::Uuid::new_v4())
                                     }),
-                                name: name.to_string(),
-                                input: block
-                                    .get("input")
-                                    .cloned()
-                                    .filter(Value::is_object)
-                                    .unwrap_or_else(|| json!({})),
-                            });
+                                name.to_string(),
+                                initial,
+                            ));
                         }
                     }
                 }
+            }
+            "content_block_stop" => {
+                let index = event.get("index").and_then(Value::as_u64);
+                finish_tool(&mut pending_tools, index, &mut calls)?;
             }
             "message_delta" => {
                 if let Some(u) = event.get("usage") {
@@ -2882,6 +3147,7 @@ fn parse_zed_ndjson(body: &str, req: &CompletionRequest) -> Result<CompletionRes
             }
         }
     }
+    finish_tool(&mut pending_tools, None, &mut calls)?;
     if text.is_empty() && calls.is_empty() {
         return Err(LlmError::Parse(
             "Zed hosted stream returned no assistant text or tool call".into(),
@@ -3181,6 +3447,11 @@ mod tests {
     fn every_oauth_provider_has_fallback_models() {
         assert_eq!(OAUTH_PROVIDER_IDS.len(), 22);
         for provider in OAUTH_PROVIDER_IDS {
+            // Zed's live catalog is authoritative; no fabricated fallback.
+            if *provider == "zed-hosted" {
+                assert!(fallback_models(provider).is_empty());
+                continue;
+            }
             assert!(
                 !fallback_models(provider).is_empty(),
                 "{provider} has no fallback models"
@@ -3401,6 +3672,94 @@ mod tests {
         assert!(!xai.iter().any(|(k, _)| k.starts_with("x-grok") || k == "x-xai-token-auth"));
         assert_eq!(fallback_models("grok-build")[0].id, "grok-4.7");
         assert_eq!(fallback_models("xai-oauth")[0].id, "grok-4.3");
+    }
+
+    #[test]
+    fn zed_auth_org_and_token_shapes() {
+        let mut metadata = HashMap::new();
+        metadata.insert("user_id".to_string(), "42".to_string());
+        let (uid, token) = zed_account_auth("secret", &metadata);
+        assert_eq!(uid.as_deref(), Some("42"));
+        assert_eq!(zed_auth_header("42", &token), "42 secret");
+        // Credential carrying both parts, object and array shapes.
+        let (uid, token) =
+            zed_account_auth(r#"{"user_id":"7","access_token":"abc"}"#, &HashMap::new());
+        assert_eq!((uid.as_deref(), token.as_str()), (Some("7"), "abc"));
+        let (uid, token) = zed_account_auth(r#"["9","xyz"]"#, &HashMap::new());
+        assert_eq!((uid.as_deref(), token.as_str()), (Some("9"), "xyz"));
+        // Organization: explicit default, default flag, personal, first.
+        assert_eq!(
+            zed_organization_id(&json!({"default_organization_id":"d","organizations":[{"id":"a"}]}))
+                .as_deref(),
+            Some("d")
+        );
+        assert_eq!(
+            zed_organization_id(&json!({"organizations":[{"id":"a"},{"id":"b","is_default":true}]}))
+                .as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            zed_organization_id(&json!({"organizations":[{"id":"a"},{"id":"p","is_personal":true}]}))
+                .as_deref(),
+            Some("p")
+        );
+        assert_eq!(
+            zed_organization_id(&json!({"organizations":[{"id":"a"},{"id":"b"}]})).as_deref(),
+            Some("a")
+        );
+        assert_eq!(zed_organization_id(&json!({"organizations":[]})), None);
+        // Token shapes: string, array, nested object.
+        assert_eq!(zed_llm_token(&json!("t1")).as_deref(), Some("t1"));
+        assert_eq!(zed_llm_token(&json!(["t2"])).as_deref(), Some("t2"));
+        assert_eq!(
+            zed_llm_token(&json!({"token":{"token":"t3"}})).as_deref(),
+            Some("t3")
+        );
+        assert_eq!(
+            zed_llm_token(&json!({"data":[{"llm_token":"t4"}]})).as_deref(),
+            Some("t4")
+        );
+        // Supports-status headers ride along.
+        let headers = headers_for("zed-hosted", "tok", None, &metadata, None);
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "x-zed-client-supports-status-messages" && v == "true"));
+    }
+
+    #[test]
+    fn zed_ndjson_unwrap_status_and_tool_json_deltas() {
+        let req = CompletionRequest {
+            model: "claude-x".into(),
+            messages: vec![],
+            tools: vec![],
+            max_tokens: 100,
+            temperature: 0.0,
+            system: None,
+            minimal_reasoning: false,
+        };
+        let body = [
+            r#"{"status":"started"}"#,
+            r#"{"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi "}}}"#,
+            r#"{"event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"read_file","input":{}}}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}"#,
+            r#"{"type":"content_block_stop","index":1}"#,
+            r#"{"status":"stream_ended"}"#,
+        ]
+        .join("\n");
+        let resp = parse_zed_ndjson(&body, &req).unwrap();
+        assert_eq!(resp.text(), "hi ");
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].input["path"], "a.txt");
+        // Failed status is an error, never assistant text.
+        for line in [
+            r#"{"status":"failed","message":"quota gone"}"#,
+            r#"{"status":{"failed":{"message":"quota gone"}}}"#,
+            r#"{"event":{"status":"failed","message":"quota gone"}}"#,
+        ] {
+            let err = parse_zed_ndjson(line, &req).unwrap_err();
+            assert!(err.to_string().contains("quota gone"), "{err}");
+        }
     }
 
     #[test]
