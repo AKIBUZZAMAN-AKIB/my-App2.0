@@ -251,11 +251,11 @@ const MUSE_MODELS: &[FallbackModel] = &[
     fm("muse-spark-1.3", "Muse Spark 1.3", 1_048_576, true, true),
     fm("muse-wonder-1.0", "Muse Wonder 1.0", 1_048_576, true, true),
 ];
+/// Openference's seeded open-weight catalog, not frontier aliases.
 const OPENFERENCE_MODELS: &[FallbackModel] = &[
-    fm("auto", "Openference Auto", 200_000, true, true),
-    fm("claude-sonnet-4-6", "Claude Sonnet 4.6", 200_000, true, true),
-    fm("gpt-5.5", "GPT-5.5", 272_000, true, true),
-    fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
+    fm("glm-5.2", "GLM-5.2", 200_000, false, true),
+    fm("qwen3.8-27b", "Qwen3.8 27B", 256_000, false, true),
+    fm("llama-3.2-3b", "Llama 3.2 3B", 128_000, false, false),
 ];
 const QODER_MODELS: &[FallbackModel] = &[
     fm("qmodel_latest", "Qwen Max (Qoder)", 200_000, true, true),
@@ -4206,6 +4206,15 @@ mod tests {
             ids,
             vec!["kimi-for-coding", "kimi-for-coding-highspeed", "kimi-k3"]
         );
+    }
+
+    #[test]
+    fn openference_seed_models() {
+        let ids: Vec<&str> = fallback_models("openference")
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, vec!["glm-5.2", "qwen3.8-27b", "llama-3.2-3b"]);
     }
 
     #[test]

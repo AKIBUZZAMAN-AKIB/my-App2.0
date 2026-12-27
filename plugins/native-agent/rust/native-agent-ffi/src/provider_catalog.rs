@@ -590,7 +590,7 @@ const PROVIDERS: &[ProviderSpec] = &[
         models_require_auth: true,
         models_path: Some("models"),
         tools_supported_by_api: Some(true),
-        default_model: Some("auto"),
+        default_model: Some("glm-5.2"),
     },
     ProviderSpec {
         id: "qoder",
