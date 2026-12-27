@@ -415,7 +415,14 @@ const OAuthProviders = (() => {
       }
     };
     paint();new MutationObserver(paint).observe(doc.body,{childList:true,subtree:true});
-    window.__setRoutedModel=(model)=>{for(const chip of doc.querySelectorAll('.routed-model-chip'))chip.textContent=model?('→ '+model):'';};
+    // Full routed label stays in the DOM; CSS alone may ellipsis it, and
+    // title/aria always carry the untruncated text. '' clears the chip
+    // (selection changed, nothing has routed through the new pick yet).
+    window.__setRoutedModel=(model)=>{for(const chip of doc.querySelectorAll('.routed-model-chip')){
+      chip.textContent=model?('→ '+model):'';
+      chip.title=model?('Model the last request actually went to: '+model):'Model the last request actually went to';
+      if(model)chip.setAttribute('aria-label','Last request went to '+model);else chip.removeAttribute('aria-label');
+    }};
   }
   function install(app){
     try{installRoutedModel();}catch(e){}

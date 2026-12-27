@@ -172,12 +172,20 @@ const Routing = (() => {
     if (modelsCache && !force) return modelsCache;
     const out = await cmd('list-models', { forceRefresh: !!force });
     modelsCache = out.providers || [];
+    // Account labels for the composer selection label (pin:provider@account/model).
+    if (typeof window !== 'undefined') {
+      const labels = {};
+      for (const entry of modelsCache)
+        for (const a of entry.accounts || [])
+          if (a && a.id && a.label) labels[entry.provider + '@' + a.id] = a.label;
+      window.__routingAccountLabels = labels;
+    }
     return modelsCache;
   }
   const currentProvider = () => String(appRef?.settings?.get?.('provider') || 'auto');
   function selectProviderString(value, label) {
     appRef.settings.set({ provider: value, model: '' });
-    toast(label + ' selected. It applies to new chats; a chat already running keeps its current route.',
+    toast(label + ' selected. It applies to your next message.',
       { type: 'success' });
   }
   const selectGroup = (g) => selectProviderString('group:' + g.id, 'Group “' + g.name + '”');

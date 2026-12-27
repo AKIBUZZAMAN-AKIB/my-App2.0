@@ -89,8 +89,8 @@ describe('auto-routing UI module', () => {
       expect(html).toContain(s);
     // Settings keeps group:/pin: provider strings; composer label shows them.
     expect(html).toContain('group:[a-z0-9_-]{1,64}');
-    expect(html).toContain("return 'Group: ' + name");
-    expect(html).toContain("return 'Pinned: '");
+    expect(html).toContain("label: 'Group · ' + name");
+    expect(html).toContain('selectionLabel');
     // Every OAuth provider is a routable group member with a real label.
     const api = load();
     for (const id of ['gemini-cli','antigravity','agy','amazon-q','kiro','claude-code','cline',

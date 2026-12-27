@@ -1051,10 +1051,15 @@ impl NativeAgentHandle {
         };
         let (stored_provider, stored_model) = db::load_session_route(&conn, &session_key)?;
         let effective_provider = provider.clone().or(stored_provider);
-        let effective_model = if provider.as_deref() == Some("auto") {
-            model.clone()
+        // An explicit provider (the UI passes the current selection on every
+        // submit) means the model is exactly what was passed: None/empty
+        // clears the stored model instead of resurrecting a stale one (the
+        // old auto -> Kilo free route). The stored model is only restored
+        // when no provider was given (simply opening a chat).
+        let effective_model = if provider.is_some() {
+            model.clone().filter(|m| !m.trim().is_empty())
         } else {
-            model.clone().or(stored_model)
+            stored_model
         };
         let system_prompt = workspace::load_system_prompt(
             &self.config.workspace_path,
@@ -4077,7 +4082,7 @@ mod session_continuity_e2e_tests {
                                 "pricing": { "prompt": "0", "completion": "0" }
                             },
                             {
-                                "id": "meta-llama/llama-3.3-70b-instruct:free",
+                                "id": "chosen/model-x",
                                 "name": "Llama 3.3 70B Instruct (free)",
                                 "context_length": 131_072,
                                 "top_provider": { "max_completion_tokens": 8_192 },
@@ -4831,6 +4836,118 @@ mod session_continuity_e2e_tests {
             "a resumed Free Router session must re-route via the router, not die on the stale concrete model"
         );
         drop(handle2);
+    }
+
+    /// Batch 1 regression: resuming an existing chat with an explicit
+    /// selection (what the UI now sends on every submit) must apply that
+    /// selection exactly — pin/plain/group/auto — and an empty model must
+    /// clear the stale stored model instead of reviving it. Only a resume
+    /// with no provider (opening the chat) restores the stored route.
+    #[test]
+    fn resume_with_explicit_selection_applies_it_and_clears_stale_model() {
+        let config = sandbox("resume-explicit-selection");
+        let (base, requests) = spawn_mock_provider();
+        // Stored route from an earlier auto/Kilo-era turn.
+        seed_session(&config, "chat-seed", &seeded_history());
+        let (handle, events) = launch(config.clone(), &base);
+
+        let route = |handle: &Arc<NativeAgentHandle>| {
+            let (snapshot, _) = handle.snapshot_current_session().expect("session is current");
+            (snapshot.provider.clone(), snapshot.model.clone())
+        };
+
+        // Pin: provider string carries account+model, model field empty.
+        handle
+            .resume_session(
+                "chat-seed".into(),
+                "main".into(),
+                None,
+                Some("pin:openrouter@acc-1/chosen/model".into()),
+                Some(String::new()),
+            )
+            .unwrap();
+        assert_eq!(
+            route(&handle),
+            (Some("pin:openrouter@acc-1/chosen/model".into()), None),
+            "pin must apply exactly and the stale stored model must be cleared"
+        );
+
+        // Group: same, empty model clears.
+        handle
+            .resume_session(
+                "chat-seed".into(),
+                "main".into(),
+                None,
+                Some("group:cheapest".into()),
+                Some(String::new()),
+            )
+            .unwrap();
+        assert_eq!(route(&handle), (Some("group:cheapest".into()), None));
+
+        // Auto: empty model clears, never the stored concrete model.
+        handle
+            .resume_session(
+                "chat-seed".into(),
+                "main".into(),
+                None,
+                Some("auto".into()),
+                Some(String::new()),
+            )
+            .unwrap();
+        assert_eq!(route(&handle), (Some("auto".into()), None));
+
+        // Plain provider with no model passed: also clears (None clears).
+        handle
+            .resume_session(
+                "chat-seed".into(),
+                "main".into(),
+                None,
+                Some("anthropic".into()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(route(&handle), (Some("anthropic".into()), None));
+
+        // No provider at all (opening the chat): stored route restored.
+        handle
+            .resume_session("chat-seed".into(), "main".into(), None, None, None)
+            .unwrap();
+        assert_eq!(
+            route(&handle),
+            (Some("openrouter".into()), Some("openrouter/free".into()))
+        );
+
+        // Plain selection end to end through the mock provider: the request
+        // carries exactly the chosen model, not the stored one or Kilo free.
+        handle
+            .resume_session(
+                "chat-seed".into(),
+                "main".into(),
+                None,
+                Some("openrouter".into()),
+                Some("chosen/model-x".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            route(&handle),
+            (Some("openrouter".into()), Some("chosen/model-x".into()))
+        );
+        // The mock catalog has no tool evidence for the chosen model; seed
+        // it the way a catalog refresh would, so the strict gate passes.
+        let runtime_path = runtime_config::runtime_config_path(&config.workspace_path);
+        std::fs::write(
+            &runtime_path,
+            serde_json::json!({
+                "providerBaseUrls": { "kilo": base, "openrouter": base },
+                "providerToolCapabilities": { "openrouter": { "chosen/model-x": true } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        handle.follow_up("next question".into()).unwrap();
+        wait_for_turn(&events);
+        let body = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(body["model"], "chosen/model-x");
     }
 
     // ── Edit / regenerate / branch / multimodal (agent-improved) ────────────

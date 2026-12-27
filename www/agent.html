@@ -756,6 +756,7 @@ button.aui-thread-list-group-label:hover { color: var(--foreground); }
 }
 .aui-model-selector-trigger .icon { width: 0.875rem; height: 0.875rem; opacity: 0.6; }
 .aui-model-selector-trigger[data-warn="true"] { color: var(--warning); }
+.routed-model-chip { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-popover { width: 18rem; padding: 0; overflow: hidden; }
 /* Phones: the model picker is a bottom sheet, like every dropdown in the app. */
 @media (max-width: 639.98px) {
@@ -8114,7 +8115,15 @@ const bridge = {
     const list = parseMaybeJSON(r?.messagesJson, []);
     return Array.isArray(list) ? list : [];
   },
-  resumeSession(sessionKey) { return this.call('resumeSession', { sessionKey, agentId: AGENT_ID }); },
+  // provider/model are sent only when given: omitting them (opening a chat)
+  // keeps the session's stored route, while passing them (every submit)
+  // makes the current selection apply to the next message. An empty model
+  // is passed through on purpose so the engine clears a stale stored model.
+  resumeSession(sessionKey, provider, model) {
+    return this.call('resumeSession', { sessionKey, agentId: AGENT_ID,
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}) });
+  },
   sendMessage({ prompt, sessionKey, provider, model }) {
     return this.call('sendMessage', { prompt, sessionKey, provider, ...(model ? { model } : {}) });
   },
@@ -9048,7 +9057,10 @@ class ChatRuntime extends Emitter {
         // {fromProvider, fromModel, toProvider, toModel}: only sent for a
         // retryable failure, before the user sees any streamed text.
         const to = [n.toProvider, n.toModel].filter(Boolean).join(' / ');
-        if (to) main.onModel(`${to} (fallback)`);
+        if (to) {
+          main.onModel(`${to} (fallback)`);
+          if (typeof window !== 'undefined' && window.__setRoutedModel) window.__setRoutedModel(`${to} (fallback)`);
+        }
         break;
       }
       case 'retry': {
@@ -9119,12 +9131,14 @@ class ChatRuntime extends Emitter {
       storage.set('sessionTitles', this.titles);
     }
     if (item) { item.lastMessageAt = Date.now(); this.emit('threads'); }
+    const { provider, model } = currentSelection(this.settings);
     if (runtime.sessionReady) {
-      await bridge.resumeSession(runtime.id);
+      // Existing chat: re-apply the current selection so changing the
+      // provider/model/group/pin takes effect on this next message instead
+      // of the session's stored route (e.g. auto -> Kilo free) persisting.
+      await bridge.resumeSession(runtime.id, provider, model);
       await bridge.followUp(prompt);
     } else {
-      const provider = this.settings.get('provider') || 'auto';
-      const model = provider === 'auto' ? '' : this.settings.get('model');
       await bridge.sendMessage({ prompt, sessionKey: runtime.id, provider, model });
     }
   }
@@ -9210,6 +9224,53 @@ function sanitizeSettings(raw) {
   return s;
 }
 
+/** The route the next message must use, exactly as selected. Auto sends an
+ *  empty model so the engine clears any stale stored model; pin:/group:
+ *  selections ride in the provider string with an empty model. */
+function currentSelection(settings) {
+  const provider = settings.get('provider') || 'auto';
+  // pin:/group: encode their model/group in the provider string itself.
+  const encoded = provider === 'auto' || provider.startsWith('pin:') || provider.startsWith('group:');
+  return { provider, model: encoded ? '' : (settings.get('model') || '') };
+}
+
+/** Clear composer label for a selection: provider · account · model, or
+ *  Group · name. `label` may shorten a long account id; `title` always
+ *  carries the full selection for tooltip/aria. */
+function selectionLabel(provider, model, caches = {}) {
+  const raw = String(provider || 'auto');
+  const groupNames = caches.groupNames || {};
+  const accountLabels = caches.accountLabels || {};
+  const labelOf = caches.providerLabel
+    || ((id) => AGENT_PROVIDERS.find((p) => p.id === id)?.label || id);
+  if (raw.startsWith('group:')) {
+    const id = raw.slice(6);
+    const name = groupNames[id] || id;
+    return { label: 'Group · ' + name,
+      title: name === id ? 'Group · ' + id : `Group · ${name} (group:${id})` };
+  }
+  if (raw.startsWith('pin:')) {
+    const rest = raw.slice(4);
+    const slash = rest.indexOf('/');
+    const head = slash < 0 ? rest : rest.slice(0, slash);
+    const pinnedModel = slash < 0 ? '' : rest.slice(slash + 1);
+    const at = head.indexOf('@');
+    const providerId = at < 0 ? head : head.slice(0, at);
+    const accountId = at < 0 ? '' : head.slice(at + 1);
+    const accountLabel = accountId
+      ? (accountLabels[providerId + '@' + accountId] || accountLabels[accountId] || '') : '';
+    const shortId = accountId.length > 12 ? accountId.slice(0, 8) + '…' : accountId;
+    const account = accountLabel || shortId;
+    const label = [labelOf(providerId), account, pinnedModel].filter(Boolean).join(' · ');
+    const fullAccount = accountLabel && accountId ? `${accountLabel} (${accountId})` : accountId;
+    const title = [labelOf(providerId), fullAccount, pinnedModel].filter(Boolean).join(' · ');
+    return { label, title };
+  }
+  if (raw === 'auto') return { label: 'Free Router · auto', title: 'Free Router · auto' };
+  const label = [labelOf(raw), model].filter(Boolean).join(' · ');
+  return { label, title: label };
+}
+
 class Settings extends Emitter {
   constructor() {
     super();
@@ -9220,8 +9281,13 @@ class Settings extends Emitter {
   }
   get(key) { return this.values[key]; }
   set(patch) {
+    const before = this.values;
     this.values = sanitizeSettings({ ...this.values, ...patch });
     this._save();
+    // A new selection has not routed anything yet: drop the last request's
+    // routed chip so it never looks like the new pick already ran.
+    if ((before.provider !== this.values.provider || before.model !== this.values.model)
+      && typeof window !== 'undefined' && window.__setRoutedModel) window.__setRoutedModel('');
     this.emit('change', patch);
   }
   _persist() { storage.set('settings', this.values); }
@@ -9296,19 +9362,18 @@ class Settings extends Emitter {
       default: return 'Add an API key';
     }
   }
-  /** Short label for the composer button. */
-  modelLabel() {
-    const raw = String(this.values.provider || 'auto');
-    if (raw.startsWith('group:')) {
-      const id = raw.slice(6);
-      const name = (typeof window !== 'undefined' && window.__routingGroupNames?.[id]) || id;
-      return 'Group: ' + name;
-    }
-    if (raw.startsWith('pin:')) return 'Pinned: ' + raw.slice(raw.indexOf('/') + 1);
-    const p = this.provider;
-    if (p.id === 'auto') return 'Free Router';
-    return this.values.model || p.label;
+  _selectionLabel() {
+    return selectionLabel(this.values.provider, this.values.model, {
+      groupNames: typeof window !== 'undefined' ? window.__routingGroupNames : null,
+      accountLabels: typeof window !== 'undefined' ? window.__routingAccountLabels : null,
+      providerLabel: (id) => agentProvider(id).label === 'Free Router' && id !== 'auto'
+        ? id : agentProvider(id).label,
+    });
   }
+  /** Clear label for the composer button: provider · account · model/group. */
+  modelLabel() { return this._selectionLabel().label; }
+  /** Full selection (unshortened account id) for the button title/aria. */
+  selectionTitle() { return this._selectionLabel().title; }
 }
 
 /* ==========================================================================
@@ -11499,8 +11564,10 @@ class Composer {
     if (this.modelLabel.textContent !== text) this.modelLabel.textContent = text;
     const warn = String(!label || settings.status(settings.provider.id) === 'off');
     if (this.modelButton.dataset.warn !== warn) this.modelButton.dataset.warn = warn;
-    const aria = label ? `Model: ${label}` : 'Select a model';
+    const full = label ? settings.selectionTitle() : '';
+    const aria = label ? `Model: ${full}` : 'Select a model';
     if (this.modelButton.getAttribute('aria-label') !== aria) this.modelButton.setAttribute('aria-label', aria);
+    if (this.modelButton.title !== full) this.modelButton.title = full;
   }
 
   /** Quote: puts the selected reply text in the composer as a Markdown quote. */
@@ -12742,7 +12809,7 @@ class App {
             const selected = settings.get('provider') === 'custom' && settings.get('model') === m.id;
             return h('button', { type: 'button', class: 'model-choice', 'aria-pressed': String(selected), onclick: () => {
               settings.set({ provider: 'custom', model: m.id }); sync(); renderModelChips();
-              toast(`${agentProvider('custom').label} · ${m.id} selected.`, { type: 'success' });
+              toast(`${agentProvider('custom').label} · ${m.id} selected. It applies to your next message.`, { type: 'success' });
             } },
             h('span', { class: 'truncate' }, m.id),
             saved?.models.includes(m.id) && saved.contextWindow ? h('span', { class: 'chip chip-muted chip-window', title: `${saved.contextWindow.toLocaleString('en-US')} token window` }, `${Math.round(saved.contextWindow / 1000)}k`) : null,
@@ -12777,7 +12844,7 @@ class App {
           : 'Connected with a web cookie from the Providers panel. Load models to pick one, or type a model ID.'));
         const modelList = h('div', { class: 'model-choice-list' });
         const custom = h('input', { class: 'input', type: 'text', placeholder: 'Or type a model ID', autocomplete: 'off', spellcheck: false, value: settings.get('provider') === id ? settings.get('model') : '' });
-        const useModel = (modelId) => { settings.set({ provider: id, model: modelId }); sync(); renderModels(); toast(`${p.label} · ${modelId} selected.`, { type: 'success' }); };
+        const useModel = (modelId) => { settings.set({ provider: id, model: modelId }); sync(); renderModels(); toast(`${p.label} · ${modelId} selected. It applies to your next message.`, { type: 'success' }); };
         const renderModels = () => {
           const models = settings.models[id];
           if (!models) { modelList.replaceChildren(h('p', { class: 'field-hint' }, 'Load the list to see the models this account can use.')); return; }
@@ -12831,7 +12898,7 @@ class App {
       // Models: getModels(provider) -> modelsJson.
       const modelList = h('div', { class: 'model-choice-list' });
       const custom = h('input', { class: 'input', type: 'text', placeholder: 'Or type a model ID', autocomplete: 'off', spellcheck: false, value: settings.get('provider') === id ? settings.get('model') : '' });
-      const useModel = (modelId) => { settings.set({ provider: id, model: modelId }); sync(); renderModels(); toast(`${p.label} · ${modelId} selected.`, { type: 'success' }); };
+      const useModel = (modelId) => { settings.set({ provider: id, model: modelId }); sync(); renderModels(); toast(`${p.label} · ${modelId} selected. It applies to your next message.`, { type: 'success' }); };
       const renderModels = () => {
         const models = settings.models[id];
         if (!models) { modelList.replaceChildren(h('p', { class: 'field-hint' }, 'Load the list to see the models your key can use.')); return; }
@@ -14338,12 +14405,11 @@ ChatRuntime.prototype.submit = async function submitV2(runtime, prompt) {
     storage.set('sessionTitles', this.titles);
   }
   if (item) { item.lastMessageAt = Date.now(); this.emit('threads'); }
+  const { provider, model } = currentSelection(this.settings);
   if (runtime.sessionReady) {
-    await bridge.resumeSession(runtime.id);
+    await bridge.resumeSession(runtime.id, provider, model);
     await bridge.followUpWith(prompt, images);
   } else {
-    const provider = this.settings.get('provider') || 'auto';
-    const model = provider === 'auto' ? '' : this.settings.get('model');
     await bridge.sendMessageWith({ prompt, sessionKey: runtime.id, provider, model }, images);
   }
 };
@@ -36137,7 +36203,14 @@ const OAuthProviders = (() => {
       }
     };
     paint();new MutationObserver(paint).observe(doc.body,{childList:true,subtree:true});
-    window.__setRoutedModel=(model)=>{for(const chip of doc.querySelectorAll('.routed-model-chip'))chip.textContent=model?('→ '+model):'';};
+    // Full routed label stays in the DOM; CSS alone may ellipsis it, and
+    // title/aria always carry the untruncated text. '' clears the chip
+    // (selection changed, nothing has routed through the new pick yet).
+    window.__setRoutedModel=(model)=>{for(const chip of doc.querySelectorAll('.routed-model-chip')){
+      chip.textContent=model?('→ '+model):'';
+      chip.title=model?('Model the last request actually went to: '+model):'Model the last request actually went to';
+      if(model)chip.setAttribute('aria-label','Last request went to '+model);else chip.removeAttribute('aria-label');
+    }};
   }
   function install(app){
     try{installRoutedModel();}catch(e){}
@@ -36935,12 +37008,20 @@ const Routing = (() => {
     if (modelsCache && !force) return modelsCache;
     const out = await cmd('list-models', { forceRefresh: !!force });
     modelsCache = out.providers || [];
+    // Account labels for the composer selection label (pin:provider@account/model).
+    if (typeof window !== 'undefined') {
+      const labels = {};
+      for (const entry of modelsCache)
+        for (const a of entry.accounts || [])
+          if (a && a.id && a.label) labels[entry.provider + '@' + a.id] = a.label;
+      window.__routingAccountLabels = labels;
+    }
     return modelsCache;
   }
   const currentProvider = () => String(appRef?.settings?.get?.('provider') || 'auto');
   function selectProviderString(value, label) {
     appRef.settings.set({ provider: value, model: '' });
-    toast(label + ' selected. It applies to new chats; a chat already running keeps its current route.',
+    toast(label + ' selected. It applies to your next message.',
       { type: 'success' });
   }
   const selectGroup = (g) => selectProviderString('group:' + g.id, 'Group “' + g.name + '”');
