@@ -1356,7 +1356,7 @@ public class NativeKitCustomPlugin extends Plugin {
                     boolean ok = parsed.optString("error", "").isEmpty();
                     writeOAuthCallbackPage(client, 200,
                         ok ? "Sign-in complete" : "Sign-in failed",
-                        ok ? "You can close this tab and return to the app." : "Return to the app and try again.");
+                        ok ? "Sign-in captured. Returning to the app\u2026 If this tab stays open, close it and return to the app." : "Return to the app and try again.");
                     oauthCallbacks.remove(session.id);
                     session.finish(parsed, null);
                     return;
@@ -1416,9 +1416,20 @@ public class NativeKitCustomPlugin extends Plugin {
 
     private static void writeOAuthCallbackPage(Socket client, int status, String title, String message) {
         try {
+            boolean complete = "Sign-in complete".equals(title);
+            // Auto-close attempt + return deep link. A Custom Tab opened
+            // by intent usually refuses window.close(), so the page also
+            // offers an explicit "Return to the app" link (myapp:// scheme
+            // registered in the manifest) and says plainly that closing
+            // the tab by hand is fine — sign-in is already captured.
             String body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                 + "<title>" + title + "</title><body style='font-family:system-ui;padding:2rem;text-align:center'>"
-                + "<h1>" + title + "</h1><p>" + message + "</p></body>";
+                + "<h1>" + title + "</h1><p>" + message + "</p>"
+                + (complete
+                    ? "<p><a href='myapp://oauth-return' style='display:inline-block;padding:.75rem 1.25rem;border-radius:999px;background:#111;color:#fff;text-decoration:none;font-weight:600'>Return to the app</a></p>"
+                      + "<script>setTimeout(function(){try{window.close();}catch(e){}},350);</script>"
+                    : "")
+                + "</body>";
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             OutputStream out = client.getOutputStream();
             String head = "HTTP/1.1 " + status + (status == 200 ? " OK" : " Not Found")

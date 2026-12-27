@@ -459,7 +459,7 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
                 let ok = (parsed["error"] as? String ?? "").isEmpty
                 self.writeOAuthCallbackPage(connection, status: 200,
                     title: ok ? "Sign-in complete" : "Sign-in failed",
-                    message: ok ? "You can close this tab and return to the app." : "Return to the app and try again.")
+                    message: ok ? "Sign-in captured. Returning to the app… If this tab stays open, close it and return to the app." : "Return to the app and try again.")
                 self.finishOAuthCallback(session, result: parsed, failure: nil)
             } else {
                 self.writeOAuthCallbackPage(connection, status: 404, title: "Waiting for sign-in",
@@ -492,7 +492,14 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
     }
 
     private func writeOAuthCallbackPage(_ connection: NWConnection, status: Int, title: String, message: String) {
-        let body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>\(title)</title><body style='font-family:system-ui;padding:2rem;text-align:center'><h1>\(title)</h1><p>\(message)</p></body>"
+        // Auto-close attempt + return deep link (myapp:// scheme is in
+        // Info.plist). Safari usually refuses window.close() for a tab it
+        // opened itself, so the explicit link + honest fallback matter.
+        let complete = title == "Sign-in complete"
+        let extra = complete
+            ? "<p><a href='myapp://oauth-return' style='display:inline-block;padding:.75rem 1.25rem;border-radius:999px;background:#111;color:#fff;text-decoration:none;font-weight:600'>Return to the app</a></p><script>setTimeout(function(){try{window.close();}catch(e){}},350);</script>"
+            : ""
+        let body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>\(title)</title><body style='font-family:system-ui;padding:2rem;text-align:center'><h1>\(title)</h1><p>\(message)</p>\(extra)</body>"
         let head = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Not Found")\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
     }
