@@ -503,7 +503,11 @@ impl AnthropicDriver {
                 .map(convert_message)
                 .collect(),
             tools: api_tools,
-            temperature: if req.temperature > 0.0 {
+            // Newer Claude thinking models reject temperature outright;
+            // omit it for those instead of failing every request.
+            temperature: if req.temperature > 0.0
+                && !OpenAiDriver::model_rejects_temperature(&req.model)
+            {
                 Some(req.temperature)
             } else {
                 None
@@ -1000,6 +1004,36 @@ impl OpenAiDriver {
     /// omission is deliberate: dropping `temperature` for a model that would
     /// have accepted it costs one setting, whereas sending it to a model that
     /// refuses it fails the whole request.
+    /// Models that reject a `temperature` field: OpenAI reasoning families
+    /// plus Claude thinking/newer Claude models (also via Copilot, where
+    /// the same ids arrive on the OpenAI-shaped wire).
+    pub(crate) fn model_rejects_temperature(model: &str) -> bool {
+        if Self::is_reasoning_model(model) {
+            return true;
+        }
+        let name = model
+            .rsplit('/')
+            .next()
+            .unwrap_or(model)
+            .to_ascii_lowercase();
+        if name.contains("-thinking") || name.ends_with("thinking") {
+            return true;
+        }
+        const CLAUDE_FIXED_SAMPLING: [&str; 8] = [
+            "claude-opus-4-7",
+            "claude-opus-4.7",
+            "claude-sonnet-4-7",
+            "claude-sonnet-4.7",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-haiku-5",
+            "claude-fable-5",
+        ];
+        CLAUDE_FIXED_SAMPLING
+            .iter()
+            .any(|p| name == *p || name.starts_with(&format!("{}-", p)) || name.starts_with(&format!("{}.", p)))
+    }
+
     pub(crate) fn is_reasoning_model(model: &str) -> bool {
         // Tolerate an `openai/` (OpenRouter-style) prefix on the model id.
         let name = model.rsplit('/').next().unwrap_or(model);
@@ -1037,7 +1071,7 @@ impl OpenAiDriver {
         // fail EVERY request to `o4-mini`, which `get_models_json()` advertises.
         // Omit rather than rewrite: substituting 1.0 would silently invent a
         // value the caller never chose.
-        let reasoning_model = Self::is_reasoning_model(&req.model);
+        let reasoning_model = Self::model_rejects_temperature(&req.model);
 
         let mut body = serde_json::json!({
             "model": req.model,
@@ -2949,6 +2983,17 @@ mod openai_wire_tests {
         // Regular chat model keeps the caller's value.
         let body = OpenAiDriver::build_body(&req("gpt-4o"), false, true, true, false);
         assert_eq!(body["temperature"].as_f64().unwrap(), 0.2_f32 as f64);
+        // Claude thinking / newer Claude models (incl. via Copilot) reject it.
+        for model in [
+            "claude-sonnet-4-6-thinking",
+            "claude-opus-4-7",
+            "claude-sonnet-5",
+        ] {
+            let body = OpenAiDriver::build_body(&req(model), false, false, true, false);
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert!(OpenAiDriver::model_rejects_temperature(model), "{model}");
+        }
+        assert!(!OpenAiDriver::model_rejects_temperature("claude-sonnet-4-6"));
     }
 
     #[test]

@@ -352,7 +352,7 @@ impl OpenAiResponsesDriver {
             body["tool_choice"] = json!("auto");
         }
         if !self.codex_backend
-            && !crate::llm_driver::OpenAiDriver::is_reasoning_model(&req.model)
+            && !crate::llm_driver::OpenAiDriver::model_rejects_temperature(&req.model)
         {
             body["temperature"] = json!(req.temperature);
         }
