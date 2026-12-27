@@ -138,6 +138,16 @@ describe('analysis / usage (batch 3)', () => {
     expect(api.downsample(Array.from({ length: 500 }, (_, i) => i)).length).toBeLessThanOrEqual(61);
   });
 
+  it('final review fixes: kind filter, stale-load guard, cache not double-stacked', () => {
+    const api = load();
+    const p = api.queryParams({ ...api.defaultState(), kind: 'summary' }, Date.now());
+    expect(p.kind).toBe('summary');
+    expect(src).toContain("['kind', 'Kind', 'kind']");
+    expect(src).toContain('seq !== loadSeq');
+    expect(src).toContain('inside input, not stacked');
+    expect(src).not.toContain("['Cache', (d.cacheReadTokens");
+  });
+
   it('Settings tab + sidebar shortcut share one home; bridge allowlists analysis.query', () => {
     expect(html).toContain("['analysis', 'Analysis']");
     expect(html).toContain('window.__analysisGraphs?.settingsSection');

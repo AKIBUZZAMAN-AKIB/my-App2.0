@@ -175,6 +175,23 @@ describe('batch 2: add-account naming and Antigravity honesty', () => {
     expect(manifest).toContain('android:host="oauth-return"');
   });
 
+  it('final review fixes: add-account never overwrites, caches survive group edits', () => {
+    // Web-cookie add mode hides the replace-active Save and Remove.
+    expect(cookie).toContain('save.hidden = true');
+    expect(cookie).toContain('remove.hidden = true');
+    expect(cookie).toContain("action !== 'disconnect'");
+    // Group action dispatches before caching, so its own invalidate
+    // listener cannot wipe the fresh group list.
+    const ga = routing.slice(routing.indexOf('async function groupAction'));
+    expect(ga.indexOf('dispatchEvent')).toBeLessThan(ga.indexOf('groupsCache ='));
+    // Recent/favourite and typed-model picks refuse disabled/deleted accounts.
+    expect(routing).toContain('That account no longer exists');
+    expect(routing).toContain('selectedAccount && !selectedAccount.enabled');
+    // OAuth detail prefills the next account name after a finished sign-in.
+    expect(panel).toContain("e.detail?.action === 'connect'");
+    for (const src of [cookie, panel, routing]) expect(html).toContain(src.trim().slice(0, 200));
+  });
+
   it('no native select/prompt/confirm in the Batch 2 modules', () => {
     for (const src of [accounts, oauth, cookie, panel, routing]) {
       expect(src).not.toContain("h('select'");

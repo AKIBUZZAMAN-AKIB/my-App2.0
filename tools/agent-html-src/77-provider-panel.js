@@ -259,7 +259,10 @@ const ProviderPanel = (() => {
       checking = false;
       if (wrap.isConnected) { paintCurrent(); renderList(); }
     })();
-    const onChanged = () => { if (wrap.isConnected) { paintCurrent(); renderList(); } };
+    const onChanged = () => {
+      if (!wrap.isConnected) { doc.removeEventListener('providers-changed', onChanged); return; }
+      paintCurrent(); renderList();
+    };
     doc.addEventListener('providers-changed', onChanged);
     return wrap;
   }
@@ -363,8 +366,10 @@ const ProviderPanel = (() => {
       paintStatus();
       syncName();
       const onChanged = (e) => {
-        if (!connectBox.isConnected) return;
+        if (!connectBox.isConnected) { doc.removeEventListener('providers-changed', onChanged); return; }
         if (e.detail?.provider && e.detail.provider !== id) return;
+        // A finished sign-in consumed the typed name; prefill the next one.
+        if (e.detail?.action === 'connect') touched = false;
         paintStatus(); syncName(); refreshAccounts();
       };
       doc.addEventListener('providers-changed', onChanged);
@@ -434,7 +439,7 @@ const ProviderPanel = (() => {
       // Accounts inline, right under Connect and above Models.
       connectBox.after(accountsEl);
       const onChanged = (e) => {
-        if (!accountsEl.isConnected) return;
+        if (!accountsEl.isConnected) { doc.removeEventListener('providers-changed', onChanged); return; }
         if (e.detail?.provider && e.detail.provider !== id) return;
         refreshAccounts();
       };

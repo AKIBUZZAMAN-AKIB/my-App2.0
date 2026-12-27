@@ -88,7 +88,7 @@ const WebCookieProviders = (() => {
           + (labelOf() ? ' as “' + labelOf() + '”' : '') + '. Credential stays in the engine key store.';
         announce(p, 'connect');
         await refreshStatus();
-        opts.onSaved && opts.onSaved();
+        opts.onSaved && opts.onSaved('connect');
       } catch (e) {
         err.textContent = redactSecrets(e?.message || String(e), 200);
         status.textContent = '';
@@ -106,7 +106,14 @@ const WebCookieProviders = (() => {
           cred.value = '';
           status.textContent = '✓ ' + p.name + ' account “' + labelOf() + '” added with its own device identity.';
           await refreshStatus();
-          opts.onSaved && opts.onSaved();
+          // Next add gets the next free name, not this one again.
+          nameTouched = false;
+          try {
+            const out = await MultiAccounts.cmd('list', p.id);
+            if (!nameTouched && nameIn.isConnected)
+              nameIn.value = MultiAccounts.nextLabel((out.accounts || []).length);
+          } catch (e) {}
+          opts.onSaved && opts.onSaved('add');
         } catch (e) {
           err.textContent = redactSecrets(e?.message || String(e), 200);
           status.textContent = '';
@@ -121,11 +128,18 @@ const WebCookieProviders = (() => {
         err.textContent = '';
         announce(p, 'disconnect');
         await refreshStatus();
-        opts.onSaved && opts.onSaved();
+        opts.onSaved && opts.onSaved('disconnect');
       } catch (e) { err.textContent = redactSecrets(e?.message || String(e), 200); }
       finally { setBusy(false); }
     } }, 'Remove');
     buttons.push(openSite, save, saveNew, remove);
+    if (opts.add) {
+      // Add-account must never overwrite the active account: the primary
+      // Save (which replaces the active credential) and Remove are hidden,
+      // leaving "Save as new account" as the only save path.
+      save.hidden = true;
+      remove.hidden = true;
+    }
     const el = h('div', { class: 'vault-form provider-connect-form', 'data-provider-id': p.id },
       h('label', { class: 'field-label' }, 'Account name', nameIn),
       h('p', { class: 'field-hint' }, opts.add || opts.label
@@ -149,11 +163,13 @@ const WebCookieProviders = (() => {
   function connect(p, opts) {
     opts = opts || {};
     let dialog = null;
-    const form = renderForm(p, { ...opts, onSaved: () => {
+    const form = renderForm(p, { ...opts, onSaved: (action) => {
       accountsEl.refresh && accountsEl.refresh();
-      opts.onSaved && opts.onSaved();
+      opts.onSaved && opts.onSaved(action);
       // Return to where the user was (Settings detail / picker) by itself.
-      setTimeout(() => dialog && dialog.close(), 900);
+      // Removing a credential keeps the sheet open so the result is visible.
+      if (action !== 'disconnect')
+        setTimeout(() => dialog && dialog.close(), 900);
     } });
     const accountsEl = MultiAccounts.render(p.id, (label) => {
       form.setAddLabel(label);

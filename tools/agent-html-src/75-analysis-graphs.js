@@ -20,7 +20,7 @@ const AnalysisGraphs = (() => {
     ['provider', 'Provider', 'provider'], ['accountId', 'Account', 'account'],
     ['model', 'Model', 'model'], ['group', 'Group', 'group'],
     ['algorithm', 'Algorithm', 'algorithm'], ['status', 'Status', 'status'],
-    ['policy', 'Policy', 'policy'],
+    ['kind', 'Kind', 'kind'], ['policy', 'Policy', 'policy'],
   ];
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n) => !isFinite(n) ? '—' : Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : Math.abs(n) >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : Math.round(n).toLocaleString('en-US');
@@ -36,7 +36,7 @@ const AnalysisGraphs = (() => {
 
   const defaultState = () => ({
     range: '30d', scope: 'all', dimension: 'provider',
-    provider: '', accountId: '', model: '', group: '', algorithm: '', status: '', policy: '',
+    provider: '', accountId: '', model: '', group: '', algorithm: '', status: '', kind: '', policy: '',
   });
   // Filters survive closing Settings, so the sidebar shortcut lands back on
   // the same view the user left.
@@ -116,17 +116,19 @@ const AnalysisGraphs = (() => {
     const days = series.slice(-60);
     if (!days.length) return '<p class="ag-note">No days in this view yet.</p>';
     const W = 320, H = 124, P = 4, base = H - 16;
-    const max = Math.max(1, ...days.map((d) => tokensOf(d) + (d.cacheReadTokens || 0) + (d.cacheWriteTokens || 0)));
+    const max = Math.max(1, ...days.map((d) => tokensOf(d)));
     const bw = (W - 2 * P) / days.length;
     const rects = days.map((d, i) => {
       const x = P + i * bw;
+      // Cache is not stacked: providers report it inside input tokens,
+      // so stacking would double-count. It stays in the tooltip/legend.
       const parts = [
         ['Input', d.inputTokens || 0, COLORS[0]],
         ['Output', d.outputTokens || 0, COLORS[1]],
-        ['Cache', (d.cacheReadTokens || 0) + (d.cacheWriteTokens || 0), COLORS[2]],
       ];
       let y = base;
       const label = dayLabel(d.day) + ': ' + fmt(tokensOf(d)) + ' tokens · ' + d.requests + ' requests'
+        + ' · cache ' + fmt((d.cacheReadTokens || 0) + (d.cacheWriteTokens || 0))
         + (d.errors ? ' · ' + d.errors + ' failed' : '');
       const segs = parts.filter(([, v]) => v > 0).map(([name, v, color]) => {
         const hgt = Math.max(1, (v / max) * (base - 6));
@@ -137,13 +139,13 @@ const AnalysisGraphs = (() => {
     }).join('');
     const labels = days.map((d, i) => (i === 0 || i === days.length - 1)
       ? `<text x="${P + i * bw + bw / 2}" y="${H - 3}" text-anchor="${i === 0 ? 'start' : 'end'}" class="ag-axis">${esc(dayLabel(d.day).slice(5))}</text>` : '').join('');
-    const svg = `<svg class="ag-line" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tokens per day, stacked input output cache"><g class="ag-view">${rects}${labels}</g></svg>`;
+    const svg = `<svg class="ag-line" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tokens per day, stacked input and output"><g class="ag-view">${rects}${labels}</g></svg>`;
     return zoomWrap(svg, (series.length > days.length ? 'Newest ' + days.length + ' of ' + series.length + ' days. ' : '')
       + 'Drag to pan, pinch or Ctrl+scroll to zoom, tap a bar for exact numbers.')
       + legend([
         { label: 'Input', color: COLORS[0], value: fmt(days.reduce((a, d) => a + (d.inputTokens || 0), 0)) },
         { label: 'Output', color: COLORS[1], value: fmt(days.reduce((a, d) => a + (d.outputTokens || 0), 0)) },
-        { label: 'Cache read+write', color: COLORS[2], value: fmt(days.reduce((a, d) => a + (d.cacheReadTokens || 0) + (d.cacheWriteTokens || 0), 0)) },
+        { label: 'Cache read+write (inside input, not stacked)', color: COLORS[2], value: fmt(days.reduce((a, d) => a + (d.cacheReadTokens || 0) + (d.cacheWriteTokens || 0), 0)) },
       ]);
   }
 
@@ -386,18 +388,23 @@ const AnalysisGraphs = (() => {
           <p class="ag-empty-actions"><button type="button" class="ag-chip ag-chip-on" data-ag-retry>Try again</button></p>
         </div></div>`;
     };
+    let loadSeq = 0;
     const load = async () => {
+      const seq = ++loadSeq;
       paintLoading();
       const send = sender();
       if (!send) { paintError('The app engine is not ready yet. Open Analysis again in a moment.'); return; }
       try {
         const out = await send(queryParams(state));
-        if (!alive) return;
+        // A newer tap (range/scope/filter) wins; a stale answer never
+        // overwrites it, and a closed Settings paints nothing.
+        if (!alive || seq !== loadSeq || !wrap.isConnected) return;
         data = out;
         rememberFacetLabels(data);
         wrap.innerHTML = render(data, state);
       } catch (e) {
-        if (alive) paintError((e && e.message) || String(e));
+        if (alive && seq === loadSeq && wrap.isConnected)
+          paintError((e && e.message) || String(e));
       }
     };
     const applyZoom = (box, scale, tx, ty) => {
@@ -428,7 +435,7 @@ const AnalysisGraphs = (() => {
         const [, label, facetKey] = FILTERS.find(([k]) => k === key);
         const facet = (data && data.facets && data.facets[facetKey]) || { rows: [] };
         const options = [
-          { value: '', label: 'All ' + ({ Provider: 'providers', Account: 'accounts', Model: 'models', Group: 'groups', Algorithm: 'algorithms', Status: 'statuses', Policy: 'policies' }[label] || label.toLowerCase() + 's'), checked: !state[key] },
+          { value: '', label: 'All ' + ({ Provider: 'providers', Account: 'accounts', Model: 'models', Group: 'groups', Algorithm: 'algorithms', Status: 'statuses', Kind: 'kinds', Policy: 'policies' }[label] || label.toLowerCase() + 's'), checked: !state[key] },
           ...(facet.rows || []).map((row) => ({
             value: row.key == null ? '__none__' : row.key,
             label: row.label || row.key || '(none recorded)',

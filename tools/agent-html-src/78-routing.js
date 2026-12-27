@@ -383,12 +383,13 @@ const Routing = (() => {
   async function groupAction(action, extra, onDone) {
     const out = await cmd(action, extra);
     const groups = out.groups || [];
+    // Dispatch FIRST: our own providers-changed listener invalidates the
+    // caches synchronously, so caching before dispatch would be wiped
+    // (and the picker would lose the fresh group list + account labels).
+    try { doc.dispatchEvent(new CustomEvent('providers-changed', { detail: { action } })); } catch (e) {}
     groupsCache = { groups, algorithms: out.algorithms || [] };
     if (typeof window !== 'undefined')
       window.__routingGroupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]));
-    // Dispatch after capturing: the providers-changed listener invalidates
-    // the cache (groupsCache = null) synchronously.
-    try { doc.dispatchEvent(new CustomEvent('providers-changed', { detail: { action } })); } catch (e) {}
     onDone && onDone(groups);
     return groups;
   }
@@ -815,6 +816,23 @@ const Routing = (() => {
 
       const choose = (provider, model) => settings.set({ provider, model: model || '' });
       function selectPick(pick) {
+        // Recent/favourite picks can outlive their account: never pin a
+        // disabled or deleted account when the catalog knows better.
+        if (pick.accountId) {
+          const entry = entryOf(pick.provider);
+          const accounts = (entry && entry.accounts) || [];
+          if (accounts.length) {
+            const account = accounts.find((a) => a.id === pick.accountId);
+            if (!account) {
+              toast('That account no longer exists. Pick another account.', { type: 'error' });
+              return;
+            }
+            if (!account.enabled) {
+              toast('That account is disabled. Enable it in Settings, or pick Any account.', { type: 'error' });
+              return;
+            }
+          }
+        }
         picks = recordRecent(pick);
         if (pick.accountId) {
           selectProviderString(pinString(pick.provider, pick.accountId, pick.model),
@@ -1166,8 +1184,14 @@ const Routing = (() => {
             label: 'Use “' + typed + '” with ' + providerLabel(entry.provider)
               + (drill.accountId ? ' · ' + drill.accountLabel : ' · any account'),
             icon: 'plus', role: 'option',
-            onSelect: () => selectPick({ provider: entry.provider,
-              accountId: drill.accountId, accountLabel: drill.accountLabel, model: typed }),
+            onSelect: () => {
+              if (selectedAccount && !selectedAccount.enabled) {
+                toast('That account is disabled. Enable it above, or pick Any account.', { type: 'error' });
+                return;
+              }
+              selectPick({ provider: entry.provider,
+                accountId: drill.accountId, accountLabel: drill.accountLabel, model: typed });
+            },
           }, () => {});
           item.classList.add('is-action');
           kids.push(item);
