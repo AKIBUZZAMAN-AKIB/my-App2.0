@@ -78,9 +78,14 @@ pub struct RequestRow {
     pub provider: String,
     /// Stored account id used, when the route had one. Never the credential.
     pub account_id: Option<String>,
+    /// Account display name at request time (snapshot: a later rename or
+    /// delete must not rewrite history). Never the credential.
+    pub account_label: Option<String>,
     /// Routing group id (`cheapest`, a custom group, `auto` for the Free
     /// Router, `pin` for an account+model pin), when routing chose the route.
     pub route_group: Option<String>,
+    /// Routing group display name at request time (snapshot, same rule).
+    pub group_name: Option<String>,
     /// Algorithm that ordered the candidates, when a group chose the route.
     pub route_algorithm: Option<String>,
     /// Real cost in USD from reported usage x server price. `None` = price
@@ -111,7 +116,9 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
             policy        TEXT,
             provider      TEXT NOT NULL DEFAULT '',
             account_id    TEXT,
+            account_label TEXT,
             route_group   TEXT,
+            group_name    TEXT,
             route_algorithm TEXT,
             cost_usd      REAL,
             cost_source   TEXT,
@@ -129,7 +136,9 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
         ("cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"),
         ("provider", "TEXT NOT NULL DEFAULT ''"),
         ("account_id", "TEXT"),
+        ("account_label", "TEXT"),
         ("route_group", "TEXT"),
+        ("group_name", "TEXT"),
         ("route_algorithm", "TEXT"),
         ("cost_usd", "REAL"),
         ("cost_source", "TEXT"),
@@ -148,6 +157,24 @@ pub fn ensure_table(conn: &Connection) -> Result<()> {
             }
         }
     }
+    // Analysis (analysis.query) filters and groups across every chat by
+    // time first, then by each dimension; these keep that off a full scan
+    // as the ledger grows. Created after the column patch above so a
+    // pre-snapshot ledger gains the columns before the indexes need them.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS ctx_request_log_at
+            ON ctx_request_log(at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_session_at
+            ON ctx_request_log(session_key, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_provider_at
+            ON ctx_request_log(provider, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_account_at
+            ON ctx_request_log(account_id, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_model_at
+            ON ctx_request_log(model, at_ms);
+         CREATE INDEX IF NOT EXISTS ctx_request_log_group_at
+            ON ctx_request_log(route_group, at_ms);",
+    )?;
     Ok(())
 }
 
@@ -178,8 +205,9 @@ pub fn record(conn: &Connection, session_key: &str, row: &RequestRow, now_ms: i6
         "INSERT INTO ctx_request_log (session_key, turn, step, kind, status, model,
             full_tokens, sent_tokens, input_tokens, output_tokens,
             cache_read_tokens, cache_write_tokens, latency_ms, prompt, policy,
-            provider, account_id, route_group, route_algorithm, cost_usd, cost_source, at_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+            provider, account_id, account_label, route_group, group_name,
+            route_algorithm, cost_usd, cost_source, at_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
         params![
             session_key,
             turn as i64,
@@ -198,7 +226,9 @@ pub fn record(conn: &Connection, session_key: &str, row: &RequestRow, now_ms: i6
             row.policy,
             row.provider,
             row.account_id,
+            row.account_label,
             row.route_group,
+            row.group_name,
             row.route_algorithm,
             row.cost_usd,
             row.cost_source,
@@ -310,14 +340,16 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
+        Option<String>,
         Option<f64>,
         Option<String>,
     )> = (|| -> Result<_> {
         let mut stmt = conn.prepare(
             "SELECT turn, step, kind, status, model, full_tokens, sent_tokens, input_tokens,
                     output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, prompt,
-                    policy, at_ms, provider, account_id, route_group, route_algorithm,
-                    cost_usd, cost_source
+                    policy, at_ms, provider, account_id, account_label, route_group,
+                    group_name, route_algorithm, cost_usd, cost_source
              FROM ctx_request_log WHERE session_key = ?1 ORDER BY seq ASC",
         )?;
         let it = stmt.query_map(params![session_key], |r| {
@@ -341,8 +373,10 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
                 r.get::<_, Option<String>>(16)?,
                 r.get::<_, Option<String>>(17)?,
                 r.get::<_, Option<String>>(18)?,
-                r.get::<_, Option<f64>>(19)?,
+                r.get::<_, Option<String>>(19)?,
                 r.get::<_, Option<String>>(20)?,
+                r.get::<_, Option<f64>>(21)?,
+                r.get::<_, Option<String>>(22)?,
             ))
         })?;
         it.collect()
@@ -372,7 +406,9 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
         at,
         provider,
         account_id,
+        account_label,
         route_group,
+        group_name,
         route_algorithm,
         cost_usd,
         cost_source,
@@ -445,7 +481,9 @@ pub fn summary(conn: &Connection, session_key: &str) -> Value {
             "policy": policy,
             "provider": provider,
             "accountId": account_id,
+            "accountLabel": account_label,
             "routeGroup": route_group,
+            "groupName": group_name,
             "routeAlgorithm": route_algorithm,
             "costUsd": cost_usd,
             "costSource": cost_source,
@@ -546,6 +584,467 @@ pub fn route_stats(conn: &Connection) -> Vec<RouteStats> {
     }
 }
 
+/// Bounded samples for `analysis_query`: percentiles read at most this many
+/// newest latencies, the day series at most this many days, each facet at
+/// most this many values. Every cap is reported in the result (`truncated`
+/// flags) so the UI labels a partial number instead of presenting it whole.
+pub const ANALYSIS_LATENCY_SAMPLE: usize = 20_000;
+pub const ANALYSIS_SERIES_DAYS: usize = 400;
+pub const ANALYSIS_FACET_VALUES: usize = 50;
+
+#[derive(Default, Clone)]
+struct Where {
+    clauses: Vec<String>,
+    params: Vec<rusqlite::types::Value>,
+}
+
+impl Where {
+    fn push(&mut self, clause: &str, value: rusqlite::types::Value) {
+        self.params.push(value);
+        self.clauses
+            .push(clause.replace('?', &format!("?{}", self.params.len())));
+    }
+    fn sql(&self) -> String {
+        if self.clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", self.clauses.join(" AND "))
+        }
+    }
+    fn params(&self) -> rusqlite::ParamsFromIter<std::slice::Iter<'_, rusqlite::types::Value>> {
+        rusqlite::params_from_iter(self.params.iter())
+    }
+}
+
+/// One filter value: absent/empty means no filter; `__none__` is the
+/// drill-down token for the "(none recorded)" bar of a dimension.
+fn filter_value(req: &Value, key: &str) -> Option<String> {
+    req.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+fn add_filter(w: &mut Where, column: &str, value: Option<String>) {
+    match value.as_deref() {
+        None => {}
+        Some("__none__") => w
+            .clauses
+            .push(format!("({column} IS NULL OR {column} = '')")),
+        Some(v) => w.push(
+            &format!("{column} = ?"),
+            rusqlite::types::Value::Text(v.to_string()),
+        ),
+    }
+}
+
+const AGG_COLS: &str = "COUNT(*), \
+    SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), \
+    SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), \
+    SUM(CASE WHEN status = 'overflow' THEN 1 ELSE 0 END), \
+    COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), \
+    COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0), \
+    COALESCE(SUM(CASE WHEN kind <> 'summary' THEN full_tokens ELSE 0 END), 0), \
+    COALESCE(SUM(CASE WHEN kind <> 'summary' THEN sent_tokens ELSE 0 END), 0), \
+    COALESCE(SUM(cost_usd), 0), SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END), \
+    COALESCE(SUM(latency_ms), 0), SUM(CASE WHEN latency_ms > 0 THEN 1 ELSE 0 END)";
+
+fn agg_json(r: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<Value> {
+    let requests = r.get::<_, i64>(base)?.max(0) as u64;
+    let full = r.get::<_, i64>(base + 8)?.max(0) as u64;
+    let sent = r.get::<_, i64>(base + 9)?.max(0) as u64;
+    let saved = full.saturating_sub(sent);
+    let cost_known = r.get::<_, Option<i64>>(base + 11)?.unwrap_or(0).max(0) as u64;
+    let latency_total = r.get::<_, i64>(base + 12)?.max(0) as u64;
+    let latency_count = r.get::<_, Option<i64>>(base + 13)?.unwrap_or(0).max(0) as u64;
+    Ok(json!({
+        "requests": requests,
+        "ok": r.get::<_, Option<i64>>(base + 1)?.unwrap_or(0).max(0),
+        "errors": r.get::<_, Option<i64>>(base + 2)?.unwrap_or(0).max(0),
+        "overflows": r.get::<_, Option<i64>>(base + 3)?.unwrap_or(0).max(0),
+        "inputTokens": r.get::<_, i64>(base + 4)?.max(0),
+        "outputTokens": r.get::<_, i64>(base + 5)?.max(0),
+        "cacheReadTokens": r.get::<_, i64>(base + 6)?.max(0),
+        "cacheWriteTokens": r.get::<_, i64>(base + 7)?.max(0),
+        "fullTokens": full,
+        "sentTokens": sent,
+        "savedTokens": saved,
+        "savedPct": pct(saved, full),
+        "costUsd": (r.get::<_, f64>(base + 10)? * 1_000_000.0).round() / 1_000_000.0,
+        "costKnown": cost_known,
+        "costUnknown": requests.saturating_sub(cost_known),
+        "avgLatencyMs": if latency_count > 0 { latency_total as f64 / latency_count as f64 } else { 0.0 },
+        "latencyCount": latency_count,
+    }))
+}
+
+fn query_agg(conn: &Connection, w: &Where, extra: &str) -> Value {
+    let sql = format!("SELECT {AGG_COLS} FROM ctx_request_log{}{extra}", w.sql());
+    conn.query_row(&sql, w.params(), |r| agg_json(r, 0))
+        .unwrap_or_else(|_| agg_json_empty())
+}
+
+fn agg_json_empty() -> Value {
+    json!({"requests":0,"ok":0,"errors":0,"overflows":0,"inputTokens":0,"outputTokens":0,
+        "cacheReadTokens":0,"cacheWriteTokens":0,"fullTokens":0,"sentTokens":0,
+        "savedTokens":0,"savedPct":0.0,"costUsd":0.0,"costKnown":0,"costUnknown":0,
+        "avgLatencyMs":0.0,"latencyCount":0})
+}
+
+/// Dimension definitions: (result key, key expression, label expression).
+/// Account/group labels are the write-time snapshots; when several snapshots
+/// exist for one id (a rename), MAX keeps the choice stable and sourced.
+const DIMENSIONS: [(&str, &str, &str); 6] = [
+    ("provider", "NULLIF(provider, '')", "NULLIF(provider, '')"),
+    (
+        "account",
+        "account_id",
+        "COALESCE(MAX(NULLIF(account_label, '')), account_id)",
+    ),
+    ("model", "NULLIF(model, '')", "NULLIF(model, '')"),
+    (
+        "group",
+        "route_group",
+        "COALESCE(MAX(NULLIF(group_name, '')), route_group)",
+    ),
+    ("algorithm", "route_algorithm", "route_algorithm"),
+    ("policy", "policy", "policy"),
+];
+
+fn dimension_rows(
+    conn: &Connection,
+    w: &Where,
+    key_expr: &str,
+    label_expr: &str,
+    top: usize,
+) -> Value {
+    let total_groups: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM ctx_request_log{} GROUP BY {key_expr})",
+                w.sql()
+            ),
+            w.params(),
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let sql = format!(
+        "SELECT {key_expr}, {label_expr}, {AGG_COLS} FROM ctx_request_log{} \
+         GROUP BY {key_expr} ORDER BY (COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0)) DESC, COUNT(*) DESC LIMIT {}",
+        w.sql(),
+        top
+    );
+    let mut rows: Vec<Value> = Vec::new();
+    let mut keys: Vec<Option<String>> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(it) = stmt.query_map(w.params(), |r| {
+            let key: Option<String> = r.get(0)?;
+            let label: Option<String> = r.get(1)?;
+            let mut v = agg_json(r, 2)?;
+            v["key"] = json!(key);
+            v["label"] = json!(label);
+            Ok((key, v))
+        }) {
+            for row in it.flatten() {
+                keys.push(row.0);
+                rows.push(row.1);
+            }
+        }
+    }
+    let mut other = Value::Null;
+    if total_groups as usize > rows.len() && !keys.is_empty() {
+        // Everything past the top rows, aggregated in SQL (never dropped):
+        // `IS NOT` also excludes the NULL key correctly.
+        let mut w2 = w.clone();
+        for key in &keys {
+            w2.push(
+                &format!("{key_expr} IS NOT ?"),
+                match key {
+                    Some(k) => rusqlite::types::Value::Text(k.clone()),
+                    None => rusqlite::types::Value::Null,
+                },
+            );
+        }
+        let mut v = query_agg(conn, &w2, "");
+        v["key"] = json!("__other__");
+        v["label"] = json!(format!("Other ({} more)", total_groups as usize - rows.len()));
+        v["groups"] = json!(total_groups as usize - rows.len());
+        other = v;
+    }
+    json!({ "rows": rows, "other": other, "totalGroups": total_groups })
+}
+
+fn facet_rows(conn: &Connection, w: &Where, key_expr: &str, label_expr: &str) -> Value {
+    let sql = format!(
+        "SELECT {key_expr}, {label_expr}, COUNT(*) FROM ctx_request_log{} \
+         GROUP BY {key_expr} ORDER BY COUNT(*) DESC LIMIT {}",
+        w.sql(),
+        ANALYSIS_FACET_VALUES + 1
+    );
+    let mut rows: Vec<Value> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(it) = stmt.query_map(w.params(), |r| {
+            Ok(json!({
+                "key": r.get::<_, Option<String>>(0)?,
+                "label": r.get::<_, Option<String>>(1)?,
+                "requests": r.get::<_, i64>(2)?.max(0),
+            }))
+        }) {
+            rows = it.flatten().collect();
+        }
+    }
+    let truncated = rows.len() > ANALYSIS_FACET_VALUES;
+    rows.truncate(ANALYSIS_FACET_VALUES);
+    json!({ "rows": rows, "truncated": truncated })
+}
+
+/// `analysis.query`: server-side aggregation over the whole ledger (all
+/// chats) or one chat, with filters. Every number is a real ledger row;
+/// bounded parts (request list, latency sample, day series, facets) say so.
+pub fn analysis_query(conn: &Connection, session_key: &str, req: &Value) -> Result<Value, String> {
+    ensure_table(conn).map_err(|e| e.to_string())?;
+    let scope = filter_value(req, "scope").unwrap_or_else(|| "all".into());
+    if scope != "all" && scope != "chat" {
+        return Err(format!("analysis.query: unknown scope '{scope}' (all or chat)"));
+    }
+    if scope == "chat" && session_key.trim().is_empty() {
+        return Err("analysis.query: scope 'chat' needs a sessionKey".into());
+    }
+    let from_ms = req.get("fromMs").and_then(|v| v.as_i64());
+    let to_ms = req.get("toMs").and_then(|v| v.as_i64());
+    let now_ms = req
+        .get("nowMs")
+        .and_then(|v| v.as_i64())
+        .unwrap_or_else(|| to_ms.unwrap_or(0));
+    // Minutes east of UTC (Dhaka = +360); local day/hour buckets use it.
+    let tz_ms = req
+        .get("tzOffsetMinutes")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(-840, 840)
+        * 60_000;
+    let row_limit = req
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(100)
+        .clamp(1, 500) as usize;
+    let top = req
+        .get("top")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(8)
+        .clamp(3, 25) as usize;
+
+    // Base = scope + time; facets read the base so a filter can be switched
+    // without first clearing it. The full filter set drives everything else.
+    let mut base = Where::default();
+    if scope == "chat" {
+        base.push(
+            "session_key = ?",
+            rusqlite::types::Value::Text(session_key.to_string()),
+        );
+    }
+    if let Some(from) = from_ms {
+        base.push("at_ms >= ?", rusqlite::types::Value::Integer(from));
+    }
+    if let Some(to) = to_ms {
+        base.push("at_ms <= ?", rusqlite::types::Value::Integer(to));
+    }
+    let mut w = base.clone();
+    add_filter(&mut w, "provider", filter_value(req, "provider"));
+    add_filter(&mut w, "account_id", filter_value(req, "accountId"));
+    add_filter(&mut w, "model", filter_value(req, "model"));
+    add_filter(&mut w, "route_group", filter_value(req, "group"));
+    add_filter(&mut w, "route_algorithm", filter_value(req, "algorithm"));
+    add_filter(&mut w, "status", filter_value(req, "status"));
+    add_filter(&mut w, "kind", filter_value(req, "kind"));
+    add_filter(&mut w, "policy", filter_value(req, "policy"));
+
+    let mut totals = query_agg(conn, &w, "");
+    let chats: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT session_key) FROM ctx_request_log{}",
+                w.sql()
+            ),
+            w.params(),
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    totals["chats"] = json!(chats);
+
+    // Latency percentiles over the newest bounded sample, labelled.
+    let mut latencies: Vec<i64> = Vec::new();
+    {
+        let mut w2 = w.clone();
+        w2.clauses.push("latency_ms > 0".into());
+        let sql = format!(
+            "SELECT latency_ms FROM ctx_request_log{} ORDER BY at_ms DESC, seq DESC LIMIT {}",
+            w2.sql(),
+            ANALYSIS_LATENCY_SAMPLE + 1
+        );
+        if let Ok(mut stmt) = conn.prepare(&sql) {
+            if let Ok(it) = stmt.query_map(w2.params(), |r| r.get::<_, i64>(0)) {
+                latencies = it.flatten().collect();
+            }
+        }
+    }
+    let latency_truncated = latencies.len() > ANALYSIS_LATENCY_SAMPLE;
+    latencies.truncate(ANALYSIS_LATENCY_SAMPLE);
+    latencies.sort_unstable();
+    let percentile = |p: f64| -> Value {
+        if latencies.is_empty() {
+            return Value::Null;
+        }
+        let rank = ((p / 100.0) * latencies.len() as f64).ceil().max(1.0) as usize;
+        json!(latencies[rank.min(latencies.len()) - 1])
+    };
+    totals["latencyP50Ms"] = percentile(50.0);
+    totals["latencyP95Ms"] = percentile(95.0);
+    totals["latencySample"] = json!(latencies.len());
+    totals["latencySampleTruncated"] = json!(latency_truncated);
+
+    let mut dimensions = serde_json::Map::new();
+    for (name, key_expr, label_expr) in DIMENSIONS {
+        dimensions.insert(
+            name.to_string(),
+            dimension_rows(conn, &w, key_expr, label_expr, top),
+        );
+    }
+
+    // Day series in the caller's timezone, newest bounded window.
+    let day_expr = format!("CAST((at_ms + {tz_ms}) / 86400000 AS INTEGER)");
+    let series_sql = format!(
+        "SELECT {day_expr}, {AGG_COLS} FROM ctx_request_log{} GROUP BY 1 ORDER BY 1 DESC LIMIT {}",
+        w.sql(),
+        ANALYSIS_SERIES_DAYS + 1
+    );
+    let mut series: Vec<Value> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&series_sql) {
+        if let Ok(it) = stmt.query_map(w.params(), |r| {
+            let mut v = agg_json(r, 1)?;
+            v["day"] = json!(r.get::<_, i64>(0)?);
+            Ok(v)
+        }) {
+            series = it.flatten().collect();
+        }
+    }
+    let series_truncated = series.len() > ANALYSIS_SERIES_DAYS;
+    series.truncate(ANALYSIS_SERIES_DAYS);
+    series.reverse();
+
+    // Heatmap: the last 7 local days ending today (caller's clock), by hour.
+    let today = (now_ms + tz_ms).div_euclid(86_400_000);
+    let mut heat_w = w.clone();
+    heat_w.push(
+        &format!("{day_expr} >= ?"),
+        rusqlite::types::Value::Integer(today - 6),
+    );
+    heat_w.push(
+        &format!("{day_expr} <= ?"),
+        rusqlite::types::Value::Integer(today),
+    );
+    let hour_expr = format!("CAST(((at_ms + {tz_ms}) % 86400000) / 3600000 AS INTEGER)");
+    let heat_sql = format!(
+        "SELECT {day_expr}, {hour_expr}, COUNT(*), \
+         COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0), \
+         SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) \
+         FROM ctx_request_log{} GROUP BY 1, 2 ORDER BY 1, 2",
+        heat_w.sql()
+    );
+    let mut heat: Vec<Value> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&heat_sql) {
+        if let Ok(it) = stmt.query_map(heat_w.params(), |r| {
+            Ok(json!({
+                "day": r.get::<_, i64>(0)?,
+                "hour": r.get::<_, i64>(1)?,
+                "requests": r.get::<_, i64>(2)?.max(0),
+                "tokens": r.get::<_, i64>(3)?.max(0),
+                "errors": r.get::<_, Option<i64>>(4)?.unwrap_or(0).max(0),
+            }))
+        }) {
+            heat = it.flatten().collect();
+        }
+    }
+
+    // Facets over scope+time, so switching a filter never needs a clear first.
+    let mut facets = serde_json::Map::new();
+    for (name, key_expr, label_expr) in DIMENSIONS {
+        facets.insert(
+            name.to_string(),
+            facet_rows(conn, &base, key_expr, label_expr),
+        );
+    }
+    facets.insert(
+        "status".into(),
+        facet_rows(conn, &base, "status", "status"),
+    );
+    facets.insert("kind".into(), facet_rows(conn, &base, "kind", "kind"));
+
+    // Newest matching requests, bounded and labelled.
+    let total_matching = totals["requests"].as_u64().unwrap_or(0);
+    let rows_sql = format!(
+        "SELECT seq, session_key, turn, step, kind, status, model, provider, account_id, \
+         account_label, route_group, group_name, route_algorithm, policy, input_tokens, \
+         output_tokens, cache_read_tokens, cache_write_tokens, full_tokens, sent_tokens, \
+         latency_ms, cost_usd, cost_source, prompt, at_ms \
+         FROM ctx_request_log{} ORDER BY at_ms DESC, seq DESC LIMIT {row_limit}",
+        w.sql()
+    );
+    let mut rows: Vec<Value> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&rows_sql) {
+        if let Ok(it) = stmt.query_map(w.params(), |r| {
+            let kind: String = r.get(4)?;
+            let full = r.get::<_, i64>(18)?.max(0) as u64;
+            let sent = r.get::<_, i64>(19)?.max(0) as u64;
+            Ok(json!({
+                "seq": r.get::<_, i64>(0)?,
+                "sessionKey": r.get::<_, String>(1)?,
+                "turn": r.get::<_, i64>(2)?,
+                "step": r.get::<_, i64>(3)?,
+                "kind": kind,
+                "status": r.get::<_, String>(5)?,
+                "model": r.get::<_, String>(6)?,
+                "provider": r.get::<_, String>(7)?,
+                "accountId": r.get::<_, Option<String>>(8)?,
+                "accountLabel": r.get::<_, Option<String>>(9)?,
+                "routeGroup": r.get::<_, Option<String>>(10)?,
+                "groupName": r.get::<_, Option<String>>(11)?,
+                "routeAlgorithm": r.get::<_, Option<String>>(12)?,
+                "policy": r.get::<_, Option<String>>(13)?,
+                "inputTokens": r.get::<_, i64>(14)?.max(0),
+                "outputTokens": r.get::<_, i64>(15)?.max(0),
+                "cacheReadTokens": r.get::<_, i64>(16)?.max(0),
+                "cacheWriteTokens": r.get::<_, i64>(17)?.max(0),
+                "savedTokens": if kind == "summary" { 0 } else { full.saturating_sub(sent) },
+                "latencyMs": r.get::<_, i64>(20)?.max(0),
+                "costUsd": r.get::<_, Option<f64>>(21)?,
+                "costSource": r.get::<_, Option<String>>(22)?,
+                "prompt": r.get::<_, Option<String>>(23)?,
+                "at": r.get::<_, i64>(24)?,
+            }))
+        }) {
+            rows = it.flatten().collect();
+        }
+    }
+
+    Ok(json!({
+        "scope": scope,
+        "fromMs": from_ms,
+        "toMs": to_ms,
+        "totals": totals,
+        "dimensions": Value::Object(dimensions),
+        "series": series,
+        "seriesTruncated": series_truncated,
+        "heatmap": { "today": today, "cells": heat },
+        "facets": Value::Object(facets),
+        "rows": rows,
+        "rowsTotal": total_matching,
+        "rowsTruncated": total_matching as usize > rows.len(),
+        "rowLimit": row_limit,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,7 +1077,9 @@ mod tests {
             policy: None,
             provider: "openrouter".into(),
             account_id: Some("openrouter-api_key".into()),
+            account_label: Some("Main key".into()),
             route_group: Some("cheapest".into()),
+            group_name: Some("Cheapest first".into()),
             route_algorithm: Some("cheapest".into()),
             cost_usd: Some(0.001),
             cost_source: Some("server".into()),
@@ -697,7 +1198,9 @@ mod tests {
         let row = &s["turns"][0]["list"][0];
         assert_eq!(row["provider"], "openrouter");
         assert_eq!(row["accountId"], "openrouter-api_key");
+        assert_eq!(row["accountLabel"], "Main key");
         assert_eq!(row["routeGroup"], "cheapest");
+        assert_eq!(row["groupName"], "Cheapest first");
         assert_eq!(row["routeAlgorithm"], "cheapest");
         assert_eq!(row["costSource"], "server");
         let stats = route_stats(&c);
@@ -718,5 +1221,125 @@ mod tests {
         clear(&c, "a").unwrap();
         assert_eq!(summary(&c, "a")["total"]["requests"], 0);
         assert_eq!(summary(&c, "b")["total"]["requests"], 1);
+    }
+
+    fn analysis_seed(c: &Connection) {
+        // Two chats, two providers/accounts/groups, ok + error + summary.
+        let day = 86_400_000i64;
+        let base = 20_000 * day; // a fixed UTC midnight
+        record(c, "chat-a", &step(1, 1, 1000, 600), base + 3_600_000).unwrap();
+        record(c, "chat-a", &RequestRow {
+            turn: Some(1), step: 2, kind: "step", status: "error",
+            model: "m2".into(), provider: "kilo".into(),
+            account_id: Some("kilo-1".into()), account_label: Some("Kilo main".into()),
+            route_group: Some("cheapest".into()), group_name: Some("Cheapest first".into()),
+            route_algorithm: Some("cheapest".into()), policy: Some("T6".into()),
+            input_tokens: 100, output_tokens: 0, latency_ms: 500,
+            cost_source: Some("unknown".into()), ..Default::default()
+        }, base + 7_200_000).unwrap();
+        record(c, "chat-b", &RequestRow {
+            turn: Some(1), step: 1, kind: "summary", status: "ok",
+            model: "m".into(), provider: "openrouter".into(),
+            account_id: Some("openrouter-api_key".into()),
+            account_label: Some("Main key".into()),
+            route_group: Some("cheapest".into()), group_name: Some("Cheapest first".into()),
+            route_algorithm: Some("cheapest".into()),
+            input_tokens: 900, output_tokens: 120, latency_ms: 2000,
+            cost_usd: Some(0.003), cost_source: Some("server".into()),
+            ..Default::default()
+        }, base + day + 3_600_000).unwrap();
+        // An old, unattributed row (pre-snapshot ledger shape).
+        record(c, "chat-b", &RequestRow {
+            turn: Some(2), step: 1, kind: "step", status: "ok", model: "legacy".into(),
+            input_tokens: 50, output_tokens: 5, latency_ms: 100, ..Default::default()
+        }, base - 40 * day).unwrap();
+    }
+
+    #[test]
+    fn analysis_query_aggregates_all_chats_with_dimensions_and_facets() {
+        let c = conn();
+        analysis_seed(&c);
+        let day = 86_400_000i64;
+        let base = 20_000 * day;
+        let out = analysis_query(&c, "chat-a", &json!({
+            "scope": "all", "fromMs": base - 90 * day, "toMs": base + 2 * day,
+            "nowMs": base + day, "tzOffsetMinutes": 0, "limit": 2, "top": 8,
+        })).unwrap();
+        let t = &out["totals"];
+        assert_eq!(t["requests"], 4);
+        assert_eq!(t["ok"], 3);
+        assert_eq!(t["errors"], 1);
+        assert_eq!(t["chats"], 2);
+        assert_eq!(t["costKnown"], 2);
+        assert_eq!(t["costUnknown"], 2);
+        assert!((t["costUsd"].as_f64().unwrap() - 0.004).abs() < 1e-9);
+        // Saved is transcript-only and excludes the summary row.
+        assert_eq!(t["savedTokens"], 400);
+        assert_eq!(t["latencyP50Ms"], 100);
+        assert_eq!(t["latencyP95Ms"], 2000);
+        assert_eq!(t["latencySampleTruncated"], false);
+        let providers = out["dimensions"]["provider"]["rows"].as_array().unwrap();
+        assert_eq!(providers[0]["key"], "openrouter");
+        assert!(providers.iter().any(|r| r["key"].is_null()), "legacy row is its own (none) group");
+        let accounts = out["dimensions"]["account"]["rows"].as_array().unwrap();
+        assert!(accounts.iter().any(|r| r["label"] == "Main key"));
+        let groups = out["dimensions"]["group"]["rows"].as_array().unwrap();
+        assert!(groups.iter().any(|r| r["key"] == "cheapest" && r["label"] == "Cheapest first"));
+        assert_eq!(out["series"].as_array().unwrap().len(), 3);
+        assert_eq!(out["seriesTruncated"], false);
+        assert!(!out["heatmap"]["cells"].as_array().unwrap().is_empty());
+        let facet = out["facets"]["provider"]["rows"].as_array().unwrap();
+        assert!(facet.iter().any(|r| r["key"] == "kilo" && r["requests"] == 1));
+        // Bounded rows, honestly labelled.
+        assert_eq!(out["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(out["rowsTotal"], 4);
+        assert_eq!(out["rowsTruncated"], true);
+        assert_eq!(out["rows"][0]["accountLabel"], "Main key");
+    }
+
+    #[test]
+    fn analysis_query_scopes_to_one_chat_and_filters_every_dimension() {
+        let c = conn();
+        analysis_seed(&c);
+        let chat = analysis_query(&c, "chat-a", &json!({"scope": "chat"})).unwrap();
+        assert_eq!(chat["totals"]["requests"], 2);
+        assert_eq!(chat["totals"]["chats"], 1);
+        let filtered = analysis_query(&c, "", &json!({
+            "scope": "all", "provider": "kilo", "accountId": "kilo-1",
+            "group": "cheapest", "algorithm": "cheapest", "status": "error",
+            "kind": "step", "policy": "T6", "model": "m2",
+        })).unwrap();
+        assert_eq!(filtered["totals"]["requests"], 1);
+        assert_eq!(filtered["rows"][0]["provider"], "kilo");
+        // Drill-down token for the unattributed legacy row.
+        let none = analysis_query(&c, "", &json!({"provider": "__none__"})).unwrap();
+        assert_eq!(none["totals"]["requests"], 1);
+        assert_eq!(none["rows"][0]["model"], "legacy");
+        // Time filter excludes the 40-day-old row.
+        let day = 86_400_000i64;
+        let recent = analysis_query(&c, "", &json!({"fromMs": 20_000 * day - day})).unwrap();
+        assert_eq!(recent["totals"]["requests"], 3);
+        assert!(analysis_query(&c, "", &json!({"scope": "chat"})).is_err());
+        assert!(analysis_query(&c, "", &json!({"scope": "everything"})).is_err());
+    }
+
+    #[test]
+    fn analysis_top_rows_roll_the_rest_into_other() {
+        let c = conn();
+        for i in 0..6 {
+            record(&c, "s", &RequestRow {
+                turn: Some(1), step: 1, kind: "step", status: "ok",
+                model: format!("model-{i}"), provider: format!("p{i}"),
+                input_tokens: (6 - i) as u64 * 100, output_tokens: 0,
+                latency_ms: 10, ..Default::default()
+            }, 1_000 + i as i64).unwrap();
+        }
+        let out = analysis_query(&c, "", &json!({"top": 3})).unwrap();
+        let dim = &out["dimensions"]["provider"];
+        assert_eq!(dim["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(dim["totalGroups"], 6);
+        assert_eq!(dim["other"]["requests"], 3);
+        assert_eq!(dim["other"]["groups"], 3);
+        assert_eq!(dim["other"]["inputTokens"], 600);
     }
 }

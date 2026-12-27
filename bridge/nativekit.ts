@@ -283,6 +283,8 @@ const SUBAGENT_MEMORY_ACTIONS = [
  * "My checklists" were rejected with 'subagents: unknown action'.
  */
 const SUBAGENT_CTX_ACTIONS = ['ctx.settings', 'ctx.tree', 'ctx.set', 'ctx.reset', 'ctx.requests', 'ctx.checklist'] as const;
+/** Analysis / Usage (lib.rs memory_action -> request_log::analysis_query): aggregated request-ledger query, all chats or one chat. */
+const SUBAGENT_ANALYSIS_ACTIONS = ['analysis.query'] as const;
 /** Agent-to-agent inbox and the social feed (lib.rs memory_action), routed by the same entry point. */
 const SUBAGENT_AGENTS_ACTIONS = [
   'agents.deliver', 'agents.expire', 'agents.inbox', 'agents.message', 'agents.parity',
@@ -391,6 +393,7 @@ export const SUBAGENT_ACTIONS: readonly string[] = [
   ...SUBAGENT_ADVANCED_ACTIONS,
   ...SUBAGENT_MEMORY_ACTIONS,
   ...SUBAGENT_CTX_ACTIONS,
+  ...SUBAGENT_ANALYSIS_ACTIONS,
   ...SUBAGENT_AGENTS_ACTIONS,
   ...SUBAGENT_POLICY_ACTIONS,
   ...SUBAGENT_WORKFLOW_ACTIONS,
@@ -410,6 +413,7 @@ type SubagentAction =
   | (typeof SUBAGENT_ADVANCED_ACTIONS)[number]
   | (typeof SUBAGENT_MEMORY_ACTIONS)[number]
   | (typeof SUBAGENT_CTX_ACTIONS)[number]
+  | (typeof SUBAGENT_ANALYSIS_ACTIONS)[number]
   | (typeof SUBAGENT_POLICY_ACTIONS)[number]
   | (typeof SUBAGENT_WORKFLOW_ACTIONS)[number]
   | (typeof SUBAGENT_AGENTS_ACTIONS)[number]
@@ -434,7 +438,8 @@ export type SubagentRequest = {
   keepHistory?: boolean;
   id?: string;
   all?: boolean;
-  status?: 'running' | 'finished' | 'all';
+  /** list: run state. analysis.query: ledger status filter (ok / error / overflow). */
+  status?: 'running' | 'finished' | 'all' | 'ok' | 'error' | 'overflow';
   parentSessionKey?: string;
   task?: string;
   name?: string;
@@ -467,6 +472,18 @@ export type SubagentRequest = {
   input?: string;
   /** workflowRuns: the most runs to return (default 20). */
   limit?: number;
+  /** analysis.query: 'all' chats or 'chat' (sessionKey), time window, dimension filters, row/top bounds. */
+  scope?: 'all' | 'chat';
+  fromMs?: number;
+  toMs?: number;
+  nowMs?: number;
+  tzOffsetMinutes?: number;
+  top?: number;
+  accountId?: string;
+  group?: string;
+  algorithm?: string;
+  kind?: string;
+  policy?: string;
   /** Sub-agent settings for 'settings', or a context-tree patch for 'ctx.settings' (enabled, threshold_percent, ...). */
   settings?: Record<string, unknown> & Partial<{ enabled: boolean; maxDepth: number; maxParallel: number; maxQueue: number; parallelReadTools: boolean; maxParallelTools: number; lockTimeoutSeconds: number; defaultTokenBudget: number; defaultMaxSteps: number; timeoutSeconds: number; defaultMemory: string; maxKept: number }>;
   [key: string]: unknown;
@@ -1804,6 +1821,7 @@ const NativeKit: any = {
       if (SUBAGENT_QUEUE_ACTIONS.includes(action)) await requireEngineFeature('subagentQueue', `subagents.${action}`);
       if (SESSION_ACTIONS.includes(action)) await requireEngineFeature('crossSession', `subagents.${action}`);
       if (action.startsWith('ctx.')) await requireEngineFeature('contextTree', `subagents.${action}`);
+      if (action === 'analysis.query') await requireEngineFeature('contextTree', `subagents.${action}`);
       if (action.startsWith('policy.')) await requireEngineFeature('contextPolicy', `subagents.${action}`);
       if ((SUBAGENT_WORKFLOW_ACTIONS as readonly string[]).includes(action)) {
         await requireEngineFeature('subagentWorkflows', `subagents.${action}`);
@@ -1812,6 +1830,7 @@ const NativeKit: any = {
         if (WORKFLOW_BODY_ACTIONS.includes(action) && !(request.workflow && typeof request.workflow === 'object')) throw new Error(`subagents: ${action} needs a workflow`);
       }
       if (SUBAGENT_SESSION_KEY_ACTIONS.includes(action) && !(typeof request.sessionKey === 'string' && request.sessionKey.trim())) throw new Error(`subagents: ${action} needs a sessionKey`);
+      if (action === 'analysis.query' && request.scope === 'chat' && !(typeof request.sessionKey === 'string' && request.sessionKey.trim())) throw new Error('subagents: analysis.query scope chat needs a sessionKey');
       if (action === 'ask' && !(request.targetSessionKey && typeof request.message === 'string' && request.message.trim())) throw new Error('subagents: ask needs targetSessionKey and message');
       if (SUBAGENT_ID_ACTIONS.includes(action) && !request.id) throw new Error(`subagents: ${action} needs an id`);
       if (action === 'edit' && !(typeof request.message === 'string' && request.message.trim())) throw new Error('subagents: edit needs the new message text');

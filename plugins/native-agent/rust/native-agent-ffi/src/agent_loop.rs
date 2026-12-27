@@ -72,6 +72,8 @@ struct ProviderRoute {
     protocol: ProviderProtocol,
     api_key: String,
     account_id: Option<String>,
+    /// Account display name snapshot for the request ledger (Analysis).
+    account_label: Option<String>,
     identity: crate::auth::AccountIdentity,
     base_url: Option<String>,
     streaming_supported: bool,
@@ -95,6 +97,8 @@ struct RoutePlan {
     /// Routing group that produced this plan (`cheapest`, custom id, `pin`),
     /// recorded in the request ledger. `None` for a plain provider choice.
     group_id: Option<String>,
+    /// Group display name snapshot for the request ledger (Analysis).
+    group_name: Option<String>,
     /// Algorithm that ordered the candidates, for the ledger/UI.
     algorithm: Option<String>,
     /// `provider: auto` is the app's Free Router. This stays true even when a
@@ -2016,7 +2020,9 @@ async fn run_agent_turn_inner(
                         policy: policy_step_task.as_ref().map(|_| step_policy_name.clone()),
                         provider: failed_route.map(|r| r.provider.clone()).unwrap_or_default(),
                         account_id: failed_route.and_then(|r| r.account_id.clone()),
+                        account_label: failed_route.and_then(|r| r.account_label.clone()),
                         route_group: route_plan.group_id.clone(),
+                        group_name: route_plan.group_name.clone(),
                         route_algorithm: route_plan.algorithm.clone(),
                         cost_usd: None,
                         cost_source: Some("unknown".into()),
@@ -2137,7 +2143,9 @@ async fn run_agent_turn_inner(
                 policy: policy_step_task.as_ref().map(|_| step_policy_name.clone()),
                 provider: route.provider.clone(),
                 account_id: route.account_id.clone(),
+                account_label: route.account_label.clone(),
                 route_group: route_plan.group_id.clone(),
+                group_name: route_plan.group_name.clone(),
                 route_algorithm: route_plan.algorithm.clone(),
                 cost_usd,
                 cost_source: Some(cost_source),
@@ -4780,6 +4788,7 @@ fn build_route_plan(
         candidates,
         automatic,
         group_id: None,
+        group_name: None,
         algorithm: None,
         free_only,
     })
@@ -4947,6 +4956,7 @@ async fn build_group_route_plan(
         candidates: routes,
         automatic: true,
         group_id: Some(group.id.clone()),
+        group_name: Some(group.name.clone()),
         algorithm: Some(group.algorithm.as_str().to_string()),
         free_only: false,
     })
@@ -5005,6 +5015,7 @@ async fn build_pin_route_plan(
         candidates: vec![route],
         automatic: false,
         group_id: Some("pin".into()),
+        group_name: Some("Pinned account + model".into()),
         algorithm: None,
         free_only: false,
     })
@@ -5163,12 +5174,19 @@ fn build_route_candidate_pinned(
         ));
     }
 
+    let account_label = account_id.as_deref().and_then(|id| {
+        crate::auth::accounts_snapshot(&ctx.config.auth_profiles_path, provider)
+            .into_iter()
+            .find(|a| a.id == id)
+            .map(|a| a.label)
+    });
     Ok(ProviderRoute {
         provider: provider.to_string(),
         model: model.to_string(),
         protocol,
         api_key,
         account_id,
+        account_label,
         identity,
         base_url,
         streaming_supported: provider_catalog::model_streaming_supported(provider, model, runtime),
@@ -5769,7 +5787,9 @@ async fn call_with_routing(
                                 latency_ms: attempt_started.elapsed().as_millis() as u64,
                                 provider: route.provider.clone(),
                                 account_id: route.account_id.clone(),
+                                account_label: route.account_label.clone(),
                                 route_group: route_plan.group_id.clone(),
+                                group_name: route_plan.group_name.clone(),
                                 route_algorithm: route_plan.algorithm.clone(),
                                 cost_usd,
                                 cost_source: Some(cost_source),
@@ -5791,6 +5811,14 @@ async fn call_with_routing(
                                 if next_id != aid && !tried_accounts.contains(&next_id) {
                                     let mut next_route = route.clone();
                                     next_route.api_key = next_key;
+                                    next_route.account_label =
+                                        crate::auth::accounts_snapshot(
+                                            auth_profiles_path,
+                                            &route.provider,
+                                        )
+                                        .into_iter()
+                                        .find(|a| a.id == next_id)
+                                        .map(|a| a.label);
                                     next_route.account_id = Some(next_id);
                                     next_route.identity = next_identity;
                                     candidates.insert(index + 1, next_route);

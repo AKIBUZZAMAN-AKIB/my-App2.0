@@ -3049,6 +3049,7 @@ fn memory_request(
         && !action.starts_with("agents.")
         && !action.starts_with("social.")
         && !action.starts_with("policy.")
+        && !action.starts_with("analysis.")
     {
         return None;
     }
@@ -3231,6 +3232,12 @@ pub(crate) fn memory_action(
             // The request ledger alone: every model request per turn (how many,
             // tokens full / sent / saved, provider input and output).
             context_tree::request_log::summary(conn, key)
+        }
+        "analysis.query" => {
+            // Analysis / Usage: server-side aggregation over the request
+            // ledger, all chats or this chat (scope), with filters. Bounded
+            // parts (rows, latency sample, series, facets) are labelled.
+            context_tree::request_log::analysis_query(conn, key, req).map_err(err)?
         }
         "ctx.set" => {
             // The checklist in the context panel: the person takes items out of

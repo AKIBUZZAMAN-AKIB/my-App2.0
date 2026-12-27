@@ -2,7 +2,7 @@
 //! sent to the model, keep the stored transcript complete, and answer
 //! `recall_turns` from the archived originals.
 
-use super::{create_driver, wait_until_cancelled, AgentLoopContext, RoutePlan};
+use super::{create_driver, wait_until_cancelled, AgentLoopContext, ProviderRoute, RoutePlan};
 use crate::event_bus;
 use crate::llm_driver::CompletionRequest;
 use crate::runtime_config::AgentRuntimeConfig;
@@ -266,7 +266,13 @@ impl RouteTextModel {
         self.ledger_db = Some(db_path.to_string());
         self
     }
-    fn file_request(&self, model: &str, usage: &TokenUsage, latency_ms: u64) {
+    fn file_request(
+        &self,
+        route: &ProviderRoute,
+        status: &'static str,
+        usage: &TokenUsage,
+        latency_ms: u64,
+    ) {
         let Some(db) = self.ledger_db.as_deref() else {
             return;
         };
@@ -277,17 +283,34 @@ impl RouteTextModel {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        // The summarizer rides the turn's route plan: file the real
+        // provider/account/group/algorithm and priced cost, not just the
+        // model, so Analysis never shows summary spend as unattributed.
+        let (cost_usd, cost_source) = crate::routing::compute_cost(
+            route.input_price_per_million_usd,
+            route.output_price_per_million_usd,
+            route.price_source.as_deref(),
+            usage,
+        );
         let row = crate::context_tree::request_log::RequestRow {
             turn: None,
             kind: crate::context_tree::request_log::RequestKind::Summary.as_str(),
-            status: "ok",
-            model: model.to_string(),
+            status,
+            model: route.model.clone(),
             sent_tokens: usage.input_tokens as u64,
             input_tokens: usage.input_tokens as u64,
             output_tokens: usage.output_tokens as u64,
             cache_read_tokens: usage.cache_read_tokens as u64,
             cache_write_tokens: usage.cache_write_tokens as u64,
             latency_ms,
+            provider: route.provider.clone(),
+            account_id: route.account_id.clone(),
+            account_label: route.account_label.clone(),
+            route_group: self.route_plan.group_id.clone(),
+            group_name: self.route_plan.group_name.clone(),
+            route_algorithm: self.route_plan.algorithm.clone(),
+            cost_usd,
+            cost_source: Some(cost_source),
             ..Default::default()
         };
         if let Ok(turn) =
@@ -427,13 +450,22 @@ impl TextModel for RouteTextModel {
                     // A failed attempt may still have been billed.
                     if let Some(u) = e.usage() {
                         self.usage.lock().unwrap().add(&u);
+                        if u.input_tokens > 0 || u.output_tokens > 0 {
+                            self.file_request(
+                                route,
+                                "error",
+                                &u,
+                                started.elapsed().as_millis() as u64,
+                            );
+                        }
                     }
                 }
                 match result {
                     Ok(response) => {
                         self.usage.lock().unwrap().add(&response.usage);
                         self.file_request(
-                            &route.model,
+                            route,
+                            "ok",
                             &response.usage,
                             started.elapsed().as_millis() as u64,
                         );

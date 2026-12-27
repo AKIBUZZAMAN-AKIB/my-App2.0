@@ -4,96 +4,149 @@ import { describe, expect, it } from 'vitest';
 
 const root = path.resolve(__dirname, '..');
 const src = readFileSync(path.join(root, 'tools/agent-html-src/75-analysis-graphs.js'), 'utf8');
+const css = readFileSync(path.join(root, 'tools/agent-html-src/75-analysis-graphs.css'), 'utf8');
 const html = readFileSync(path.join(root, 'www/agent.html'), 'utf8');
+const bridge = readFileSync(path.join(root, 'bridge/nativekit.ts'), 'utf8');
 
 function load() {
-  const fn = new Function('window', 'doc', 'h', 'openDialog', 'nativeKit', src + '; return AnalysisGraphs;');
-  return fn({}, { querySelectorAll: () => [] }, () => ({}), () => {}, undefined);
+  const fn = new Function('window', 'doc', 'h', 'openDialog', 'nativeKit', 'icon', 'openPopover', 'menuItem',
+    src + '; return AnalysisGraphs;');
+  return fn({}, { querySelectorAll: () => [] }, () => ({}), () => {}, undefined, () => null, undefined, undefined);
 }
 
-const now = Date.now();
+const agg = (over: any = {}) => ({
+  requests: 0, ok: 0, errors: 0, overflows: 0, inputTokens: 0, outputTokens: 0,
+  cacheReadTokens: 0, cacheWriteTokens: 0, fullTokens: 0, sentTokens: 0,
+  savedTokens: 0, savedPct: 0, costUsd: 0, costKnown: 0, costUnknown: 0,
+  avgLatencyMs: 0, latencyCount: 0, ...over,
+});
+const today = Math.floor(Date.now() / 864e5);
 const data = {
-  turns: [
-    { turn: 1, prompt: 'first task', list: [
-      { at: now - 2 * 864e5, model: 'deepseek/deepseek-v4.1-flash:free', policy: 'T6', inputTokens: 10000, outputTokens: 1000, cacheReadTokens: 2000, cacheWriteTokens: 100, savedTokens: 5000, fullTokens: 20000, latencyMs: 3000, status: 'ok' },
-      { at: now - 2 * 864e5 + 36e5, model: 'google/gemini-3.8-flash', policy: 'T1', inputTokens: 2000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, savedTokens: 9000, fullTokens: 10000, latencyMs: 1500, status: 'error' },
-    ] },
-    { turn: 2, prompt: 'second <script> task', list: [
-      { at: now - 36e5, model: 'deepseek/deepseek-v4.1-flash:free', policy: 'T6', inputTokens: 8000, outputTokens: 2000, cacheReadTokens: 3000, cacheWriteTokens: 0, savedTokens: 4000, fullTokens: 16000, latencyMs: 4000, status: 'ok' },
-    ] },
+  scope: 'all',
+  totals: agg({
+    requests: 12, ok: 10, errors: 2, overflows: 1, chats: 3,
+    inputTokens: 120000, outputTokens: 20000, cacheReadTokens: 30000, cacheWriteTokens: 4000,
+    savedTokens: 50000, savedPct: 33.3, costUsd: 0.42, costKnown: 8, costUnknown: 4,
+    avgLatencyMs: 2400, latencyP50Ms: 1800, latencyP95Ms: 6200, latencySample: 12,
+    latencySampleTruncated: false,
+  }),
+  dimensions: {
+    provider: {
+      totalGroups: 3,
+      rows: [
+        { ...agg({ requests: 7, ok: 7, inputTokens: 80000, outputTokens: 12000, costUsd: 0.42, costKnown: 7 }), key: 'openrouter', label: 'openrouter' },
+        { ...agg({ requests: 4, ok: 3, errors: 1, inputTokens: 35000, outputTokens: 7000, costUnknown: 4 }), key: 'kilo', label: 'kilo' },
+      ],
+      other: { ...agg({ requests: 1, errors: 1, inputTokens: 5000, outputTokens: 1000 }), key: '__other__', label: 'Other (1 more)', groups: 1 },
+    },
+    account: { totalGroups: 1, rows: [{ ...agg({ requests: 7, inputTokens: 80000, outputTokens: 12000 }), key: 'a1', label: 'Main key' }], other: null },
+    model: { totalGroups: 1, rows: [{ ...agg({ requests: 7, inputTokens: 80000, outputTokens: 12000 }), key: 'demo/coder-1', label: 'demo/coder-1' }], other: null },
+    group: { totalGroups: 1, rows: [{ ...agg({ requests: 11, inputTokens: 115000, outputTokens: 19000 }), key: 'cheapest', label: 'Cheapest first' }], other: null },
+    algorithm: { totalGroups: 1, rows: [{ ...agg({ requests: 11, inputTokens: 115000, outputTokens: 19000 }), key: 'cheapest', label: 'cheapest' }], other: null },
+    policy: { totalGroups: 1, rows: [{ ...agg({ requests: 9, inputTokens: 90000, outputTokens: 15000, savedTokens: 50000 }), key: 'T6', label: 'T6' }], other: null },
+  },
+  series: [
+    { ...agg({ requests: 5, ok: 4, errors: 1, inputTokens: 50000, outputTokens: 8000, cacheReadTokens: 10000, avgLatencyMs: 2000 }), day: today - 1 },
+    { ...agg({ requests: 7, ok: 6, errors: 1, inputTokens: 70000, outputTokens: 12000, cacheReadTokens: 20000, avgLatencyMs: 2800 }), day: today },
   ],
+  seriesTruncated: false,
+  heatmap: { today, cells: [{ day: today, hour: 10, requests: 7, tokens: 82000, errors: 1 }] },
+  facets: {
+    provider: { rows: [{ key: 'openrouter', label: 'openrouter', requests: 7 }, { key: 'kilo', label: 'kilo', requests: 4 }], truncated: false },
+    account: { rows: [{ key: 'a1', label: 'Main key', requests: 7 }], truncated: false },
+    model: { rows: [], truncated: false }, group: { rows: [], truncated: false },
+    algorithm: { rows: [], truncated: false }, policy: { rows: [], truncated: false },
+    status: { rows: [{ key: 'ok', label: 'ok', requests: 10 }], truncated: false },
+    kind: { rows: [], truncated: false },
+  },
+  rows: [{
+    seq: 9, sessionKey: 'chat-a', turn: 2, step: 1, kind: 'step', status: 'ok',
+    model: 'demo/coder-1', provider: 'openrouter', accountId: 'a1', accountLabel: 'Main key',
+    routeGroup: 'cheapest', groupName: 'Cheapest first', routeAlgorithm: 'cheapest', policy: 'T6',
+    inputTokens: 20000, outputTokens: 2000, cacheReadTokens: 5000, cacheWriteTokens: 0,
+    savedTokens: 9000, latencyMs: 1800, costUsd: 0.06, costSource: 'server',
+    prompt: 'fix <script> build', at: Date.now(),
+  }],
+  rowsTotal: 12, rowsTruncated: true, rowLimit: 100,
 };
 
-describe('analysis graphs upgrade', () => {
-  it('renders heatmap, line, pie, bars, summary and filters from ledger rows', () => {
+describe('analysis / usage (batch 3)', () => {
+  it('renders KPI tiles, sticky filters, dimensions, charts, heatmap and log from analysis.query data', () => {
     const api = load();
-    const out = api.render(data, { input: 0, output: 0 }, { range: 'all', model: '' });
-    for (const s of ['Activity heatmap', 'Token trend, last 90 days (line)', 'Share by model (pie)',
-      'Input / output / cache (pie)', 'Tokens per day, last 14 days (bars)', 'Providers (bars)',
-      'Saved by policy T1–T7', 'Success / failure (pie)', 'Avg latency trend',
-      'Biggest model', 'Busiest hour', 'data-ag-range="today"', 'data-ag-model',
-      'transcript-only, not billed', 'ag-heat-cell', '<polyline', '<circle']) {
-      expect(out).toContain(s);
-    }
-    expect(out).not.toContain('<script> task');
-    expect(out).toContain('Known cost</dt><dd>—</dd>');
-    expect(out).toContain('price unknown — not counted as free');
+    const out = api.render(data, api.defaultState());
+    for (const s of [
+      'data-ag-range="today"', 'data-ag-range="7d"', 'data-ag-range="30d"', 'data-ag-range="90d"', 'data-ag-range="all"',
+      'data-ag-scope="all"', 'data-ag-scope="chat"', 'All chats', 'This chat',
+      'data-ag-filter="provider"', 'data-ag-filter="accountId"', 'data-ag-filter="model"',
+      'data-ag-filter="group"', 'data-ag-filter="algorithm"', 'data-ag-filter="status"',
+      'Requests', '83% success', 'Tokens in / out', 'Cache read / write',
+      'Known cost', '$0.42', '8 priced · 4 price unknown (not counted as free)',
+      'Latency p50 / p95', 'Saved by policy', 'transcript-only, not billed',
+      'data-ag-dimension="provider"', 'data-ag-dimension="account"', 'data-ag-dimension="model"',
+      'data-ag-dimension="group"', 'data-ag-dimension="algorithm"', 'data-ag-dimension="policy"',
+      'Other (1 more)', 'Share of tokens', 'Tokens per day', 'Latency &amp; failures',
+      'Activity heatmap (last 7 days × hour)', 'ag-heat-cell', 'Request log',
+      'Showing the newest 1 of 12 matching requests',
+      'Main key', 'Cheapest first', 'data-ag-drill="provider=openrouter"',
+      'Real ledger only',
+    ]) expect(out).toContain(s);
+    expect(out).not.toContain('<select');
+    expect(out).not.toContain('<script> build');
+    expect(css).toContain('.ag-sticky{position:sticky');
   });
 
-  it('filters by range and model, empty filter state is designed', () => {
+  it('dimension switcher re-renders from the same payload (account labels, group names)', () => {
     const api = load();
-    const today = api.render(data, null, { range: 'today', model: '' });
-    expect(today).toContain('1 requests');
-    const none = api.render(data, null, { range: 'all', model: 'nope/model' });
-    expect(none).toContain('No requests match this filter');
-    expect(api.render({ turns: [] }, null, {})).toContain('No requests recorded');
+    const st = { ...api.defaultState(), dimension: 'account' };
+    expect(api.render(data, st)).toContain('#1 Main key');
+    expect(api.render(data, { ...st, dimension: 'group' })).toContain('#1 Cheapest first');
+    expect(api.render(data, { ...st, dimension: 'policy' })).toContain('data-ag-drill="policy=T6"');
   });
 
-  it('aggregate derives provider, heat and hour from rows', () => {
+  it('empty ledger, no-match and error states are distinct', () => {
     const api = load();
-    const a = api.aggregate(api.rows(data));
-    expect(a.byProvider.map((p: any) => p.provider)).toContain('deepseek');
-    expect(a.heat.size).toBeGreaterThan(0);
-    expect(a.byHour.reduce((s: number, v: number) => s + v, 0)).toBe(23500);
-    expect(a.ok).toBe(2); expect(a.err).toBe(1);
+    const empty = { totals: agg(), dimensions: {}, series: [], heatmap: { today, cells: [] },
+      facets: { provider: { rows: [] } }, rows: [], rowsTotal: 0, rowsTruncated: false };
+    expect(api.render(empty, api.defaultState())).toContain('No requests recorded yet');
+    expect(api.render(empty, { ...api.defaultState(), scope: 'chat' })).toContain('in this chat');
+    const filtered = { ...empty, facets: { provider: { rows: [{ key: 'kilo', label: 'kilo', requests: 2 }] } } };
+    const noMatch = api.render(filtered, { ...api.defaultState(), provider: 'nope' });
+    expect(noMatch).toContain('No requests match this view');
+    expect(noMatch).toContain('data-ag-clear');
+    expect(api.render(null, api.defaultState())).toContain('could not read the request ledger');
   });
 
-  it('zoom/pan helpers clamp, downsample caps points, render is cached', () => {
+  it('queryParams maps range/scope/filters to the engine contract', () => {
+    const api = load();
+    const now = new Date('2026-12-27T12:00:00').getTime();
+    const p = api.queryParams({ ...api.defaultState(), range: '7d', scope: 'chat', provider: 'kilo', status: 'error' }, now);
+    expect(p.scope).toBe('chat');
+    expect(p.provider).toBe('kilo');
+    expect(p.status).toBe('error');
+    expect(p.toMs).toBe(now);
+    expect(p.fromMs).toBe(new Date('2026-12-21T00:00:00').getTime());
+    expect(typeof p.tzOffsetMinutes).toBe('number');
+    expect(api.queryParams({ ...api.defaultState(), range: 'all' }, now).fromMs).toBeUndefined();
+    expect(api.queryParams({ ...api.defaultState(), range: 'today' }, now).fromMs)
+      .toBe(new Date('2026-12-27T00:00:00').getTime());
+  });
+
+  it('zoom helpers clamp and downsample caps points', () => {
     const api = load();
     expect(api.zoomTransform(99, 5, 5).scale).toBe(6);
     expect(api.zoomTransform(0.2, 5, 5)).toMatchObject({ scale: 1, tx: 0, ty: 0 });
     expect(api.downsample(Array.from({ length: 500 }, (_, i) => i)).length).toBeLessThanOrEqual(61);
-    const out = api.render(data, null, { range: 'all', model: '' });
-    expect(out).toContain('data-ag-zoom="in"');
-    expect(out).toContain('ag-view');
-    expect(api.render(data, null, { range: 'all', model: '' })).toBe(out);
   });
 
-  it('shipped agent.html carries the upgraded module', () => {
-    expect(html).toContain('Activity heatmap (day × hour)');
-    expect(html).toContain('ag-heat-cell');
+  it('Settings tab + sidebar shortcut share one home; bridge allowlists analysis.query', () => {
+    expect(html).toContain("['analysis', 'Analysis']");
+    expect(html).toContain('window.__analysisGraphs?.settingsSection');
+    expect(html).toContain("openSettings('analysis')");
+    expect(html).toContain('analysis-open');
+    expect(html).toContain('Activity heatmap (last 7 days × hour)');
+    expect(src).toContain("action: 'analysis.query'");
+    expect(src).not.toContain("send('ctx.requests')");
+    expect(bridge).toContain("'analysis.query'");
+    expect(bridge).toContain('SUBAGENT_ANALYSIS_ACTIONS');
   });
-  it('shows known/unknown cost, per-provider cost and route group/algorithm breakdown', () => {
-    const api = load();
-    const routed = { turns: [{ turn: 1, prompt: 'x', list: [
-      { at: now, model: 'demo/coder-1', provider: 'openrouter', accountId: 'a1',
-        routeGroup: 'cheapest', routeAlgorithm: 'cheapest', costUsd: 0.0123, costSource: 'server',
-        inputTokens: 20000, outputTokens: 2000, savedTokens: 0, fullTokens: 22000, latencyMs: 1000, status: 'ok' },
-      { at: now, model: 'web-demo', provider: 'claude-web', routeGroup: 'cheapest',
-        routeAlgorithm: 'cheapest', costUsd: null, costSource: 'unknown',
-        inputTokens: 8000, outputTokens: 1500, savedTokens: 0, fullTokens: 9500, latencyMs: 1000, status: 'ok' },
-    ] }], total: { requests: 2, costUsd: 0.0123, costKnownRequests: 1, byProvider: [] } };
-    const out = api.render(routed, null, { range: 'all', model: '' });
-    expect(out).toContain('Known cost');
-    expect(out).toContain('1 priced · 1 unknown');
-    expect(out).toContain('price unknown — not counted as free');
-    expect(out).toContain('Routing groups &amp; algorithms');
-    expect(out).toContain('cheapest · cheapest');
-    expect(out).toContain('Whole chat:');
-    const a = api.aggregate(api.rows(routed));
-    expect(a.costKnown).toBe(1); expect(a.costUnknown).toBe(1);
-    expect(a.byRoute[0].requests).toBe(2);
-    expect(a.byProvider.find((x: any) => x.provider === 'openrouter').costUsd).toBeCloseTo(0.0123);
-  });
-
 });

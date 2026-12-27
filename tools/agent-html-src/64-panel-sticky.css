@@ -46,3 +46,7 @@ details.tool-group[open] > summary::before { content: '▾ '; }
   cursor: pointer;
 }
 .open-external:focus-visible { outline: 2px solid var(--accent, #4c8dff); outline-offset: 1px; }
+
+/* Settings tabs stick flush under the dialog header: cover the body padding
+   zone so scrolled content never peeks above the tab row. */
+.dialog-body > .settings-tabs { background: var(--background, #fff); box-shadow: 0 -24px 0 var(--background, #fff); }

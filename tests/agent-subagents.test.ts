@@ -168,6 +168,20 @@ describe('NativeKit.agent.subagents', () => {
     }
   });
 
+  it('routes analysis.query (all chats or one chat) with its filters', async () => {
+    await NativeKit.agent.subagents({ action: 'analysis.query', scope: 'all', range: '30d', provider: 'kilo', status: 'error', limit: 100 });
+    await NativeKit.agent.subagents({ action: 'analysis.query', scope: 'chat', sessionKey: 'chat-1', accountId: 'a1', group: 'cheapest', algorithm: 'cheapest', kind: 'step', policy: 'T6' });
+    const sent = agent.subagents.mock.calls.map((c: any) => JSON.parse(c[0].requestJson));
+    expect(sent.map((r: any) => r.action)).toEqual(['analysis.query', 'analysis.query']);
+    expect(sent[0]).toMatchObject({ scope: 'all', provider: 'kilo', status: 'error' });
+    expect(sent[1]).toMatchObject({ scope: 'chat', sessionKey: 'chat-1', group: 'cheapest', policy: 'T6' });
+    await expect(NativeKit.agent.subagents({ action: 'analysis.query', scope: 'chat' })).rejects.toThrow(/needs a sessionKey/);
+    const lib = readFileSync(path.resolve(__dirname, '../plugins/native-agent/rust/native-agent-ffi/src/lib.rs'), 'utf8');
+    const router = lib.slice(lib.indexOf('fn memory_request('), lib.indexOf('fn memory_request(') + 800);
+    expect(router, 'NativeAgentHandle::subagents must route analysis.* to memory_action').toContain('starts_with("analysis.")');
+    expect(lib).toContain('"analysis.query"');
+  });
+
   it('routes the Context Policies actions (policy.*) to the engine', async () => {
     // Regression: the Policy tab showed 'load: subagents: unknown action "policy.get"'.
     for (const action of ['policy.get', 'policy.validate', 'policy.save', 'policy.pin', 'policy.unpin', 'policy.preview', 'policy.metrics', 'policy.proposals', 'policy.approve', 'policy.reject']) {
@@ -232,7 +246,7 @@ describe('NativeKit.agent.subagents', () => {
       // The Workflow view's actions (handle_app_request asks workflow_app_request before the others).
       ...arms('subagents/workflows.rs', /fn workflow_app_request/),
       // memory_action answers every prefix NativeAgentHandle::subagents routes to it.
-      ...arms('lib.rs', /pub\(crate\) fn memory_action/, ['memory.', 'ctx.', 'agents.', 'social.']),
+      ...arms('lib.rs', /pub\(crate\) fn memory_action/, ['memory.', 'ctx.', 'agents.', 'social.', 'analysis.']),
       // memory_action hands every `policy.*` action to context_policy::bridge::action.
       ...arms('context_policy/bridge.rs', /pub fn action/, ['policy.']),
       // steer_action answers the steer panel's `steer.*` actions.
@@ -259,7 +273,7 @@ describe('NativeKit.agent.subagents', () => {
     expect(sentByPage.has('workflows'), 'the Workflow view sends workflows').toBe(true);
     expect(calledByPage.filter((a) => !bridge.has(a)).sort(), 'actions the page sends that the bridge rejects').toEqual([]);
     // Panels that pass the action in a variable (the Context panel's send('ctx.tree')) name it as a dotted literal.
-    for (const m of page.matchAll(/'((?:memory|ctx|agents|social|policy|steer)\.[A-Za-z]+)'/g)) sentByPage.add(m[1]);
+    for (const m of page.matchAll(/'((?:memory|ctx|agents|social|policy|steer|analysis)\.[A-Za-z]+)'/g)) sentByPage.add(m[1]);
     // The Policy tab builds `policy.${a}` for approve / reject.
     for (const m of page.matchAll(/`policy\.\$\{a\}`/g)) { void m; sentByPage.add('policy.approve'); sentByPage.add('policy.reject'); }
     expect(sentByPage.has('policy.get'), 'the Policy tab sends policy.get').toBe(true);
