@@ -505,7 +505,7 @@ pub fn headers_for(
             push("connect-protocol-version", "1".into());
             push("connect-accept-encoding", "gzip".into());
             push("user-agent", "connect-es/1.6.1".into());
-            push("x-cursor-client-version", "2.6.22".into());
+            push("x-cursor-client-version", CURSOR_CLIENT_VERSION.into());
             push("x-cursor-client-type", "ide".into());
             push("x-cursor-client-os", "linux".into());
             push("x-cursor-client-arch", "x64".into());
@@ -588,22 +588,56 @@ pub fn headers_for(
     out
 }
 
-/// Cursor's checksum: Jyh-ciphered microsecond timestamp followed by the
-/// machine id (and mac machine id) as 64-hex strings. The machine ids are
-/// derived from the account's stable device identity so one account keeps
-/// one fingerprint across requests.
+/// Current Cursor client release reported on the legacy unified-chat wire.
+pub const CURSOR_CLIENT_VERSION: &str = "3.36.4";
+
+fn b64url_encode_nopad(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(T[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(T[n as usize & 63] as char);
+        }
+    }
+    out
+}
+
+/// Cursor checksum for a fixed instant: `floor(now_ms / 1e6)` as a 6-byte
+/// big-endian integer, ciphered byte-wise as `((b ^ prev) + i) & 0xff`
+/// starting from `prev = 165` (each cipher byte becomes the next `prev`),
+/// base64url without padding, followed by `<machine>/<mac>`.
+fn cursor_checksum_at(now_ms: u64, machine: &str, mac: &str) -> String {
+    let raw = (now_ms / 1_000_000).to_be_bytes();
+    let mut prev: u8 = 165;
+    let mut ciphered = [0u8; 6];
+    for (i, byte) in raw[2..].iter().enumerate() {
+        let cipher = (byte ^ prev).wrapping_add(i as u8);
+        ciphered[i] = cipher;
+        prev = cipher;
+    }
+    format!("{}{machine}/{mac}", b64url_encode_nopad(&ciphered))
+}
+
+/// Cursor's checksum: ciphered timestamp followed by the machine id (and
+/// mac machine id) as 64-hex strings. The machine ids are derived from the
+/// account's stable device identity so one account keeps one fingerprint
+/// across requests.
 fn cursor_checksum(token: &str, identity: Option<&AccountIdentity>) -> String {
     let machine = sha256_hex(&format!("cursor-machine:{}", device_id(identity, token)));
     let mac = sha256_hex(&format!("cursor-mac:{}", device_id(identity, token)));
-    let micros = chrono::Utc::now().timestamp_micros().max(0) as u64;
-    let mut ts = micros.to_be_bytes().to_vec();
-    // Jyh cipher: rolling XOR with the previous cipher byte.
-    let mut prev: u8 = 165;
-    for byte in ts.iter_mut() {
-        *byte = (*byte ^ prev).wrapping_add(1);
-        prev = *byte;
-    }
-    format!("{}{}/{}", b64_encode(&ts), machine, mac)
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    cursor_checksum_at(now_ms, &machine, &mac)
 }
 
 // ── HTTP helpers ────────────────────────────────────────────────────────────
@@ -1045,6 +1079,239 @@ fn proto_strings(data: &[u8], depth: usize, out: &mut Vec<String>) {
     }
 }
 
+
+/// One decoded protobuf field (typed read path for Cursor responses and
+/// catalogs; `proto_strings` remains only for the Devin wire).
+enum ProtoValue<'a> {
+    #[allow(dead_code)]
+    Varint(u64),
+    Bytes(&'a [u8]),
+    Fixed64,
+    Fixed32,
+}
+
+fn proto_fields(data: &[u8]) -> Option<Vec<(u32, ProtoValue<'_>)>> {
+    let mut fields = Vec::new();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let tag = read_varint(data, &mut pos)?;
+        let field = (tag >> 3) as u32;
+        if field == 0 {
+            return None;
+        }
+        match tag & 7 {
+            0 => fields.push((field, ProtoValue::Varint(read_varint(data, &mut pos)?))),
+            1 => {
+                pos = pos.checked_add(8)?;
+                if pos > data.len() {
+                    return None;
+                }
+                fields.push((field, ProtoValue::Fixed64));
+            }
+            2 => {
+                let len = usize::try_from(read_varint(data, &mut pos)?).ok()?;
+                let end = pos.checked_add(len)?;
+                if end > data.len() {
+                    return None;
+                }
+                fields.push((field, ProtoValue::Bytes(&data[pos..end])));
+                pos = end;
+            }
+            5 => {
+                pos = pos.checked_add(4)?;
+                if pos > data.len() {
+                    return None;
+                }
+                fields.push((field, ProtoValue::Fixed32));
+            }
+            _ => return None,
+        }
+    }
+    Some(fields)
+}
+
+fn cursor_model_name(model: &str) -> &str {
+    let model = model.trim();
+    if model.is_empty() || model.eq_ignore_ascii_case("auto") {
+        "default"
+    } else {
+        model
+    }
+}
+
+/// Field 15: the pinned CursorSetting block of the legacy schema.
+fn cursor_setting() -> Vec<u8> {
+    let mut unknown6 = Vec::new();
+    proto_bytes(1, &[], &mut unknown6);
+    proto_bytes(2, &[], &mut unknown6);
+    let mut setting = Vec::new();
+    proto_string(1, r"cursor\aisettings", &mut setting);
+    proto_bytes(3, &[], &mut setting);
+    proto_bytes(6, &unknown6, &mut setting);
+    proto_var(8, 1, &mut setting);
+    proto_var(9, 1, &mut setting);
+    setting
+}
+
+/// Field 26: process-shape metadata (platform/arch/version/cwd/timestamp).
+fn cursor_metadata(timestamp: &str) -> Vec<u8> {
+    let mut metadata = Vec::new();
+    proto_string(1, "linux", &mut metadata);
+    proto_string(2, "x64", &mut metadata);
+    proto_string(3, "v20.0.0", &mut metadata);
+    proto_string(4, "/", &mut metadata);
+    proto_string(5, timestamp, &mut metadata);
+    metadata
+}
+
+/// Legacy StreamUnifiedChatWithTools request: outer field 1 wraps the
+/// inner request. `messages` is (content, role varint 1=user/2=assistant,
+/// message uuid). Ask mode (non-agentic): the tool protocol, when tools
+/// exist, rides in the field-3 instruction text and the reply is parsed
+/// back by `parse_tool_protocol`.
+fn cursor_request_payload(
+    messages: &[(String, u64, String)],
+    instruction: &str,
+    model: &str,
+    conversation_id: &str,
+    timestamp: &str,
+) -> Vec<u8> {
+    let mut inner = Vec::new();
+    for (content, role, message_id) in messages {
+        let mut entry = Vec::new();
+        proto_string(1, content, &mut entry);
+        proto_var(2, *role, &mut entry);
+        proto_string(13, message_id, &mut entry);
+        proto_var(29, 0, &mut entry); // is_agentic
+        proto_var(47, 1, &mut entry); // unified mode: chat
+        proto_bytes(1, &entry, &mut inner);
+    }
+    proto_var(2, 1, &mut inner);
+    if instruction.is_empty() {
+        proto_bytes(3, &[], &mut inner);
+    } else {
+        let mut block = Vec::new();
+        proto_string(1, instruction, &mut block);
+        proto_bytes(3, &block, &mut inner);
+    }
+    proto_var(4, 1, &mut inner);
+    let mut model_block = Vec::new();
+    proto_string(1, cursor_model_name(model), &mut model_block);
+    proto_bytes(4, &[], &mut model_block);
+    proto_bytes(5, &model_block, &mut inner);
+    proto_bytes(8, &[], &mut inner);
+    proto_var(13, 1, &mut inner);
+    proto_bytes(15, &cursor_setting(), &mut inner);
+    proto_var(19, 1, &mut inner);
+    proto_string(23, conversation_id, &mut inner);
+    proto_bytes(26, &cursor_metadata(timestamp), &mut inner);
+    proto_var(27, 0, &mut inner); // is_agentic
+    for (_, role, message_id) in messages {
+        let mut entry = Vec::new();
+        proto_string(1, message_id, &mut entry);
+        proto_var(3, *role, &mut entry);
+        proto_bytes(30, &entry, &mut inner);
+    }
+    proto_var(35, 0, &mut inner); // large context
+    proto_var(38, 0, &mut inner);
+    proto_var(46, 1, &mut inner); // unified mode: chat
+    proto_bytes(47, &[], &mut inner);
+    proto_var(48, 1, &mut inner); // should_disable_tools (Ask mode)
+    proto_var(49, 0, &mut inner); // thinking level: unspecified
+    proto_var(51, 0, &mut inner);
+    proto_var(53, 1, &mut inner);
+    proto_string(54, "Ask", &mut inner);
+    let mut outer = Vec::new();
+    proto_bytes(1, &inner, &mut outer);
+    outer
+}
+
+/// Typed StreamUnifiedChatWithTools response read: text deltas are
+/// field 2.1 and append in frame order; thinking (2.25), the
+/// conversation summary (field 3), and every other field are ignored.
+/// A Connect trailer error surfaces as an API error.
+fn parse_cursor_response(frames: &[(u8, Vec<u8>)]) -> Result<String, LlmError> {
+    if let Some(error) = connect_trailer_error(frames) {
+        return Err(LlmError::Api {
+            status: 400,
+            message: format!("cursor: {error}"),
+        });
+    }
+    let mut text = String::new();
+    for (flag, payload) in frames {
+        if flag & 2 == 2 {
+            continue;
+        }
+        let Some(fields) = proto_fields(payload) else {
+            continue;
+        };
+        for (field, value) in fields {
+            if field != 2 {
+                continue;
+            }
+            let ProtoValue::Bytes(delta) = value else {
+                continue;
+            };
+            let Some(inner) = proto_fields(delta) else {
+                continue;
+            };
+            for (inner_field, inner_value) in inner {
+                if inner_field == 1 {
+                    if let ProtoValue::Bytes(bytes) = inner_value {
+                        if let Ok(piece) = std::str::from_utf8(bytes) {
+                            text.push_str(piece);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(text)
+}
+
+/// Typed AvailableModels read: field 1 is the repeated modelNames list,
+/// field 2 the repeated model entries whose field 1 is the entry name.
+/// Names are de-duplicated in first-seen order.
+fn parse_cursor_catalog(data: &[u8]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let push = |name: &str, ids: &mut Vec<String>| {
+        let name = name.trim().to_string();
+        if looks_like_model_id(&name) && !ids.contains(&name) {
+            ids.push(name);
+        }
+    };
+    let Some(fields) = proto_fields(data) else {
+        return ids;
+    };
+    for (field, value) in &fields {
+        if *field == 1 {
+            if let ProtoValue::Bytes(bytes) = value {
+                if let Ok(name) = std::str::from_utf8(bytes) {
+                    push(name, &mut ids);
+                }
+            }
+        }
+    }
+    for (field, value) in &fields {
+        if *field == 2 {
+            if let ProtoValue::Bytes(entry) = value {
+                if let Some(entry_fields) = proto_fields(entry) {
+                    for (entry_field, entry_value) in entry_fields {
+                        if entry_field == 1 {
+                            if let ProtoValue::Bytes(bytes) = entry_value {
+                                if let Ok(name) = std::str::from_utf8(bytes) {
+                                    push(name, &mut ids);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
 fn connect_wrap(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + 5);
     out.push(0u8);
@@ -1310,39 +1577,31 @@ impl OAuthSpecialDriver {
         find_string_field(&value, &["arn", "profileArn", "profile_arn"])
     }
 
-    // Cursor: HTTP/2 Connect-RPC protobuf chat.
+    // Cursor: HTTP/2 Connect-RPC protobuf chat (legacy unified-chat
+    // schema; see `cursor_request_payload`).
     async fn cursor(&self, req: &CompletionRequest) -> Result<CompletionResponse, LlmError> {
-        // StreamUnifiedChatWithToolsRequest, encoded with the field layout
-        // the IDE client uses: conversation messages, model, and the full
-        // transcript as a fallback field so the request is meaningful even
-        // where a field number has moved between client releases.
-        let mut payload = Vec::new();
-        let system = format!("{}{}", system_text(req), tool_protocol_prompt(req));
-        if !system.is_empty() {
-            proto_string(1, &system, &mut payload);
-        }
-        for message in &req.messages {
-            if message.role == Role::System {
-                continue;
-            }
-            let mut entry = Vec::new();
-            proto_string(
-                1,
-                if message.role == Role::Assistant {
-                    "assistant"
-                } else {
-                    "user"
-                },
-                &mut entry,
-            );
-            proto_string(2, &content_text(&message.content), &mut entry);
-            proto_bytes(2, &entry, &mut payload);
-        }
-        proto_string(3, &req.model, &mut payload);
-        proto_string(4, &device_id(Some(&self.identity), &self.token), &mut payload);
-        proto_var(5, req.max_tokens as u64, &mut payload);
-        let transcript = Value::Array(openai_messages(req, true)).to_string();
-        proto_string(6, &transcript, &mut payload);
+        let instruction = format!("{}{}", system_text(req), tool_protocol_prompt(req));
+        let messages: Vec<(String, u64, String)> = req
+            .messages
+            .iter()
+            .filter(|m| m.role != Role::System)
+            .map(|m| {
+                (
+                    content_text(&m.content),
+                    if m.role == Role::Assistant { 2 } else { 1 },
+                    uuid::Uuid::new_v4().to_string(),
+                )
+            })
+            .collect();
+        let timestamp = chrono::Utc::now()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let payload = cursor_request_payload(
+            &messages,
+            &instruction,
+            &req.model,
+            &uuid::Uuid::new_v4().to_string(),
+            &timestamp,
+        );
 
         let client = http_client(true);
         let mut builder = client
@@ -1372,13 +1631,7 @@ impl OAuthSpecialDriver {
             ));
         }
         let frames = connect_frames(&bytes);
-        if let Some(error) = connect_trailer_error(&frames) {
-            return Err(LlmError::Api {
-                status: 400,
-                message: format!("cursor: {error}"),
-            });
-        }
-        let text = extract_proto_text(&frames, &transcript);
+        let text = parse_cursor_response(&frames)?;
         if text.trim().is_empty() {
             return Err(LlmError::Parse(
                 "Cursor stream returned no assistant text".into(),
@@ -2674,15 +2927,19 @@ async fn cursor_catalog(
             &String::from_utf8_lossy(&bytes),
         ));
     }
-    let mut strings = Vec::new();
-    for (_, payload) in connect_frames(&bytes) {
-        proto_strings(&payload, 0, &mut strings);
-    }
-    let mut ids: Vec<String> = Vec::new();
-    for s in strings {
-        let s = s.trim().to_string();
-        if looks_like_model_id(&s) && !ids.contains(&s) {
-            ids.push(s);
+    // Unary AvailableModels answers raw protobuf; tolerate a Connect
+    // frame wrapper around it as well.
+    let mut ids = parse_cursor_catalog(&bytes);
+    if ids.is_empty() {
+        for (flag, payload) in connect_frames(&bytes) {
+            if flag & 2 == 2 {
+                continue;
+            }
+            for id in parse_cursor_catalog(&payload) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
         }
     }
     if ids.is_empty() {
@@ -2932,6 +3189,140 @@ mod tests {
         let (text, calls) = parse_tool_protocol("hello", &req);
         assert_eq!(text, "hello");
         assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn cursor_request_payload_matches_legacy_fixture_byte_for_byte() {
+        let payload = cursor_request_payload(
+            &[(
+                "hi".to_string(),
+                1,
+                "11111111-1111-4111-8111-111111111111".to_string(),
+            )],
+            "",
+            "gemini-3.5-flash",
+            "22222222-2222-4222-8222-222222222222",
+            "2026-12-27T00:00:00.000Z",
+        );
+        let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "0aa0020a320a02686910016a2431313131313131312d313131312d343131312d383131312d313131313131313131313131e80100f8020110011a0020012a140a1067656d696e692d332e352d666c6173682200420068017a1f0a11637572736f725c616973657474696e67731a0032040a00120040014801980101ba012432323232323232322d323232322d343232322d383232322d323232323232323232323232d201320a056c696e757812037836341a077632302e302e3022012f2a18323032362d31322d32375430303a30303a30302e3030305ad80100f201280a2431313131313131312d313131312d343131312d383131312d3131313131313131313131311801980200b00200f00201fa0200800301880300980300a80301b2030341736b"
+        );
+        // Outer field 1 wraps the inner request in the pinned field order.
+        let outer = proto_fields(&payload).unwrap();
+        assert_eq!(outer.len(), 1);
+        let ProtoValue::Bytes(inner) = outer[0].1 else {
+            panic!("outer field 1 must be length-delimited");
+        };
+        let order: Vec<u32> = proto_fields(inner)
+            .unwrap()
+            .iter()
+            .map(|(field, _)| *field)
+            .collect();
+        assert_eq!(
+            order,
+            vec![1, 2, 3, 4, 5, 8, 13, 15, 19, 23, 26, 27, 30, 35, 38, 46, 47, 48, 49, 51, 53, 54]
+        );
+    }
+
+    #[test]
+    fn cursor_auto_model_and_instruction_block() {
+        assert_eq!(cursor_model_name("Auto"), "default");
+        assert_eq!(cursor_model_name("auto"), "default");
+        assert_eq!(cursor_model_name(""), "default");
+        assert_eq!(cursor_model_name("gpt-5.5"), "gpt-5.5");
+        let payload = cursor_request_payload(
+            &[("hi".into(), 1, "m1".into()), ("yo".into(), 2, "m2".into())],
+            "be brief",
+            "Auto",
+            "conv",
+            "2026-12-27T00:00:00.000Z",
+        );
+        let outer = proto_fields(&payload).unwrap();
+        let ProtoValue::Bytes(inner) = outer[0].1 else {
+            panic!("outer");
+        };
+        let fields = proto_fields(inner).unwrap();
+        let instruction = fields
+            .iter()
+            .find(|(f, _)| *f == 3)
+            .and_then(|(_, v)| match v {
+                ProtoValue::Bytes(b) => Some(*b),
+                _ => None,
+            })
+            .unwrap();
+        let block = proto_fields(instruction).unwrap();
+        assert_eq!(block.len(), 1);
+        assert_eq!(block[0].0, 1);
+        let ProtoValue::Bytes(text) = block[0].1 else {
+            panic!("instruction text");
+        };
+        assert_eq!(text, b"be brief");
+        // Both messages and both messageIds are present, roles 1 then 2.
+        assert_eq!(fields.iter().filter(|(f, _)| *f == 1).count(), 2);
+        assert_eq!(fields.iter().filter(|(f, _)| *f == 30).count(), 2);
+    }
+
+    #[test]
+    fn cursor_checksum_fixture() {
+        // floor(1700000000000 / 1e6) = 1700000 = 00 00 00 19 f0 a0, ciphered
+        // from prev=165 gives a5 a6 a8 b4 48 ed -> base64url "paaotEjt".
+        let machine = "a".repeat(64);
+        let mac = "b".repeat(64);
+        assert_eq!(
+            cursor_checksum_at(1_700_000_000_000, &machine, &mac),
+            format!("paaotEjt{machine}/{mac}")
+        );
+        assert_eq!(CURSOR_CLIENT_VERSION, "3.36.4");
+    }
+
+    #[test]
+    fn cursor_response_appends_text_deltas_and_ignores_thinking_and_summary() {
+        let delta = |text: &str, thinking: &str| {
+            let mut inner = Vec::new();
+            proto_string(1, text, &mut inner);
+            if !thinking.is_empty() {
+                proto_string(25, thinking, &mut inner);
+            }
+            let mut frame = Vec::new();
+            proto_bytes(2, &inner, &mut frame);
+            frame
+        };
+        let mut summary = Vec::new();
+        proto_string(3, "summary text", &mut summary);
+        let frames = vec![
+            (0u8, delta("Hel", "secret thought")),
+            (0u8, summary),
+            (0u8, delta("lo", "")),
+        ];
+        assert_eq!(parse_cursor_response(&frames).unwrap(), "Hello");
+        // Trailer error wins over any text already received.
+        let mut trailer = connect_wrap(br#"{"error":{"message":"quota"}}"#);
+        trailer[0] = 2;
+        let mut frames = frames;
+        frames.extend(connect_frames(&trailer));
+        let err = parse_cursor_response(&frames).unwrap_err();
+        assert!(err.to_string().contains("quota"), "{err}");
+        assert!(!err.is_retryable(), "{err}");
+    }
+
+    #[test]
+    fn cursor_catalog_reads_model_names_and_entry_names() {
+        let mut payload = Vec::new();
+        proto_string(1, "default", &mut payload);
+        proto_string(1, "gemini-3.5-flash", &mut payload);
+        for name in ["gemini-3.5-flash", "claude-sonnet-4-6"] {
+            let mut entry = Vec::new();
+            proto_string(1, name, &mut entry);
+            proto_string(2, "Display Name With Spaces", &mut entry);
+            proto_bytes(2, &entry, &mut payload);
+        }
+        assert_eq!(
+            parse_cursor_catalog(&payload),
+            vec!["default", "gemini-3.5-flash", "claude-sonnet-4-6"]
+        );
+        assert!(parse_cursor_catalog(b"\xff\xff").is_empty());
     }
 
     #[test]
