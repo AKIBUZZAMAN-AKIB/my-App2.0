@@ -181,16 +181,10 @@ const CLINEPASS_MODELS: &[FallbackModel] = &[
 ];
 const CODEBUDDY_MODELS: &[FallbackModel] = &[
     fm("glm-5.2", "GLM-5.2", 200_000, false, true),
-    fm("kimi-k2.7-code", "Kimi K2.7 Code", 256_000, false, true),
+    fm("kimi-k2.7", "Kimi K2.7", 256_000, false, true),
     fm("minimax-m2.7", "MiniMax M2.7", 200_000, false, true),
     fm("deepseek-v4-pro", "DeepSeek V4 Pro", 200_000, false, true),
-    fm(
-        "hunyuan-turbos-latest",
-        "Hunyuan TurboS",
-        200_000,
-        false,
-        true,
-    ),
+    fm("hunyuan-chat", "Hunyuan Chat", 200_000, false, true),
 ];
 const CODEX_MODELS: &[FallbackModel] = &[
     fm("gpt-5.5", "GPT-5.5 (Codex)", 272_000, true, true),
@@ -517,11 +511,23 @@ pub fn headers_for(
             push("x-title", "Cline".into());
         }
         "codebuddy-cn" => {
-            push("x-api-key", token.to_string());
-            push("x-no-authorization", "true".into());
-            push("x-no-user-id", "true".into());
+            // OAuth profile: Bearer (added by the driver) + X-Domain +
+            // X-User-Id from the token's JWT subject. No x-api-key and no
+            // x-no-* opt-outs contradicting that identity.
             push("x-product", "SaaS".into());
             push("x-domain", "copilot.tencent.com".into());
+            let user_id = metadata
+                .get("user_id")
+                .filter(|v| !v.trim().is_empty())
+                .cloned()
+                .or_else(|| {
+                    jwt_claims(token).and_then(|claims| {
+                        claim_string(&claims, &["/sub", "/user_id", "/userId", "/uid"])
+                    })
+                });
+            if let Some(user_id) = user_id {
+                push("x-user-id", user_id);
+            }
             push("user-agent", "CLI/2.108.1 CodeBuddy/2.108.1".into());
             push("origin", "https://www.codebuddy.cn".into());
             push("referer", "https://www.codebuddy.cn".into());
@@ -4140,6 +4146,34 @@ mod tests {
         assert!(fallback_models("clinepass")
             .iter()
             .all(|m| m.id.starts_with("cline-pass/")));
+    }
+
+    #[test]
+    fn codebuddy_headers_are_bearer_domain_and_jwt_user() {
+        let payload = b64_encode(json!({"sub": "user-123"}).to_string().as_bytes())
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string();
+        let token = format!("header.{payload}.sig");
+        let headers = headers_for("codebuddy-cn", &token, None, &HashMap::new(), None);
+        let get = |k: &str| {
+            headers
+                .iter()
+                .find(|(name, _)| name == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("x-domain"), Some("copilot.tencent.com"));
+        assert_eq!(get("x-user-id"), Some("user-123"));
+        assert_eq!(get("x-api-key"), None);
+        assert_eq!(get("x-no-authorization"), None);
+        assert_eq!(get("x-no-user-id"), None);
+        let ids: Vec<&str> = fallback_models("codebuddy-cn")
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert!(ids.contains(&"kimi-k2.7"), "{ids:?}");
+        assert!(ids.contains(&"hunyuan-chat"), "{ids:?}");
     }
 
     #[test]
