@@ -408,7 +408,7 @@ const PROVIDERS: &[ProviderSpec] = &[
         models_require_auth: true,
         models_path: Some("ListAvailableModels?origin=AI_EDITOR"),
         tools_supported_by_api: Some(true),
-        default_model: Some("claude-sonnet-4-5"),
+        default_model: Some("claude-sonnet-4.5"),
     },
     ProviderSpec {
         id: "kiro",
@@ -418,9 +418,9 @@ const PROVIDERS: &[ProviderSpec] = &[
         auth_scheme: AuthScheme::Bearer,
         chat_requires_auth: true,
         models_require_auth: true,
-        models_path: Some("ListAvailableModels?origin=KIRO_CLI"),
+        models_path: Some("ListAvailableModels?origin=AI_EDITOR"),
         tools_supported_by_api: Some(true),
-        default_model: Some("claude-sonnet-4-5"),
+        default_model: Some("claude-sonnet-4.5"),
     },
     ProviderSpec {
         id: "claude-code",
@@ -3152,11 +3152,11 @@ mod tests {
         assert_eq!(claude.protocol, Some(ProviderProtocol::OpenAiChatCompletions));
         // Amazon Q modelId/tokenLimits shape.
         let root = serde_json::json!({"models": [
-            {"modelId": "claude-sonnet-4-5", "modelName": "Claude Sonnet 4.5",
+            {"modelId": "claude-sonnet-4.5", "modelName": "Claude Sonnet 4.5",
              "tokenLimits": {"maxInputTokens": 200000, "maxOutputTokens": 64000}}
         ]});
         let models = parse_model_catalog("amazon-q", &root, &runtime);
-        assert_eq!(models[0].id, "claude-sonnet-4-5");
+        assert_eq!(models[0].id, "claude-sonnet-4.5");
         assert_eq!(models[0].context_length, Some(200_000));
         assert_eq!(models[0].max_output_tokens, Some(64_000));
     }

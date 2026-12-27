@@ -121,10 +121,11 @@ const ANTIGRAVITY_MODELS: &[FallbackModel] = &[
     fm("claude-opus-4-6", "Claude Opus 4.6", 200_000, true, true),
     fm("gpt-oss-120b", "GPT-OSS 120B", 131_072, false, true),
 ];
+/// Exact CodeWhisperer model ids use dots, not Anthropic's dashes.
 const AMAZON_MODELS: &[FallbackModel] = &[
-    fm("claude-sonnet-4-5", "Claude Sonnet 4.5", 200_000, true, true),
-    fm("claude-opus-4-5", "Claude Opus 4.5", 200_000, true, true),
-    fm("claude-haiku-4-5", "Claude Haiku 4.5", 200_000, true, true),
+    fm("claude-sonnet-4.5", "Claude Sonnet 4.5", 200_000, true, true),
+    fm("claude-opus-4.5", "Claude Opus 4.5", 200_000, true, true),
+    fm("claude-haiku-4.5", "Claude Haiku 4.5", 200_000, true, true),
     fm("auto", "Auto", 200_000, true, true),
 ];
 const CLAUDE_MODELS: &[FallbackModel] = &[
@@ -1482,138 +1483,57 @@ impl OAuthSpecialDriver {
             Some(arn) => Some(arn),
             None => self.amazon_profile_arn().await,
         };
-        let mut history: Vec<Value> = Vec::new();
-        let mut current: Option<Value> = None;
-        for message in &req.messages {
-            if message.role == Role::System {
-                continue;
-            }
-            if message.role == Role::Assistant {
-                let text = content_text(&message.content);
-                let mut tool_uses = Vec::new();
-                if let MessageContent::Blocks(blocks) = &message.content {
-                    for block in blocks {
-                        if let ContentBlock::ToolUse { id, name, input, .. } = block {
-                            tool_uses.push(json!({
-                                "toolUseId": id,
-                                "name": name,
-                                "input": input
-                            }));
-                        }
-                    }
-                }
-                let mut assistant = json!({"content": text});
-                if !tool_uses.is_empty() {
-                    assistant["toolUses"] = json!(tool_uses);
-                }
-                history.push(json!({"assistantResponseMessage": assistant}));
-            } else {
-                let mut user = json!({
-                    "content": content_text(&message.content),
-                    "modelId": req.model,
-                    "origin": if self.provider == "kiro" { "KIRO_CLI" } else { "AI_EDITOR" }
-                });
-                let mut tool_results = Vec::new();
-                if let MessageContent::Blocks(blocks) = &message.content {
-                    for block in blocks {
-                        if let ContentBlock::ToolResult {
-                            tool_use_id,
-                            content,
-                            is_error,
-                        } = block
-                        {
-                            tool_results.push(json!({
-                                "toolUseId": tool_use_id,
-                                "content": [{"text": content}],
-                                "status": if *is_error { "error" } else { "success" }
-                            }));
-                        }
-                    }
-                }
-                if !tool_results.is_empty() || !req.tools.is_empty() {
-                    let mut context = serde_json::Map::new();
-                    if !tool_results.is_empty() {
-                        context.insert("toolResults".into(), json!(tool_results));
-                    }
-                    if !req.tools.is_empty() {
-                        context.insert(
-                            "tools".into(),
-                            json!(req
-                                .tools
-                                .iter()
-                                .map(|t| json!({
-                                    "toolSpecification": {
-                                        "name": t.name,
-                                        "description": t.description,
-                                        "inputSchema": {"json": t.input_schema}
-                                    }
-                                }))
-                                .collect::<Vec<_>>()),
-                        );
-                    }
-                    user["userInputMessageContext"] = Value::Object(context);
-                }
-                current = Some(json!({"userInputMessage": user}));
-            }
-        }
-        let current = current.unwrap_or_else(|| {
-            json!({"userInputMessage": {"content": "", "modelId": req.model, "origin": "AI_EDITOR"}})
-        });
-        let mut body = json!({
-            "conversationState": {
-                "chatTriggerType": "MANUAL",
-                "conversationId": device_id(Some(&self.identity), &self.token),
-                "currentMessage": current,
-                "history": history
-            }
-        });
-        let system = system_text(req);
-        if !system.is_empty() {
-            body["systemPrompt"] = json!(system);
-        }
-        if let Some(arn) = &profile_arn {
-            body["profileArn"] = json!(arn);
-        }
+        let body = amazon_request_body(req, profile_arn.as_deref());
         let client = http_client(false);
-        let mut builder = client
-            .post(format!("{}/generateAssistantResponse", self.base_url))
-            .bearer_auth(&self.token)
-            .header("content-type", "application/x-amz-json-1.0");
-        for (k, v) in self.headers(Some(&req.model)) {
-            if k != "content-type" {
-                builder = builder.header(k, v);
+        // With a profile ARN the configured Q host serves the request;
+        // without one, fall back across the CodeWhisperer/runtime hosts,
+        // which accept Builder ID tokens the Q host refuses.
+        let hosts = amazon_hosts(&self.base_url, profile_arn.is_some());
+        let mut last_error: Option<LlmError> = None;
+        for (index, host) in hosts.iter().enumerate() {
+            let mut builder = client
+                .post(format!("{host}/generateAssistantResponse"))
+                .bearer_auth(&self.token)
+                .header("content-type", "application/x-amz-json-1.0");
+            for (k, v) in self.headers(Some(&req.model)) {
+                if k != "content-type" {
+                    builder = builder.header(k, v);
+                }
             }
-        }
-        let resp = builder
-            .json(&body)
-            .send()
-            .await
-            .map_err(map_transport_error)?;
-        let status = resp.status().as_u16();
-        let retry_after = parse_retry_after_ms(resp.headers());
-        let bytes = read_bytes_capped(resp).await?;
-        if status != 200 {
-            return Err(api_error(
+            let resp = builder
+                .json(&body)
+                .send()
+                .await
+                .map_err(map_transport_error)?;
+            let status = resp.status().as_u16();
+            let retry_after = parse_retry_after_ms(resp.headers());
+            let bytes = read_bytes_capped(resp).await?;
+            if status == 200 {
+                return parse_amazon_eventstream(&bytes, req);
+            }
+            let error = api_error(
                 &self.provider,
                 status,
                 &String::from_utf8_lossy(&bytes),
                 retry_after,
-            ));
+            );
+            // Only host/auth-shaped refusals move to the next host; a
+            // rate limit or overload is the answer, not a routing hint.
+            let try_next = index + 1 < hosts.len() && matches!(status, 400 | 401 | 403 | 404);
+            last_error = Some(error);
+            if !try_next {
+                break;
+            }
         }
-        parse_amazon_eventstream(&bytes, req)
+        Err(last_error.unwrap_or_else(|| LlmError::Parse("Amazon Q/Kiro request failed".into())))
     }
 
     async fn amazon_profile_arn(&self) -> Option<String> {
         let client = http_client(false);
         let mut builder = client
             .get(format!(
-                "{}/ListAvailableProfiles?origin={}",
-                self.base_url,
-                if self.provider == "kiro" {
-                    "KIRO_CLI"
-                } else {
-                    "AI_EDITOR"
-                }
+                "{}/ListAvailableProfiles?origin=AI_EDITOR",
+                self.base_url
             ))
             .bearer_auth(&self.token);
         for (k, v) in self.headers(None) {
@@ -1872,6 +1792,246 @@ fn find_string_field(value: &Value, keys: &[&str]) -> Option<String> {
     }
 }
 
+/// Hosts to try for generateAssistantResponse. A profile ARN pins the
+/// configured host; without one the CodeWhisperer and runtime hosts are
+/// the fallbacks for Builder ID tokens.
+fn amazon_hosts(base_url: &str, has_profile_arn: bool) -> Vec<String> {
+    let base = base_url.trim_end_matches('/').to_string();
+    if has_profile_arn {
+        return vec![base];
+    }
+    let mut hosts = vec![base];
+    for host in [
+        "https://codewhisperer.us-east-1.amazonaws.com",
+        "https://runtime.us-east-1.amazonaws.com",
+    ] {
+        if !hosts.iter().any(|h| h == host) {
+            hosts.push(host.to_string());
+        }
+    }
+    hosts
+}
+
+/// Stable per-conversation id: derived from the first non-system message,
+/// so appended turns of one conversation keep it and a new conversation
+/// gets a new one. (The request carries no conversation id of its own.)
+fn amazon_conversation_id(req: &CompletionRequest) -> String {
+    let seed = req
+        .messages
+        .iter()
+        .find(|m| m.role != Role::System)
+        .map(|m| content_text(&m.content))
+        .filter(|text| !text.trim().is_empty());
+    match seed {
+        Some(seed) => {
+            let hash = sha256_hex(&format!("amazon-conversation:{seed}"));
+            format!(
+                "{}-{}-4{}-{}-{}",
+                &hash[0..8],
+                &hash[8..12],
+                &hash[13..16],
+                &hash[16..20],
+                &hash[20..32]
+            )
+        }
+        None => uuid::Uuid::new_v4().to_string(),
+    }
+}
+
+fn amazon_user_message(
+    req: &CompletionRequest,
+    message: &crate::types::Message,
+    system_prefix: &str,
+    with_tools: bool,
+) -> Value {
+    let mut content = content_text(&message.content);
+    if !system_prefix.is_empty() {
+        content = if content.is_empty() {
+            system_prefix.to_string()
+        } else {
+            format!("{system_prefix}\n\n{content}")
+        };
+    }
+    let mut user = json!({
+        "content": content,
+        "modelId": req.model,
+        "origin": "AI_EDITOR"
+    });
+    let mut tool_results = Vec::new();
+    if let MessageContent::Blocks(blocks) = &message.content {
+        for block in blocks {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } = block
+            {
+                tool_results.push(json!({
+                    "toolUseId": tool_use_id,
+                    "content": [{"text": content}],
+                    "status": if *is_error { "error" } else { "success" }
+                }));
+            }
+        }
+    }
+    if !tool_results.is_empty() || (with_tools && !req.tools.is_empty()) {
+        let mut context = serde_json::Map::new();
+        if !tool_results.is_empty() {
+            context.insert("toolResults".into(), json!(tool_results));
+        }
+        if with_tools && !req.tools.is_empty() {
+            context.insert(
+                "tools".into(),
+                json!(req
+                    .tools
+                    .iter()
+                    .map(|t| json!({
+                        "toolSpecification": {
+                            "name": t.name,
+                            "description": t.description,
+                            "inputSchema": {"json": t.input_schema}
+                        }
+                    }))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        user["userInputMessageContext"] = Value::Object(context);
+    }
+    json!({ "userInputMessage": user })
+}
+
+fn amazon_assistant_message(message: &crate::types::Message) -> Value {
+    let mut tool_uses = Vec::new();
+    if let MessageContent::Blocks(blocks) = &message.content {
+        for block in blocks {
+            if let ContentBlock::ToolUse { id, name, input, .. } = block {
+                tool_uses.push(json!({
+                    "toolUseId": id,
+                    "name": name,
+                    "input": input
+                }));
+            }
+        }
+    }
+    let mut assistant = json!({ "content": content_text(&message.content) });
+    if !tool_uses.is_empty() {
+        assistant["toolUses"] = json!(tool_uses);
+    }
+    json!({ "assistantResponseMessage": assistant })
+}
+
+/// Merge a same-role neighbour into the previous history entry so the
+/// history strictly alternates user/assistant as the wire requires.
+fn amazon_merge_history(history: &mut Vec<Value>, entry: Value) {
+    let key = if entry.get("userInputMessage").is_some() {
+        "userInputMessage"
+    } else {
+        "assistantResponseMessage"
+    };
+    if let Some(last) = history.last_mut() {
+        if last.get(key).is_some() {
+            let last_content = last[key]
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let next_content = entry[key]
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let merged = [last_content.as_str(), next_content]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            last[key]["content"] = json!(merged);
+            for field in ["toolUses"] {
+                if let Some(extra) = entry[key].get(field).and_then(Value::as_array) {
+                    let existing = last[key]
+                        .get_mut(field)
+                        .and_then(Value::as_array_mut);
+                    match existing {
+                        Some(existing) => existing.extend(extra.iter().cloned()),
+                        None => last[key][field] = json!(extra),
+                    }
+                }
+            }
+            if let Some(context) = entry[key].get("userInputMessageContext") {
+                if last[key].get("userInputMessageContext").is_none() {
+                    last[key]["userInputMessageContext"] = context.clone();
+                }
+            }
+            return;
+        }
+    }
+    history.push(entry);
+}
+
+/// Full generateAssistantResponse body. There is no top-level
+/// `systemPrompt` on this wire: the system text folds into the first
+/// user message. Every earlier turn is preserved in alternating history;
+/// the last user message is the current message.
+fn amazon_request_body(req: &CompletionRequest, profile_arn: Option<&str>) -> Value {
+    let system = system_text(req);
+    let messages: Vec<&crate::types::Message> = req
+        .messages
+        .iter()
+        .filter(|m| m.role != Role::System)
+        .collect();
+    let last_user = messages
+        .iter()
+        .rposition(|m| m.role != Role::Assistant);
+    let mut history: Vec<Value> = Vec::new();
+    let mut system_pending = system.as_str();
+    let mut current: Option<Value> = None;
+    for (index, message) in messages.iter().enumerate() {
+        if Some(index) == last_user {
+            current = Some(amazon_user_message(req, message, system_pending, true));
+            system_pending = "";
+        } else if message.role == Role::Assistant {
+            amazon_merge_history(&mut history, amazon_assistant_message(message));
+        } else {
+            let entry = amazon_user_message(req, message, system_pending, false);
+            system_pending = "";
+            amazon_merge_history(&mut history, entry);
+        }
+    }
+    let current = current.unwrap_or_else(|| {
+        json!({"userInputMessage": {
+            "content": system,
+            "modelId": req.model,
+            "origin": "AI_EDITOR"
+        }})
+    });
+    // History must open with a user turn; a leading assistant turn gets an
+    // empty user turn in front of it rather than being dropped.
+    if history
+        .first()
+        .is_some_and(|entry| entry.get("assistantResponseMessage").is_some())
+    {
+        history.insert(
+            0,
+            json!({"userInputMessage": {
+                "content": "",
+                "modelId": req.model,
+                "origin": "AI_EDITOR"
+            }}),
+        );
+    }
+    let mut body = json!({
+        "conversationState": {
+            "chatTriggerType": "MANUAL",
+            "conversationId": amazon_conversation_id(req),
+            "currentMessage": current,
+            "history": history
+        }
+    });
+    if let Some(arn) = profile_arn.filter(|arn| !arn.trim().is_empty()) {
+        body["profileArn"] = json!(arn);
+    }
+    body
+}
+
 /// AWS eventstream: [total_len u32][headers_len u32][prelude_crc u32]
 /// [headers][payload][message_crc u32]. Headers are name/value pairs with
 /// a type byte; string values are type 7.
@@ -1882,6 +2042,9 @@ fn parse_amazon_eventstream(
     let mut pos = 0usize;
     let mut text = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
+    // Tool events arrive as fragments keyed by toolUseId (name first,
+    // input JSON in pieces); buffer per id and emit once, in order.
+    let mut pending_tools: Vec<(String, String, String)> = Vec::new();
     let mut usage = TokenUsage::default();
     let mut finish: Option<String> = None;
     while pos + 12 <= bytes.len() {
@@ -1898,6 +2061,8 @@ fn parse_amazon_eventstream(
         let headers_start = 12usize;
         let headers_end = headers_start.saturating_add(headers_len).min(frame.len());
         let mut event_type = String::new();
+        let mut message_type = String::new();
+        let mut exception_type = String::new();
         let mut hp = headers_start;
         while hp < headers_end {
             let name_len = frame[hp] as usize;
@@ -1928,9 +2093,15 @@ fn parse_amazon_eventstream(
                     if hp + value_len > headers_end {
                         break;
                     }
-                    if name == ":event-type" {
-                        event_type =
-                            String::from_utf8_lossy(&frame[hp..hp + value_len]).to_string();
+                    let header_value =
+                        String::from_utf8_lossy(&frame[hp..hp + value_len]).to_string();
+                    match name.as_str() {
+                        ":event-type" => event_type = header_value,
+                        ":message-type" => message_type = header_value,
+                        ":exception-type" | ":error-code" => {
+                            exception_type = header_value
+                        }
+                        _ => {}
                     }
                     hp += value_len;
                 }
@@ -1944,9 +2115,34 @@ fn parse_amazon_eventstream(
             continue;
         }
         let payload = &frame[headers_end..payload_end];
-        let Ok(value) = serde_json::from_slice::<Value>(payload) else {
+        let value = serde_json::from_slice::<Value>(payload).unwrap_or(Value::Null);
+        // Exception/error frames are failures, never assistant text.
+        if message_type == "exception"
+            || message_type == "error"
+            || event_type.ends_with("Exception")
+            || !exception_type.is_empty()
+        {
+            let message = value
+                .get("message")
+                .or_else(|| value.get("Message"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| safe_excerpt(&String::from_utf8_lossy(payload), 300).to_string());
+            let kind = if !exception_type.is_empty() {
+                exception_type.clone()
+            } else if !event_type.is_empty() {
+                event_type.clone()
+            } else {
+                "exception".to_string()
+            };
+            return Err(LlmError::Api {
+                status: 400,
+                message: format!("amazon-q/kiro {kind}: {message}"),
+            });
+        }
+        if value.is_null() {
             continue;
-        };
+        }
         match event_type.as_str() {
             "assistantResponseEvent" => {
                 if let Some(piece) = value.get("content").and_then(Value::as_str) {
@@ -1954,32 +2150,44 @@ fn parse_amazon_eventstream(
                 }
             }
             "toolUseEvent" => {
+                let id = value
+                    .get("toolUseId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("amazon-{}", uuid::Uuid::new_v4()));
                 let name = value
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                if !name.is_empty() {
-                    let input = value
-                        .get("input")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    let input = if let Some(encoded) = input.as_str() {
-                        serde_json::from_str::<Value>(encoded).unwrap_or_else(|_| json!({}))
-                    } else if input.is_object() {
-                        input
-                    } else {
-                        json!({})
-                    };
-                    calls.push(ToolCall {
-                        id: value
-                            .get("toolUseId")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("amazon-{}", uuid::Uuid::new_v4())),
-                        name,
-                        input,
-                    });
+                // Input fragments: a JSON string piece, or a whole object
+                // (sent once). Append pieces; an object replaces nothing
+                // already buffered unless the buffer is still empty.
+                let fragment = match value.get("input") {
+                    Some(Value::String(piece)) => piece.clone(),
+                    Some(object) if object.is_object() => {
+                        if object.as_object().is_some_and(|o| o.is_empty()) {
+                            String::new()
+                        } else {
+                            object.to_string()
+                        }
+                    }
+                    _ => String::new(),
+                };
+                match pending_tools.iter_mut().find(|(existing, ..)| *existing == id) {
+                    Some(entry) => {
+                        if entry.1.is_empty() && !name.is_empty() {
+                            entry.1 = name;
+                        }
+                        if fragment.starts_with('{') && entry.2.trim().is_empty() {
+                            entry.2 = fragment;
+                        } else if !fragment.is_empty()
+                            && !(fragment.starts_with('{') && entry.2 == fragment)
+                        {
+                            entry.2.push_str(&fragment);
+                        }
+                    }
+                    None => pending_tools.push((id, name, fragment)),
                 }
             }
             "metadataEvent" => {
@@ -2005,6 +2213,26 @@ fn parse_amazon_eventstream(
                 }
             }
         }
+    }
+    for (id, name, args) in pending_tools {
+        if name.is_empty() {
+            continue;
+        }
+        let input = if args.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str::<Value>(&args).map_err(|e| {
+                LlmError::Parse(format!(
+                    "Amazon Q/Kiro tool '{name}' arguments are not valid JSON: {e}"
+                ))
+            })?
+        };
+        if !input.is_object() {
+            return Err(LlmError::Parse(format!(
+                "Amazon Q/Kiro tool '{name}' arguments must be a JSON object"
+            )));
+        }
+        calls.push(ToolCall { id, name, input });
     }
     if text.is_empty() && calls.is_empty() {
         // Some gateways answer plain JSON instead of eventstream.
@@ -3760,6 +3988,139 @@ mod tests {
             let err = parse_zed_ndjson(line, &req).unwrap_err();
             assert!(err.to_string().contains("quota gone"), "{err}");
         }
+    }
+
+    #[test]
+    fn amazon_body_folds_system_and_preserves_alternating_history() {
+        let msg = |role: Role, text: &str| crate::types::Message {
+            role,
+            content: MessageContent::Text(text.to_string()),
+        };
+        let req = CompletionRequest {
+            model: "claude-sonnet-4.5".into(),
+            messages: vec![
+                msg(Role::User, "first question"),
+                msg(Role::Assistant, "first answer"),
+                msg(Role::User, "second question"),
+                msg(Role::User, "second part"),
+                msg(Role::Assistant, "second answer"),
+                msg(Role::User, "third question"),
+            ],
+            tools: vec![],
+            max_tokens: 100,
+            temperature: 0.0,
+            system: Some("be brief".into()),
+            minimal_reasoning: false,
+        };
+        let body = amazon_request_body(&req, None);
+        assert!(body.get("systemPrompt").is_none(), "{body}");
+        assert!(body.get("profileArn").is_none());
+        let state = &body["conversationState"];
+        assert_eq!(
+            state["currentMessage"]["userInputMessage"]["content"],
+            "third question"
+        );
+        assert_eq!(
+            state["currentMessage"]["userInputMessage"]["origin"],
+            "AI_EDITOR"
+        );
+        let history = state["history"].as_array().unwrap();
+        // user, assistant, user (merged), assistant — nothing dropped.
+        assert_eq!(history.len(), 4, "{history:?}");
+        assert!(history[0]["userInputMessage"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("be brief\n\nfirst question"));
+        assert_eq!(
+            history[1]["assistantResponseMessage"]["content"],
+            "first answer"
+        );
+        assert_eq!(
+            history[2]["userInputMessage"]["content"],
+            "second question\n\nsecond part"
+        );
+        // Conversation id: stable when turns append, new for a new chat.
+        let mut longer = req.clone();
+        longer.messages.push(msg(Role::Assistant, "third answer"));
+        longer.messages.push(msg(Role::User, "fourth"));
+        assert_eq!(
+            amazon_conversation_id(&req),
+            amazon_conversation_id(&longer)
+        );
+        let other = CompletionRequest {
+            messages: vec![msg(Role::User, "different start")],
+            ..req.clone()
+        };
+        assert_ne!(amazon_conversation_id(&req), amazon_conversation_id(&other));
+        // Host fallback only without a profile ARN.
+        assert_eq!(
+            amazon_hosts("https://q.us-east-1.amazonaws.com", true).len(),
+            1
+        );
+        let hosts = amazon_hosts("https://q.us-east-1.amazonaws.com", false);
+        assert!(hosts.iter().any(|h| h.contains("codewhisperer")));
+        assert!(hosts.iter().any(|h| h.contains("runtime")));
+        assert_eq!(fallback_models("kiro")[0].id, "claude-sonnet-4.5");
+    }
+
+    #[test]
+    fn amazon_eventstream_buffers_tools_and_surfaces_exceptions() {
+        fn frame(headers: &[(&str, &str)], payload: &str) -> Vec<u8> {
+            let mut header_bytes = Vec::new();
+            for (name, value) in headers {
+                header_bytes.push(name.len() as u8);
+                header_bytes.extend_from_slice(name.as_bytes());
+                header_bytes.push(7u8);
+                header_bytes.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                header_bytes.extend_from_slice(value.as_bytes());
+            }
+            let total = 12 + header_bytes.len() + payload.len() + 4;
+            let mut out = Vec::new();
+            out.extend_from_slice(&(total as u32).to_be_bytes());
+            out.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+            out.extend_from_slice(&[0u8; 4]);
+            out.extend_from_slice(&header_bytes);
+            out.extend_from_slice(payload.as_bytes());
+            out.extend_from_slice(&[0u8; 4]);
+            out
+        }
+        let req = CompletionRequest {
+            model: "claude-sonnet-4.5".into(),
+            messages: vec![],
+            tools: vec![],
+            max_tokens: 100,
+            temperature: 0.0,
+            system: None,
+            minimal_reasoning: false,
+        };
+        let mut bytes = Vec::new();
+        bytes.extend(frame(
+            &[(":message-type", "event"), (":event-type", "assistantResponseEvent")],
+            r#"{"content":"working"}"#,
+        ));
+        bytes.extend(frame(
+            &[(":message-type", "event"), (":event-type", "toolUseEvent")],
+            r#"{"toolUseId":"t1","name":"read_file","input":"{\"path\":"}"#,
+        ));
+        bytes.extend(frame(
+            &[(":message-type", "event"), (":event-type", "toolUseEvent")],
+            r#"{"toolUseId":"t1","input":"\"a.txt\"}"}"#,
+        ));
+        let resp = parse_amazon_eventstream(&bytes, &req).unwrap();
+        assert_eq!(resp.text(), "working");
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].input["path"], "a.txt");
+        // Exception frame: surfaced as an error with its type + message.
+        let bytes = frame(
+            &[
+                (":message-type", "exception"),
+                (":exception-type", "ThrottlingException"),
+            ],
+            r#"{"message":"slow down"}"#,
+        );
+        let err = parse_amazon_eventstream(&bytes, &req).unwrap_err();
+        assert!(err.to_string().contains("ThrottlingException"), "{err}");
+        assert!(err.to_string().contains("slow down"), "{err}");
     }
 
     #[test]
