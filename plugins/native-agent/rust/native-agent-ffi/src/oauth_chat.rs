@@ -217,11 +217,24 @@ const COPILOT_MODELS: &[FallbackModel] = &[
     fm("gemini-3.7-flash", "Gemini 3.7 Flash", 1_048_576, true, true),
     fm("grok-4.3", "Grok 4.3", 256_000, true, true),
 ];
+/// Grok Build (subscription CLI proxy) models. The live catalog replaces
+/// these; ids/context are the CLI proxy's own, not api.x.ai's.
+const GROK_BUILD_MODELS: &[FallbackModel] = &[
+    fm("grok-4.7", "Grok 4.7", 500_000, true, true),
+    fm("grok-4.6", "Grok 4.6", 500_000, true, true),
+    fm("grok-4.5", "Grok 4.5", 500_000, true, true),
+    fm("grok-build", "Grok Build", 500_000, true, true),
+];
+/// xAI developer API (api.x.ai) models — a separate route from Grok Build.
 const GROK_MODELS: &[FallbackModel] = &[
     fm("grok-4.3", "Grok 4.3", 256_000, true, true),
     fm("grok-code-fast-1", "Grok Code Fast 1", 256_000, false, true),
     fm("grok-4.1-fast", "Grok 4.1 Fast", 256_000, true, true),
 ];
+
+/// Grok CLI (grok-shell) release reported to the CLI chat proxy. The proxy
+/// rejects clients below its floor, so this tracks a current CLI release.
+pub const GROK_SHELL_VERSION: &str = "1.0.41";
 const KIMI_MODELS: &[FallbackModel] = &[
     fm("kimi-k2.7-code", "Kimi K2.7 Code", 256_000, true, true),
     fm("kimi-k3", "Kimi K3", 256_000, true, true),
@@ -270,7 +283,8 @@ pub fn fallback_models(provider: &str) -> &'static [FallbackModel] {
         "cursor" => CURSOR_MODELS,
         "devin-cli" | "devin-desktop" => DEVIN_MODELS,
         "github-copilot" | "ghe-copilot" => COPILOT_MODELS,
-        "grok-build" | "xai-oauth" => GROK_MODELS,
+        "grok-build" => GROK_BUILD_MODELS,
+        "xai-oauth" => GROK_MODELS,
         "kimi-coding" => KIMI_MODELS,
         "muse-code" => MUSE_MODELS,
         "openference" => OPENFERENCE_MODELS,
@@ -557,9 +571,25 @@ pub fn headers_for(
             push("x-request-id", uuid::Uuid::new_v4().to_string());
             push("x-vscode-user-agent-library-version", "electron-fetch".into());
         }
-        "grok-build" | "xai-oauth" => {
-            push("user-agent", "grok-cli/1.0.0".into());
-            push("x-grok-client-version", "1.0.0".into());
+        "grok-build" => {
+            // CLI chat proxy identity: without these the proxy treats the
+            // subscription token as an unentitled API client. The model
+            // override header (not just the body) routes the request.
+            push(
+                "user-agent",
+                format!("grok-shell/{GROK_SHELL_VERSION} (android; arm64)"),
+            );
+            push("x-grok-client-version", GROK_SHELL_VERSION.into());
+            push("x-grok-client-identifier", "grok-shell".into());
+            push("x-grok-client-mode", "headless".into());
+            push("x-xai-token-auth", "xai-grok-cli".into());
+            if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+                push("x-grok-model-override", model.to_string());
+            }
+        }
+        "xai-oauth" => {
+            // api.x.ai developer route: no CLI proxy identity headers.
+            push("user-agent", "MyApp/1.0.0".into());
         }
         "kimi-coding" => {
             push("x-msh-platform", "MyApp".into());
@@ -3340,6 +3370,37 @@ mod tests {
             vec!["default", "gemini-3.5-flash", "claude-sonnet-4-6"]
         );
         assert!(parse_cursor_catalog(b"\xff\xff").is_empty());
+    }
+
+    #[test]
+    fn grok_build_headers_and_fallback_are_cli_proxy_shaped() {
+        let headers = headers_for(
+            "grok-build",
+            "tok",
+            None,
+            &HashMap::new(),
+            Some("grok-4.7"),
+        );
+        let get = |k: &str| {
+            headers
+                .iter()
+                .find(|(name, _)| name == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("x-xai-token-auth"), Some("xai-grok-cli"));
+        assert_eq!(get("x-grok-client-identifier"), Some("grok-shell"));
+        assert_eq!(get("x-grok-client-mode"), Some("headless"));
+        assert_eq!(get("x-grok-client-version"), Some(GROK_SHELL_VERSION));
+        assert_eq!(get("x-grok-model-override"), Some("grok-4.7"));
+        assert!(get("user-agent").unwrap().starts_with("grok-shell/"));
+        // No model known (catalog fetch): no override header invented.
+        let bare = headers_for("grok-build", "tok", None, &HashMap::new(), None);
+        assert!(!bare.iter().any(|(k, _)| k == "x-grok-model-override"));
+        // xAI developer route carries none of the CLI identity.
+        let xai = headers_for("xai-oauth", "tok", None, &HashMap::new(), Some("grok-4.3"));
+        assert!(!xai.iter().any(|(k, _)| k.starts_with("x-grok") || k == "x-xai-token-auth"));
+        assert_eq!(fallback_models("grok-build")[0].id, "grok-4.7");
+        assert_eq!(fallback_models("xai-oauth")[0].id, "grok-4.3");
     }
 
     #[test]

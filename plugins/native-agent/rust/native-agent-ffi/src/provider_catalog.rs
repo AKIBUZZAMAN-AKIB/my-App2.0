@@ -543,16 +543,18 @@ const PROVIDERS: &[ProviderSpec] = &[
         default_model: Some("claude-sonnet-4-6"),
     },
     ProviderSpec {
+        // Subscription route: the Grok CLI chat proxy, Responses only.
+        // The developer API (api.x.ai) is the separate xai-oauth entry.
         id: "grok-build",
         name: "Grok Build",
-        base_url: "https://api.x.ai/v1",
-        default_protocol: ProviderProtocol::OpenAiChatCompletions,
+        base_url: "https://cli-chat-proxy.grok.com/v1",
+        default_protocol: ProviderProtocol::OpenAiResponses,
         auth_scheme: AuthScheme::Bearer,
         chat_requires_auth: true,
         models_require_auth: true,
         models_path: Some("models"),
         tools_supported_by_api: Some(true),
-        default_model: Some("grok-4.3"),
+        default_model: Some("grok-4.7"),
     },
     ProviderSpec {
         id: "kimi-coding",
@@ -707,7 +709,8 @@ pub fn protocol_supported_for_provider(provider: &str, protocol: ProviderProtoco
         }
         "claude-code" => protocol == ProviderProtocol::AnthropicMessages,
         "codex" => protocol == ProviderProtocol::OpenAiResponses,
-        "github-copilot" | "ghe-copilot" | "grok-build" | "xai-oauth" => matches!(
+        "grok-build" => protocol == ProviderProtocol::OpenAiResponses,
+        "github-copilot" | "ghe-copilot" | "xai-oauth" => matches!(
             protocol,
             ProviderProtocol::OpenAiChatCompletions | ProviderProtocol::OpenAiResponses
         ),
@@ -771,6 +774,11 @@ pub fn protocol_for_model(
     // Responses route.
     if provider == "ovhcloud" && is_ovh_gpt_oss_model(model) {
         return Some(ProviderProtocol::OpenAiChatCompletions);
+    }
+    // Grok Build's CLI chat proxy serves Responses only; a stale persisted
+    // chat-completions mapping must not replay the broken route.
+    if provider == "grok-build" {
+        return Some(ProviderProtocol::OpenAiResponses);
     }
     if let Some(protocol) = runtime
         .provider_model_protocols
@@ -3088,6 +3096,22 @@ mod tests {
         // Antigravity/Codex defaults specifically (the reported bug).
         assert_eq!(default_model("antigravity"), Some("gemini-3.7-flash"));
         assert_eq!(default_model("codex"), Some("gpt-5.5"));
+        // Grok Build is the CLI chat proxy (Responses); xAI stays api.x.ai.
+        let grok = provider_spec("grok-build").unwrap();
+        assert_eq!(grok.base_url, "https://cli-chat-proxy.grok.com/v1");
+        assert_eq!(grok.default_model, Some("grok-4.7"));
+        assert_eq!(
+            protocol_for_model("grok-build", "grok-4.7", &runtime),
+            Some(ProviderProtocol::OpenAiResponses)
+        );
+        assert!(!protocol_supported_for_provider(
+            "grok-build",
+            ProviderProtocol::OpenAiChatCompletions
+        ));
+        assert_eq!(
+            provider_spec("xai-oauth").unwrap().base_url,
+            "https://api.x.ai/v1"
+        );
     }
 
     #[test]
