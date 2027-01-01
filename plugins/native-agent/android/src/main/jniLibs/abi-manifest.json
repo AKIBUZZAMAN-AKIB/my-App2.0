@@ -1,25 +1,25 @@
 {
-  "generatedAt": "2026-12-19T19:48:05Z",
+  "generatedAt": "2027-01-01T20:40:10Z",
   "crate": "native-agent-ffi (UniFFI, Kotlin bindings in android/src/main/java/uniffi/)",
-  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
-  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
   "ndk": "/usr/local/lib/android/sdk/ndk/27.0.12077973",
   "abis": {
     "arm64-v8a": {
-      "sha256": "8336b19ba3b8499ce25f77af6e6eb8d769600facb42f4c3e29bc1f725ae907a5",
-      "bytes": 17966800
+      "sha256": "453b4ebf4896b768e7c0eeb60fff7fb0fc3fc80a1c854191f0c33c9101c5b65b",
+      "bytes": 18997360
     },
     "armeabi-v7a": {
-      "sha256": "00d77fba41a7e14636021efcfbc8360a9961c6ef8bddb8894cb86c75084ebcd3",
-      "bytes": 14723092
+      "sha256": "26c4c70ab30d2d31d4a5ff972581bc2ab57253e314e49656de3fcab21afd848f",
+      "bytes": 14884436
     },
     "x86_64": {
-      "sha256": "957e3523243ac2c49e5f9a5fb268c04b37514eba1717dd17e7850ecf02a741ce",
-      "bytes": 19871472
+      "sha256": "a4810452221efd4e011348a571fc547a1fda677d117864a5c8c7dbe46e3c37ad",
+      "bytes": 20642432
     },
     "x86": {
-      "sha256": "3c7ead2c02fa34ae3cbe59d143f3b8a63d5f889672efe59d6eef422b1d6b228d",
-      "bytes": 21411248
+      "sha256": "bd223bb15e4dcdcc460baed0cba2b3601021e37b9e789d21b2c7d37a71136882",
+      "bytes": 21965112
     }
   }
 }
