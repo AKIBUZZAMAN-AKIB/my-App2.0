@@ -11456,7 +11456,7 @@ class Composer {
     voice.status(settings.get('voiceLang') || 'bn-BD').then((st) => {
       if (st?.offerPack) {
         const mb = Math.round(st.offerPack.sizeBytes / 1048576);
-        toast(`Offline ${st.offerPack.label} voice pack (${mb} MB) is available in Settings > Voice. Until then, voice uses your phone's recognizer.`, { duration: 8000 });
+        toast(`${st.offerPack.label} voice pack (${mb} MB) is available in Settings > Voice for offline voice. Until then, voice uses your phone's recognizer.`, { duration: 8000 });
       }
     }).catch(() => {});
   }
@@ -12789,7 +12789,7 @@ class App {
         const mb = (pack.sizeBytes / 1048576).toFixed(1);
         const progress = h('p', { class: 'field-hint', 'data-voice-progress': pack.id }, pack.installed ? `Installed · ${mb} MB on this phone` : `${mb} MB download · offline language pack`);
         const action = pack.installed
-          ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { if (await run(() => voice.removePack(pack.id), `${pack.label} pack removed.`)) refresh(); } }, icon('trash'), 'Delete')
+          ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { const res = await run(() => voice.removePack(pack.id)); if (res?.removed) { toast(`${pack.label} pack removed.`, { type: 'success' }); refresh(); } else if (res) toast('Could not remove the pack.', { type: 'error' }); } }, icon('trash'), 'Delete')
           : h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async (e) => {
               const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Downloading…';
               let off = null;

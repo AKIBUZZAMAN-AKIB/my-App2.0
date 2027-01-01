@@ -88,6 +88,8 @@ final class VoicePackManager {
         for (PackFile f : pack.files) {
             File file = new File(packDir(pack.id), f.name);
             if (!file.isFile() || file.length() != f.size) return false;
+            try { if (!sha256(file).equals(f.sha256)) return false; }
+            catch (Exception e) { return false; }
         }
         return true;
     }
@@ -119,7 +121,14 @@ final class VoicePackManager {
     }
 
     /** Blocking; call on a background thread. Resumable, verified, atomic. */
+    private static final java.util.Set<String> DOWNLOADING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     void download(String packId, Progress progress) throws Exception {
+        if (!DOWNLOADING.add(packId)) throw new IOException("This pack is already downloading");
+        try { downloadLocked(packId, progress); } finally { DOWNLOADING.remove(packId); }
+    }
+
+    private void downloadLocked(String packId, Progress progress) throws Exception {
         Pack pack = find(packId);
         if (pack == null) throw new IOException("Unknown voice pack: " + packId);
         File dir = packDir(pack.id);
@@ -132,9 +141,12 @@ final class VoicePackManager {
                 continue;
             }
             File part = new File(dir, f.name + ".part");
+            if (!(part.isFile() && part.length() == f.size)) {
+            final long base = doneBefore;
             downloadFile(BASE + f.name, part, f.size, (done) -> {
-                if (progress != null) progress.onProgress(pack.id, doneBefore + done, pack.total());
+                if (progress != null) progress.onProgress(pack.id, base + done, pack.total());
             });
+            }
             if (part.length() != f.size) {
                 throw new IOException("Download incomplete for " + f.name + " (" + part.length() + "/" + f.size + ")");
             }

@@ -340,6 +340,32 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         }
     }
 
+    // MARK: - Voice language packs (TinyASR)
+    private var voicePacks: VoicePackManager { VoicePackManager() }
+
+    @objc func voicePacksList(_ call: CAPPluginCall) {
+        call.resolve(voicePacks.list())
+    }
+
+    @objc func voicePackDownload(_ call: CAPPluginCall) {
+        let packId = call.getString("packId") ?? ""
+        voicePacks.download(packId: packId, progress: { [weak self] done, total in
+            self?.notifyListeners("voicePackProgress", data: [
+                "packId": packId, "doneBytes": done, "totalBytes": total,
+                "progress": total > 0 ? Double(done) / Double(total) : 0,
+            ])
+        }, completion: { result in
+            switch result {
+            case .success: call.resolve(["packId": packId, "installed": true])
+            case .failure(let error): call.reject(error.localizedDescription)
+            }
+        })
+    }
+
+    @objc func voicePackRemove(_ call: CAPPluginCall) {
+        let packId = call.getString("packId") ?? ""
+        call.resolve(["packId": packId, "removed": voicePacks.remove(packId: packId)])
+    }
     deinit {
         for (_, handle) in streams { handle.session.invalidateAndCancel() }
         locationManager?.stopUpdatingLocation()
@@ -416,31 +442,5 @@ enum NativeKitCrashLog {
         } else {
             try? Data(entry.utf8).write(to: url)
         }
-    }
-    // MARK: - Voice language packs (TinyASR)
-    private var voicePacks: VoicePackManager { VoicePackManager() }
-
-    @objc func voicePacksList(_ call: CAPPluginCall) {
-        call.resolve(voicePacks.list())
-    }
-
-    @objc func voicePackDownload(_ call: CAPPluginCall) {
-        let packId = call.getString("packId") ?? ""
-        voicePacks.download(packId: packId, progress: { [weak self] done, total in
-            self?.notifyListeners("voicePackProgress", data: [
-                "packId": packId, "doneBytes": done, "totalBytes": total,
-                "progress": total > 0 ? Double(done) / Double(total) : 0,
-            ])
-        }, completion: { result in
-            switch result {
-            case .success: call.resolve(["packId": packId, "installed": true])
-            case .failure(let error): call.reject(error.localizedDescription)
-            }
-        })
-    }
-
-    @objc func voicePackRemove(_ call: CAPPluginCall) {
-        let packId = call.getString("packId") ?? ""
-        call.resolve(["packId": packId, "removed": voicePacks.remove(packId: packId)])
     }
 }

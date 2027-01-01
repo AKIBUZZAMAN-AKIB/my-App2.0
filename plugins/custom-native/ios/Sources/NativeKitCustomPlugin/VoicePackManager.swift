@@ -56,6 +56,9 @@ final class VoicePackManager {
         ]
     }
 
+    private static var downloading = Set<String>()
+    private static let lock = NSLock()
+
     func download(packId: String, progress: @escaping (Int64, Int64) -> Void,
                   completion: @escaping (Result<Void, Error>) -> Void) {
         guard let pack = find(packId) else {
@@ -63,16 +66,39 @@ final class VoicePackManager {
                 userInfo: [NSLocalizedDescriptionKey: "Unknown voice pack: \(packId)"])))
             return
         }
+        Self.lock.lock()
+        if Self.downloading.contains(packId) {
+            Self.lock.unlock()
+            completion(.failure(NSError(domain: "VoicePack", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "This pack is already downloading"])))
+            return
+        }
+        Self.downloading.insert(packId)
+        Self.lock.unlock()
         DispatchQueue.global(qos: .utility).async {
+            defer {
+                Self.lock.lock(); Self.downloading.remove(packId); Self.lock.unlock()
+            }
             do {
                 try FileManager.default.createDirectory(at: self.packDir(pack.id), withIntermediateDirectories: true)
+                var rootURL = self.root
+                var values = URLResourceValues(); values.isExcludedFromBackup = true
+                try? rootURL.setResourceValues(values)
                 var doneBefore: Int64 = 0
                 for file in pack.files {
                     let target = self.packDir(pack.id).appendingPathComponent(file.name)
                     if self.isInstalledFile(target, file) { doneBefore += file.size; continue }
                     let part = self.packDir(pack.id).appendingPathComponent(file.name + ".part")
-                    try self.downloadFile(url: Self.base + file.name, to: part, expected: file.size) { done in
-                        progress(doneBefore + done, pack.total)
+                    let partSize = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    if partSize != file.size {
+                        try self.downloadFile(url: Self.base + file.name, to: part, expected: file.size) { done in
+                            progress(doneBefore + done, pack.total)
+                        }
+                    }
+                    let finalSize = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    if finalSize != file.size {
+                        throw NSError(domain: "VoicePack", code: 5, userInfo: [
+                            NSLocalizedDescriptionKey: "Download incomplete for \(file.name); tap Download to resume"])
                     }
                     guard self.isInstalledFile(part, file) else {
                         try? FileManager.default.removeItem(at: part)
@@ -108,35 +134,70 @@ final class VoicePackManager {
         }
         var request = URLRequest(url: remote)
         if have > 0 { request.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
-        let semaphore = DispatchSemaphore(value: 0)
-        var failure: Error?
-        let task = URLSession.shared.dataTask(with: request) { data, response, error in
-            defer { semaphore.signal() }
-            if let error { failure = error; return }
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let data else {
-                failure = NSError(domain: "VoicePack", code: 3, userInfo: [
-                    NSLocalizedDescriptionKey: "Download failed"])
-                return
-            }
-            let append = have > 0 && http.statusCode == 206
-            do {
-                if append, let handle = try? FileHandle(forWritingTo: part) {
-                    handle.seekToEndOfFile(); handle.write(data); try handle.close()
-                } else {
-                    try data.write(to: part, options: .atomic)
-                }
-                progress(Int64(data.count) + (append ? have : 0))
-            } catch { failure = error }
-        }
+        let delegate = PackDownloadDelegate(part: part, have: have, expected: expected, progress: progress)
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        let task = session.dataTask(with: request)
         task.resume()
-        semaphore.wait()
-        if let failure { throw failure }
+        delegate.semaphore.wait()
+        session.finishTasksAndInvalidate()
+        if let failure = delegate.failure { throw failure }
     }
 
     func remove(packId: String) -> Bool {
         guard find(packId) != nil else { return false }
         try? FileManager.default.removeItem(at: packDir(packId))
         return !FileManager.default.fileExists(atPath: packDir(packId).path)
+    }
+}
+
+/// Streams a pack file to disk chunk by chunk (resumable .part), reporting
+/// real progress and refusing bytes beyond the pinned size.
+private final class PackDownloadDelegate: NSObject, URLSessionDataDelegate {
+    let part: URL; let have: Int64; let expected: Int64
+    let progress: (Int64) -> Void
+    let semaphore = DispatchSemaphore(value: 0)
+    var failure: Error?
+    private var handle: FileHandle?
+    private var done: Int64
+    private var append = false
+
+    init(part: URL, have: Int64, expected: Int64, progress: @escaping (Int64) -> Void) {
+        self.part = part; self.have = have; self.expected = expected
+        self.progress = progress; self.done = have
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            failure = NSError(domain: "VoicePack", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Download failed"])
+            completionHandler(.cancel); return
+        }
+        append = have > 0 && http.statusCode == 206
+        if !append { done = 0; try? FileManager.default.removeItem(at: part) }
+        if !FileManager.default.fileExists(atPath: part.path) {
+            FileManager.default.createFile(atPath: part.path, contents: nil)
+        }
+        handle = try? FileHandle(forWritingTo: part)
+        if append { handle?.seekToEndOfFile() }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        done += Int64(data.count)
+        if done > expected {
+            failure = NSError(domain: "VoicePack", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Download larger than expected; aborting"])
+            dataTask.cancel(); return
+        }
+        handle?.write(data)
+        progress(done)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        try? handle?.close()
+        if failure == nil, let error { failure = error }
+        semaphore.signal()
     }
 }
