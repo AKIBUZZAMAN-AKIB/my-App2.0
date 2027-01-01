@@ -1058,6 +1058,54 @@ public class NativeKitCustomPlugin extends Plugin {
         if (activity != null) activity.runOnUiThread(stop); else stop.run();
     }
 
+    // ---- Voice language packs (TinyASR) ---------------------------------
+    // One Voice Service: chat mic and mini-apps share these packs. Until the
+    // TinyASR engine library ships in the APK, engineAvailable stays false
+    // and recognition honestly falls back to the system recognizer above.
+
+    private VoicePackManager voicePacks() { return new VoicePackManager(getContext(), http); }
+
+    @PluginMethod
+    public void voicePacksList(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(voicePacks().listJson()));
+        } catch (Exception e) {
+            call.reject("Could not list voice packs: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void voicePackDownload(PluginCall call) {
+        String packId = call.getString("packId", "");
+        new Thread(() -> {
+            try {
+                voicePacks().download(packId, (id, done, total) -> {
+                    JSObject e = new JSObject();
+                    e.put("packId", id);
+                    e.put("doneBytes", done);
+                    e.put("totalBytes", total);
+                    e.put("progress", total > 0 ? (double) done / (double) total : 0);
+                    notifyListeners("voicePackProgress", e);
+                });
+                JSObject out = new JSObject();
+                out.put("packId", packId);
+                out.put("installed", true);
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Voice pack download failed");
+            }
+        }, "voice-pack-download").start();
+    }
+
+    @PluginMethod
+    public void voicePackRemove(PluginCall call) {
+        String packId = call.getString("packId", "");
+        JSObject out = new JSObject();
+        out.put("packId", packId);
+        out.put("removed", voicePacks().remove(packId));
+        call.resolve(out);
+    }
+
     @PluginMethod
     public void scanQrCode(PluginCall call) {
         Activity activity = getActivity();

@@ -102,6 +102,12 @@ export interface NativeKitCustomPlugin extends Plugin {
   /** Continuous composer dictation on the platform recogniser (Android). Asks for RECORD_AUDIO first. */
   startDictation(options?: { language?: string }): Promise<void>;
   stopDictation(): Promise<void>;
+  /** TinyASR language packs: list with installed state + engine availability. */
+  voicePacksList(): Promise<{ packs: Array<{ id: string; label: string; languages: string[]; sizeBytes: number; installed: boolean }>; engineAvailable: boolean; revision: string }>;
+  /** Resumable, checksum-verified pack download; progress via voicePackProgress events. */
+  voicePackDownload(options: { packId: string }): Promise<{ packId: string; installed: boolean }>;
+  voicePackRemove(options: { packId: string }): Promise<{ packId: string; removed: boolean }>;
+  addListener(eventName: 'voicePackProgress', listenerFunc: (event: { packId: string; doneBytes: number; totalBytes: number; progress: number }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'dictationPartial' | 'dictationResult', listenerFunc: (event: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'dictationEnd', listenerFunc: (event: { reason?: string; error?: string; code?: number }) => void): Promise<PluginListenerHandle>;
   scanQrCode(): Promise<{ text: string; format?: string }>;

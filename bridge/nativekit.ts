@@ -28,6 +28,7 @@ import {
   DEVICE_SERVER_NAME,
 } from './device-tools';
 import { isStaleHostPwaWorker } from './web-api/web-runtime';
+import { VOICE_ATTRIBUTION, VOICE_PACK_CATALOG, packTotalBytes, routeVoice } from './voice-packs';
 
 interface NativeKitBuildConfig {
   app: { name: string; id: string; versionName: string; versionCode: number; buildNumber: string };
@@ -1121,6 +1122,50 @@ const NativeKit: any = {
     stop: (): Promise<void> => NativeKitCustom.stopDictation(),
     on: (eventName: 'dictationPartial' | 'dictationResult' | 'dictationEnd', callback: (event: any) => void): Promise<Remove> =>
       (NativeKitCustom as any).addListener(eventName, callback),
+  },
+  // One modular Voice Service for the chat mic and mini-apps: downloadable
+  // TinyASR language packs (never bundled), verified before install, with
+  // honest fallback to the phone's system recognizer. `offline` is only
+  // true when a pack is installed AND the on-device engine is present.
+  voice: {
+    attribution: VOICE_ATTRIBUTION,
+    catalog: (): Array<{ id: string; label: string; languages: string[]; sizeBytes: number }> =>
+      VOICE_PACK_CATALOG.map((p) => ({ id: p.id, label: p.label, languages: p.languages, sizeBytes: packTotalBytes(p) })),
+    status: async (language?: string): Promise<any> => {
+      let installedPackIds: string[] = [];
+      let engineAvailable = false;
+      if (isNative) {
+        try {
+          const list: any = await (NativeKitCustom as any).voicePacksList();
+          installedPackIds = (list?.packs ?? []).filter((p: any) => p.installed).map((p: any) => p.id);
+          engineAvailable = !!list?.engineAvailable;
+        } catch { /* older native build: no packs, system fallback */ }
+      }
+      const route = routeVoice({
+        language: language || 'bn-BD',
+        installedPackIds,
+        tinyAsrEngineAvailable: engineAvailable,
+        systemRecognizerAvailable: isNative && platform === 'android',
+        webSpeechAvailable: typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition),
+      });
+      return {
+        engine: route.engine,
+        offline: route.offline,
+        installedPackIds,
+        engineAvailable,
+        offerPack: route.offerPack
+          ? { id: route.offerPack.id, label: route.offerPack.label, sizeBytes: packTotalBytes(route.offerPack) }
+          : null,
+      };
+    },
+    packs: async (): Promise<any> => {
+      if (!isNative) return { packs: [], engineAvailable: false };
+      return (NativeKitCustom as any).voicePacksList();
+    },
+    downloadPack: (packId: string): Promise<any> => (NativeKitCustom as any).voicePackDownload({ packId }),
+    removePack: (packId: string): Promise<any> => (NativeKitCustom as any).voicePackRemove({ packId }),
+    onPackProgress: (callback: (event: any) => void): Promise<Remove> =>
+      (NativeKitCustom as any).addListener('voicePackProgress', callback),
   },
   biometric: {
     verify: async (reason?: string): Promise<{ verified: boolean }> => {
