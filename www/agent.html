@@ -12787,7 +12787,7 @@ class App {
           : 'Voice typing is not available on this device yet.';
       const rows = packs.map((pack) => {
         const mb = (pack.sizeBytes / 1048576).toFixed(1);
-        const progress = h('p', { class: 'field-hint', 'data-voice-progress': pack.id }, pack.installed ? `Installed · ${mb} MB on this phone` : `${mb} MB download · works offline after install`);
+        const progress = h('p', { class: 'field-hint', 'data-voice-progress': pack.id }, pack.installed ? `Installed · ${mb} MB on this phone` : `${mb} MB download · offline language pack`);
         const action = pack.installed
           ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { if (await run(() => voice.removePack(pack.id), `${pack.label} pack removed.`)) refresh(); } }, icon('trash'), 'Delete')
           : h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async (e) => {
