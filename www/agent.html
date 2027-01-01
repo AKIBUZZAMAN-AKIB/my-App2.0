@@ -8986,7 +8986,7 @@ class ChatRuntime extends Emitter {
    Settings: UI preferences in local storage, plus a cache of what the native
    engine reports (key status per provider, model lists).
    ========================================================================== */
-const DEFAULT_SETTINGS = { theme: 'system', provider: 'auto', model: '', submitMode: 'enter', sidebarOpen: true, voiceLang: 'bn-BD', followups: false, providerOrder: [] };
+const DEFAULT_SETTINGS = { theme: 'system', provider: 'auto', model: '', submitMode: 'enter', sidebarOpen: true, voiceLang: 'bn-BD', voicePackOfferSeen: false, followups: false, providerOrder: [] };
 function sanitizeSettings(raw) {
   const s = { ...DEFAULT_SETTINGS };
   if (!raw || typeof raw !== 'object') return s;
@@ -8996,6 +8996,7 @@ function sanitizeSettings(raw) {
   if (['enter', 'ctrlEnter'].includes(raw.submitMode)) s.submitMode = raw.submitMode;
   if (typeof raw.sidebarOpen === 'boolean') s.sidebarOpen = raw.sidebarOpen;
   if (typeof raw.voiceLang === 'string' && raw.voiceLang) s.voiceLang = raw.voiceLang.slice(0, 20);
+  if (typeof raw.voicePackOfferSeen === 'boolean') s.voicePackOfferSeen = raw.voicePackOfferSeen;
   s.followups = false;
   if (Array.isArray(raw.providerOrder)) s.providerOrder = raw.providerOrder.filter((id) => KEY_PROVIDERS.some((p) => p.id === id));
   return s;
@@ -11443,8 +11444,26 @@ class Composer {
     }
   }
 
+  // First mic tap without an offline pack: offer the download once.
+  // Declining (or ignoring) keeps the phone's system voice; the offer
+  // lives on in Settings > Voice and is never repeated as a nag.
+  offerVoicePackOnce() {
+    const settings = this.app.settings;
+    if (settings.get('voicePackOfferSeen')) return;
+    const voice = nativeKit()?.voice;
+    if (!voice?.status) return;
+    settings.set({ voicePackOfferSeen: true });
+    voice.status(settings.get('voiceLang') || 'bn-BD').then((st) => {
+      if (st?.offerPack) {
+        const mb = Math.round(st.offerPack.sizeBytes / 1048576);
+        toast(`Offline ${st.offerPack.label} voice pack (${mb} MB) is available in Settings > Voice. Until then, voice uses your phone's recognizer.`, { duration: 8000 });
+      }
+    }).catch(() => {});
+  }
+
   startDictation() {
     if (this.dictation) return;
+    this.offerVoicePackOnce();
     const native = nativeDictation();
     if (native) { this.startNativeDictation(native); return; }
     if (!SpeechRecognitionImpl) return;
@@ -12198,7 +12217,7 @@ class App {
     const settings = this.settings;
     const chat = this.chat;
     if (initial === 'model') initial = 'providers';
-    const tabs = [['providers', 'Providers'], ['agent', 'Agent'], ['mcp', 'MCP'], ['automations', 'Automations'], ['memory', 'Memory'], ['general', 'General']];
+    const tabs = [['providers', 'Providers'], ['agent', 'Agent'], ['mcp', 'MCP'], ['automations', 'Automations'], ['memory', 'Memory'], ['voice', 'Voice'], ['general', 'General']];
     if (!tabs.some(([id]) => id === initial)) initial = 'providers';
     const panel = h('div', { role: 'tabpanel', id: 'settings-panel', tabindex: '-1' });
     let current = initial;
@@ -12750,12 +12769,57 @@ class App {
             h('dt', null, 'Stop the reply'), h('dd', null, keys('Esc')))));
     };
 
+    // Voice languages: downloadable TinyASR packs (offline, on-device).
+    // A pack alone is not offline recognition until the engine library is
+    // present; the status line says exactly which engine will serve voice.
+    const voiceSection = () => asyncSection(async (refresh) => {
+      const voice = nativeKit()?.voice;
+      const lang = settings.get('voiceLang') || 'bn-BD';
+      if (!voice?.packs) {
+        return [note('Voice language packs are available inside the app. In a browser, voice typing uses the browser recognizer.', 'info')];
+      }
+      const [list, status] = await Promise.all([voice.packs(), voice.status(lang)]);
+      const packs = list?.packs ?? [];
+      const engineLine = status?.offline
+        ? 'Voice now runs fully on this phone (offline pack). Audio does not leave the device.'
+        : status?.engine === 'system'
+          ? "Voice currently uses your phone's recognizer, which may send audio to its provider. Download a pack below for offline voice once the on-device engine is included."
+          : 'Voice typing is not available on this device yet.';
+      const rows = packs.map((pack) => {
+        const mb = (pack.sizeBytes / 1048576).toFixed(1);
+        const progress = h('p', { class: 'field-hint', 'data-voice-progress': pack.id }, pack.installed ? `Installed · ${mb} MB on this phone` : `${mb} MB download · works offline after install`);
+        const action = pack.installed
+          ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { if (await run(() => voice.removePack(pack.id), `${pack.label} pack removed.`)) refresh(); } }, icon('trash'), 'Delete')
+          : h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async (e) => {
+              const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Downloading…';
+              let off = null;
+              try {
+                off = await voice.onPackProgress((ev) => {
+                  if (ev.packId !== pack.id) return;
+                  progress.textContent = `Downloading… ${Math.round((ev.progress || 0) * 100)}% of ${mb} MB`;
+                });
+              } catch { /* progress is best-effort */ }
+              const ok = await run(() => voice.downloadPack(pack.id), `${pack.label} pack installed and verified.`);
+              try { await off?.remove?.(); } catch { /* ignore */ }
+              if (ok) refresh(); else { btn.disabled = false; btn.textContent = 'Download'; progress.textContent = 'Download did not finish. Tap Download to resume.'; }
+            } }, icon('download'), 'Download');
+        return h('div', { class: 'field-label-row', 'data-voice-pack': pack.id },
+          h('div', null, h('p', { class: 'field-label' }, pack.label), progress), action);
+      });
+      return [
+        h('p', { class: 'field-hint' }, engineLine),
+        ...rows,
+        h('p', { class: 'field-hint' }, voice.attribution || ''),
+      ];
+    });
+
     const sections = {
       providers: () => (detail ? providerDetail(detail) : providerList()),
       agent: () => (chat.ready ? agentSection() : appOnly()),
       mcp: () => (chat.ready ? mcpSection() : appOnly()),
       automations: () => (chat.ready ? automationsSection() : appOnly()),
       memory: () => (chat.ready ? memorySection() : appOnly()),
+      voice: voiceSection,
       general: generalSection,
     };
 

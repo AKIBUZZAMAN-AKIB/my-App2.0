@@ -6,7 +6,11 @@
  * other engine a real implementation wins. Host side: one `speechRecognition.session`
  * subscription per start() runs Android SpeechRecognizer in the host process (RECORD_AUDIO
  * is asked through MiniAppRuntimePermissionActivity after the trusted prompt). Native
- * events carry the spec names (start, audiostart, soundstart, speechstart, result,
+ * Voice Service routing: mini-apps share the same downloadable TinyASR
+ * language packs as the chat mic (bridge/voice-packs.ts). Until the
+ * on-device engine library ships, recognition honestly falls back to the
+ * system recognizer; the capability prompt below is unchanged either way.
+ * Events carry the spec names (start, audiostart, soundstart, speechstart, result,
  * speechend, soundend, audioend, nomatch, error, end) and the spec error codes.
  */
 import { boundedInt, boundedText, dropHandle, getHandle, putHandle, requireSession, webApiError, webPlatformPlugin, type WebApiFeature } from './types';
