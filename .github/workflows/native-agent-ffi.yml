@@ -276,7 +276,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash tools/agent-ffi/verify-abis.sh --strict --jni "$JNI_LIBS"
+          # Manifest hashes must match the slices on disk, and every ABI
+          # this run built must carry source provenance (sourceTree /
+          # commit / lockfile hash); merged older slices only warn.
+          bash tools/agent-ffi/verify-abis.sh --strict --jni "$JNI_LIBS" \
+            --require-provenance $ABIS
           for abi in $ABIS; do
             so="$JNI_LIBS/$abi/libnative_agent_ffi.so"
             [ -f "$so" ] || { echo "::error::$abi slice missing"; exit 1; }

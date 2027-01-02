@@ -22,7 +22,9 @@ Exit codes: 0 = ok, 1 = incomplete coverage (with --strict), 2 = usage/IO error.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import os
 import sys
 import zipfile
@@ -94,6 +96,104 @@ def default_jni_roots(repo_root: str) -> list[str]:
     return roots
 
 
+PROVENANCE_FIELDS = ("sourceTree", "commit", "lockfileSha256")
+_HEX = {40, 64}
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_manifests(
+    roots: list[str],
+    required: list[str],
+    require_provenance_for: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Assert every abi-manifest.json tells the truth about the .so files
+    beside it: listed slices exist with the recorded sha256/bytes, shipped
+    required libraries are listed, and provenance (sourceTree / commit /
+    lockfileSha256) is well-formed where present. Legacy manifests without
+    provenance warn; ABIs named in `require_provenance_for` (the ones a
+    build just produced) must carry it. Returns (errors, warnings)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    require_for = set(require_provenance_for or [])
+    for root in roots:
+        manifest_path = os.path.join(root, "abi-manifest.json")
+        if not os.path.isfile(manifest_path):
+            if require_for:
+                errors.append(f"{manifest_path}: missing (provenance required for {sorted(require_for)})")
+            continue
+        try:
+            with open(manifest_path) as fh:
+                manifest = json.load(fh)
+        except (OSError, ValueError) as exc:
+            errors.append(f"{manifest_path}: unreadable ({exc})")
+            continue
+        entries = manifest.get("abis") if isinstance(manifest, dict) else None
+        if not isinstance(entries, dict) or not entries:
+            errors.append(f"{manifest_path}: no abis entries")
+            continue
+        for abi, entry in sorted(entries.items()):
+            if not isinstance(entry, dict):
+                errors.append(f"{manifest_path}: {abi} entry is not an object")
+                continue
+            for lib in required:
+                so = os.path.join(root, abi, lib)
+                if not os.path.isfile(so):
+                    errors.append(f"{abi}: manifest lists it but {so} is missing")
+                    continue
+                digest = _sha256_file(so)
+                if entry.get("sha256") != digest:
+                    errors.append(
+                        f"{abi}: manifest sha256 {entry.get('sha256')} != {lib} on disk {digest}"
+                    )
+                if entry.get("bytes") != os.path.getsize(so):
+                    errors.append(
+                        f"{abi}: manifest bytes {entry.get('bytes')} != {lib} on disk {os.path.getsize(so)}"
+                    )
+            present = [f for f in PROVENANCE_FIELDS if entry.get(f)]
+            if abi in require_for and len(present) != len(PROVENANCE_FIELDS):
+                errors.append(
+                    f"{abi}: provenance incomplete (has {present or 'none'}, "
+                    f"needs {list(PROVENANCE_FIELDS)})"
+                )
+            elif not present:
+                warnings.append(f"{abi}: manifest has no provenance (pre-provenance build)")
+            elif len(present) != len(PROVENANCE_FIELDS):
+                errors.append(f"{abi}: provenance partial (has {present})")
+            for field in present:
+                value = str(entry[field])
+                want = {64} if field == "lockfileSha256" else _HEX
+                if len(value) not in want or not re.fullmatch(r"[0-9a-f]+", value):
+                    errors.append(f"{abi}: {field} is not a hex digest: {value!r}")
+        # A shipped required library the manifest does not list is exactly
+        # how a stale slice hides.
+        if os.path.isdir(root):
+            for abi in sorted(os.listdir(root)):
+                abi_dir = os.path.join(root, abi)
+                if not os.path.isdir(abi_dir) or abi.startswith("."):
+                    continue
+                for lib in required:
+                    if os.path.isfile(os.path.join(abi_dir, lib)) and abi not in entries:
+                        errors.append(f"{abi}: {lib} ships but is not in the manifest")
+        # Top-level provenance, when set, must agree with every slice.
+        for field in PROVENANCE_FIELDS:
+            top = manifest.get(field)
+            if top:
+                disagree = [a for a, e in entries.items()
+                            if isinstance(e, dict) and e.get(field) and e[field] != top]
+                if disagree:
+                    errors.append(
+                        f"manifest {field}={top} disagrees with slices {disagree}"
+                    )
+    return errors, warnings
+
+
 def sort_abis(abis) -> list[str]:
     order = {a: i for i, a in enumerate(KNOWN_ABIS)}
     return sorted(abis, key=lambda a: (order.get(a, 99), a))
@@ -111,12 +211,18 @@ def main() -> int:
     ap.add_argument("--expect-abis", nargs="*", metavar="ABI",
                     help="ABIs to report even when no directory/slice exists for them "
                          "(default in --jni mode: the four ABIs Android apps ship)")
+    ap.add_argument("--check-manifest", action="store_true",
+                    help="in --jni mode, assert abi-manifest.json hashes/bytes match the .so files")
+    ap.add_argument("--require-provenance", nargs="*", metavar="ABI", default=None,
+                    help="ABIs whose manifest entry must carry sourceTree/commit/lockfileSha256 "
+                         "(implies --check-manifest)")
     ap.add_argument("--strict", action="store_true",
                     help="exit non-zero when an ABI in the artefact lacks a required library")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
     required = args.require_lib or DEFAULT_REQUIRED
+    jni_roots: list[str] = []
     expect: list[str] = list(args.expect_abis or [])
     target = ""
 
@@ -134,6 +240,7 @@ def main() -> int:
         target = args.aab
     else:
         roots = args.jni if args.jni else default_jni_roots(repo_root)
+        jni_roots = roots
         if not roots:
             print("error: no jniLibs directories found (run from the repo, or pass --jni DIR)",
                   file=sys.stderr)
@@ -153,6 +260,13 @@ def main() -> int:
         print(f"error: no native libraries found in {target}", file=sys.stderr)
         return 2
 
+    manifest_errors: list[str] = []
+    manifest_warnings: list[str] = []
+    if jni_roots and (args.check_manifest or args.require_provenance is not None):
+        manifest_errors, manifest_warnings = check_manifests(
+            jni_roots, required, args.require_provenance or []
+        )
+
     full, partial = [], []
     for abi in abis:
         libs = data[abi]
@@ -166,8 +280,10 @@ def main() -> int:
             "abis": {abi: sorted(data[abi].keys()) for abi in abis},
             "supported": full,
             "incomplete": partial,
+            "manifestErrors": manifest_errors,
+            "manifestWarnings": manifest_warnings,
         }, indent=2))
-        return 1 if (args.strict and partial) else 0
+        return 1 if manifest_errors or (args.strict and partial) else 0
 
     print(f"Native ABI coverage — {target}")
     print(f"required library    : {', '.join(required)}")
@@ -208,6 +324,15 @@ def main() -> int:
     else:
         print("  Every ABI in this artefact carries all required native libraries. ✅")
 
+    for warning in manifest_warnings:
+        print(f"  manifest warning: {warning}")
+    for error in manifest_errors:
+        print(f"  manifest ERROR: {error}", file=sys.stderr)
+    if manifest_errors:
+        print("abi-manifest.json does not match the shipped slices. Rebuild or fix the manifest.")
+        return 1
+    if args.check_manifest or args.require_provenance is not None:
+        print("  abi-manifest.json hashes match the shipped slices. ✅")
     return 1 if (args.strict and partial) else 0
 
 

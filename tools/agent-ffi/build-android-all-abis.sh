@@ -345,37 +345,13 @@ if [[ "$CHECK_BINDINGS" == "1" || "$WRITE_BINDINGS" == "1" ]]; then
 fi
 
 # ── manifest for the shipped slices ─────────────────────────────────────────
-python3 - "$JNI_DIR" "${built[@]}" <<'PY'
-import hashlib, json, os, subprocess, sys, datetime
-jni = sys.argv[1]
-abis = sys.argv[2:]
-def sh(*a):
-    try: return subprocess.check_output(a, text=True).strip()
-    except Exception: return None
-manifest = {
-    "generatedAt": datetime.datetime.now(datetime.timezone.utc)
-        .replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-    "crate": "native-agent-ffi (UniFFI, Kotlin bindings in android/src/main/java/uniffi/)",
-    "cargo": sh("cargo", "--version"),
-    "rustc": sh("rustc", "--version"),
-    "ndk": os.environ.get("ANDROID_NDK_HOME"),
-    "abis": {},
-}
-for abi in abis:
-    so = os.path.join(jni, abi, "libnative_agent_ffi.so")
-    if not os.path.isfile(so):
-        continue
-    h = hashlib.sha256()
-    with open(so, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    manifest["abis"][abi] = {"sha256": h.hexdigest(), "bytes": os.path.getsize(so)}
-path = os.path.join(jni, "abi-manifest.json")
-with open(path, "w") as fh:
-    json.dump(manifest, fh, indent=2)
-    fh.write("\n")
-print(f"  ok  manifest → {path} ({len(manifest['abis'])} ABI slices)")
-PY
+# Merges into any existing manifest (a partial --abis build keeps the other
+# slices' entries) and stamps per-slice provenance: crate source tree,
+# commit and Cargo.lock hash. verify_abis.py --check-manifest asserts the
+# recorded hashes still match the .so files on disk.
+python3 "$SCRIPT_DIR/abi_manifest.py" \
+  --jni-dir "$JNI_DIR" --crate-dir "$CRATE_DIR" --repo-root "$REPO_ROOT" \
+  --so-name "$SO_NAME" --abis "${built[@]}"
 
 # ── summary ─────────────────────────────────────────────────────────────────
 echo

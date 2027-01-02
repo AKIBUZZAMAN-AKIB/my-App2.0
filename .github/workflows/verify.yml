@@ -144,6 +144,16 @@ jobs:
       - name: Audit locked dependencies
         run: node scripts/audit-check.mjs --audit-level=moderate
 
+      # The committed abi-manifest.json must tell the truth about the
+      # committed .so slices (hashes/bytes), and the manifest tooling
+      # (merge-on-partial-build, provenance) keeps its unit tests green.
+      # Provenance itself is only required of freshly built slices (see
+      # native-agent-ffi.yml); the legacy manifest warns until a rebuild.
+      - name: ABI manifest matches shipped slices
+        run: |
+          python3 -m unittest discover -s tools/agent-ffi -p 'test_*.py'
+          bash tools/agent-ffi/verify-abis.sh --strict --check-manifest
+
       - name: Typecheck
         run: npx tsc --noEmit
 
