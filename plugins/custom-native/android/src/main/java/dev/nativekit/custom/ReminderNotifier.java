@@ -52,15 +52,6 @@ final class ReminderNotifier {
         } catch (Throwable ignored) { /* diagnostics only */ }
     }
 
-    /** True only the first time for this id + scheduled time (dedupes primary/backup/late restore). */
-    static synchronized boolean claimFire(Context context, String id, long at) {
-        SharedPreferences prefs = diagPrefs(context);
-        String key = "fired:" + id;
-        if (prefs.getLong(key, Long.MIN_VALUE) == at) return false;
-        prefs.edit().putLong(key, at).commit();
-        return true;
-    }
-
     /** A reminder was handed to AlarmManager (what mode, for when). */
     static void markScheduled(Context context, String id, long at, String mode) {
         try {
@@ -127,17 +118,23 @@ final class ReminderNotifier {
         return AlarmScheduler.requestCode(id, 43);
     }
 
-    static void post(Context context, String id, JSONObject reminder) {
+    /**
+     * Posts the reminder notification natively (no WebView/JS), returning
+     * "shown" only when it was actually posted. The caller uses that to
+     * confirm delivery; anything else leaves the occurrence open for the
+     * backup alarm / missed-reminder path instead of silently losing it.
+     */
+    static String post(Context context, String id, JSONObject reminder) {
         try {
             ensureChannel(context);
             if (!notificationsAllowed(context)) {
                 // POST_NOTIFICATIONS denied (Android 13+) or notifications switched off for the app: notify() would be dropped silently.
                 record(context, id, "blocked: notifications are off for this app");
-                return;
+                return "blocked: notifications are off for this app";
             }
             if (!channelEnabled(context)) {
                 record(context, id, "blocked: the Event reminders channel is off");
-                return;
+                return "blocked: the Event reminders channel is off";
             }
             String title = reminder.optString("title", "Reminder");
             String body = reminder.optString("body", "");
@@ -170,12 +167,14 @@ final class ReminderNotifier {
                 builder.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
             }
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) { record(context, id, "failed: no NotificationManager"); return; }
+            if (manager == null) { record(context, id, "failed: no NotificationManager"); return "failed: no NotificationManager"; }
             manager.notify(notificationId(id), builder.build());
             record(context, id, "shown");
+            return "shown";
         } catch (Throwable error) {
             Log.e(TAG, "reminder notification failed", error);
             record(context, id, "failed: " + error);
+            return "failed: " + error;
         }
     }
 

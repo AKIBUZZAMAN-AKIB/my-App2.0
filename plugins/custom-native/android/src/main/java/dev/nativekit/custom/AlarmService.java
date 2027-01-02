@@ -29,6 +29,8 @@ public class AlarmService extends Service {
     private Vibrator vibrator;
     private PowerManager.WakeLock wakeLock;
     private String activeId;
+    private long activeAt;
+    private boolean audioFallbackTried;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable autoStop = this::stopRinging;
 
@@ -38,14 +40,55 @@ public class AlarmService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || ACTION_STOP.equals(intent.getAction())) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            AlarmDiag.log(this, "stop-requested", intent.getStringExtra("alarmId"), "activeId=" + activeId);
             stopRinging();
             return START_NOT_STICKY;
         }
-        activeId = intent.getStringExtra("alarmId");
+        if (intent == null) {
+            // Sticky restart after the process was killed while ringing (OEM
+            // cleaner, low memory): resume from the persisted ringing record
+            // instead of going silent. A stale record (alarm long over, or
+            // already stopped) is dropped.
+            JSONObject record = AlarmDiag.ringing(this);
+            long startedAt = record == null ? 0L : record.optLong("startedAt", 0L);
+            if (record == null || System.currentTimeMillis() - startedAt > 10 * 60_000L) {
+                AlarmDiag.clearRinging(this);
+                stopRinging();
+                return START_NOT_STICKY;
+            }
+            AlarmDiag.log(this, "service-resume", record.optString("id"), "sticky restart, resuming ringing");
+            intent = new Intent(this, AlarmService.class).setAction(ACTION_START)
+                .putExtra("alarmId", record.optString("id"))
+                .putExtra("title", record.optString("title", "Alarm"))
+                .putExtra("body", record.optString("body", ""))
+                .putExtra("fullScreen", record.optBoolean("fullScreen", false))
+                .putExtra("at", record.optLong("at", 0L))
+                .putExtra("source", "sticky-resume")
+                .putExtra("alarmJson", record.optString("alarmJson", ""));
+        }
+        String id = intent.getStringExtra("alarmId");
+        long at = intent.getLongExtra("at", 0L);
+        String source = intent.getStringExtra("source");
+        boolean backup = "backup".equals(source);
         String title = intent.getStringExtra("title");
         String body = intent.getStringExtra("body");
         boolean fullScreen = intent.getBooleanExtra("fullScreen", false);
+
+        // Backup retry while the primary is already ringing this occurrence:
+        // confirm and leave the audio alone (restarting it would stutter and
+        // leak the first MediaPlayer).
+        if (id != null && id.equals(activeId) && at == activeAt && player != null) {
+            AlarmDiag.log(this, "service-already-ringing", id, "source=" + source + " at=" + at);
+            confirmDelivered(id, at, "foreground-service");
+            return START_STICKY;
+        }
+
+        // A different alarm takes over: release the previous ring first.
+        releaseRing();
+        activeId = id;
+        activeAt = at;
+        audioFallbackTried = false;
         try {
             Notification notification = createNotification(title == null ? "Alarm" : title, body == null ? "" : body, fullScreen);
             if (Build.VERSION.SDK_INT >= 29) startForeground(AlarmScheduler.requestCode(activeId, 41), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -54,22 +97,64 @@ public class AlarmService extends Service {
             // Android 12+ can refuse startForeground() here (ForegroundServiceStartNotAllowedException,
             // or a missing foreground-service permission). The receiver's try/catch cannot see this
             // because it happens inside the service. Ring from a high-priority alarm notification
-            // instead, built from the intent extras: the receiver has already run
-            // scheduler.onFired(id), which deletes a one-shot from the store (and rewrites a
-            // repeat to its next occurrence), so re-reading the store here found nothing for
-            // one-shots and the fallback notification never posted — the alarm was silent.
+            // instead, built from the intent extras (the store entry may already have advanced).
+            AlarmDiag.log(this, "fgs-refused-in-service", activeId, "source=" + source + " at=" + at + " error=" + error);
             Log.e(AlarmScheduler.TAG, "startForeground refused for alarm " + activeId + ", posting fallback notification", error);
-            if (activeId != null) AlarmReceiver.postFallbackNotification(this, activeId, alarmFromExtras(intent, title, body, fullScreen));
-            // If another alarm is already ringing in this service, keep it ringing; only
-            // stop when this failed start is all there is.
+            boolean posted = activeId != null
+                && AlarmReceiver.postFallbackNotification(this, activeId, alarmFromExtras(intent, title, body, fullScreen));
+            if (posted) {
+                confirmDelivered(activeId, at, "fallback-notification");
+            } else {
+                AlarmDiag.markFailed(this, activeId, at, "startForeground refused (" + error.getClass().getSimpleName()
+                    + ") and fallback notification not posted");
+                if (backup) new AlarmScheduler(this).finalizeUndelivered(activeId, at);
+            }
+            activeId = null;
             if (player == null) stopSelf();
             return START_NOT_STICKY;
         }
-        beginRinging();
+
+        // Persist what is ringing before making noise, so a process kill can resume it.
+        try {
+            JSONObject record = new JSONObject();
+            record.put("id", activeId);
+            record.put("at", at);
+            record.put("title", title == null ? "Alarm" : title);
+            record.put("body", body == null ? "" : body);
+            record.put("fullScreen", fullScreen);
+            record.put("alarmJson", intent.getStringExtra("alarmJson"));
+            record.put("startedAt", System.currentTimeMillis());
+            AlarmDiag.setRinging(this, record);
+        } catch (Exception ignored) {}
+
+        boolean audio = beginRinging(intent, title, body, fullScreen);
+        if (!audio && !audioFallbackTried) {
+            // No sound could be played at all and the foreground notification
+            // channel is silent by design (MediaPlayer owns the audio): without
+            // this, the alarm would be vibration-only and read as "never fired".
+            // The insistent fallback notification rings on the alarm stream.
+            audioFallbackTried = true;
+            if (AlarmReceiver.postFallbackNotification(this, activeId, alarmFromExtras(intent, title, body, fullScreen))) {
+                AlarmDiag.log(this, "audio-failed-fallback-posted", activeId, "at=" + at);
+                confirmDelivered(activeId, at, "fallback-notification-after-audio-failure");
+                stopRinging(true);
+                return START_NOT_STICKY;
+            }
+            AlarmDiag.log(this, "audio-failed-vibrate-only", activeId, "at=" + at
+                + " fallback notification also not posted; foreground notification + vibration only");
+        }
+        confirmDelivered(activeId, at, audio ? "foreground-service" : "foreground-service-vibrate-only");
         // Like a clock app, stop ringing by itself after 10 minutes (the wake lock ends then too).
         handler.removeCallbacks(autoStop);
         handler.postDelayed(autoStop, 10 * 60_000L);
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    /** Marks the occurrence delivered and finalizes it (advance repeat / drop one-shot). */
+    private void confirmDelivered(String id, long at, String via) {
+        if (id == null) return;
+        AlarmDiag.markDelivered(this, id, at, via);
+        new AlarmScheduler(this).onFiredOccurrence(id, at);
     }
 
     private Notification createNotification(String title, String body, boolean fullScreen) {
@@ -192,36 +277,111 @@ public class AlarmService extends Service {
         return id;
     }
 
-    private void beginRinging() {
+    /**
+     * Starts wake lock, looping alarm audio and vibration. Returns true only
+     * when audio is actually playing. Every failure is recorded: the old code
+     * swallowed them all, so a missing default alarm tone (or a MediaPlayer
+     * error) produced a silent alarm on a silent notification channel.
+     */
+    private boolean beginRinging(Intent intent, String title, String body, boolean fullScreen) {
         try {
             PowerManager manager = (PowerManager) getSystemService(POWER_SERVICE);
             wakeLock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NativeKit:Alarm");
             wakeLock.acquire(10 * 60_000L);
-        } catch (Exception ignored) {}
-        try {
-            Uri sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-            if (sound == null) sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            player = new MediaPlayer();
-            player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-            player.setDataSource(this, sound);
-            player.setLooping(true);
-            player.prepare();
-            player.start();
-        } catch (Exception ignored) {}
+        } catch (Exception error) {
+            AlarmDiag.log(this, "wakelock-failed", activeId, "error=" + error);
+        }
+        boolean audio = startAudio(intent, title, body, fullScreen);
         try {
             vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             long[] pattern = {0, 700, 350, 700};
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
             else vibrator.vibrate(pattern, 0);
+        } catch (Exception error) {
+            AlarmDiag.log(this, "vibrate-failed", activeId, "error=" + error);
+        }
+        int alarmVolume = -1;
+        int alarmVolumeMax = -1;
+        try {
+            android.media.AudioManager audioManager = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audioManager != null) {
+                alarmVolume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
+                alarmVolumeMax = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM);
+            }
         } catch (Exception ignored) {}
+        AlarmDiag.log(this, "ringing", activeId, "at=" + activeAt + " audio=" + audio
+            + " alarmVolume=" + alarmVolume + "/" + alarmVolumeMax);
+        return audio;
+    }
+
+    /** Tries the alarm tone, then notification, then ringtone; verifies playback actually started. */
+    private boolean startAudio(Intent intent, String title, String body, boolean fullScreen) {
+        int[] types = {RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_NOTIFICATION, RingtoneManager.TYPE_RINGTONE};
+        String[] names = {"alarm", "notification", "ringtone"};
+        for (int i = 0; i < types.length; i++) {
+            Uri sound = null;
+            try {
+                sound = RingtoneManager.getDefaultUri(types[i]);
+            } catch (Exception ignored) {}
+            if (sound == null) {
+                AlarmDiag.log(this, "audio-no-default-tone", activeId, "type=" + names[i]);
+                continue;
+            }
+            MediaPlayer candidate = new MediaPlayer();
+            try {
+                candidate.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+                candidate.setDataSource(this, sound);
+                candidate.setLooping(true);
+                candidate.setOnErrorListener((mp, what, extra) -> {
+                    AlarmDiag.log(this, "audio-error", activeId, "what=" + what + " extra=" + extra);
+                    // Playback died mid-ring: fall back to the insistent
+                    // notification once, on the main thread.
+                    handler.post(() -> {
+                        if (audioFallbackTried || activeId == null) return;
+                        audioFallbackTried = true;
+                        if (AlarmReceiver.postFallbackNotification(this, activeId, alarmFromExtras(intent, title, body, fullScreen))) {
+                            AlarmDiag.log(this, "audio-error-fallback-posted", activeId, "at=" + activeAt);
+                            stopRinging(true);
+                        }
+                    });
+                    return true;
+                });
+                candidate.prepare();
+                candidate.start();
+                if (!candidate.isPlaying()) throw new IllegalStateException("MediaPlayer not playing after start()");
+                player = candidate;
+                AlarmDiag.log(this, "audio-started", activeId, "tone=" + names[i]);
+                return true;
+            } catch (Exception error) {
+                AlarmDiag.log(this, "audio-start-failed", activeId, "tone=" + names[i] + " error=" + error);
+                try { candidate.release(); } catch (Exception ignored) {}
+            }
+        }
+        return false;
+    }
+
+    /** Releases player/vibrator/wake lock without stopping the service. */
+    private void releaseRing() {
+        if (player != null) { try { player.stop(); } catch (Exception ignored) {} player.release(); player = null; }
+        if (vibrator != null) { try { vibrator.cancel(); } catch (Exception ignored) {} }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        wakeLock = null;
     }
 
     private void stopRinging() {
+        stopRinging(false);
+    }
+
+    private void stopRinging(boolean keepNotification) {
         handler.removeCallbacks(autoStop);
-        if (player != null) { try { player.stop(); } catch (Exception ignored) {} player.release(); player = null; }
-        if (vibrator != null) vibrator.cancel();
-        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (activeId != null) AlarmDiag.log(this, "ringing-stopped", activeId, "at=" + activeAt);
+        releaseRing();
+        activeId = null;
+        AlarmDiag.clearRinging(this);
+        // DETACH keeps the notification: the fallback insistent notification
+        // shares the foreground notification id, so REMOVE would delete the
+        // very notification that is now ringing in the service's place.
+        stopForeground(keepNotification ? STOP_FOREGROUND_DETACH : STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 

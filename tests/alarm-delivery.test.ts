@@ -40,3 +40,60 @@ describe("durable delivery diagnostics", () => {
     expect(reminder).toContain('AlarmDiag.log(context, "reminder"');
   });
 });
+
+describe("two-phase delivery: backup retries undelivered occurrences", () => {
+  it("receiver records an attempt, never a claim, and does not finalize on FGS request", () => {
+    expect(receiver).toContain("AlarmDiag.beginAttempt(context, id, storedAt");
+    expect(receiver).not.toContain("ReminderNotifier.claimFire");
+    expect(reminder).not.toContain("claimFire");
+    const fgs = receiver.slice(receiver.indexOf("startForegroundService(service)"));
+    // Finalizing here (the old onFired) deleted undelivered one-shots.
+    expect(fgs.indexOf("fgs-start-requested")).toBeLessThan(fgs.indexOf("onFiredOccurrence"));
+    expect(receiver).toContain("finalizeUndelivered(id, storedAt)");
+  });
+
+  it("only confirmed delivery finalizes, guarded on the occurrence time", () => {
+    expect(service).toContain("confirmDelivered(activeId, at,");
+    expect(scheduler).toContain("void onFiredOccurrence(String id, long at)");
+    expect(scheduler).toContain('alarm.optLong("scheduledAt", 0L) != at');
+    // Undelivered one-shot stays stored for the missed path; repeat advances.
+    expect(scheduler).toContain('"kept-for-missed"');
+    expect(scheduler).toContain("void finalizeUndelivered(String id, long at)");
+  });
+
+  it("beginAttempt blocks only delivered or looping occurrences", () => {
+    expect(diag).toContain("if (STATE_DELIVERED.equals(occ[1])) return false;");
+    expect(diag).toContain("attempts >= 3");
+  });
+
+  it("reminder delivery is native and confirmed by the post result", () => {
+    expect(reminder).toContain("static String post(Context context, String id, JSONObject reminder)");
+    expect(receiver).toContain('"shown".equals(result)');
+    expect(receiver).toContain('markDelivered(context, id, storedAt, "reminder-notification")');
+  });
+
+  it("FGS refusal and fallback failure are recorded, not swallowed", () => {
+    expect(receiver).toContain('"fgs-start-refused"');
+    expect(receiver).toContain("exactGranted=");
+    expect(receiver).toContain('"fallback-blocked"');
+    expect(service).toContain('"fgs-refused-in-service"');
+    expect(service).not.toContain("catch (Exception ignored) {}\n        try {\n            Uri sound");
+  });
+
+  it("audio tries alarm/notification/ringtone, verifies playback, records volume", () => {
+    expect(service).toContain("TYPE_ALARM, RingtoneManager.TYPE_NOTIFICATION, RingtoneManager.TYPE_RINGTONE");
+    expect(service).toContain("candidate.isPlaying()");
+    expect(service).toContain("setOnErrorListener");
+    expect(service).toContain("alarmVolume=");
+    expect(service).toContain('"audio-failed-fallback-posted"');
+    // Fallback shares the FGS notification id: detach, never remove.
+    expect(service).toContain("STOP_FOREGROUND_DETACH");
+  });
+
+  it("sticky restart resumes ringing from the persisted record", () => {
+    expect(service).toContain("START_STICKY");
+    expect(service).toContain("AlarmDiag.ringing(this)");
+    expect(service).toContain('"service-resume"');
+    expect(diag).toContain("static void setRinging(");
+  });
+});

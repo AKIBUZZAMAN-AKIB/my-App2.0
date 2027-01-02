@@ -98,19 +98,52 @@ final class AlarmScheduler {
         return existing(ACTION_FIRE, SALT_FIRE, id) != null;
     }
 
-    void onFired(String id) {
+    /**
+     * Finalizes one occurrence AFTER delivery was confirmed: a repeat advances
+     * to its next occurrence, a one-shot leaves the store. Guarded on the
+     * occurrence time so a late backup attempt (or a service confirming twice)
+     * cannot delete a rescheduled item or skip a repeat occurrence. This must
+     * never run on mere attempt: that deleted undelivered one-shots and made
+     * the missed-alarm path unreachable for exactly the failures it exists for.
+     */
+    void onFiredOccurrence(String id, long at) {
         JSONObject alarm = get(id);
         if (alarm == null) return;
+        if (alarm.optLong("scheduledAt", 0L) != at) {
+            AlarmDiag.log(context, "finalize-skipped", id, "occurrence " + at + " already advanced to "
+                + alarm.optLong("scheduledAt", 0L));
+            return;
+        }
         long interval = alarm.optLong("repeatIntervalMinutes", 0L);
         if (interval > 0) {
             try {
-                long next = Math.max(System.currentTimeMillis() + 1000L, alarm.getLong("scheduledAt") + interval * 60_000L);
+                long next = Math.max(System.currentTimeMillis() + 1000L, at + interval * 60_000L);
                 while (next <= System.currentTimeMillis()) next += interval * 60_000L;
                 alarm.put("scheduledAt", next);
                 schedule(alarm, true);
-            } catch (Exception ignored) {}
+                AlarmDiag.log(context, "repeat-advanced", id, "from=" + at + " next=" + next);
+            } catch (Exception error) {
+                AlarmDiag.log(context, "repeat-advance-failed", id, "at=" + at + " error=" + error);
+            }
         } else {
             remove(id);
+        }
+    }
+
+    /**
+     * The last attempt (backup) delivered nothing. A repeat still advances so
+     * one bad occurrence cannot kill the series; a one-shot stays stored so
+     * restoreAll can surface it as a missed alarm/reminder on boot/app start
+     * (and the delivery log shows why), instead of vanishing silently.
+     */
+    void finalizeUndelivered(String id, long at) {
+        JSONObject alarm = get(id);
+        if (alarm == null || alarm.optLong("scheduledAt", 0L) != at) return;
+        if (alarm.optLong("repeatIntervalMinutes", 0L) > 0) {
+            AlarmDiag.log(context, "occurrence-missed", id, "at=" + at + " repeat advances anyway");
+            onFiredOccurrence(id, at);
+        } else {
+            AlarmDiag.log(context, "kept-for-missed", id, "at=" + at);
         }
     }
 
@@ -142,35 +175,59 @@ final class AlarmScheduler {
                 long at = alarm.getLong("scheduledAt");
                 long repeat = alarm.optLong("repeatIntervalMinutes", 0L);
                 if (at <= now && repeat > 0) {
+                    long missedAt = at;
                     while (at <= now) at += repeat * 60_000L;
                     alarm.put("scheduledAt", at);
+                    if (!AlarmDiag.STATE_DELIVERED.equals(AlarmDiag.state(context, alarm.optString("id"), missedAt))) {
+                        AlarmDiag.log(context, "occurrence-missed", alarm.optString("id"),
+                            "at=" + missedAt + " found past-due on restore (" + source + "), next=" + at);
+                    }
                 }
                 if (at > now) {
                     schedule(alarm, true);
                 } else {
-                    // A one-shot item that came due while the phone was off (or the app was
-                    // updated / exact-alarm access was off and Doze held the inexact fallback):
-                    // surface it late instead of silently losing it. claimFire dedupes against
-                    // a late primary/backup delivery and against restoreAll running twice
-                    // (boot + app start) before the removal below lands.
+                    // A one-shot item that came due while the phone was off (app
+                    // stopped/swiped by an OEM cleaner, updated, or Doze held the
+                    // inexact fallback), or whose primary+backup attempts both
+                    // failed to deliver: surface it late instead of silently
+                    // losing it. The occurrence state dedupes against a delivery
+                    // that did happen and against restoreAll running twice
+                    // (boot + app start).
                     String id = alarm.getString("id");
-                    if (KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM))) {
-                        if (now - at <= MISSED_REMINDER_WINDOW_MS && ReminderNotifier.claimFire(context, id, at)) {
-                            Log.w(TAG, "missed reminder " + id + " (due " + (now - at) + " ms ago): showing it late");
-                            ReminderNotifier.post(context, id, alarm);
-                        }
-                    } else if (now - at <= MISSED_ALARM_WINDOW_MS) {
-                        if (ReminderNotifier.claimFire(context, id, at)) {
-                            Log.w(TAG, "missed alarm " + id + " (due " + (now - at) + " ms ago): posting missed-alarm notification");
-                            AlarmReceiver.postMissedNotification(context, id, alarm, at);
-                        }
+                    String state = AlarmDiag.state(context, id, at);
+                    long lastAttempt = AlarmDiag.lastAttemptAt(context, id, at);
+                    if (AlarmDiag.STATE_DELIVERED.equals(state)) {
+                        // Delivered but cleanup never landed (process died between
+                        // confirm and finalize): just disarm and drop it.
+                        cancel(id);
+                    } else if (AlarmDiag.STATE_ATTEMPTING.equals(state) && now - lastAttempt < 2 * 60_000L) {
+                        // Delivery is in flight right now (restore raced the
+                        // receiver/service): leave it; a later restore settles it.
+                        AlarmDiag.log(context, "restore-deferred", id, "at=" + at + " attempt in flight");
                     } else {
-                        Log.w(TAG, "missed alarm " + id + " (due " + (now - at) + " ms ago): too old, dropping without notification");
+                        boolean reminder = KIND_REMINDER.equals(alarm.optString("kind", KIND_ALARM));
+                        long window = reminder ? MISSED_REMINDER_WINDOW_MS : MISSED_ALARM_WINDOW_MS;
+                        if (now - at > window) {
+                            AlarmDiag.log(context, "missed-too-old", id, "at=" + at + " kind=" + alarm.optString("kind", KIND_ALARM));
+                            cancel(id);
+                        } else if (AlarmDiag.beginAttempt(context, id, at, "restore:" + source)) {
+                            boolean shown = reminder
+                                ? "shown".equals(ReminderNotifier.post(context, id, alarm))
+                                : AlarmReceiver.postMissedNotification(context, id, alarm, at);
+                            if (shown) {
+                                AlarmDiag.markDelivered(context, id, at, reminder ? "missed-reminder" : "missed-alarm");
+                                // cancel(), not remove(): also disarm any primary/backup
+                                // PendingIntent still queued in AlarmManager (e.g. an
+                                // inexact fallback Doze has not delivered yet) so it
+                                // cannot fire as a zombie later.
+                                cancel(id);
+                            } else {
+                                AlarmDiag.markFailed(context, id, at, "missed notification not posted on restore");
+                                // Keep it stored: a later restore retries within the
+                                // missed window (notifications may be re-enabled).
+                            }
+                        }
                     }
-                    // cancel(), not remove(): also disarm any primary/backup PendingIntent
-                    // still queued in AlarmManager (e.g. an inexact fallback Doze has not
-                    // delivered yet) so it cannot fire as a zombie later.
-                    cancel(id);
                 }
             } catch (Exception error) { Log.e(TAG, "restore failed", error); }
         }

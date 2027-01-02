@@ -8,6 +8,7 @@ import android.content.Intent;
 public class AlarmActionReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String id = intent.getStringExtra("alarmId");
+        AlarmDiag.log(context, "stop-action", id, "notification stop tapped");
         // The fallback (notification-only) alarm has no service: remove its insistent notification.
         if (id != null) {
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);

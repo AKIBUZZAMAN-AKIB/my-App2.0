@@ -169,7 +169,7 @@ describe("native reminder plumbing (source checks)", () => {
 		expect(reminderBranch).toBeGreaterThan(-1);
 		expect(reminderBranch).toBeLessThan(receiver.indexOf("startForegroundService"));
 		expect(receiver).toContain("ReminderNotifier.post(context, id, alarm)");
-		expect(receiver).toContain("scheduler.onFired(id)");
+		expect(receiver).toContain("scheduler.onFiredOccurrence(id, storedAt)");
 	});
 
 	it("ReminderNotifier has its own high-importance channel and a tap intent", () => {
@@ -188,12 +188,13 @@ describe("native reminder plumbing (source checks)", () => {
 		const s = read(`${JAVA}AlarmScheduler.java`);
 		expect(s).toContain("setAlarmClock");
 		expect(s).toContain("setExactAndAllowWhileIdle");
-		// A missed one-shot reminder is shown late, at most once (claimFire dedupes it against the
-		// receiver and the backup alarm), and app start re-arms everything through restoreAll().
+		// A missed one-shot reminder is shown late, at most once (the two-phase
+		// occurrence state dedupes it against the receiver and the backup alarm),
+		// and app start re-arms everything through restoreAll().
 		const restore = s.slice(s.indexOf("void restoreAll()"), s.indexOf("List<JSONObject> list()"));
-		expect(restore).toContain("ReminderNotifier.claimFire(context, id, at)");
+		expect(restore).toContain("AlarmDiag.beginAttempt(context, id, at");
 		expect(restore).toContain("ReminderNotifier.post(context, id, alarm)");
-		expect(restore.indexOf("claimFire")).toBeLessThan(restore.indexOf("ReminderNotifier.post"));
+		expect(restore.indexOf("beginAttempt")).toBeLessThan(restore.indexOf("ReminderNotifier.post"));
 		const boot = read(`${JAVA}BootReceiver.java`);
 		expect(boot).toContain('restoreAll("boot:" + action)');
 		expect(boot).toContain("ACTION_TIMEZONE_CHANGED");
