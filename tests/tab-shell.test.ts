@@ -112,3 +112,188 @@ describe('calendar opens without any placeholder screen', () => {
     expect(css).toMatch(/max-height:\s*calc\(100dvh - var\(--nav-height/);
   });
 });
+
+describe('hidden tabs pause motion and media (frames stay alive)', () => {
+  const childJs = read('www/shell/child.js');
+  const runtimeCss = read('www/shell/runtime.css');
+
+  class FakeEvent {
+    type: string;
+    constructor(type: string) { this.type = type; }
+  }
+  class FakeCustomEvent extends FakeEvent {
+    detail: unknown;
+    constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail; }
+  }
+  class Target {
+    listeners = new Map<string, Array<(event: never) => void>>();
+    addEventListener(type: string, fn: (event: never) => void) {
+      this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+    }
+    dispatchEvent(event: FakeEvent) {
+      (this.listeners.get(event.type) ?? []).forEach((fn) => fn(event as never));
+      return true;
+    }
+  }
+  const classList = () => {
+    const set = new Set<string>();
+    return {
+      toggle: (name: string, on?: boolean) => { if (on) set.add(name); else set.delete(name); return !!on; },
+      contains: (name: string) => set.has(name),
+      add: (name: string) => set.add(name),
+      remove: (name: string) => set.delete(name),
+    };
+  };
+  const style = () => {
+    const props = new Map<string, string>();
+    return {
+      setProperty: (k: string, v: string) => props.set(k, v),
+      getPropertyValue: (k: string) => props.get(k) ?? '',
+      background: '',
+      backgroundColor: '',
+    };
+  };
+  const media = (paused: boolean) => ({
+    paused,
+    pauseCalls: 0,
+    playCalls: 0,
+    pause() { this.pauseCalls += 1; this.paused = true; },
+    play() { this.playCalls += 1; this.paused = false; },
+  });
+
+  function makeChild(href: string, mediaEls: unknown[]) {
+    const doc = new Target() as Record<string, unknown> & Target;
+    doc.documentElement = { classList: classList(), style: style(), dataset: {} };
+    doc.body = {};
+    doc.querySelectorAll = (sel: string) => (sel.includes('video') ? mediaEls : []);
+    doc.elementFromPoint = () => null;
+    const win = new Target() as Record<string, unknown> & Target;
+    win.window = win;
+    win.document = doc;
+    win.location = { href };
+    win.Event = FakeEvent;
+    win.CustomEvent = FakeCustomEvent;
+    win.setTimeout = () => 0;
+    win.innerWidth = 390;
+    win.getComputedStyle = () => ({ backgroundColor: 'rgb(1, 2, 3)', getPropertyValue: () => '' });
+    return win;
+  }
+
+  function makeShell() {
+    const frames: Array<Record<string, unknown> & Target> = [];
+    const stage = { append: (el: never) => frames.push(el) };
+    const tabs = Array.from({ length: 5 }, () => ({ setAttribute() {}, removeAttribute() {} }));
+    const nav = {
+      dataset: {} as Record<string, string>, style: style(), innerHTML: '',
+      setAttribute() {}, addEventListener() {}, querySelectorAll: () => tabs,
+    };
+    const doc = new Target() as Record<string, unknown> & Target;
+    doc.documentElement = { classList: classList(), style: style(), dataset: {} };
+    doc.body = { append() {} };
+    doc.getElementById = (id: string) => (id === 'mnStage' ? stage : { style: style() });
+    doc.createElement = (tag: string) => {
+      if (tag === 'nav') return nav;
+      if (tag === 'canvas') return { getContext: () => null, width: 0, height: 0 };
+      const el = new Target() as Record<string, unknown> & Target;
+      el.classList = classList();
+      el.dataset = {};
+      el.setAttribute = () => {};
+      el.contentWindow = null;
+      return el;
+    };
+    const win = new Target() as Record<string, unknown> & Target;
+    win.window = win;
+    win.document = doc;
+    win.location = { href: 'http://localhost/index.html', origin: 'http://localhost', search: '', hash: '' };
+    win.localStorage = { getItem: () => null, setItem() {} };
+    win.navigator = { deviceMemory: 8 };
+    win.setTimeout = () => 0;
+    win.requestAnimationFrame = (fn: () => void) => fn();
+    vm.runInNewContext(hostJs, {
+      window: win,
+      document: doc,
+      navigator: win.navigator,
+      getComputedStyle: () => ({ backgroundColor: 'rgb(1, 2, 3)', getPropertyValue: () => '' }),
+      MutationObserver: class { observe() {} },
+      requestAnimationFrame: win.requestAnimationFrame,
+      setTimeout: () => 0,
+      URL,
+      console,
+    });
+    return { frames, shell: win.__MYAPP_SHELL__ as { open: (href: string) => void } };
+  }
+
+  function runChild(win: Record<string, unknown> & Target, shell: unknown) {
+    win.__MN_CHILD__ = true;
+    win.parent = { __MYAPP_SHELL__: shell };
+    vm.runInNewContext(childJs, {
+      window: win,
+      document: win.document,
+      Element: class {},
+      MutationObserver: class { observe() {} },
+      URL,
+      console,
+    });
+  }
+
+  const rootOf = (win: Record<string, unknown>) =>
+    (win.document as { documentElement: { classList: { contains: (n: string) => boolean } } }).documentElement;
+  const docOf = (win: Record<string, unknown>) =>
+    win.document as { hidden: boolean; visibilityState: string };
+
+  it('switching tabs flips document.hidden, dispatches tabhide/tabshow, pauses media, never evicts', () => {
+    const { frames, shell } = makeShell();
+    const homePlaying = media(false);
+    const homePaused = media(true);
+    const home = makeChild('http://localhost/home.html', [homePlaying, homePaused]);
+    frames[0].contentWindow = home;
+    frames[0].dispatchEvent(new FakeEvent('load'));
+    runChild(home, shell);
+    expect(docOf(home).hidden).toBe(false);
+    expect(rootOf(home).classList.contains('mn-tab-hidden')).toBe(false);
+
+    shell.open('./calendar.html');
+    expect(docOf(home).hidden).toBe(true);
+    expect(docOf(home).visibilityState).toBe('hidden');
+    expect(rootOf(home).classList.contains('mn-tab-hidden')).toBe(true);
+    expect(homePlaying.pauseCalls).toBe(1);
+    expect(homePlaying.paused).toBe(true);
+    expect(homePaused.pauseCalls).toBe(0);
+
+    const calPlaying = media(false);
+    const calendar = makeChild('http://localhost/calendar.html', [calPlaying]);
+    frames[1].contentWindow = calendar;
+    frames[1].dispatchEvent(new FakeEvent('load'));
+    runChild(calendar, shell);
+    expect(docOf(calendar).hidden).toBe(false);
+    expect(rootOf(calendar).classList.contains('mn-tab-hidden')).toBe(false);
+    expect(frames).toHaveLength(2); // both frames kept alive, none evicted
+
+    shell.open('./home.html');
+    expect(docOf(home).hidden).toBe(false);
+    expect(rootOf(home).classList.contains('mn-tab-hidden')).toBe(false);
+    expect(homePlaying.playCalls).toBe(0); // media is not auto-resumed
+    expect(homePlaying.paused).toBe(true);
+    expect(docOf(calendar).hidden).toBe(true);
+    expect(rootOf(calendar).classList.contains('mn-tab-hidden')).toBe(true);
+    expect(calPlaying.pauseCalls).toBe(1);
+    expect(frames).toHaveLength(2);
+  });
+
+  it('a preloaded frame that starts hidden is paused from the start', () => {
+    const win = makeChild('http://localhost/agent.html', []);
+    Object.defineProperty(win.document as object, 'hidden', { configurable: true, get: () => true });
+    runChild(win, { tabOfWindow: () => null, tabForUrl: () => null, open() {}, report() {} });
+    expect(rootOf(win).classList.contains('mn-tab-hidden')).toBe(true);
+  });
+
+  it('the hidden class pauses CSS animations, and the agent indicator timer skips hidden ticks', () => {
+    expect(runtimeCss).toMatch(/html\.mn-tab-hidden \*[\s\S]*?animation-play-state:\s*paused/);
+    const agentHtml = read('www/agent.html');
+    const at = agentHtml.indexOf('class IndicatorView');
+    expect(at).toBeGreaterThan(-1);
+    const block = agentHtml.slice(at, at + 3000);
+    expect(block).toContain('setInterval(() => this.tick(), 500)');
+    expect(block.indexOf('tick() {')).toBeLessThan(block.indexOf('if (document.hidden) return;'));
+  });
+});

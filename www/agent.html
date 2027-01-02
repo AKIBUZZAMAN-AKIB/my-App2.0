@@ -10680,6 +10680,10 @@ class IndicatorView {
     this.tick();
   }
   tick() {
+    // A hidden shell tab keeps this frame alive; the elapsed clock is computed
+    // from Date.now(), so skipping hidden ticks loses nothing and the next
+    // visible tick shows the true elapsed time.
+    if (document.hidden) return;
     if (!this.el.isConnected && this.d) { /* still mounting */ }
     const t = this.d?.tool;
     const since = (t && (TOOL_TIMES.get(t.toolCallId)?.startedAt)) || this.d?.startedAt;

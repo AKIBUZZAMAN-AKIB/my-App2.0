@@ -8,7 +8,12 @@
        it is handed to the shell, which just shows that (already loaded) tab;
      - the page colour is reported to the shell so the bar and the strip above
        the frame match the page;
-     - a second tap on the active tab scrolls this page to the top.
+     - a second tap on the active tab scrolls this page to the top;
+     - when the shell hides this tab, CSS animations pause (runtime.css,
+       .mn-tab-hidden) and playing media pauses. The frame itself stays alive
+       on purpose — state, scroll and background agent work survive — but it
+       stops spending battery on motion nobody can see. Media is NOT resumed
+       on return: the user presses play again, like a real tab switch.
    shell/nav.js does nothing in a frame (it checks __MN_CHILD__).
    ========================================================================== */
 (() => {
@@ -81,6 +86,23 @@
     } catch { /* no observer */ }
   });
   window.addEventListener('load', () => { soon(); window.setTimeout(report, 500); });
+
+  /* Hidden tab: pause motion and media, keep everything else alive.
+     A preloaded frame starts hidden and never gets a mn:tabhide before its
+     first show, so the initial state comes from document.hidden (the shell
+     defines it before this script runs). */
+  const setTabHidden = (hidden) => {
+    try { document.documentElement.classList.toggle('mn-tab-hidden', hidden); } catch { /* no root yet */ }
+    if (!hidden) return;
+    try {
+      document.querySelectorAll('video, audio').forEach((media) => {
+        try { if (!media.paused) media.pause(); } catch { /* a media element mid-teardown */ }
+      });
+    } catch { /* no media in this page */ }
+  };
+  window.addEventListener('mn:tabhide', () => setTabHidden(true));
+  window.addEventListener('mn:tabshow', () => setTabHidden(false));
+  if (document.hidden) setTabHidden(true);
 
   /* A second tap on the active tab. */
   window.addEventListener('mn:scrolltop', () => {

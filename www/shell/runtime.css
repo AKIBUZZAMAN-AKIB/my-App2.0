@@ -99,3 +99,13 @@ html.mn-reserve-bottom body {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* A hidden shell tab (shell/child.js adds .mn-tab-hidden on mn:tabhide): the
+   frame stays alive for state/scroll/background work, but its CSS animations
+   pause instead of burning battery behind another tab. They resume where
+   they left off when the tab is shown again. */
+html.mn-tab-hidden *,
+html.mn-tab-hidden *::before,
+html.mn-tab-hidden *::after {
+  animation-play-state: paused !important;
+}
