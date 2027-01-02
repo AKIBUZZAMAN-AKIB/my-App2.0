@@ -232,6 +232,11 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        // The font size may have changed in system Settings while we were away.
+        try {
+            WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv != null) applyTextZoom(wv);
+        } catch (Throwable ignored) {}
         applyBlendWindow(); // re-apply if the theme/system reset bar colors
         applyBarsTone();    // and keep the icon tone the page asked for
         // Coming back from another app: forget any size or inset remembered
@@ -290,12 +295,24 @@ public class MainActivity extends BridgeActivity {
     // ELEMENT-FULLSCREEN bridge: Chromium WebView handles requestFullscreen() on a
     // plain element INTERNALLY (no onShowCustomView ever fires), so the page tells
     // us via fullscreenchange → this JS interface. Immersive only on TRUE fullscreen.
+    // The user's system font size is honoured, within bounds: text zoom follows
+    // Configuration.fontScale, capped to 85–130 so the fixed-px bottom bar and
+    // the apps' layouts survive the largest accessibility sizes. (The bar's own
+    // sizes are px in shell/nav.css, so only text grows, never the bar.)
+    // fontScale is not in the manifest's configChanges, so changing it recreates
+    // the activity and this runs again; onResume re-applies it for safety.
+    private void applyTextZoom(WebView wv) {
+        try {
+            float fontScale = getResources().getConfiguration().fontScale;
+            int zoom = Math.max(85, Math.min(130, Math.round(fontScale * 100f)));
+            wv.getSettings().setTextZoom(zoom);
+        } catch (Throwable ignored) {}
+    }
+
     private void installImmersiveJsBridge() {
         WebView wv = getBridge() != null ? getBridge().getWebView() : null;
         if (wv == null) return;
-        // The system font scale must never resize the bottom bar or the layout of the apps:
-        // text keeps its CSS size (Android's "font size" setting does not scale the WebView).
-        try { wv.getSettings().setTextZoom(100); } catch (Throwable ignored) {}
+        applyTextZoom(wv);
         wv.addJavascriptInterface(new Object() {
             @JavascriptInterface
             public void setFullscreen(final boolean on) {

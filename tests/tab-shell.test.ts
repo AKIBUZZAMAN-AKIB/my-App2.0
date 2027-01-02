@@ -30,8 +30,18 @@ describe('bottom bar has one fixed size', () => {
     expect(navCss).not.toMatch(/\.mn-tab:active\s*\{[^}]*scale/);
     expect(navCss).not.toMatch(/aria-current="page"\]\s*\.mn-ico\s*\{[^}]*scale/);
   });
-  it('the WebView text zoom is pinned to 100', () => {
-    expect(java).toContain('setTextZoom(100)');
+  it('the WebView text zoom follows the system font scale, capped 85-130', () => {
+    expect(java).not.toContain('setTextZoom(100)');
+    expect(java).toContain('getConfiguration().fontScale');
+    expect(java).toMatch(/Math\.max\(85, Math\.min\(130, Math\.round\(fontScale \* 100f\)\)\)/);
+    expect(java).toContain('setTextZoom(zoom)');
+  });
+  it('iOS page zoom follows Dynamic Type, capped 0.85-1.30, and tracks changes', () => {
+    const swift = read('ios/App/App/SceneDelegate.swift');
+    expect(swift).toContain('preferredFont(forTextStyle: .body)');
+    expect(swift).toMatch(/min\(1\.30, max\(0\.85,/);
+    expect(swift).toContain('webView.pageZoom = zoom');
+    expect(swift).toContain('UIContentSizeCategory.didChangeNotification');
   });
   it('the shell page restores the last insets before the first paint', () => {
     expect(indexHtml).toContain("mn:inset-bottom");
