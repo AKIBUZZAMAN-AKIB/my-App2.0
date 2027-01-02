@@ -43,6 +43,8 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Voice typing and mini-app speech recognition use the microphone. With a downloaded voice pack, recognition runs on this device.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access is needed to attach a photo or video.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

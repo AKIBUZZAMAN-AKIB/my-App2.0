@@ -92,13 +92,13 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
   - Done (android.speech.SpeechRecognizer in the host, RECORD_AUDIO via MiniAppRuntimePermissionActivity, WebSpeech.java). Replaces Android WebView's non-working webkitSpeechRecognition.
 - Native backing: Android `SpeechRecognizer` in the host process (RECORD_AUDIO asked via `MiniAppRuntimePermissionActivity` after the trusted prompt).
 - Capability: `speechRecognition`; event `speechRecognition.session` (entry), handle `speechRecognition.stop|abort|voice.status`, entry `voice.choosePack`.
-- Voice packs (TinyASR, shared with the chat mic and Settings > Voice; one Selected pack in settings `voicePackId`): starting recognition in a language whose pack is not downloaded shows the HOST pack sheet after the capability prompt (Download / Use this / Use system voice / Cancel; "system voice" is remembered per pack, never nagged). Nothing downloads without the user's tap. No `lang` = the Selected pack's language. `NativeKit.voice.status()` is read-only (`selectedPackId`, `selectedLanguage`, `engineAvailable`, `offlineAvailable` — honestly false until the on-device engine ships — and `packs[]` with `installed`/`selected`/`sizeBytes`); `NativeKit.voice.choosePack({language})` opens the same sheet on purpose and resolves the new status (`cancelled` when dismissed).
+- Voice packs (TinyASR, shared with the chat mic and Settings > Voice; one Selected pack in settings `voicePackId`): starting recognition in a language whose pack is not downloaded shows the HOST pack sheet after the capability prompt (Download / Use this / Use system voice / Cancel; "system voice" is remembered per pack, never nagged). Nothing downloads without the user's tap. No `lang` = the Selected pack's language. `NativeKit.voice.status()` is read-only (`selectedPackId`, `selectedLanguage`, `engineAvailable`, `offlineAvailable` — true only when the TinyASR engine slice is in the build and a pack is downloaded — and `packs[]` with `installed`/`selected`/`sizeBytes`); `NativeKit.voice.choosePack({language})` opens the same sheet on purpose and resolves the new status (`cancelled` when dismissed).
 
   ```js
   const status = await NativeKit.voice.status();
   if (!status.packs.some(p => p.selected)) await NativeKit.voice.choosePack({ language: 'bn-BD' });
   const recognition = new webkitSpeechRecognition();
-  recognition.lang = 'bn-BD'; // pack missing? the host sheet asks first
+  recognition.lang = 'bn-BD'; // pack missing? the host sheet asks first; downloaded pack + engine = offline
   recognition.onresult = (e) => console.log(e.results[0][0].transcript);
   recognition.start();
   ```

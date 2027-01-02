@@ -49,6 +49,9 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
         CAPPluginMethod(name: "voicePacksList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "voicePackDownload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "voicePackRemove", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "voiceSessionStart", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "voiceSessionStop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "voiceSessionAbort", returnType: CAPPluginReturnPromise),
     ]
 
     private final class StreamHandle {
@@ -364,7 +367,52 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
 
     @objc func voicePackRemove(_ call: CAPPluginCall) {
         let packId = call.getString("packId") ?? ""
+        VoiceEngineSession.unloadIfLoaded(packId: packId)
         call.resolve(["packId": packId, "removed": voicePacks.remove(packId: packId)])
+    }
+
+    private var voiceSession: VoiceEngineSession?
+    private var voiceSessionId: String?
+
+    @objc func voiceSessionStart(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        let packId = call.getString("packId") ?? ""
+        let language = call.getString("language") ?? ""
+        guard !id.isEmpty, !packId.isEmpty, !language.isEmpty else {
+            call.reject("id, packId and language are required")
+            return
+        }
+        let session = VoiceEngineSession(packs: voicePacks, packId: packId, language: language) { [weak self] event in
+            guard let self else { return }
+            var data: [String: Any] = ["id": id, "type": event.type]
+            if let text = event.text { data["text"] = text }
+            if let code = event.code { data["code"] = code }
+            if let error = event.error { data["error"] = error }
+            if event.type == "end", self.voiceSessionId == id {
+                self.voiceSession = nil
+                self.voiceSessionId = nil
+            }
+            self.notifyListeners("voiceSession", data: data)
+        }
+        voiceSession = session
+        voiceSessionId = id
+        if !session.start() {
+            voiceSession = nil
+            voiceSessionId = nil
+            call.reject("Another voice session is already running", "BUSY")
+            return
+        }
+        call.resolve()
+    }
+
+    @objc func voiceSessionStop(_ call: CAPPluginCall) {
+        voiceSession?.stop()
+        call.resolve()
+    }
+
+    @objc func voiceSessionAbort(_ call: CAPPluginCall) {
+        voiceSession?.abort()
+        call.resolve()
     }
     deinit {
         for (_, handle) in streams { handle.session.invalidateAndCancel() }

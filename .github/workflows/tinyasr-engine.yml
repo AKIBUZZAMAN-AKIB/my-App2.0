@@ -1,0 +1,195 @@
+name: TinyASR engine — build slices (Actions only)
+
+# Builds the vendored TinyASR crate (plugins/custom-native/tinyasr, pinned
+# upstream commit in UPSTREAM.md) with its C API for every Android ABI and
+# iOS, links the JNI bridge into libtinyasr.so slices, and commits them
+# back so the APK/IPA carry the offline voice engine. Until the slices
+# land, engineAvailable is honestly false and voice uses the phone
+# recognizer. Language packs are never bundled; they download on demand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_slices:
+        description: 'Commit the built slices back to this branch'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tinyasr-engine-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android libtinyasr.so (4 ABIs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust Android targets
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+          rustc --version
+
+      - name: Build and link every ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [[ -z "$NDK" ]]; then
+            NDK="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+          fi
+          echo "NDK: $NDK"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          API=24
+          mkdir -p out/jniLibs
+          build_abi() {
+            local abi="$1" target="$2" clang="$3"
+            echo "=== $abi ($target) ==="
+            CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER="$BIN/${clang}${API}-clang" \
+            CC_$(echo "$target" | tr '-' '_')="$BIN/${clang}${API}-clang" \
+              cargo build --release --features c-api \
+                --manifest-path plugins/custom-native/tinyasr/Cargo.toml \
+                --target "$target"
+            local lib="plugins/custom-native/tinyasr/target/$target/release/libtinyasr.a"
+            test -f "$lib"
+            mkdir -p "out/jniLibs/$abi"
+            "$BIN/${clang}${API}-clang" -shared -fPIC -O2 \
+              -I plugins/custom-native/tinyasr/include \
+              plugins/custom-native/android/src/main/cpp/tinyasr_jni.c \
+              "$lib" -o "out/jniLibs/$abi/libtinyasr.so" \
+              -lm -ldl -Wl,-soname,libtinyasr.so -Wl,--no-undefined
+            "$BIN/llvm-strip" "out/jniLibs/$abi/libtinyasr.so"
+            "$BIN/llvm-readelf" -h "out/jniLibs/$abi/libtinyasr.so" | grep -E 'Class|Machine'
+            "$BIN/llvm-nm" -D "out/jniLibs/$abi/libtinyasr.so" | grep -E 'Java_dev_nativekit_custom_TinyAsrEngine_nativeVersion|tinyasr_version' 
+            ls -la "out/jniLibs/$abi/libtinyasr.so"
+          }
+          build_abi arm64-v8a   aarch64-linux-android   aarch64-linux-android
+          build_abi armeabi-v7a armv7-linux-androideabi armv7a-linux-androideabi
+          build_abi x86_64      x86_64-linux-android    x86_64-linux-android
+          build_abi x86         i686-linux-android      i686-linux-android
+
+      - name: Upload Android slices
+        uses: actions/upload-artifact@v6
+        with:
+          name: tinyasr-android-${{ github.sha }}
+          path: out/jniLibs/
+          if-no-files-found: error
+          retention-days: 30
+
+  ios:
+    name: iOS TinyASR.xcframework
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust iOS targets
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustc --version
+          xcodebuild -version
+
+      - name: Build xcframework
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo build --release --features c-api \
+              --manifest-path plugins/custom-native/tinyasr/Cargo.toml \
+              --target "$target"
+          done
+          mkdir -p out/headers
+          cp plugins/custom-native/tinyasr/include/tinyasr.h out/headers/
+          cat > out/headers/module.modulemap <<'EOF'
+          module TinyASR {
+              header "tinyasr.h"
+              export *
+          }
+          EOF
+          xcodebuild -create-xcframework \
+            -library plugins/custom-native/tinyasr/target/aarch64-apple-ios/release/libtinyasr.a -headers out/headers \
+            -library plugins/custom-native/tinyasr/target/aarch64-apple-ios-sim/release/libtinyasr.a -headers out/headers \
+            -output out/TinyASR.xcframework
+          find out/TinyASR.xcframework -type f | sort
+          du -sh out/TinyASR.xcframework
+
+      - name: Upload iOS xcframework
+        uses: actions/upload-artifact@v6
+        with:
+          name: tinyasr-ios-${{ github.sha }}
+          path: out/TinyASR.xcframework/
+          if-no-files-found: error
+          retention-days: 30
+
+  commit:
+    name: Commit slices
+    needs: [android, ios]
+    if: ${{ inputs.commit_slices != false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download slices
+        uses: actions/download-artifact@v6
+        with:
+          name: tinyasr-android-${{ github.sha }}
+          path: slices/jniLibs
+
+      - name: Download xcframework
+        uses: actions/download-artifact@v6
+        with:
+          name: tinyasr-ios-${{ github.sha }}
+          path: slices/TinyASR.xcframework
+
+      - name: Place slices, stamp and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p plugins/custom-native/android/src/main/jniLibs
+          cp -r slices/jniLibs/* plugins/custom-native/android/src/main/jniLibs/
+          mkdir -p plugins/custom-native/ios/Frameworks
+          rm -rf plugins/custom-native/ios/Frameworks/TinyASR.xcframework
+          cp -r slices/TinyASR.xcframework plugins/custom-native/ios/Frameworks/
+          {
+            echo "source_tree=$(git rev-parse HEAD:plugins/custom-native/tinyasr)"
+            echo "built_from=$(git rev-parse HEAD)"
+            echo "built_at=$(date -u +%FT%TZ)"
+          } > plugins/custom-native/tinyasr/ENGINE_STAMP
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add plugins/custom-native/android/src/main/jniLibs \
+                  plugins/custom-native/ios/Frameworks/TinyASR.xcframework \
+                  plugins/custom-native/tinyasr/ENGINE_STAMP
+          if git diff --cached --quiet; then
+            echo "Slices unchanged; nothing to commit."
+            exit 0
+          fi
+          git commit -m "build(voice): TinyASR engine slices (Android 4 ABIs + iOS)"
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin "${GITHUB_REF_NAME}"
+            if ! git rebase --quiet "origin/${GITHUB_REF_NAME}"; then
+              echo "::warning::rebase hit a conflict on attempt ${attempt}"
+              git rebase --abort || true
+              sleep $((attempt * 5))
+              continue
+            fi
+            if git push origin HEAD:"${GITHUB_REF_NAME}"; then pushed=1; break; fi
+            echo "push rejected (attempt ${attempt}) — rebasing and retrying"
+            sleep $((attempt * 5))
+          done
+          [[ "$pushed" == "1" ]] || { echo "::error::could not push after 5 attempts"; exit 1; }
+          echo "Committed: $(git rev-parse HEAD)"
+          find plugins/custom-native/android/src/main/jniLibs plugins/custom-native/ios/Frameworks -type f -exec ls -la {} \;

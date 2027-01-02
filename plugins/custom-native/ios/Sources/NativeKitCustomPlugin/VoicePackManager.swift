@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Compression
 
 /// Downloadable TinyASR language packs (Apache-2.0, Telegram Messenger).
 /// Mirrors Android VoicePackManager and bridge/voice-packs.ts — keep the
@@ -70,8 +71,91 @@ final class VoicePackManager {
     private func packDir(_ id: String) -> URL { root.appendingPathComponent(id, isDirectory: true) }
     private func find(_ id: String) -> Pack? { Self.catalog.first { $0.id == id } }
 
-    /// True only when the TinyASR engine library is bundled. Not yet shipped.
-    static var engineAvailable: Bool { false }
+    /// True only when the TinyASR engine library is bundled and loadable.
+    static var engineAvailable: Bool { VoiceEngineSession.engineAvailable }
+
+    /// Unpacked model + VAD paths for the engine, gunzipping the verified
+    /// downloads on first use (tmp file + rename).
+    func ensureUnpacked(packId: String) throws -> (model: String, vad: String) {
+        guard let pack = find(packId) else {
+            throw NSError(domain: "VoicePack", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Unknown voice pack: \(packId)"])
+        }
+        guard isInstalled(pack) else {
+            throw NSError(domain: "VoicePack", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "Voice pack is not downloaded: \(packId)"])
+        }
+        var paths: [String] = []
+        for file in pack.files {
+            let plainName = file.name.hasSuffix(".gz") ? String(file.name.dropLast(3)) : file.name
+            let plain = packDir(pack.id).appendingPathComponent(plainName)
+            let size = (try? FileManager.default.attributesOfItem(atPath: plain.path)[.size] as? NSNumber)?.int64Value ?? 0
+            if size == 0 {
+                let gz = try Data(contentsOf: packDir(pack.id).appendingPathComponent(file.name),
+                                  options: .mappedIfSafe)
+                let raw = try Self.gunzip(gz)
+                let tmp = packDir(pack.id).appendingPathComponent(plainName + ".tmp")
+                try raw.write(to: tmp, options: .atomic)
+                try? FileManager.default.removeItem(at: plain)
+                try FileManager.default.moveItem(at: tmp, to: plain)
+            }
+            paths.append(plain.path)
+        }
+        return (paths[0], paths[1])
+    }
+
+    /// gzip -> raw bytes (header parse + raw deflate via Compression).
+    static func gunzip(_ data: Data) throws -> Data {
+        let bytes = [UInt8](data)
+        guard bytes.count > 18, bytes[0] == 0x1f, bytes[1] == 0x8b, bytes[2] == 8 else {
+            throw NSError(domain: "VoicePack", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "Pack file is not gzip"])
+        }
+        var offset = 10
+        let flags = bytes[3]
+        if flags & 0x04 != 0 { // FEXTRA
+            let xlen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+            offset += 2 + xlen
+        }
+        if flags & 0x08 != 0 { while offset < bytes.count && bytes[offset] != 0 { offset += 1 }; offset += 1 }
+        if flags & 0x10 != 0 { while offset < bytes.count && bytes[offset] != 0 { offset += 1 }; offset += 1 }
+        if flags & 0x02 != 0 { offset += 2 }
+        guard offset < bytes.count - 8 else {
+            throw NSError(domain: "VoicePack", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "Pack file is truncated"])
+        }
+        let deflate = data.subdata(in: offset..<(data.count - 8))
+        var stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
+                                        dst_size: 0, src_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
+                                        src_size: 0, state: nil)
+        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            throw NSError(domain: "VoicePack", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "Cannot start unpack"])
+        }
+        defer { compression_stream_destroy(&stream) }
+        var out = Data()
+        let chunk = 1 << 20
+        var dst = [UInt8](repeating: 0, count: chunk)
+        return try deflate.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data in
+            stream.src_ptr = UnsafeMutablePointer<UInt8>(mutating: raw.baseAddress!.assumingMemoryBound(to: UInt8.self))
+            stream.src_size = deflate.count
+            while true {
+                let status = dst.withUnsafeMutableBufferPointer { buf -> compression_status in
+                    stream.dst_ptr = buf.baseAddress!
+                    stream.dst_size = chunk
+                    return compression_stream_process(&stream, 0)
+                }
+                let produced = chunk - stream.dst_size
+                out.append(dst, count: produced)
+                if status == COMPRESSION_STATUS_END { break }
+                guard status == COMPRESSION_STATUS_OK else {
+                    throw NSError(domain: "VoicePack", code: 8, userInfo: [
+                        NSLocalizedDescriptionKey: "Unpack failed"])
+                }
+            }
+            return out
+        }
+    }
 
     func isInstalled(_ pack: Pack) -> Bool {
         pack.files.allSatisfy { file in
