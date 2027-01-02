@@ -44,7 +44,7 @@ final class VoiceEngineSession {
     private var stopRequested = false
     private var abortRequested = false
     private var committed = ""
-    private var gain: Float = 1.0
+    private var lastSpeechAt = Date()
     #if canImport(TinyASR)
     private var session: OpaquePointer?
     #endif
@@ -213,17 +213,9 @@ final class VoiceEngineSession {
                     return buffer
                 }
                 guard convError == nil, let channel = converted.floatChannelData?[0] else { return }
-                var samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
-                // .measurement mode is raw with no AGC; the model's log-mel
-                // features are level-sensitive, so lift quiet speech gently
-                // toward a healthy RMS with soft limiting (never pump silence).
+                let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
                 let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
-                if rms > 0.003 {
-                    let target = min(8.0, max(0.5, 0.08 / rms))
-                    self.gain += (target - self.gain) * 0.08
-                }
-                let g = self.gain
-                samples = samples.map { let v = $0 * g; return v / (1 + abs(v) * 0.25) }
+                if rms > 0.008 { self.lastSpeechAt = Date() }
                 self.queue.async {
                     if self.stopRequested { return }
                     pending.append(contentsOf: samples)
@@ -263,7 +255,10 @@ final class VoiceEngineSession {
             switch event["type"] as? String {
             case "commit":
                 let words = Self.joinWords(event["words"] as? [[String: Any]])
-                if !words.isEmpty {
+                // Silence hallucination guard (host-measured): a commit
+                // long after last speech energy is a phantom word.
+                let phantom = !finishing && Date().timeIntervalSince(lastSpeechAt) > 2.5
+                if !words.isEmpty && !phantom {
                     committed = committed.isEmpty ? words : committed + " " + words
                     onEvent(Event(type: "final", text: words))
                 }

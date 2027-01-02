@@ -50,6 +50,7 @@ final class VoiceEngineSession {
     private final AtomicBoolean abortRequested = new AtomicBoolean(false);
     private volatile AudioRecord recorder;
     private volatile Thread worker;
+    private volatile long lastSpeechMs = System.currentTimeMillis();
 
     VoiceEngineSession(Context context, VoicePackManager packs, String packId, String language, Listener listener) {
         this.context = context.getApplicationContext();
@@ -185,10 +186,8 @@ final class VoiceEngineSession {
     }
 
     /**
-     * Mic capture only: 16 kHz mono PCM16, gentle slow gain toward a
-     * healthy level (VOICE_RECOGNITION has no AGC, and the model's
-     * log-mel features are level-sensitive, so a quiet mic reads as a
-     * different voice), soft limiting so boosts never clip.
+     * Mic capture only: 16 kHz mono PCM16 at unity gain (host tests:
+     * engine accuracy is level-invariant; boosting noise hallucinates).
      */
     private void captureLoop(ArrayBlockingQueue<float[]> queue, AtomicBoolean captureDone) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
@@ -209,7 +208,6 @@ final class VoiceEngineSession {
             }
             record.startRecording();
             short[] pcm16 = new short[1600]; // 100 ms
-            double gain = 1.0;
             while (!stopRequested.get()) {
                 int read = record.read(pcm16, 0, pcm16.length);
                 if (read <= 0) {
@@ -226,15 +224,12 @@ final class VoiceEngineSession {
                     sumSq += v * v;
                 }
                 double rms = Math.sqrt(sumSq / read);
-                if (rms > 0.003) { // speech-ish chunk: adapt slowly, never pump silence
-                    double target = Math.max(0.5, Math.min(8.0, 0.08 / rms));
-                    gain += (target - gain) * 0.08;
-                }
+                if (rms > 0.008) lastSpeechMs = System.currentTimeMillis();
+                // No gain: host measurement showed the engine is level-
+                // invariant, and boosting only lifts room noise into
+                // hallucinated words during pauses.
                 float[] pcm = new float[read];
-                for (int i = 0; i < read; i++) {
-                    double v = (pcm16[i] / 32768.0) * gain;
-                    pcm[i] = (float) (v / (1.0 + Math.abs(v) * 0.25)); // soft limit
-                }
+                for (int i = 0; i < read; i++) pcm[i] = pcm16[i] / 32768f;
                 if (!queue.offer(pcm)) {
                     queue.poll(); // inference >4 s behind: drop oldest, keep newest speech
                     queue.offer(pcm);
@@ -248,10 +243,7 @@ final class VoiceEngineSession {
                 while ((read = record.read(tail, 0, tail.length,
                         AudioRecord.READ_NON_BLOCKING)) > 0) {
                     float[] pcm = new float[read];
-                    for (int i = 0; i < read; i++) {
-                        double v = (tail[i] / 32768.0) * gain;
-                        pcm[i] = (float) (v / (1.0 + Math.abs(v) * 0.25));
-                    }
+                    for (int i = 0; i < read; i++) pcm[i] = tail[i] / 32768f;
                     if (!queue.offer(pcm)) break;
                 }
             }
@@ -279,7 +271,13 @@ final class VoiceEngineSession {
                 String type = event.optString("type");
                 if (type.equals("commit")) {
                     String words = joinWords(event.optJSONArray("words"));
-                    if (!words.isEmpty()) listener.onFinal(words);
+                    // Silence hallucination guard: host tests show >=2 s of
+                    // silence/noise makes the engine commit a phantom word.
+                    // A commit arriving long after the last speech energy,
+                    // with no speech since, is that phantom — drop it.
+                    boolean phantom = System.currentTimeMillis() - lastSpeechMs > 2500
+                        && !finishing;
+                    if (!words.isEmpty() && !phantom) listener.onFinal(words);
                     partial = null;
                 } else if (type.equals("replace")) {
                     String words = joinWords(event.optJSONArray("words"));
