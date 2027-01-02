@@ -867,6 +867,7 @@ async fn two_concurrent_updates_bounded_retry_rebuilds_on_the_latest_version() {
         kind: "summary",
         detail: json!({}),
         archive: None,
+        goal_ops: &[],
         now_ms: 5,
     };
     let outcome = commit::commit_with(
@@ -889,7 +890,8 @@ async fn two_concurrent_updates_bounded_retry_rebuilds_on_the_latest_version() {
         outcome,
         CommitOutcome::Saved {
             version: 12,
-            tries: 2
+            tries: 2,
+            goal_outcomes: vec![]
         }
     );
     assert_eq!(attempts, vec![1, 2]);
@@ -928,6 +930,7 @@ async fn when_retries_run_out_the_memory_goes_to_the_pending_state_and_recovers_
         kind: "summary",
         detail: json!({}),
         archive: None,
+        goal_ops: &[],
         now_ms: 9,
     };
     let rb = commit::summary_rebuild(&v1, &out.update, 8, 14, 9);
@@ -971,6 +974,7 @@ async fn when_retries_run_out_the_memory_goes_to_the_pending_state_and_recovers_
         kind: "summary",
         detail: json!({}),
         archive: None,
+        goal_ops: &[],
         now_ms: 10,
     };
     let outcome = commit::commit(
@@ -1003,6 +1007,7 @@ async fn a_concurrent_writer_that_already_summarized_the_batch_means_nothing_to_
         kind: "summary",
         detail: json!({}),
         archive: None,
+        goal_ops: &[],
         now_ms: 9,
     };
     let outcome = commit::commit_with(
@@ -1017,7 +1022,13 @@ async fn a_concurrent_writer_that_already_summarized_the_batch_means_nothing_to_
             }
         },
     );
-    assert_eq!(outcome, CommitOutcome::AlreadyDone { version: 2 });
+    assert_eq!(
+        outcome,
+        CommitOutcome::AlreadyDone {
+            version: 2,
+            goal_outcomes: vec![]
+        }
+    );
     assert_eq!(list_versions(&conn, "c").len(), 2, "no duplicate version");
 }
 
@@ -1030,6 +1041,7 @@ fn a_rebuild_that_no_longer_fits_goes_to_pending_at_once() {
         kind: "summary",
         detail: json!({}),
         archive: None,
+        goal_ops: &[],
         now_ms: 9,
     };
     let outcome = commit::commit_with(
@@ -1056,6 +1068,226 @@ fn a_rebuild_that_no_longer_fits_goes_to_pending_at_once() {
     );
     assert!(matches!(outcome, CommitOutcome::Pending { tries: 1, .. }));
     assert_eq!(load_status(&conn, "c").status, "pending");
+}
+
+// ── Goals recorded with the summary (one transaction) ───────────────────────
+
+fn summary_goal_op() -> goals::Proposal {
+    goals::Proposal {
+        op: "create".into(),
+        target: None,
+        title: "Ship the app".into(),
+        description: String::new(),
+        turn: 8,
+        origin: goals::ORIGIN_SUMMARY.into(),
+        evidence: "my goal is to ship the app".into(),
+    }
+}
+
+fn goal_event_count(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM memory_goal_events WHERE session_key = 'c'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn summary_job<'a>(goal_ops: &'a [goals::Proposal]) -> CommitJob<'a> {
+    CommitJob {
+        session_key: "c",
+        kind: "summary",
+        detail: json!({}),
+        archive: None,
+        goal_ops,
+        now_ms: 9,
+    }
+}
+
+/// The goal a summary proposed is recorded in the commit's transaction,
+/// before the version is written, so a decision from the same batch links
+/// to it; the job is marked done in that transaction too.
+#[test]
+fn a_saved_summary_records_its_goals_atomically_and_links_new_decisions() {
+    let conn = db();
+    save(
+        &conn,
+        "c",
+        &mem_with(7, &[("D1", "Use PostgreSQL", 3)]),
+        "summary",
+    );
+    jobs::enqueue(&conn, "c", 8, 14, 1, "bbbbbbbbbbbbbbbbbbbb", 2).unwrap();
+    let j = jobs::claim(&conn, "c", "w1", 2, 60_000).unwrap().unwrap();
+    let ops = vec![summary_goal_op()];
+    let outcome = commit::commit_for_job(
+        &conn,
+        summary_job(&ops),
+        (&j.job_key, "w1"),
+        1,
+        mem_with(
+            14,
+            &[("D1", "Use PostgreSQL", 3), ("D2", "Cache in Redis", 9)],
+        ),
+        |_| Rebuild::Invalid("no conflict expected".into()),
+    );
+    match outcome {
+        CommitOutcome::Saved {
+            version,
+            tries,
+            goal_outcomes,
+        } => {
+            assert_eq!((version, tries), (2, 1));
+            assert_eq!(goal_outcomes.len(), 1);
+            assert!(goal_outcomes[0].applied, "{:?}", goal_outcomes[0]);
+            assert_eq!(goal_outcomes[0].goal_id.as_deref(), Some("G001"));
+        }
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(goal_event_count(&conn), 1);
+    let st = goals::load_state(&conn, "c");
+    assert_eq!(st.goals.len(), 1);
+    assert_eq!(st.current_goal_id.as_deref(), Some("G001"));
+    let mem = load_memory(&conn, "c");
+    let d2 = mem.decision("D2").expect("the new decision");
+    assert_eq!(
+        d2.goal_id.as_deref(),
+        Some("G001"),
+        "a decision from the same batch links to the goal it created"
+    );
+    assert_eq!(
+        mem.decision("D1").unwrap().goal_id,
+        None,
+        "an older decision keeps its (empty) link"
+    );
+    let done = jobs::get(&conn, "c", &j.job_key).unwrap();
+    assert_eq!(
+        (done.status.as_str(), done.result_version),
+        ("done", Some(2))
+    );
+}
+
+/// Every save attempt conflicts: the goal events written inside each
+/// attempt roll back with it, so a pending summary records no goals.
+#[test]
+fn a_summary_that_never_saves_records_no_goals() {
+    let conn = db();
+    save(
+        &conn,
+        "c",
+        &mem_with(7, &[("D1", "Use PostgreSQL", 3)]),
+        "summary",
+    );
+    let ops = vec![summary_goal_op()];
+    let outcome = commit::commit_with(
+        &conn,
+        summary_job(&ops),
+        1,
+        mem_with(
+            14,
+            &[("D1", "Use PostgreSQL", 3), ("D2", "Cache in Redis", 9)],
+        ),
+        |_| {
+            Rebuild::Ready(mem_with(
+                14,
+                &[("D1", "Use PostgreSQL", 3), ("D2", "Cache in Redis", 9)],
+            ))
+        },
+        |_| {
+            // Another writer wins every race.
+            let cur = load_memory(&conn, "c");
+            save_version(&conn, "c", cur.version, &cur, "repair", &json!({}), None, 8).unwrap();
+        },
+    );
+    assert!(
+        matches!(outcome, CommitOutcome::Pending { tries: 3, .. }),
+        "{:?}",
+        outcome
+    );
+    assert_eq!(goal_event_count(&conn), 0, "no goal events survived");
+    assert!(goals::load_state(&conn, "c").goals.is_empty());
+    assert_eq!(load_memory(&conn, "c").through_turn, 7);
+}
+
+/// A worker that no longer holds the job records neither the version nor
+/// its goals.
+#[test]
+fn a_lost_job_records_no_goals() {
+    let conn = db();
+    save(
+        &conn,
+        "c",
+        &mem_with(7, &[("D1", "Use PostgreSQL", 3)]),
+        "summary",
+    );
+    jobs::enqueue(&conn, "c", 8, 14, 1, "bbbbbbbbbbbbbbbbbbbb", 2).unwrap();
+    let j = jobs::claim(&conn, "c", "w1", 2, 60_000).unwrap().unwrap();
+    let ops = vec![summary_goal_op()];
+    let outcome = commit::commit_for_job(
+        &conn,
+        summary_job(&ops),
+        (&j.job_key, "someone-else"),
+        1,
+        mem_with(14, &[("D1", "Use PostgreSQL", 3)]),
+        |_| Rebuild::Invalid("no rebuild expected".into()),
+    );
+    assert!(
+        matches!(outcome, CommitOutcome::JobLost { .. }),
+        "{:?}",
+        outcome
+    );
+    assert_eq!(goal_event_count(&conn), 0);
+    assert!(goals::load_state(&conn, "c").goals.is_empty());
+    assert_eq!(load_memory(&conn, "c").version, 1, "nothing saved");
+    assert_eq!(jobs::active(&conn, "c").unwrap().status, "running");
+}
+
+/// Another writer saved the batch (and its goal) first: the proposals are
+/// applied after the fact, deduped, so the goal is recorded once.
+#[test]
+fn an_already_saved_summary_does_not_duplicate_its_goals() {
+    let conn = db();
+    save(
+        &conn,
+        "c",
+        &mem_with(7, &[("D1", "Use PostgreSQL", 3)]),
+        "summary",
+    );
+    let ops = vec![summary_goal_op()];
+    let candidate = mem_with(
+        14,
+        &[("D1", "Use PostgreSQL", 3), ("D2", "Cache in Redis", 9)],
+    );
+    let other = candidate.clone();
+    let op = summary_goal_op();
+    let outcome = commit::commit_with(
+        &conn,
+        summary_job(&ops),
+        1,
+        candidate,
+        |_| Rebuild::AlreadyDone,
+        |n| {
+            if n == 1 {
+                // The other writer records the goal and saves the batch.
+                goals::apply(&conn, "c", std::slice::from_ref(&op), 8).unwrap();
+                save_version(&conn, "c", 1, &other, "summary", &json!({}), None, 8).unwrap();
+            }
+        },
+    );
+    match outcome {
+        CommitOutcome::AlreadyDone {
+            version,
+            goal_outcomes,
+        } => {
+            assert_eq!(version, 2);
+            assert_eq!(goal_outcomes.len(), 1);
+            assert!(!goal_outcomes[0].applied, "{:?}", goal_outcomes[0]);
+            assert_eq!(goal_outcomes[0].note, "G001 is already the active goal");
+        }
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(goal_event_count(&conn), 1, "the goal is recorded once");
+    assert_eq!(goals::load_state(&conn, "c").goals.len(), 1);
+    assert_eq!(list_versions(&conn, "c").len(), 2, "no duplicate version");
 }
 
 // ── Large tool results ────────────────────────────────────────────────────────
@@ -1494,6 +1726,7 @@ fn a_valid_repair_creates_a_logged_version_and_can_be_reverted() {
         kind: "repair",
         detail: detail.clone(),
         archive: None,
+        goal_ops: &[],
         now_ms: 5,
     };
     assert_eq!(
@@ -1502,7 +1735,8 @@ fn a_valid_repair_creates_a_logged_version_and_can_be_reverted() {
         )),
         CommitOutcome::Saved {
             version: 2,
-            tries: 1
+            tries: 1,
+            goal_outcomes: vec![]
         }
     );
     let v2 = load_memory(&conn, "c");

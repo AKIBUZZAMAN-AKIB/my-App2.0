@@ -791,21 +791,17 @@ fn detect_goals(
 }
 
 /// Goal changes the summarizer proposed for turns `from..=to`: kept only
-/// when the quoted words are the user's own in that turn, then validated
-/// and recorded like the detector's (`goals::apply`). Runs before the
-/// summary is saved, so the new decisions and tasks link to the right goal.
-pub(super) fn summary_goal_ops(
-    callback: Option<&dyn crate::NativeEventCallback>,
-    conn: &rusqlite::Connection,
-    key: &str,
+/// when the quoted words are the user's own in that turn. Pure validation,
+/// no database write: the accepted proposals ride along with the summary
+/// commit (`CommitJob::goal_ops`) and are recorded in its transaction, so
+/// a summary that does not save records no goals either. The rejected
+/// ones come back as outcomes to report once the summary has saved.
+pub(super) fn validate_summary_goal_ops(
     ops: &[tm::goals::Proposal],
     from: u32,
     to: u32,
     slices: &[(u32, Vec<Message>)],
-) {
-    if ops.is_empty() {
-        return;
-    }
+) -> (Vec<tm::goals::Proposal>, Vec<tm::goals::Outcome>) {
     let words = |t: u32| {
         slices
             .iter()
@@ -814,7 +810,7 @@ pub(super) fn summary_goal_ops(
             .filter(|w| !w.trim().is_empty())
     };
     let (ok, rejected) = tm::goals::validate_summary_ops(ops.to_vec(), from, to, &words);
-    let mut out: Vec<tm::goals::Outcome> = rejected
+    let rejected = rejected
         .into_iter()
         .map(|note| tm::goals::Outcome {
             op: "summary".into(),
@@ -823,18 +819,23 @@ pub(super) fn summary_goal_ops(
             ..Default::default()
         })
         .collect();
-    let mut st = None;
-    if !ok.is_empty() {
-        match tm::goals::apply(conn, key, &ok, now_ms()) {
-            Ok((o, s)) => {
-                out.extend(o);
-                st = Some(s);
-            }
-            Err(e) => {
-                tracing::warn!(session = %key, error = %e, "goal ops from the summary were not recorded")
-            }
-        }
-    }
+    (ok, rejected)
+}
+
+/// Report a saved summary's goal outcomes (`memory.goals`): the proposals
+/// validation rejected, then the ones the commit recorded. Only called
+/// after the summary saved (or was already saved); a pending or lost
+/// summary reports nothing and its batch is planned again.
+pub(super) fn emit_summary_goal_outcomes(
+    callback: Option<&dyn crate::NativeEventCallback>,
+    conn: &rusqlite::Connection,
+    key: &str,
+    rejected: Vec<tm::goals::Outcome>,
+    recorded: Vec<tm::goals::Outcome>,
+) {
+    let st = (!recorded.is_empty()).then(|| tm::goals::load_state(conn, key));
+    let mut out = rejected;
+    out.extend(recorded);
     emit_goal_outcomes(callback, key, &out, st.as_ref());
 }
 
@@ -1000,15 +1001,8 @@ pub(super) async fn apply(
             with_tracked_goals(&conn, &key, &mut mem);
             match tm::summarize_range(&model, &mem, &job, &count).await {
                 Ok(out) => {
-                    summary_goal_ops(
-                        callback,
-                        &conn,
-                        &key,
-                        &out.update.goal_ops,
-                        from,
-                        to,
-                        &slices,
-                    );
+                    let (goal_ops, rejected_goal_ops) =
+                        validate_summary_goal_ops(&out.update.goal_ops, from, to, &slices);
                     if !out.dropped_refs.is_empty() {
                         event_bus::emit(
                             callback,
@@ -1038,6 +1032,7 @@ pub(super) async fn apply(
                             messages,
                             turns: batch,
                         }),
+                        goal_ops: &goal_ops,
                         now_ms: now,
                     };
                     let outcome = commit::commit(
@@ -1048,7 +1043,18 @@ pub(super) async fn apply(
                         commit::summary_rebuild(&base_for_rebuild, &out.update, from, to, now),
                     );
                     match outcome {
-                        commit::CommitOutcome::Saved { version, tries } => {
+                        commit::CommitOutcome::Saved {
+                            version,
+                            tries,
+                            goal_outcomes,
+                        } => {
+                            emit_summary_goal_outcomes(
+                                callback,
+                                &conn,
+                                &key,
+                                rejected_goal_ops,
+                                goal_outcomes,
+                            );
                             mem = tm::load_memory(&conn, &key);
                             event_bus::emit(
                                 callback,
@@ -1056,7 +1062,17 @@ pub(super) async fn apply(
                                 &serde_json::json!({"fromTurn": from, "toTurn": to, "throughTurn": mem.through_turn, "version": version, "saveTries": tries, "portions": out.portions, "calls": out.calls, "readerCalls": out.reader_calls, "corrections": out.corrections, "segments": mem.segments.len(), "currentDecisions": mem.decisions.current.len(), "supersededDecisions": mem.decisions.superseded.len(), "sessionKey": key}),
                             );
                         }
-                        commit::CommitOutcome::AlreadyDone { version } => {
+                        commit::CommitOutcome::AlreadyDone {
+                            version,
+                            goal_outcomes,
+                        } => {
+                            emit_summary_goal_outcomes(
+                                callback,
+                                &conn,
+                                &key,
+                                rejected_goal_ops,
+                                goal_outcomes,
+                            );
                             mem = tm::load_memory(&conn, &key);
                             event_bus::emit(
                                 callback,
@@ -1527,6 +1543,7 @@ fn handle_repairs(
             kind: "repair",
             detail: detail.clone(),
             archive: None,
+            goal_ops: &[],
             now_ms: now,
         };
         match commit::commit(conn, job, mem.version, next, rebuild) {

@@ -736,57 +736,67 @@ pub fn apply(
     now: i64,
 ) -> rusqlite::Result<(Vec<Outcome>, GoalState)> {
     super::store::ensure_tables(conn)?;
-    super::store::write_tx(conn, |tx| {
-        let mut events = load_events(tx, key)?;
-        let mut st = replay(&events).unwrap_or_default();
-        let mut out = Vec::new();
-        let mut changed = false;
-        for p in proposals {
-            let mut o = Outcome {
-                op: p.op.clone(),
-                turn: p.turn,
-                origin: p.origin.clone(),
-                ..Default::default()
-            };
-            match plan(&st, p, now) {
-                Err(why) => o.note = why,
-                Ok(evs) => {
-                    if evs.iter().all(|e| duplicate(&st, e)) {
-                        o.goal_id = evs.first().map(|e| e.goal_id.clone());
-                        o.note = "already recorded".into();
-                    } else {
-                        let mut trial = events.clone();
-                        let base_seq = trial.iter().map(|e| e.seq).max().unwrap_or(0);
-                        for (i, e) in evs.iter().enumerate() {
-                            let mut e = e.clone();
-                            e.seq = base_seq + 1 + i as i64;
-                            trial.push(e);
-                        }
-                        match replay(&trial) {
-                            Err(why) => o.note = why,
-                            Ok(_) => {
-                                for e in &evs {
-                                    let mut e = e.clone();
-                                    e.seq = insert_event(tx, key, &e)?;
-                                    events.push(e);
-                                }
-                                st = replay(&events).unwrap_or_default();
-                                o.applied = true;
-                                o.goal_id = evs.first().map(|e| e.goal_id.clone());
-                                o.op = evs.first().map(|e| e.op.clone()).unwrap_or_default();
-                                changed = true;
+    super::store::write_tx(conn, |tx| apply_in(tx, key, proposals, now))
+}
+
+/// `apply` inside the caller's transaction (the tables must exist): the
+/// goal events commit or roll back with whatever else the transaction
+/// writes, e.g. the summary version that proposed them.
+pub(crate) fn apply_in(
+    tx: &Connection,
+    key: &str,
+    proposals: &[Proposal],
+    now: i64,
+) -> rusqlite::Result<(Vec<Outcome>, GoalState)> {
+    let mut events = load_events(tx, key)?;
+    let mut st = replay(&events).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut changed = false;
+    for p in proposals {
+        let mut o = Outcome {
+            op: p.op.clone(),
+            turn: p.turn,
+            origin: p.origin.clone(),
+            ..Default::default()
+        };
+        match plan(&st, p, now) {
+            Err(why) => o.note = why,
+            Ok(evs) => {
+                if evs.iter().all(|e| duplicate(&st, e)) {
+                    o.goal_id = evs.first().map(|e| e.goal_id.clone());
+                    o.note = "already recorded".into();
+                } else {
+                    let mut trial = events.clone();
+                    let base_seq = trial.iter().map(|e| e.seq).max().unwrap_or(0);
+                    for (i, e) in evs.iter().enumerate() {
+                        let mut e = e.clone();
+                        e.seq = base_seq + 1 + i as i64;
+                        trial.push(e);
+                    }
+                    match replay(&trial) {
+                        Err(why) => o.note = why,
+                        Ok(_) => {
+                            for e in &evs {
+                                let mut e = e.clone();
+                                e.seq = insert_event(tx, key, &e)?;
+                                events.push(e);
                             }
+                            st = replay(&events).unwrap_or_default();
+                            o.applied = true;
+                            o.goal_id = evs.first().map(|e| e.goal_id.clone());
+                            o.op = evs.first().map(|e| e.op.clone()).unwrap_or_default();
+                            changed = true;
                         }
                     }
                 }
             }
-            out.push(o);
         }
-        if changed {
-            persist(tx, key, &st, now)?;
-        }
-        Ok((out, st))
-    })
+        out.push(o);
+    }
+    if changed {
+        persist(tx, key, &st, now)?;
+    }
+    Ok((out, st))
 }
 
 /// Run the detector on the newest user message once per turn (a retried

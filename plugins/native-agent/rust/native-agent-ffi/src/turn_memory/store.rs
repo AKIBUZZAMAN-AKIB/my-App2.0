@@ -431,10 +431,44 @@ pub fn save_version_for_job(
     job: Option<JobClaim<'_>>,
     now_ms: i64,
 ) -> Result<u64, SaveError> {
+    save_version_for_job_with_goals(
+        conn,
+        session_key,
+        expected,
+        mem,
+        kind,
+        detail,
+        archive,
+        job,
+        &[],
+        now_ms,
+    )
+    .map(|(version, _)| version)
+}
+
+/// `save_version_for_job`, and the summary's goal proposals are recorded in
+/// the same transaction, before the version is written, so the new
+/// decisions and tasks link to the goals this batch created. A version
+/// conflict or a lost job rolls the goal events back with everything else:
+/// goals are never recorded for a summary that did not save. Returns the
+/// new version and one outcome per proposal.
+#[allow(clippy::too_many_arguments)]
+pub fn save_version_for_job_with_goals(
+    conn: &Connection,
+    session_key: &str,
+    expected: u64,
+    mem: &TurnMemory,
+    kind: &str,
+    detail: &Value,
+    archive: Option<ArchiveTurns<'_>>,
+    job: Option<JobClaim<'_>>,
+    goal_ops: &[super::goals::Proposal],
+    now_ms: i64,
+) -> Result<(u64, Vec<super::goals::Outcome>), SaveError> {
     ensure_tables(conn)?;
     write_tx(conn, |tx| {
         if let Some((job_key, owner)) = job {
-            // Checked first, so a lost job never writes the archive either.
+            // Checked first, so a lost job never writes goals or the archive.
             if !super::jobs::holds(tx, session_key, job_key, owner) {
                 return Err(SaveError::JobLost(format!(
                     "job {} is no longer running for this worker",
@@ -442,6 +476,13 @@ pub fn save_version_for_job(
                 )));
             }
         }
+        let goal_outcomes = if goal_ops.is_empty() {
+            Vec::new()
+        } else {
+            super::goals::apply_in(tx, session_key, goal_ops, now_ms)?.0
+        };
+        // `save_version_in` links new records against the goal state read
+        // inside this transaction, so it sees the goals just recorded.
         let version = save_version_in(
             tx,
             session_key,
@@ -460,7 +501,7 @@ pub fn save_version_for_job(
                 )));
             }
         }
-        Ok(version)
+        Ok((version, goal_outcomes))
     })
 }
 

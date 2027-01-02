@@ -444,10 +444,7 @@ async fn run_job(env: &WorkerEnv, job: &jobs::Job, owner: &str, abort: &Arc<Atom
     };
     match result {
         Ok(out) => {
-            super::memory_loop::summary_goal_ops(
-                callback,
-                &conn,
-                key,
+            let (goal_ops, rejected_goal_ops) = super::memory_loop::validate_summary_goal_ops(
                 &out.update.goal_ops,
                 from,
                 to,
@@ -468,6 +465,7 @@ async fn run_job(env: &WorkerEnv, job: &jobs::Job, owner: &str, abort: &Arc<Atom
                     messages: &messages,
                     turns: batch,
                 }),
+                goal_ops: &goal_ops,
                 now_ms: now,
             };
             match commit::commit_for_job(
@@ -478,7 +476,18 @@ async fn run_job(env: &WorkerEnv, job: &jobs::Job, owner: &str, abort: &Arc<Atom
                 out.memory,
                 commit::summary_rebuild(&mem, &out.update, from, to, now),
             ) {
-                commit::CommitOutcome::Saved { version, tries } => {
+                commit::CommitOutcome::Saved {
+                    version,
+                    tries,
+                    goal_outcomes,
+                } => {
+                    super::memory_loop::emit_summary_goal_outcomes(
+                        callback,
+                        &conn,
+                        key,
+                        rejected_goal_ops,
+                        goal_outcomes,
+                    );
                     let m = tm::load_memory(&conn, key);
                     if tm::load_status(&conn, key).status != "ok" {
                         let _ = tm::set_status(&conn, key, "ok", "", now_ms());
@@ -492,7 +501,17 @@ async fn run_job(env: &WorkerEnv, job: &jobs::Job, owner: &str, abort: &Arc<Atom
                     );
                     true
                 }
-                commit::CommitOutcome::AlreadyDone { version } => {
+                commit::CommitOutcome::AlreadyDone {
+                    version,
+                    goal_outcomes,
+                } => {
+                    super::memory_loop::emit_summary_goal_outcomes(
+                        callback,
+                        &conn,
+                        key,
+                        rejected_goal_ops,
+                        goal_outcomes,
+                    );
                     event_bus::emit(
                         callback,
                         "memory.updated",

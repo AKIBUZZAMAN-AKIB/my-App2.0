@@ -3409,6 +3409,7 @@ pub(crate) fn memory_action(
                 kind: "revert",
                 detail: serde_json::json!({ "revertedVersion": v, "change": detail }),
                 archive: None,
+                goal_ops: &[],
                 now_ms: now,
             };
             match turn_memory::commit::commit(conn, job, cur.version, next, rebuild) {
@@ -3418,7 +3419,7 @@ pub(crate) fn memory_action(
                 turn_memory::commit::CommitOutcome::Pending { reason, .. } => {
                     serde_json::json!({ "reverted": false, "error": format!("the memory changed while reverting; nothing was reverted ({})", reason) })
                 }
-                turn_memory::commit::CommitOutcome::AlreadyDone { version } => {
+                turn_memory::commit::CommitOutcome::AlreadyDone { version, .. } => {
                     serde_json::json!({ "reverted": false, "error": format!("the memory is already at version {}; nothing was reverted", version) })
                 }
                 turn_memory::commit::CommitOutcome::JobLost { reason } => {

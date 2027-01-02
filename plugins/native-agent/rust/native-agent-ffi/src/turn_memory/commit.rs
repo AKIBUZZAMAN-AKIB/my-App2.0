@@ -33,20 +33,22 @@ pub enum CommitOutcome {
     Saved {
         version: u64,
         tries: u32,
+        /// One outcome per goal proposal, recorded in the same transaction
+        /// as the version (empty when the job carried none).
+        goal_outcomes: Vec<super::goals::Outcome>,
     },
     AlreadyDone {
         version: u64,
+        /// The goal proposals, applied after the fact: another writer
+        /// already saved this change, and recording is idempotent, so a
+        /// proposal that writer also recorded is not duplicated.
+        goal_outcomes: Vec<super::goals::Outcome>,
     },
     /// Not saved; the memory is in the pending state with this reason.
-    Pending {
-        reason: String,
-        tries: u32,
-    },
+    Pending { reason: String, tries: u32 },
     /// Not saved: the background job was cancelled, superseded or taken over
     /// by another worker while it ran. The memory status is not touched.
-    JobLost {
-        reason: String,
-    },
+    JobLost { reason: String },
 }
 
 pub struct CommitJob<'a> {
@@ -54,6 +56,9 @@ pub struct CommitJob<'a> {
     pub kind: &'a str,
     pub detail: Value,
     pub archive: Option<ArchiveTurns<'a>>,
+    /// Goal proposals from the summary being saved, recorded atomically
+    /// with the version; empty for repairs, reverts and tests.
+    pub goal_ops: &'a [super::goals::Proposal],
     pub now_ms: i64,
 }
 
@@ -132,6 +137,7 @@ fn commit_inner(
         kind,
         detail,
         archive,
+        goal_ops,
         now_ms,
     } = job;
     let archive = archive.map(|a| (a.messages, a.turns));
@@ -139,7 +145,7 @@ fn commit_inner(
     for attempt in 1..=MAX_SAVE_TRIES {
         before_save(attempt);
         let a = archive.map(|(messages, turns)| ArchiveTurns { messages, turns });
-        match store::save_version_for_job(
+        match store::save_version_for_job_with_goals(
             conn,
             session_key,
             expected,
@@ -148,12 +154,14 @@ fn commit_inner(
             &detail,
             a,
             claim,
+            goal_ops,
             now_ms,
         ) {
-            Ok(version) => {
+            Ok((version, goal_outcomes)) => {
                 return CommitOutcome::Saved {
                     version,
                     tries: attempt,
+                    goal_outcomes,
                 }
             }
             Err(SaveError::JobLost(reason)) => return CommitOutcome::JobLost { reason },
@@ -194,8 +202,28 @@ fn commit_inner(
                                 }
                             }
                         }
+                        // The change is already saved; record its goal
+                        // proposals now. The failed attempt above rolled
+                        // its copies back, and `apply` dedupes against
+                        // what the other writer recorded.
+                        let goal_outcomes = if goal_ops.is_empty() {
+                            Vec::new()
+                        } else {
+                            match super::goals::apply(conn, session_key, goal_ops, now_ms) {
+                                Ok((out, _)) => out,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        session = %session_key,
+                                        error = %e,
+                                        "goal ops of an already-saved summary were not recorded"
+                                    );
+                                    Vec::new()
+                                }
+                            }
+                        };
                         return CommitOutcome::AlreadyDone {
                             version: latest.version,
+                            goal_outcomes,
                         };
                     }
                     Rebuild::Invalid(why) => {
