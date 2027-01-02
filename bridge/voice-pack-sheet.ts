@@ -238,6 +238,9 @@ export function showVoicePackSheet(options: VoiceSheetOptions): Promise<VoiceShe
         row.append(text, btn);
         return row;
       }));
+      // Re-rendering rows can drop focus to <body> (e.g. the Download
+      // button was replaced); pull it back so Escape/Tab keep working.
+      if (!settled && overlay.isConnected && !card.contains(doc.activeElement)) cancelBtn.focus();
       if (!rows.length) {
         const empty = doc.createElement('div');
         empty.style.cssText = `color:${c.muted};padding:16px 0;text-align:center`;
@@ -257,10 +260,13 @@ export function showVoicePackSheet(options: VoiceSheetOptions): Promise<VoiceShe
           if (live) live.textContent = `Downloading… ${Math.round(fraction * 100)}%`;
         });
         installed.add(pack.id);
+        downloading = null;
+        // Cancelled while downloading: the pack stays downloaded but the
+        // selection does not change behind the user's back.
+        if (settled) return;
         selectedId = pack.id;
         options.selectPack(pack.id);
-        downloading = null;
-        if (!settled) finish({ action: 'pack', packId: pack.id });
+        finish({ action: 'pack', packId: pack.id });
       } catch (error) {
         downloading = null;
         if (settled) return;
@@ -274,6 +280,8 @@ export function showVoicePackSheet(options: VoiceSheetOptions): Promise<VoiceShe
     renderRows();
     doc.body.append(overlay);
     armTimer();
-    search.focus();
+    // Safe default focus; focusing search would pop the phone keyboard
+    // over the sheet before the user has seen the choices.
+    cancelBtn.focus();
   });
 }
