@@ -1088,6 +1088,11 @@ button.aui-attachment-tile:active { scale: 0.96; }
 .settings-loading { display: flex; align-items: center; gap: 0.5rem; }
 .settings-loading .icon { width: 1rem; height: 1rem; }
 .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; min-width: 0; }
+.voice-pack-list { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
+.voice-pack-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.55rem 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.voice-pack-text { flex: 1; min-width: 0; }
+.voice-pack-name { overflow-wrap: anywhere; }
+.voice-pack-actions { display: flex; gap: 0.375rem; flex: none; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; }
 .input-group { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
 .input-group > .input { flex: 1; min-width: 0; }
@@ -8986,7 +8991,7 @@ class ChatRuntime extends Emitter {
    Settings: UI preferences in local storage, plus a cache of what the native
    engine reports (key status per provider, model lists).
    ========================================================================== */
-const DEFAULT_SETTINGS = { theme: 'system', provider: 'auto', model: '', submitMode: 'enter', sidebarOpen: true, voiceLang: 'bn-BD', voicePackOfferSeen: false, followups: false, providerOrder: [] };
+const DEFAULT_SETTINGS = { theme: 'system', provider: 'auto', model: '', submitMode: 'enter', sidebarOpen: true, voiceLang: 'bn-BD', voicePackOfferSeen: false, voicePackId: null, voicePackDeclined: [], voicePackSystem: false, followups: false, providerOrder: [] };
 function sanitizeSettings(raw) {
   const s = { ...DEFAULT_SETTINGS };
   if (!raw || typeof raw !== 'object') return s;
@@ -8997,6 +9002,9 @@ function sanitizeSettings(raw) {
   if (typeof raw.sidebarOpen === 'boolean') s.sidebarOpen = raw.sidebarOpen;
   if (typeof raw.voiceLang === 'string' && raw.voiceLang) s.voiceLang = raw.voiceLang.slice(0, 20);
   if (typeof raw.voicePackOfferSeen === 'boolean') s.voicePackOfferSeen = raw.voicePackOfferSeen;
+  if (typeof raw.voicePackId === 'string' && /^[a-z][a-z-]{1,29}$/.test(raw.voicePackId)) s.voicePackId = raw.voicePackId;
+  if (Array.isArray(raw.voicePackDeclined)) s.voicePackDeclined = raw.voicePackDeclined.filter((id) => typeof id === 'string' && /^[a-z][a-z-]{1,29}$/.test(id)).slice(0, 64);
+  if (typeof raw.voicePackSystem === 'boolean') s.voicePackSystem = raw.voicePackSystem;
   s.followups = false;
   if (Array.isArray(raw.providerOrder)) s.providerOrder = raw.providerOrder.filter((id) => KEY_PROVIDERS.some((p) => p.id === id));
   return s;
@@ -9009,9 +9017,22 @@ class Settings extends Emitter {
     this.auth = {};
     this.models = {};
     this._save = debounce(() => storage.set('settings', this.values), 300);
+    window.addEventListener('nativekit-voice-selection', () => { this._adoptVoice(); this.emit('change', {}); });
   }
-  get(key) { return this.values[key]; }
+  _adoptVoice() {
+    const raw = storage.get('settings');
+    if (!raw || typeof raw !== 'object') return;
+    const fresh = sanitizeSettings(raw);
+    this.values.voicePackId = fresh.voicePackId;
+    this.values.voicePackDeclined = fresh.voicePackDeclined;
+    this.values.voicePackSystem = fresh.voicePackSystem;
+  }
+  get(key) {
+    if (key === 'voicePackId' || key === 'voicePackDeclined' || key === 'voicePackSystem') this._adoptVoice();
+    return this.values[key];
+  }
   set(patch) {
+    if (!('voicePackId' in patch) && !('voicePackDeclined' in patch) && !('voicePackSystem' in patch)) this._adoptVoice();
     this.values = sanitizeSettings({ ...this.values, ...patch });
     this._save();
     this.emit('change', patch);
@@ -11416,8 +11437,17 @@ class Composer {
    * "not-allowed", so dictation runs on the platform recogniser. The plugin
    * asks for the microphone permission itself and streams partial words.
    */
+  /** Mic language: the Selected pack's language, else the voice typing language. */
+  async _voiceLanguage() {
+    const fallback = this.app.settings.get('voiceLang') || 'bn-BD';
+    try {
+      const status = await nativeKit()?.voice?.status?.();
+      return status?.language || fallback;
+    } catch { return fallback; }
+  }
+
   async startNativeDictation(native) {
-    const lang = this.app.settings.get('voiceLang') || 'bn-BD';
+    const lang = await this._voiceLanguage();
     const base = this.input.value;
     let finalText = '';
     const session = { native, stop: () => native.stop(), handles: [] };
@@ -11453,15 +11483,15 @@ class Composer {
     const voice = nativeKit()?.voice;
     if (!voice?.status) return;
     settings.set({ voicePackOfferSeen: true });
-    voice.status(settings.get('voiceLang') || 'bn-BD').then((st) => {
+    voice.status().then((st) => {
       if (st?.offerPack) {
         const mb = Math.round(st.offerPack.sizeBytes / 1048576);
-        toast(`${st.offerPack.label} voice pack (${mb} MB) is available in Settings > Voice for offline voice. Until then, voice uses your phone's recognizer.`, { duration: 8000 });
+        toast(`${st.offerPack.label} voice pack (${mb} MB) is available in Settings > Voice. Voice uses your phone's recognizer until the offline engine is included.`, { duration: 8000 });
       }
     }).catch(() => {});
   }
 
-  startDictation() {
+  async startDictation() {
     if (this.dictation) return;
     this.offerVoicePackOnce();
     const native = nativeDictation();
@@ -11470,7 +11500,8 @@ class Composer {
     const recognition = new SpeechRecognitionImpl();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = this.app.settings.get('voiceLang') || 'bn-BD';
+    recognition.lang = await this._voiceLanguage();
+    if (this.dictation) return;
     const base = this.input.value;
     let finalText = '';
     recognition.onresult = (e) => {
@@ -12769,47 +12800,124 @@ class App {
             h('dt', null, 'Stop the reply'), h('dd', null, keys('Esc')))));
     };
 
-    // Voice languages: downloadable TinyASR packs (offline, on-device).
-    // A pack alone is not offline recognition until the engine library is
-    // present; the status line says exactly which engine will serve voice.
+    // Voice languages: downloadable TinyASR packs. Minimal surface: name,
+    // size, Download/Delete, Use this/Selected, one status line. The pack
+    // marked Selected is what the mic and mini-apps use (same selection as
+    // the mini-app sheet). Explanations live behind the (i) toggle. A pack
+    // alone is not offline recognition until the engine library is present;
+    // the status line says exactly which engine will serve voice.
     const voiceSection = () => asyncSection(async (refresh) => {
       const voice = nativeKit()?.voice;
-      const lang = settings.get('voiceLang') || 'bn-BD';
-      if (!voice?.packs) {
+      if (!voice?.status) {
         return [note('Voice language packs are available inside the app. In a browser, voice typing uses the browser recognizer.', 'info')];
       }
-      const [list, status] = await Promise.all([voice.packs(), voice.status(lang)]);
-      const packs = list?.packs ?? [];
-      const engineLine = status?.offline
-        ? 'Voice now runs fully on this phone (offline pack). Audio does not leave the device.'
-        : status?.engine === 'system'
-          ? "Voice currently uses your phone's recognizer, which may send audio to its provider. Download a pack below for offline voice once the on-device engine is included."
-          : 'Voice typing is not available on this device yet.';
-      const rows = packs.map((pack) => {
-        const mb = (pack.sizeBytes / 1048576).toFixed(1);
-        const progress = h('p', { class: 'field-hint', 'data-voice-progress': pack.id }, pack.installed ? `Installed · ${mb} MB on this phone` : `${mb} MB download · offline language pack`);
-        const action = pack.installed
-          ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => { const res = await run(() => voice.removePack(pack.id)); if (res?.removed) { toast(`${pack.label} pack removed.`, { type: 'success' }); refresh(); } else if (res) toast('Could not remove the pack.', { type: 'error' }); } }, icon('trash'), 'Delete')
-          : h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async (e) => {
+      const status = await voice.status();
+      const packs = status?.packs ?? [];
+      if (settings.get('voicePackId') !== (status?.selectedPackId ?? null)) {
+        settings.set({ voicePackId: status?.selectedPackId ?? null });
+      }
+      const selected = packs.find((pack) => pack.selected);
+      const statusLine = !selected
+        ? 'Using: phone recognizer'
+        : status.offlineAvailable
+          ? `Using: ${selected.label} · offline on this phone`
+          : `Using: ${selected.label} · phone recognizer`;
+      let infoOpen = false;
+      const infoBody = h('p', { class: 'field-hint', 'data-voice-info-body': '', style: { display: 'none' } },
+        status.offlineAvailable
+          ? `The selected pack transcribes on this phone; audio does not leave the device. ${voice.attribution || ''}`
+          : `Download only the language you want; packs are verified and stored on this phone. The on-device engine is not in this build yet, so voice still uses your phone's recognizer, which may send audio to its provider. ${voice.attribution || ''}`);
+      const infoBtn = h('button', {
+        type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': 'About voice packs',
+        'aria-expanded': 'false', 'data-voice-info': '',
+        onclick: () => {
+          infoOpen = !infoOpen;
+          infoBody.style.display = infoOpen ? '' : 'none';
+          infoBtn.setAttribute('aria-expanded', String(infoOpen));
+        },
+      }, icon('info'));
+      const list = h('div', { class: 'voice-pack-list', 'data-voice-pack-list': '' });
+      const search = h('input', {
+        class: 'input', type: 'search', placeholder: 'Search languages',
+        'aria-label': 'Search languages', 'data-voice-search': '',
+        oninput: () => renderRows(search.value),
+      });
+      const rank = (pack) => (pack.selected ? 0 : pack.installed ? 1 : 2);
+      const ordered = [...packs].sort((a, b) => rank(a) - rank(b));
+      function renderRows(query = '') {
+        const q = query.trim().toLowerCase();
+        const rows = ordered.filter((pack) => !q
+          || pack.label.toLowerCase().includes(q)
+          || pack.id.includes(q)
+          || (pack.languages || []).some((l) => l.toLowerCase().startsWith(q)));
+        list.replaceChildren(...rows.map((pack) => {
+          const mb = (pack.sizeBytes / 1048576).toFixed(1);
+          const sub = h('p', { class: 'field-hint', 'data-voice-pack-sub': '' }, `${mb} MB`);
+          const actions = [];
+          if (pack.installed && pack.selected) {
+            actions.push(h('button', { type: 'button', class: 'btn btn-default btn-sm', disabled: true }, icon('check'), 'Selected'));
+          } else if (pack.installed) {
+            actions.push(h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: () => {
+              voice.selectPack?.(pack.id);
+              settings.set({ voicePackId: pack.id, voicePackSystem: false });
+              toast(`Using ${pack.label}.`, { type: 'success' });
+              refresh();
+            } }, 'Use this'));
+          }
+          if (pack.installed) {
+            actions.push(h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `Delete ${pack.label}`, onclick: async () => {
+              const wasSelected = pack.selected;
+              const res = await run(() => voice.removePack(pack.id));
+              if (!res?.removed) { if (res) toast('Could not delete the pack.', { type: 'error' }); return; }
+              const nextId = res.status?.selectedPackId ?? null;
+              const next = (res.status?.packs ?? []).find((x) => x.id === nextId);
+              settings.set({
+                voicePackId: nextId,
+                voicePackDeclined: (settings.get('voicePackDeclined') || []).filter((id) => id !== pack.id),
+              });
+              toast(wasSelected
+                ? next ? `${pack.label} deleted. Now using ${next.label}.` : `${pack.label} deleted. Voice now uses your phone recognizer.`
+                : `${pack.label} deleted.`, { type: 'success' });
+              refresh();
+            } }, icon('trash'), 'Delete'));
+          } else {
+            actions.push(h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: async (e) => {
               const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Downloading…';
               let off = null;
               try {
                 off = await voice.onPackProgress((ev) => {
                   if (ev.packId !== pack.id) return;
-                  progress.textContent = `Downloading… ${Math.round((ev.progress || 0) * 100)}% of ${mb} MB`;
+                  btn.textContent = `Downloading… ${Math.round((ev.progress || 0) * 100)}%`;
                 });
               } catch { /* progress is best-effort */ }
-              const ok = await run(() => voice.downloadPack(pack.id), `${pack.label} pack installed and verified.`);
+              const ok = await run(() => voice.downloadPack(pack.id));
               try { await off?.remove?.(); } catch { /* ignore */ }
-              if (ok) refresh(); else { btn.disabled = false; btn.textContent = 'Download'; progress.textContent = 'Download did not finish. Tap Download to resume.'; }
-            } }, icon('download'), 'Download');
-        return h('div', { class: 'field-label-row', 'data-voice-pack': pack.id },
-          h('div', null, h('p', { class: 'field-label' }, pack.label), progress), action);
-      });
+              if (!ok) { btn.disabled = false; btn.textContent = 'Download'; sub.textContent = 'Download did not finish. Tap Download to resume.'; return; }
+              // First downloaded pack becomes the Selected voice; later
+              // downloads never switch the selection silently.
+              if (!status.selectedPackId) {
+                voice.selectPack?.(pack.id);
+                settings.set({ voicePackId: pack.id, voicePackSystem: false });
+                toast(`${pack.label} downloaded and selected.`, { type: 'success' });
+              } else {
+                toast(`${pack.label} downloaded. Tap Use this to switch.`, { type: 'success' });
+              }
+              refresh();
+            } }, icon('download'), 'Download'));
+          }
+          return h('div', { class: 'voice-pack-row', 'data-voice-pack': pack.id },
+            h('div', { class: 'voice-pack-text' }, h('p', { class: 'field-label voice-pack-name' }, pack.label), sub),
+            h('div', { class: 'voice-pack-actions' }, ...actions));
+        }));
+        if (!rows.length) list.append(h('p', { class: 'field-hint' }, 'No language matches.'));
+      }
+      renderRows();
       return [
-        h('p', { class: 'field-hint' }, engineLine),
-        ...rows,
-        h('p', { class: 'field-hint' }, voice.attribution || ''),
+        h('div', { class: 'field-label-row' },
+          h('p', { class: 'field-hint', 'data-voice-status-line': '' }, statusLine), infoBtn),
+        infoBody,
+        search,
+        list,
       ];
     });
 

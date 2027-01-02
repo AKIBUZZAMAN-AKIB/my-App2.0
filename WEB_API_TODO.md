@@ -91,7 +91,17 @@ methods, method table, subscriptions), `bridge/mini-app-native-policy.ts` (+ gen
 - [x] Standard API: `SpeechRecognition` / `webkitSpeechRecognition` (`lang`, `continuous`, `interimResults`, `maxAlternatives`, `start`, `stop`, `abort`, events `start`, `audiostart`, `soundstart`, `speechstart`, `result`, `speechend`, `soundend`, `audioend`, `end`, `error`, `nomatch`).
   - Done (android.speech.SpeechRecognizer in the host, RECORD_AUDIO via MiniAppRuntimePermissionActivity, WebSpeech.java). Replaces Android WebView's non-working webkitSpeechRecognition.
 - Native backing: Android `SpeechRecognizer` in the host process (RECORD_AUDIO asked via `MiniAppRuntimePermissionActivity` after the trusted prompt).
-- Capability: `speechRecognition`; event `speechRecognition.session` (entry), handle `speechRecognition.stop|abort`.
+- Capability: `speechRecognition`; event `speechRecognition.session` (entry), handle `speechRecognition.stop|abort|voice.status`, entry `voice.choosePack`.
+- Voice packs (TinyASR, shared with the chat mic and Settings > Voice; one Selected pack in settings `voicePackId`): starting recognition in a language whose pack is not downloaded shows the HOST pack sheet after the capability prompt (Download / Use this / Use system voice / Cancel; "system voice" is remembered per pack, never nagged). Nothing downloads without the user's tap. No `lang` = the Selected pack's language. `NativeKit.voice.status()` is read-only (`selectedPackId`, `selectedLanguage`, `engineAvailable`, `offlineAvailable` — honestly false until the on-device engine ships — and `packs[]` with `installed`/`selected`/`sizeBytes`); `NativeKit.voice.choosePack({language})` opens the same sheet on purpose and resolves the new status (`cancelled` when dismissed).
+
+  ```js
+  const status = await NativeKit.voice.status();
+  if (!status.packs.some(p => p.selected)) await NativeKit.voice.choosePack({ language: 'bn-BD' });
+  const recognition = new webkitSpeechRecognition();
+  recognition.lang = 'bn-BD'; // pack missing? the host sheet asks first
+  recognition.onresult = (e) => console.log(e.results[0][0].transcript);
+  recognition.start();
+  ```
 - Accuracy: Android WebView exposes `webkitSpeechRecognition` but it fails with `not-allowed` at once (documented in `NativeKitCustomPlugin`), so in Android WebView the shim replaces it; elsewhere a real one wins. `start()` twice -> `InvalidStateError`; errors use the spec codes (`not-allowed`, `no-speech`, `audio-capture`, `network`, `aborted`, `language-not-supported`).
 
 ### 7. speechSynthesis
