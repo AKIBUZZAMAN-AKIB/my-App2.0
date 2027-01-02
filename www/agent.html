@@ -11461,8 +11461,10 @@ class Composer {
     };
     try {
       session.handles = await Promise.all([
-        native.on('dictationPartial', (e) => this._applyDictation(base, `${finalText} ${e?.text || ''}`)),
-        native.on('dictationResult', (e) => { finalText = `${finalText} ${e?.text || ''}`.trim(); this._applyDictation(base, finalText); }),
+        // Guard: late events from a previous session (handles linger 2 s
+        // after stop) must not write into a newer session's text.
+        native.on('dictationPartial', (e) => { if (this.dictation && this.dictation !== session) return; this._applyDictation(base, `${finalText} ${e?.text || ''}`); }),
+        native.on('dictationResult', (e) => { if (this.dictation && this.dictation !== session) return; finalText = e?.replace ? (e?.text || '') : `${finalText} ${e?.text || ''}`.trim(); this._applyDictation(base, finalText); }),
         native.on('dictationEnd', done),
       ]);
       await native.start(lang);

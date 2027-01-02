@@ -5,6 +5,8 @@ import android.content.Context;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -20,10 +22,16 @@ import org.json.JSONObject;
 final class VoiceEngineSession {
     interface Listener {
         void onStart();
-        /** Interim text: committed words plus the current partial. */
+        /** Interim words of the current utterance only (open+tail), never
+         *  including already-committed words — same contract as the phone
+         *  recognizer's dictationPartial. Including committed text here made
+         *  the composer repeat every committed word. */
         void onPartial(String text);
         /** A committed chunk of final words (may arrive more than once). */
         void onFinal(String text);
+        /** Whole-session replacement text (paragraph pass); replaces all
+         *  finals so far, must not be appended. */
+        void onReplace(String text);
         void onError(String code, String message);
         void onEnd();
     }
@@ -61,8 +69,10 @@ final class VoiceEngineSession {
 
     /** Finish: deliver the final words, then end. */
     void stop() {
+        // Flag only: capture loop exits within one 100 ms read, drains
+        // the recorder tail, and inference finishes queued audio.
+        // Stopping the recorder here would clip the last word.
         stopRequested.set(true);
-        stopRecorder();
     }
 
     /** Discard: release the mic now, deliver nothing more. */
@@ -98,7 +108,7 @@ final class VoiceEngineSession {
         String[] err = new String[1];
         long models = TinyAsrEngine.nativeLoad(paths[0], paths[1], err);
         if (models == 0) throw new Exception(err[0] != null ? err[0] : "TinyASR model load failed");
-        int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
+        int threads = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors()));
         TinyAsrEngine.nativeSetThreads(models, threads);
         if (loadedModels != 0) TinyAsrEngine.nativeFree(loadedModels);
         loadedModels = models;
@@ -110,13 +120,20 @@ final class VoiceEngineSession {
     @SuppressLint("MissingPermission") // RECORD_AUDIO is checked by the plugin before start
     private void run() {
         long session = 0;
-        StringBuilder committed = new StringBuilder();
         boolean ended = false;
+        // Capture runs on its own urgent thread into a 4 s queue, starting
+        // before the model loads: inference blocking must never drop mic
+        // audio (that spliced phonemes and hallucinated words), and words
+        // spoken during first model load are kept, not clipped.
+        ArrayBlockingQueue<float[]> queue = new ArrayBlockingQueue<>(40);
+        AtomicBoolean captureDone = new AtomicBoolean(false);
+        Thread capture = new Thread(() -> captureLoop(queue, captureDone), "tinyasr-capture");
         try {
             if (!TinyAsrEngine.available()) {
                 listener.onError("ENGINE_UNAVAILABLE", "TinyASR engine is not in this build");
                 return;
             }
+            capture.start();
             long models = loadModels(packs, packId);
             String[] err = new String[1];
             session = TinyAsrEngine.nativeSessionNew(models, language, err);
@@ -124,47 +141,29 @@ final class VoiceEngineSession {
                 listener.onError("ENGINE_ERROR", err[0] != null ? err[0] : "TinyASR session failed");
                 return;
             }
-            int minBuffer = AudioRecord.getMinBufferSize(16000,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            if (minBuffer <= 0) {
-                listener.onError("AUDIO_ERROR", "Microphone is not available");
-                return;
-            }
-            AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                Math.max(minBuffer, 16000));
-            recorder = record;
-            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
-                listener.onError("AUDIO_ERROR", "Microphone could not be opened");
-                return;
-            }
-            record.startRecording();
             listener.onStart();
-            short[] pcm16 = new short[1600]; // 100 ms
-            float[] pcm = new float[1600];
-            while (!stopRequested.get()) {
-                int read = record.read(pcm16, 0, pcm16.length);
-                if (read <= 0) {
-                    if (stopRequested.get()) break;
-                    if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_BAD_VALUE) {
-                        listener.onError("AUDIO_ERROR", "Microphone read failed");
-                        return;
-                    }
+            while (true) {
+                float[] chunk = queue.poll(100, TimeUnit.MILLISECONDS);
+                if (chunk == null) {
+                    if (captureDone.get() && queue.isEmpty()) break;
+                    if (abortRequested.get()) break;
                     continue;
                 }
-                for (int i = 0; i < read; i++) pcm[i] = pcm16[i] / 32768f;
-                String events = TinyAsrEngine.nativeSessionPush(session, pcm, read);
-                applyEvents(events, committed, false);
+                if (abortRequested.get()) break;
+                String events = TinyAsrEngine.nativeSessionPush(session, chunk, chunk.length);
+                applyEvents(events, false);
             }
             if (!abortRequested.get()) {
                 String events = TinyAsrEngine.nativeSessionFinish(session);
-                applyEvents(events, committed, true);
+                applyEvents(events, true);
             }
         } catch (Exception e) {
             if (!abortRequested.get()) {
                 listener.onError("ENGINE_ERROR", e.getMessage() != null ? e.getMessage() : "TinyASR failed");
             }
         } finally {
+            stopRecorder();
+            try { capture.join(1000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             AudioRecord r = recorder;
             recorder = null;
             if (r != null) {
@@ -186,11 +185,91 @@ final class VoiceEngineSession {
     }
 
     /**
+     * Mic capture only: 16 kHz mono PCM16, gentle slow gain toward a
+     * healthy level (VOICE_RECOGNITION has no AGC, and the model's
+     * log-mel features are level-sensitive, so a quiet mic reads as a
+     * different voice), soft limiting so boosts never clip.
+     */
+    private void captureLoop(ArrayBlockingQueue<float[]> queue, AtomicBoolean captureDone) {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+        try {
+            int minBuffer = AudioRecord.getMinBufferSize(16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) {
+                listener.onError("AUDIO_ERROR", "Microphone is not available");
+                return;
+            }
+            AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                Math.max(minBuffer, 64000)); // >= 2 s of PCM16 headroom
+            recorder = record;
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                listener.onError("AUDIO_ERROR", "Microphone could not be opened");
+                return;
+            }
+            record.startRecording();
+            short[] pcm16 = new short[1600]; // 100 ms
+            double gain = 1.0;
+            while (!stopRequested.get()) {
+                int read = record.read(pcm16, 0, pcm16.length);
+                if (read <= 0) {
+                    if (stopRequested.get()) break;
+                    if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_BAD_VALUE) {
+                        listener.onError("AUDIO_ERROR", "Microphone read failed");
+                        break;
+                    }
+                    continue;
+                }
+                double sumSq = 0;
+                for (int i = 0; i < read; i++) {
+                    double v = pcm16[i] / 32768.0;
+                    sumSq += v * v;
+                }
+                double rms = Math.sqrt(sumSq / read);
+                if (rms > 0.003) { // speech-ish chunk: adapt slowly, never pump silence
+                    double target = Math.max(0.5, Math.min(8.0, 0.08 / rms));
+                    gain += (target - gain) * 0.08;
+                }
+                float[] pcm = new float[read];
+                for (int i = 0; i < read; i++) {
+                    double v = (pcm16[i] / 32768.0) * gain;
+                    pcm[i] = (float) (v / (1.0 + Math.abs(v) * 0.25)); // soft limit
+                }
+                if (!queue.offer(pcm)) {
+                    queue.poll(); // inference >4 s behind: drop oldest, keep newest speech
+                    queue.offer(pcm);
+                }
+            }
+            // Drain whatever the recorder still holds so the last word
+            // is not clipped when the user taps stop.
+            if (!abortRequested.get()) {
+                short[] tail = new short[1600];
+                int read;
+                while ((read = record.read(tail, 0, tail.length,
+                        AudioRecord.READ_NON_BLOCKING)) > 0) {
+                    float[] pcm = new float[read];
+                    for (int i = 0; i < read; i++) {
+                        double v = (tail[i] / 32768.0) * gain;
+                        pcm[i] = (float) (v / (1.0 + Math.abs(v) * 0.25));
+                    }
+                    if (!queue.offer(pcm)) break;
+                }
+            }
+        } catch (Exception e) {
+            if (!abortRequested.get()) {
+                listener.onError("AUDIO_ERROR", e.getMessage() != null ? e.getMessage() : "Microphone failed");
+            }
+        } finally {
+            captureDone.set(true);
+        }
+    }
+
+    /**
      * Engine events: commit (final words), partial (open+tail replacing the
      * previous partial), replace (whole text), eou (ignored here). Words
      * join with a space unless "join": true.
      */
-    private void applyEvents(String json, StringBuilder committed, boolean finishing) {
+    private void applyEvents(String json, boolean finishing) {
         if (json == null || json.equals("[]")) return;
         try {
             JSONArray events = new JSONArray(json);
@@ -200,35 +279,24 @@ final class VoiceEngineSession {
                 String type = event.optString("type");
                 if (type.equals("commit")) {
                     String words = joinWords(event.optJSONArray("words"));
-                    if (!words.isEmpty()) {
-                        appendWords(committed, words);
-                        listener.onFinal(words);
-                    }
-                    partial = "";
+                    if (!words.isEmpty()) listener.onFinal(words);
+                    partial = null;
                 } else if (type.equals("replace")) {
                     String words = joinWords(event.optJSONArray("words"));
-                    committed.setLength(0);
-                    committed.append(words);
-                    if (!words.isEmpty()) listener.onFinal(words);
-                    partial = "";
+                    if (!words.isEmpty()) listener.onReplace(words);
+                    partial = null;
                 } else if (type.equals("partial")) {
                     String open = joinWords(event.optJSONArray("open"));
                     String tail = joinWords(event.optJSONArray("tail"));
                     partial = (open + (open.isEmpty() || tail.isEmpty() ? "" : " ") + tail).trim();
                 }
             }
-            if (partial != null && !finishing) {
-                String text = (committed + (committed.length() == 0 || partial.isEmpty() ? "" : " ") + partial).trim();
-                if (!text.isEmpty()) listener.onPartial(text);
+            if (partial != null && !partial.isEmpty() && !finishing) {
+                listener.onPartial(partial);
             }
         } catch (Exception ignored) {
             // A malformed event batch must not kill the session or the mic.
         }
-    }
-
-    private static void appendWords(StringBuilder into, String words) {
-        if (into.length() > 0 && !words.startsWith(" ")) into.append(' ');
-        into.append(words);
     }
 
     private static String joinWords(JSONArray words) {

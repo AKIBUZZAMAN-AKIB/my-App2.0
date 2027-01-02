@@ -82,4 +82,28 @@ describe('mic dictation routing', () => {
     expect(plugin.calls).toContain('system');
     expect(seen).toEqual([]);
   });
+
+  it('partial after final does not repeat committed words; replace replaces', async () => {
+    decision.current = offlineDecision;
+    const plugin = fakePlugin();
+    const dictation = createDictation(plugin as any, () => true);
+    const seen: string[] = [];
+    // Simulate composer merging: finalText + partial (current utterance)
+    let finalText = '';
+    await dictation.on('dictationPartial', (e) => seen.push(`${finalText} ${e.text}`.trim()));
+    await dictation.on('dictationResult', (e) => {
+      finalText = e.replace ? e.text : `${finalText} ${e.text}`.trim();
+      seen.push(finalText);
+    });
+    let sessionId = '';
+    const origStart = plugin.voiceSessionStart.bind(plugin);
+    plugin.voiceSessionStart = async (opts: any) => { sessionId = opts.id; return origStart(opts); };
+    await dictation.start('bn-BD');
+    plugin.emit('voiceSession', { id: sessionId, type: 'partial', text: 'আমি' });
+    plugin.emit('voiceSession', { id: sessionId, type: 'final', text: 'আমি।' });
+    plugin.emit('voiceSession', { id: sessionId, type: 'partial', text: 'ভালো' });
+    plugin.emit('voiceSession', { id: sessionId, type: 'final', text: 'ভালো আছি।' });
+    plugin.emit('voiceSession', { id: sessionId, type: 'replace', text: 'আমি। ভালো আছি।' });
+    expect(seen).toEqual(['আমি', 'আমি।', 'আমি। ভালো', 'আমি। ভালো আছি।', 'আমি। ভালো আছি।']);
+  });
 });

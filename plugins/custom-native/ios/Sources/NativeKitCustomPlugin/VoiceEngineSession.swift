@@ -44,6 +44,7 @@ final class VoiceEngineSession {
     private var stopRequested = false
     private var abortRequested = false
     private var committed = ""
+    private var gain: Float = 1.0
     #if canImport(TinyASR)
     private var session: OpaquePointer?
     #endif
@@ -212,7 +213,17 @@ final class VoiceEngineSession {
                     return buffer
                 }
                 guard convError == nil, let channel = converted.floatChannelData?[0] else { return }
-                let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+                var samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+                // .measurement mode is raw with no AGC; the model's log-mel
+                // features are level-sensitive, so lift quiet speech gently
+                // toward a healthy RMS with soft limiting (never pump silence).
+                let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
+                if rms > 0.003 {
+                    let target = min(8.0, max(0.5, 0.08 / rms))
+                    self.gain += (target - self.gain) * 0.08
+                }
+                let g = self.gain
+                samples = samples.map { let v = $0 * g; return v / (1 + abs(v) * 0.25) }
                 self.queue.async {
                     if self.stopRequested { return }
                     pending.append(contentsOf: samples)
@@ -256,12 +267,12 @@ final class VoiceEngineSession {
                     committed = committed.isEmpty ? words : committed + " " + words
                     onEvent(Event(type: "final", text: words))
                 }
-                partial = ""
+                partial = nil
             case "replace":
                 let words = Self.joinWords(event["words"] as? [[String: Any]])
                 committed = words
-                if !words.isEmpty { onEvent(Event(type: "final", text: words)) }
-                partial = ""
+                if !words.isEmpty { onEvent(Event(type: "replace", text: words)) }
+                partial = nil
             case "partial":
                 let open = Self.joinWords(event["open"] as? [[String: Any]])
                 let tail = Self.joinWords(event["tail"] as? [[String: Any]])
@@ -270,9 +281,10 @@ final class VoiceEngineSession {
                 break
             }
         }
-        if let partial, !finishing {
-            let text = [committed, partial].filter { !$0.isEmpty }.joined(separator: " ")
-            if !text.isEmpty { onEvent(Event(type: "partial", text: text)) }
+        // Partial is the current utterance only, never committed words:
+        // including them made the composer repeat every committed word.
+        if let partial, !partial.isEmpty, !finishing {
+            onEvent(Event(type: "partial", text: partial))
         }
     }
 

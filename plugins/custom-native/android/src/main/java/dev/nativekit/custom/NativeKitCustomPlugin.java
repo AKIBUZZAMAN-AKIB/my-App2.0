@@ -1154,6 +1154,9 @@ public class NativeKitCustomPlugin extends Plugin {
                 @Override public void onFinal(String text) {
                     JSObject e = event("final"); e.put("text", text); notifyListeners("voiceSession", e);
                 }
+                @Override public void onReplace(String text) {
+                    JSObject e = event("replace"); e.put("text", text); notifyListeners("voiceSession", e);
+                }
                 @Override public void onError(String code, String message) {
                     JSObject e = event("error"); e.put("code", code); e.put("error", message);
                     notifyListeners("voiceSession", e);
@@ -1168,16 +1171,16 @@ public class NativeKitCustomPlugin extends Plugin {
                     notifyListeners("voiceSession", event("end"));
                 }
             });
+        // Only claim the reference after start succeeds: overwriting it
+        // first orphaned the running session on BUSY, so stop no-opped
+        // and the mic kept running beside the fallback recognizer.
+        if (!session.start()) {
+            call.reject("Another voice session is already running", "BUSY");
+            return;
+        }
         synchronized (this) {
             voiceSession = session;
             voiceSessionId = id;
-        }
-        if (!session.start()) {
-            synchronized (this) {
-                if (id.equals(voiceSessionId)) { voiceSession = null; voiceSessionId = null; }
-            }
-            call.reject("Another voice session is already running", "BUSY");
-            return;
         }
         call.resolve();
     }
@@ -1185,7 +1188,10 @@ public class NativeKitCustomPlugin extends Plugin {
     @PluginMethod
     public void voiceSessionStop(PluginCall call) {
         VoiceEngineSession session;
-        synchronized (this) { session = voiceSession; }
+        String id = call.getString("id", "");
+        synchronized (this) {
+            session = (id.isEmpty() || id.equals(voiceSessionId)) ? voiceSession : null;
+        }
         if (session != null) session.stop();
         call.resolve();
     }
@@ -1193,7 +1199,10 @@ public class NativeKitCustomPlugin extends Plugin {
     @PluginMethod
     public void voiceSessionAbort(PluginCall call) {
         VoiceEngineSession session;
-        synchronized (this) { session = voiceSession; }
+        String id = call.getString("id", "");
+        synchronized (this) {
+            session = (id.isEmpty() || id.equals(voiceSessionId)) ? voiceSession : null;
+        }
         if (session != null) session.abort();
         call.resolve();
     }

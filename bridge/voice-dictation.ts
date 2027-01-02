@@ -48,6 +48,11 @@ export function createDictation(plugin: DictationPlugin, supported: () => boolea
     } else if (event.type === 'final' && event.text) {
       heardWords = true;
       emit('dictationResult', { text: event.text });
+    } else if (event.type === 'replace' && event.text) {
+      // Whole-session replacement (paragraph pass): replaces finals so
+      // far, appending it would repeat the whole transcript.
+      heardWords = true;
+      emit('dictationResult', { text: event.text, replace: true });
     } else if (event.type === 'error') {
       const id = offlineId;
       offlineId = null;

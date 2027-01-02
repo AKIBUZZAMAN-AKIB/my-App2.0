@@ -110,9 +110,17 @@ export const speechRecognitionFeature: WebApiFeature = {
               emit({ type: 'start' }); emit({ type: 'audiostart' }); emit({ type: 'speechstart' });
             } else if (event.type === 'partial' && event.text) {
               heard = true;
-              const interim = event.text.startsWith(committed)
+              // Native partial is the current utterance only. Strip a
+              // committed prefix defensively for older native builds.
+              const interim = committed && event.text.startsWith(committed)
                 ? event.text.slice(committed.length).trim() : event.text;
               if (interim) emit({ type: 'result', final: false, alternatives: [{ transcript: interim, confidence: 0 }] });
+            } else if (event.type === 'replace' && event.text) {
+              heard = true;
+              const delta = committed && event.text.startsWith(committed)
+                ? event.text.slice(committed.length).trim() : '';
+              committed = event.text;
+              if (delta) emit({ type: 'result', final: true, alternatives: [{ transcript: delta, confidence: 1 }] });
             } else if (event.type === 'final' && event.text) {
               heard = true;
               committed = committed ? `${committed} ${event.text}` : event.text;
