@@ -394,24 +394,26 @@ public class NativeKitCustomPlugin: CAPPlugin, CAPBridgedPlugin, CLLocationManag
             }
             self.notifyListeners("voiceSession", data: data)
         }
-        voiceSession = session
-        voiceSessionId = id
+        // Claim the reference only after start succeeds, else a BUSY
+        // rejection orphans the running session and stop no-ops.
         if !session.start() {
-            voiceSession = nil
-            voiceSessionId = nil
             call.reject("Another voice session is already running", "BUSY")
             return
         }
+        voiceSession = session
+        voiceSessionId = id
         call.resolve()
     }
 
     @objc func voiceSessionStop(_ call: CAPPluginCall) {
-        voiceSession?.stop()
+        let id = call.getString("id") ?? ""
+        if id.isEmpty || id == voiceSessionId { voiceSession?.stop() }
         call.resolve()
     }
 
     @objc func voiceSessionAbort(_ call: CAPPluginCall) {
-        voiceSession?.abort()
+        let id = call.getString("id") ?? ""
+        if id.isEmpty || id == voiceSessionId { voiceSession?.abort() }
         call.resolve()
     }
     deinit {
