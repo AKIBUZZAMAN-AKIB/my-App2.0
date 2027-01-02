@@ -22,9 +22,23 @@ pub fn open_db(path: &str) -> Result<Connection, NativeAgentError> {
     // existing database this pragma alone changes nothing until a VACUUM,
     // which `reclaim_freed_space` performs once, after a large prune.
     conn.execute_batch(
-        "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
+        "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
     )?;
     Ok(conn)
+}
+
+/// Fold the WAL back into the main database file after a clear/purge, so
+/// deleted content does not linger in the -wal sidecar. Never inside a
+/// transaction; a busy checkpoint simply leaves the WAL for the next one.
+pub fn checkpoint_wal(conn: &Connection) -> bool {
+    if !conn.is_autocommit() {
+        return false;
+    }
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|busy| busy == 0)
+    .unwrap_or(false)
 }
 
 /// Return freed pages to the OS after a large deletion/prune. Callers gate
@@ -1198,7 +1212,7 @@ pub fn clear_session(conn: &Connection, session_key: &str) -> Result<(), NativeA
         .map_err(|e| NativeAgentError::Database { msg: e.to_string() })?;
     crate::steer::ensure_schema(conn)?;
     crate::agent_hub::ensure_tables(conn)?;
-    crate::turn_memory::write_tx(conn, |tx| {
+    let cleared = crate::turn_memory::write_tx(conn, |tx| {
         // Revision the tombstone must beat, captured before the row goes.
         let prior_revision: Option<Option<i64>> = tx
             .query_row(
@@ -1291,7 +1305,11 @@ pub fn clear_session(conn: &Connection, session_key: &str) -> Result<(), NativeA
             )?;
         }
         Ok::<(), NativeAgentError>(())
-    })
+    });
+    if cleared.is_ok() {
+        checkpoint_wal(conn);
+    }
+    cleared
 }
 
 pub fn queue_pending_event(

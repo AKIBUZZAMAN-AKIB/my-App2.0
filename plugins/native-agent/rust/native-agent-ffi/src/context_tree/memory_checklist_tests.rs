@@ -1133,3 +1133,134 @@ fn every_sub_agent_sees_only_its_own_long_term_memory() {
     assert!(err, "read-only");
     assert_eq!(long_term_entries(&c, "").len(), 1);
 }
+
+struct FailingForgetProvider;
+impl crate::MemoryProvider for FailingForgetProvider {
+    fn store(&self, _k: String, _t: String, _m: Option<String>) -> String {
+        json!({"key": "k"}).to_string()
+    }
+    fn recall(&self, _q: String, _l: u32) -> String {
+        "[]".into()
+    }
+    fn forget(&self, _k: String) -> String {
+        json!({"error": "provider is down"}).to_string()
+    }
+    fn search(&self, _q: String, _l: u32) -> String {
+        "[]".into()
+    }
+    fn list(&self, _p: Option<String>, _l: Option<u32>) -> String {
+        "[]".into()
+    }
+}
+
+#[test]
+fn forgetting_a_long_term_entry_hard_deletes_text_and_versions() {
+    let c = conn();
+    long_term_put(&c, "secret", "the launch code is 4242", 1).unwrap();
+    sync_versions(&c, K, &long_term_records(&c, K), 1, 2).unwrap();
+    long_term_put(&c, "secret", "the launch code is 9999", 3).unwrap();
+    sync_versions(&c, K, &long_term_records(&c, K), 2, 4).unwrap();
+    assert_eq!(load_versions(&c, K, "lt:secret").len(), 2);
+    c.execute(
+        "INSERT INTO ctx_mem_picks (session_key, rid) VALUES (?1, 'lt:secret')",
+        [K],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO ctx_mem_tags (session_key, tag, rid) VALUES (?1, 'lt:secret', 'lt:secret')",
+        [K],
+    )
+    .unwrap();
+
+    assert_eq!(long_term_remove(&c, "secret", 5).unwrap(), 1);
+    assert!(long_term_entries(&c, "").is_empty());
+    assert!(
+        load_versions(&c, K, "lt:secret").is_empty(),
+        "version lines quoting the text are gone"
+    );
+    let (text, removed, hash): (String, i64, Option<String>) = c
+        .query_row(
+            "SELECT text, removed, text_hash FROM ctx_mem_longterm WHERE key = 'secret'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(text, "", "only a tombstone remains");
+    assert_eq!(removed, 1);
+    let hash = hash.expect("tombstone keeps a hash");
+    assert_eq!(hash.len(), 64);
+    assert!(!hash.contains("4242") && !hash.contains("9999"));
+    for table in ["ctx_mem_picks", "ctx_mem_tags"] {
+        let n: i64 = c
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE rid = 'lt:secret'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "{table} rows for the forgotten record are gone");
+    }
+    // Removing again is a no-op, and remembering the key revives it cleanly.
+    assert_eq!(long_term_remove(&c, "secret", 6).unwrap(), 0);
+    long_term_put(&c, "secret", "a new fact", 7).unwrap();
+    assert_eq!(long_term_entries(&c, "")[0].1, "a new fact");
+    let hash: Option<String> = c
+        .query_row(
+            "SELECT text_hash FROM ctx_mem_longterm WHERE key = 'secret'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(hash.is_none(), "a live entry carries no tombstone hash");
+}
+
+#[test]
+fn a_failed_provider_forget_reports_failure_and_keeps_the_mirror() {
+    let c = conn();
+    long_term_put(&c, "city", "Rajshahi", 1).unwrap();
+    let provider: std::sync::Arc<dyn crate::MemoryProvider> =
+        std::sync::Arc::new(FailingForgetProvider);
+    let (text, err) = long_term_apply(
+        &c,
+        Some(&provider),
+        "",
+        "forget",
+        &json!({"key": "city"}),
+    );
+    assert!(err, "provider failure is not success: {text}");
+    assert!(text.contains("did not forget"), "{text}");
+    assert_eq!(
+        long_term_entries(&c, "").len(),
+        1,
+        "the mirror stays, so a later sync cannot resurrect a 'forgotten' entry"
+    );
+}
+
+#[test]
+fn open_db_zeroes_deleted_content_and_checkpoints_the_wal() {
+    let dir = std::env::temp_dir().join(format!("tm-secure-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chat.db");
+    let conn = crate::db::open_db(path.to_str().unwrap()).unwrap();
+    let secure: i64 = conn
+        .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(secure, 1, "secure_delete=ON on the engine connection");
+    conn.execute_batch("CREATE TABLE t (body TEXT); INSERT INTO t VALUES ('secret');")
+        .unwrap();
+    conn.execute_batch("DELETE FROM t;").unwrap();
+    assert!(crate::db::checkpoint_wal(&conn));
+    let wal = dir.join("chat.db-wal");
+    assert!(
+        !wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0,
+        "the WAL sidecar is folded back after a purge"
+    );
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(
+        !crate::db::checkpoint_wal(&conn),
+        "never checkpoints inside a transaction"
+    );
+    conn.execute_batch("ROLLBACK").unwrap();
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

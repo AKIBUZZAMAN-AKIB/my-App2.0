@@ -573,6 +573,9 @@ fn into_blocks(c: crate::types::MessageContent) -> Vec<crate::types::ContentBloc
 /// Open the tree tables in the session database. Cheap and idempotent.
 pub fn open(db_path: &str) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
+    // Deleted rows are zeroed, matching db::open_db (this connection also
+    // writes checklist/memory rows that a forget later hard-deletes).
+    let _ = conn.execute_batch("PRAGMA secure_delete=ON;");
     // Do not fight the engine's writers for the whole turn.
     conn.busy_timeout(std::time::Duration::from_millis(2_000))?;
     store::ensure_tables(&conn)?;

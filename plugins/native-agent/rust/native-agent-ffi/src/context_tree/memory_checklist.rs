@@ -511,7 +511,7 @@ pub fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
             session_key TEXT PRIMARY KEY, reasons_json TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS ctx_mem_longterm (
             key TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0,
-            removed INTEGER NOT NULL DEFAULT 0);
+            removed INTEGER NOT NULL DEFAULT 0, text_hash TEXT);
          CREATE TABLE IF NOT EXISTS ctx_mem_scope (
             session_key TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT 'private',
             parent TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0);
@@ -521,6 +521,16 @@ pub fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
             first_seen INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (path, hash));",
     )?;
+    // Tombstones (hard-deleted long-term entries) keep only a hash.
+    if conn
+        .prepare("SELECT text_hash FROM ctx_mem_longterm LIMIT 0")
+        .is_err()
+    {
+        conn.execute(
+            "ALTER TABLE ctx_mem_longterm ADD COLUMN text_hash TEXT",
+            [],
+        )?;
+    }
     // Tables written by the first checklist build have no tool_use_id.
     if conn
         .prepare("SELECT tool_use_id FROM ctx_mem_files LIMIT 0")
@@ -751,20 +761,51 @@ pub fn long_term_put(
         return Ok(());
     }
     conn.execute(
-        "INSERT INTO ctx_mem_longterm (key, text, updated_at, removed) VALUES (?1, ?2, ?3, 0)
-         ON CONFLICT(key) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at, removed = 0",
+        "INSERT INTO ctx_mem_longterm (key, text, updated_at, removed, text_hash) VALUES (?1, ?2, ?3, 0, NULL)
+         ON CONFLICT(key) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at, removed = 0, text_hash = NULL",
         params![key, text.trim(), now_ms],
     )?;
     Ok(())
 }
 
-/// Mark one long-term entry forgotten (kept as a row, so its versions stay readable).
+/// Forget one long-term entry for real: the mirror text and every version
+/// line that quoted it are hard-deleted (picks/tags for the record too),
+/// leaving only a hash tombstone — proof something was deleted, with none
+/// of its wording. Returns 1 when a live entry was removed, 0 when there
+/// was none (absent or already a tombstone).
 pub fn long_term_remove(conn: &Connection, key: &str, now_ms: i64) -> rusqlite::Result<usize> {
     ensure_tables(conn)?;
-    conn.execute(
-        "UPDATE ctx_mem_longterm SET removed = 1, updated_at = ?2 WHERE key = ?1",
-        params![key.trim(), now_ms],
-    )
+    let key = key.trim().to_string();
+    let removed = crate::turn_memory::write_tx::<usize, rusqlite::Error>(conn, |tx| {
+        let live: Option<String> = tx
+            .query_row(
+                "SELECT text FROM ctx_mem_longterm WHERE key = ?1 AND removed = 0",
+                [&key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(text) = live else {
+            return Ok(0usize);
+        };
+        let digest = Sha256::digest(text.as_bytes());
+        let text_hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        tx.execute(
+            "UPDATE ctx_mem_longterm SET text = '', removed = 1, text_hash = ?2, updated_at = ?3 WHERE key = ?1",
+            params![key, text_hash, now_ms],
+        )?;
+        // Version lines quote the text (`- long-term memory "k": …`), and
+        // picks/tags would keep pointing at a record that must not come
+        // back. The rid of a scoped key replaces the scope separator.
+        let rid = format!("{LONG_TERM_PREFIX}{}", key.replace(SCOPE_SEP, "/"));
+        tx.execute("DELETE FROM ctx_mem_versions WHERE rid = ?1", [&rid])?;
+        tx.execute("DELETE FROM ctx_mem_picks WHERE rid = ?1", [&rid])?;
+        tx.execute("DELETE FROM ctx_mem_tags WHERE rid = ?1", [&rid])?;
+        Ok(1usize)
+    })?;
+    if removed > 0 {
+        crate::db::checkpoint_wal(conn);
+    }
+    Ok(removed)
 }
 
 /// The live long-term entries of one scope (`""` is the main agent):
@@ -1013,14 +1054,18 @@ pub fn long_term_apply(
             if let Some(p) = provider {
                 let answer = p.forget(key.clone());
                 if let Some(e) = provider_error(&answer) {
-                    if entries.iter().all(|(k, _, _)| *k != key) {
-                        return (format!("No long-term entry {key}: {e}"), true);
-                    }
+                    // The provider still holds it: deleting only the mirror
+                    // would report success and the next sync would resurrect
+                    // the entry. Keep the mirror and say it failed.
+                    return (
+                        format!("Long-term memory did not forget {key}: {e}"),
+                        true,
+                    );
                 }
             }
             match long_term_remove(conn, &scoped_key(scope, &key), now) {
                 Ok(0) if provider.is_none() => (format!("No long-term entry {key}."), true),
-                Ok(_) => (format!("Forgot long-term entry {key}; its earlier versions stay readable in the tree."), false),
+                Ok(_) => (format!("Forgot long-term entry {key}; its text and earlier versions are deleted."), false),
                 Err(e) => (format!("Could not forget {key}: {e}"), true),
             }
         }

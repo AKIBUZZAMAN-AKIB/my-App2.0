@@ -825,7 +825,7 @@ const ChatMemory = (() => {
       type: 'button', class: 'btn btn-outline btn-sm cm-btn cm-danger', disabled: !num(d?.memory?.throughTurn) && !(d?.turns?.length),
       onclick: () => confirmDialog({
         title: 'Clear this chat\u2019s memory?',
-        description: 'The summary and the stored originals of this chat are removed; the chat itself stays. The next turns are summarized again from the start. The clear is kept in History.',
+        description: 'The summary of this chat is cleared and its archived turns are removed. The chat itself, its stored tool results and the earlier memory versions in History stay. The next turns are summarized again from the start.',
         confirmLabel: 'Clear memory', destructive: true,
         onConfirm: async () => {
           try { await call('memory.reset', key); toast('Memory cleared.', { type: 'success' }); } catch (e) { toast(errText(e), { type: 'error' }); }

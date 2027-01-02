@@ -78,6 +78,8 @@ fn open_index(db_path: &str) -> Result<Connection, NativeAgentError> {
     let conn = Connection::open(&path).map_err(|e| NativeAgentError::Tool {
         msg: format!("Document index could not be opened: {}", e),
     })?;
+    // forget_document deletes chunk text: zero it, do not just unlink it.
+    let _ = conn.execute_batch("PRAGMA secure_delete=ON;");
     conn.busy_timeout(std::time::Duration::from_millis(5_000))
         .map_err(|e| NativeAgentError::Tool {
             msg: format!("Document index busy-timeout failed: {}", e),

@@ -733,7 +733,7 @@ pub fn load_version(
 /// versions, archived turns and stored tool results.
 pub fn delete_memory(conn: &Connection, session_key: &str) -> rusqlite::Result<()> {
     ensure_tables(conn)?;
-    write_tx(conn, |tx| {
+    let deleted = write_tx(conn, |tx| {
         for t in MEMORY_TABLES {
             tx.execute(
                 &format!("DELETE FROM {} WHERE session_key = ?1", t),
@@ -741,7 +741,11 @@ pub fn delete_memory(conn: &Connection, session_key: &str) -> rusqlite::Result<(
             )?;
         }
         Ok(())
-    })
+    });
+    if deleted.is_ok() {
+        crate::db::checkpoint_wal(conn);
+    }
+    deleted
 }
 
 /// Every table that holds rows of one chat's memory.
