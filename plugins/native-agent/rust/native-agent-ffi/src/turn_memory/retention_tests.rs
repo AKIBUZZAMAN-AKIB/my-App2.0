@@ -105,6 +105,7 @@ fn referenced_results_are_never_pruned_even_far_over_budget() {
         budget_bytes: 1,
         keep_unreferenced_ms: 0,
         grace_ms: 0,
+        budget_only: false,
     };
     let rep = retention::prune_results(&conn, K, tiny, NOW, false).unwrap();
     assert!(
@@ -408,6 +409,7 @@ fn the_budget_prunes_unreferenced_results_oldest_first_and_stops_under_it() {
         budget_bytes: 1_000_000,
         keep_unreferenced_ms: 365 * DAY,
         grace_ms: HOUR,
+        budget_only: false,
     };
     let dry = retention::prune_results(&conn, K, p, NOW, true).unwrap();
     assert_eq!(
@@ -451,6 +453,7 @@ fn young_results_are_never_pruned_while_their_turn_may_be_unsaved() {
         budget_bytes: 1,
         keep_unreferenced_ms: 0,
         grace_ms: HOUR,
+        budget_only: false,
     };
     let rep = retention::prune_results(&conn, K, p, NOW, false).unwrap();
     assert!(rep.pruned.is_empty());
@@ -625,4 +628,138 @@ fn settings_carry_the_budget_and_keep_window_clamped() {
         retention::MAX_KEEP_UNREFERENCED_DAYS
     );
     assert_eq!(Policy::from_settings(&s).keep_unreferenced_ms, 365 * DAY);
+}
+
+#[test]
+fn automatic_budget_only_prune_keeps_under_budget_and_referenced() {
+    // R2 is an expired orphan; R1 is referenced by the transcript.
+    let conn = setup(2, 2_000, 0);
+    save(&conn, &chat(1));
+    let under = Policy {
+        budget_bytes: 64 * 1024 * 1024,
+        keep_unreferenced_ms: 0,
+        grace_ms: 0,
+        budget_only: true,
+    };
+    assert!(
+        retention::maybe_prune(&conn, K, under, NOW).is_none(),
+        "under budget an automatic run does not even scan"
+    );
+    let rep = retention::prune_results(&conn, K, under, NOW, false).unwrap();
+    assert!(rep.pruned.is_empty(), "expired but under budget: kept");
+    assert!(rep
+        .kept_unreferenced
+        .iter()
+        .any(|(id, why)| id == "R2" && why.contains("under its storage budget")));
+    // Over budget: the orphan goes, the referenced result never does,
+    // even though what remains is still over the tiny budget.
+    let over = Policy {
+        budget_bytes: 1,
+        ..under
+    };
+    let rep = retention::prune_results(&conn, K, over, NOW, false).unwrap();
+    assert_eq!(rep.pruned, vec!["R2"]);
+    assert!(rep.over_budget, "R1 is referenced and stays");
+    assert_eq!(live(&conn), vec!["R1"]);
+    assert_eq!(load_result(&conn, K, "R1").unwrap().content.len(), 2_000);
+}
+
+#[test]
+fn large_prune_returns_pages_to_the_os_and_new_dbs_are_incremental() {
+    let dir = std::env::temp_dir().join(format!("tm-vac-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chat.db");
+    let conn = crate::db::open_db(path.to_str().unwrap()).unwrap();
+    let mode: i64 = conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, 2, "a fresh database is auto_vacuum=INCREMENTAL");
+    crate::db::ensure_schema(&conn).unwrap();
+    ensure_tables(&conn).unwrap();
+    save(&conn, &chat(1));
+    store_result(
+        &conn,
+        K,
+        "toolu_1",
+        "execute_command",
+        None,
+        "small referenced",
+        false,
+        Some(1),
+        0,
+    )
+    .unwrap();
+    store_result(
+        &conn,
+        K,
+        "toolu_big",
+        "web_fetch",
+        None,
+        &"y".repeat(5 * 1024 * 1024),
+        false,
+        Some(2),
+        0,
+    )
+    .unwrap();
+    let pages = |c: &Connection| -> i64 {
+        c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap()
+    };
+    let before = pages(&conn);
+    let p = Policy {
+        budget_bytes: 1024 * 1024,
+        keep_unreferenced_ms: 0,
+        grace_ms: 0,
+        budget_only: true,
+    };
+    let rep = retention::prune_results(&conn, K, p, NOW, false).unwrap();
+    assert_eq!(rep.pruned, vec!["R2"]);
+    assert!(rep.pruned_bytes > retention::RECLAIM_THRESHOLD_BYTES);
+    assert!(rep.space_reclaimed, "vacuum ran after the large prune");
+    assert!(
+        pages(&conn) < before,
+        "the database file actually shrank: {} -> {} pages",
+        before,
+        pages(&conn)
+    );
+    let freelist: i64 = conn
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(freelist, 0);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reclaim_converts_a_legacy_database_once_and_never_runs_in_a_transaction() {
+    let dir = std::env::temp_dir().join(format!("tm-vac-legacy-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("legacy.db");
+    // A database created without auto_vacuum (the old open path).
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (body TEXT);")
+        .unwrap();
+    conn.execute("INSERT INTO t VALUES (?1)", ["z".repeat(2 * 1024 * 1024)])
+        .unwrap();
+    conn.execute_batch("DELETE FROM t;").unwrap();
+    let mode: i64 = conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, 0);
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(
+        !crate::db::reclaim_freed_space(&conn),
+        "never vacuums inside a transaction"
+    );
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(crate::db::reclaim_freed_space(&conn));
+    let mode: i64 = conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, 2, "the one VACUUM converted it to incremental");
+    let freelist: i64 = conn
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(freelist, 0);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
 }

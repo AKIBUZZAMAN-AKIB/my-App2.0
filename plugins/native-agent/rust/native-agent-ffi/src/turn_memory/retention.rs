@@ -48,7 +48,17 @@ pub struct Policy {
     pub budget_bytes: u64,
     pub keep_unreferenced_ms: i64,
     pub grace_ms: i64,
+    /// Automatic runs only: prune solely to get back under the budget.
+    /// Age-based removal of unreferenced results stays a manual cleanup,
+    /// so turning automatic cleanup on (the default) can never surprise
+    /// the user by deleting originals from a chat that is under budget.
+    pub budget_only: bool,
 }
+
+/// A prune that frees more than this also returns the pages to the OS
+/// (incremental vacuum / one converting VACUUM); smaller prunes leave the
+/// pages for reuse so a turn never pays vacuum cost for kilobytes.
+pub const RECLAIM_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024;
 
 impl Policy {
     pub fn from_settings(s: &MemorySettings) -> Self {
@@ -56,6 +66,18 @@ impl Policy {
             budget_bytes: s.result_budget_bytes,
             keep_unreferenced_ms: s.keep_unreferenced_result_days as i64 * DAY_MS,
             grace_ms: GRACE_MS,
+            budget_only: false,
+        }
+    }
+}
+
+impl Policy {
+    /// The policy automatic runs (after a turn / rewind) use: same limits,
+    /// but budget-only (see `budget_only`).
+    pub fn automatic_from_settings(s: &MemorySettings) -> Self {
+        Policy {
+            budget_only: true,
+            ..Policy::from_settings(s)
         }
     }
 }
@@ -66,6 +88,7 @@ impl Default for Policy {
             budget_bytes: DEFAULT_RESULT_BUDGET_BYTES,
             keep_unreferenced_ms: DEFAULT_KEEP_UNREFERENCED_DAYS as i64 * DAY_MS,
             grace_ms: GRACE_MS,
+            budget_only: false,
         }
     }
 }
@@ -107,6 +130,8 @@ pub struct Report {
     /// Unreferenced results kept, with the reason ("younger than the grace
     /// period", "kept for 7 days after it stopped being referenced").
     pub kept_unreferenced: Vec<(String, String)>,
+    /// Freed pages were returned to the OS (large prune, vacuum ran).
+    pub space_reclaimed: bool,
     pub results: Vec<ResultState>,
 }
 
@@ -366,20 +391,29 @@ pub fn prune_results(
                 referenced_by: by,
             });
         }
-        // Sweep: everything past the keep window, then oldest first while over budget.
+        // Sweep: everything past the keep window, then oldest first while
+        // over budget. A budget-only (automatic) run skips the age sweep:
+        // under budget it removes nothing at all.
         let mut live = rep.live_bytes;
         let mut chosen: Vec<(&Row, &str)> = Vec::new();
-        for (r, expired) in &eligible {
-            if *expired {
-                chosen.push((r, REASON_UNREFERENCED));
-                live -= r.bytes;
+        if !policy.budget_only {
+            for (r, expired) in &eligible {
+                if *expired {
+                    chosen.push((r, REASON_UNREFERENCED));
+                    live -= r.bytes;
+                }
             }
         }
         for (r, expired) in &eligible {
-            if !*expired {
+            if policy.budget_only || !*expired {
                 if live > policy.budget_bytes {
                     chosen.push((r, REASON_BUDGET));
                     live -= r.bytes;
+                } else if policy.budget_only {
+                    rep.kept_unreferenced.push((
+                        format!("R{}", r.no),
+                        "kept: this chat is under its storage budget, and automatic cleanup only removes results over budget".into(),
+                    ));
                 } else {
                     rep.kept_unreferenced.push((
                         format!("R{}", r.no),
@@ -434,7 +468,11 @@ pub fn prune_results(
             );
         }
     }
-    res.map_err(|e| e.to_string())
+    let mut rep = res.map_err(|e| e.to_string())?;
+    if !dry_run && rep.pruned_bytes > RECLAIM_THRESHOLD_BYTES {
+        rep.space_reclaimed = crate::db::reclaim_freed_space(conn);
+    }
+    Ok(rep)
 }
 
 /// The automatic run after a turn: at most every [`AUTO_INTERVAL_MS`] per
@@ -458,7 +496,9 @@ pub fn maybe_prune(
         .ok()?
         .flatten();
     let due = last.map(|l| now_ms - l >= AUTO_INTERVAL_MS).unwrap_or(true);
-    if !due && (live as u64) <= policy.budget_bytes {
+    if (live as u64) <= policy.budget_bytes && (policy.budget_only || !due) {
+        // Budget-only automatic runs do nothing under budget (not even the
+        // reference scan); manual-policy runs still respect the throttle.
         return None;
     }
     Some(prune_results(conn, key, policy, now_ms, false))
@@ -468,8 +508,9 @@ pub fn maybe_prune(
 /// and every sub-agent session call this once their save succeeded, so both
 /// prune stored tool results the same way. Only after the transcript that
 /// references the turn's results is saved; their grace period covers the
-/// rest. Throttled per chat by [`maybe_prune`]; off unless
-/// `autoPruneResults` is on.
+/// rest. Throttled per chat by [`maybe_prune`]; on by default but
+/// budget-only, and off entirely when the user turned `autoPruneResults`
+/// off.
 pub fn after_turn_saved(conn: &Connection, workspace_path: &str, key: &str) {
     let settings = super::load_settings(workspace_path);
     if !settings.auto_prune_results {
@@ -478,7 +519,7 @@ pub fn after_turn_saved(conn: &Connection, workspace_path: &str, key: &str) {
     if let Some(Err(e)) = maybe_prune(
         conn,
         key,
-        Policy::from_settings(&settings),
+        Policy::automatic_from_settings(&settings),
         chrono::Utc::now().timestamp_millis(),
     ) {
         eprintln!("retention failed for {}: {}", key, e);

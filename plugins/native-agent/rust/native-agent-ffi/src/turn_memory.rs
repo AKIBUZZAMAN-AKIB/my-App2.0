@@ -97,9 +97,11 @@ pub struct MemorySettings {
     /// Days an unreferenced result is kept while the chat is under budget.
     pub keep_unreferenced_result_days: u32,
     /// Let retention prune unreferenced stored results on its own (after a
-    /// turn, after a rewind). Off by default: stored originals are kept
-    /// until the user runs a cleanup from the memory screen or turns this
-    /// on. Archived turns and the transcript are never pruned either way.
+    /// turn, after a rewind). On by default, but automatic runs are
+    /// budget-only: they remove nothing while the chat is under its storage
+    /// budget, and never remove a referenced result. Turning it off keeps
+    /// stored originals until the user runs a cleanup from the memory
+    /// screen. Archived turns and the transcript are never pruned either way.
     pub auto_prune_results: bool,
 }
 
@@ -118,7 +120,7 @@ impl Default for MemorySettings {
             background_summaries: false,
             result_budget_bytes: retention::DEFAULT_RESULT_BUDGET_BYTES,
             keep_unreferenced_result_days: retention::DEFAULT_KEEP_UNREFERENCED_DAYS,
-            auto_prune_results: false,
+            auto_prune_results: true,
         }
     }
 }

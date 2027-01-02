@@ -16,10 +16,56 @@ use tokio::sync::{mpsc, Mutex};
 
 pub fn open_db(path: &str) -> Result<Connection, NativeAgentError> {
     let conn = Connection::open(path)?;
+    // auto_vacuum must be chosen before the first table is created, so a
+    // fresh database is incremental from birth and freed pages can be
+    // returned to the OS cheaply (see `reclaim_freed_space`). On an
+    // existing database this pragma alone changes nothing until a VACUUM,
+    // which `reclaim_freed_space` performs once, after a large prune.
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
+        "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
     )?;
     Ok(conn)
+}
+
+/// Return freed pages to the OS after a large deletion/prune. Callers gate
+/// this on a size threshold; here we only guarantee safety: never inside a
+/// transaction (VACUUM cannot run in one), incremental when the database
+/// already is, otherwise one VACUUM that also converts it to incremental
+/// for every later reclaim. A failure (another connection holding the
+/// database) leaves data untouched and returns false — space is reclaimed
+/// on a later run instead.
+pub fn reclaim_freed_space(conn: &Connection) -> bool {
+    if !conn.is_autocommit() {
+        return false;
+    }
+    let mode: i64 = conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .unwrap_or(0);
+    let vacuumed = if mode == 2 {
+        // incremental_vacuum yields one row per page freed and only does
+        // the work as its rows are stepped: consume them all, or the
+        // freelist stays exactly as it was.
+        conn.prepare("PRAGMA incremental_vacuum")
+            .and_then(|mut st| {
+                let rows = st.query_map([], |_| Ok(()))?;
+                for row in rows {
+                    row?;
+                }
+                Ok(())
+            })
+            .is_ok()
+    } else {
+        conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")
+            .is_ok()
+    };
+    if vacuumed {
+        // Fold the WAL back into the main file so the shrink is real on
+        // disk, not just moved into the -wal sidecar.
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, i64>(0)
+        });
+    }
+    vacuumed
 }
 
 pub fn ensure_schema(conn: &Connection) -> Result<(), NativeAgentError> {

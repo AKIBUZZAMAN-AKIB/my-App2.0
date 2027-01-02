@@ -1124,10 +1124,11 @@ impl NativeAgentHandle {
             // Results of the removed turns are unreferenced now: retention
             // (Phase 6) prunes them under its normal policy. Its own
             // transaction; a failure is recorded and changes nothing.
-            // Only when the user turned automatic pruning on (off by default).
+            // Automatic pruning is on by default but budget-only: a rewind
+            // under budget removes nothing; manual cleanup does the rest.
             let settings = turn_memory::load_settings(&self.config.workspace_path);
             if settings.auto_prune_results {
-                let policy = turn_memory::retention::Policy::from_settings(&settings);
+                let policy = turn_memory::retention::Policy::automatic_from_settings(&settings);
                 if let Err(e) =
                     turn_memory::retention::prune_results(&conn, &session_key, policy, now, false)
                 {
@@ -8047,9 +8048,10 @@ mod session_continuity_e2e_tests {
     }
 
     /// Phase 6 end to end: a rewind leaves its removed turns' results
-    /// unreferenced and retention prunes them under the chat's settings;
-    /// memory.storage reports, memory.prune runs (and waits for a turn),
-    /// memory.result says when and why a result was removed.
+    /// unreferenced; automatic cleanup is budget-only, so under budget it
+    /// keeps them and the manual memory.prune removes them (and waits for
+    /// a turn); memory.storage reports, memory.result says when and why a
+    /// result was removed.
     #[test]
     fn rewind_orphans_are_pruned_through_the_handle() {
         let config = sandbox("p6-rewind");
@@ -8087,8 +8089,9 @@ mod session_continuity_e2e_tests {
             )
             .unwrap();
         }
-        // Prune unreferenced results at the first cleanup. Automatic pruning
-        // is opt-in (off by default, see the next test): this chat turns it on.
+        // Manual cleanup prunes unreferenced results at once (keep window
+        // 0). Automatic pruning is on by default but budget-only (see the
+        // next test), and this chat is far under budget.
         turn_memory::save_settings(
             &config.workspace_path,
             &serde_json::json!({"keepUnreferencedResultDays": 0, "autoPruneResults": true}),
@@ -8111,9 +8114,37 @@ mod session_continuity_e2e_tests {
             .collect();
         assert_eq!(
             live,
-            vec!["R1", "R2"],
-            "the removed turns' results were pruned by the rewind's cleanup"
+            vec!["R1", "R2", "R3", "R4"],
+            "automatic cleanup is budget-only: under budget a rewind removes nothing"
         );
+        // memory.prune changes data: it waits for a running turn.
+        handle
+            .turn_in_flight
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused =
+            handle.subagents(r#"{"action":"memory.prune","sessionKey":"chat-p6"}"#.into());
+        handle
+            .turn_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(refused.is_err());
+        let ran: serde_json::Value = serde_json::from_str(
+            &handle
+                .subagents(r#"{"action":"memory.prune","sessionKey":"chat-p6"}"#.into())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ran["report"]["pruned"],
+            serde_json::json!(["R3", "R4"]),
+            "the manual cleanup removes the removed turns' results: {ran}"
+        );
+        let live: Vec<String> = turn_memory::list_results(&conn, "chat-p6")["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(live, vec!["R1", "R2"]);
         let gone: serde_json::Value = serde_json::from_str(
             &handle
                 .subagents(
@@ -8133,16 +8164,6 @@ mod session_continuity_e2e_tests {
         .unwrap();
         assert_eq!(get["storage"]["prunedCount"], 2);
         assert_eq!(get["storage"]["resultCount"], 2);
-        // memory.prune changes data: it waits for a running turn.
-        handle
-            .turn_in_flight
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let refused =
-            handle.subagents(r#"{"action":"memory.prune","sessionKey":"chat-p6"}"#.into());
-        handle
-            .turn_in_flight
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(refused.is_err());
         let ran: serde_json::Value = serde_json::from_str(
             &handle
                 .subagents(r#"{"action":"memory.prune","sessionKey":"chat-p6"}"#.into())
@@ -8156,10 +8177,11 @@ mod session_continuity_e2e_tests {
         );
     }
 
-    /// Default settings: a rewind keeps the removed turns' stored originals
-    /// (no automatic pruning); only an explicit memory.prune removes them.
+    /// Default settings: automatic pruning is on but budget-only, so a
+    /// rewind under budget keeps the removed turns' stored originals; only
+    /// an explicit memory.prune (or going over budget) removes them.
     #[test]
-    fn rewind_keeps_stored_results_unless_auto_prune_is_on() {
+    fn rewind_keeps_stored_results_under_budget_by_default() {
         let config = sandbox("p6-rewind-keep");
         let mut seed = Vec::new();
         for n in 1..=4u32 {
@@ -8200,8 +8222,8 @@ mod session_continuity_e2e_tests {
             &serde_json::json!({"keepUnreferencedResultDays": 0}),
         );
         assert!(
-            !turn_memory::load_settings(&config.workspace_path).auto_prune_results,
-            "off by default"
+            turn_memory::load_settings(&config.workspace_path).auto_prune_results,
+            "on by default (budget-only)"
         );
         let handle = NativeAgentHandle::new(config.clone()).unwrap();
         handle.rewind_session("chat-keep".into(), 2, None).unwrap();
@@ -8216,7 +8238,7 @@ mod session_continuity_e2e_tests {
         assert_eq!(
             live(&conn),
             vec!["R1", "R2", "R3", "R4"],
-            "nothing pruned on its own"
+            "under budget, nothing pruned on its own"
         );
         let r3: serde_json::Value = serde_json::from_str(
             &handle

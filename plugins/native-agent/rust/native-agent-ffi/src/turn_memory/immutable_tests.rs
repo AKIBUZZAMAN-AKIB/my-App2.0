@@ -344,6 +344,7 @@ async fn retention_never_removes_the_original_turns_behind_a_summary() {
         budget_bytes: 0,
         keep_unreferenced_ms: 0,
         grace_ms: 0,
+        budget_only: false,
     };
     let _ = retention::prune_results(&conn, "c", policy, i64::MAX / 2, false);
     let t = load_turns(&conn, "c", 1, 20);
