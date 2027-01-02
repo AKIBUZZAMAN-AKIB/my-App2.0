@@ -66,7 +66,26 @@ export function injectHeadAsset(html, tag, marker) {
 }
 
 export function injectCsp(html, policy) {
-  if (/http-equiv=["']Content-Security-Policy["']/i.test(html)) return html;
+  // Only a real CSP <meta> in the <head> counts as "this page already has
+  // one" (profit.html ships its own stricter policy). The old check matched
+  // the string anywhere in the file, so agent/home/store — whose inline JS
+  // builds sandboxed frames with a CSP string in a template — shipped with
+  // NO page CSP at all. A commented-out meta is not a policy either.
+  // Our own previously injected meta is refreshed (and moved back to the
+  // top of <head>, before the bridge scripts staging re-injects above it);
+  // only a page-authored policy is kept as-is.
+  html = html.replace(/<meta\b[^>]*\bdata-nativekit-csp\b[^>]*>\s*/i, '');
+  const head = /<head(?:\s[^>]*)?>([\s\S]*?)<\/head>/i.exec(html);
+  const headHtml = (head?.[1] ?? '').replace(/<!--[\s\S]*?-->/g, '');
+  const own = /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?Content-Security-Policy\b[^>]*>/i.exec(headHtml);
+  if (own) {
+    // Keep the page's policy, but move it to the top of <head>: staging
+    // injects the bridge scripts above where the author put it, and a CSP
+    // only governs what follows it.
+    const at = html.indexOf(own[0], head.index);
+    const without = at >= 0 ? html.slice(0, at) + html.slice(at + own[0].length) : html;
+    return injectHeadAsset(without, own[0], 'data-nativekit-csp-never-matches');
+  }
   const escaped = policy.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
   return injectHeadAsset(
     html,

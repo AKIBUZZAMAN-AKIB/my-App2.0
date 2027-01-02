@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
+// Runtime-test the JavaScript staging helper; it intentionally has no TypeScript declaration surface.
+// @ts-expect-error JavaScript implementation module
+import { injectCsp } from '../scripts/prepare-web.mjs';
 
 const root = process.cwd();
 const staged = path.join(root, '.nativekit/staged-www');
@@ -34,7 +37,16 @@ describe('native web staging', () => {
         expect(scriptIndex, `${page}: bridge must precede every other script`).toBeGreaterThan(bridgeIndex);
       }
 
-      expect(html, `${page} must carry the CSP`).toContain('Content-Security-Policy');
+      // The CSP must be a real <meta> in the <head>, before the first
+      // script it governs — the string appearing in inline JS (agent,
+      // home and store build sandboxed frames with a CSP template) once
+      // made staging skip injection and ship those pages with no CSP.
+      const headEnd = html.search(/<\/head>/i);
+      const cspMeta = /<meta\b[^>]*\bhttp-equiv\s*=\s*["']Content-Security-Policy["']/i.exec(html);
+      expect(cspMeta, `${page} must carry a CSP meta`).not.toBeNull();
+      expect(cspMeta!.index, `${page}: CSP meta must be inside <head>`).toBeLessThan(headEnd);
+      const firstScript = html.slice(html.search(/<head[\s>]/i)).search(/<script\b/i) + html.search(/<head[\s>]/i);
+      expect(cspMeta!.index, `${page}: CSP meta must precede the first script`).toBeLessThan(firstScript);
     }
 
     expect(existsSync(path.join(staged, 'nativekit.js'))).toBe(true);
@@ -75,7 +87,7 @@ describe('native web staging', () => {
 
   it('keeps native output local and removes service-worker registration', () => {
     const html = readFileSync(path.join(staged, 'index.html'), 'utf8');
-    expect(html).toContain('Content-Security-Policy');
+    expect(html).toMatch(/<head[^>]*>[\s\S]*?<meta\b[^>]*http-equiv=["']Content-Security-Policy["']/i);
     expect(html).not.toMatch(/serviceWorker\.register/i);
     expect(existsSync(path.join(staged, 'service-worker.js'))).toBe(false);
   });
@@ -89,5 +101,42 @@ describe('native web staging', () => {
       }
     };
     visit(staged);
+  });
+});
+
+describe('injectCsp', () => {
+  const policy = "default-src 'self'";
+
+  it('injects when the CSP string only appears in inline JS', () => {
+    const html = '<html><head><title>t</title></head><body><script>const c = \'<meta http-equiv="Content-Security-Policy" content="x">\';</script></body></html>';
+    const out = injectCsp(html, policy);
+    expect(out).toContain('data-nativekit-csp');
+    expect(out.indexOf('data-nativekit-csp')).toBeLessThan(out.indexOf('</head>'));
+  });
+
+  it('injects when a CSP meta sits in the body or in a head comment', () => {
+    const body = '<html><head></head><body><meta http-equiv="Content-Security-Policy" content="x"></body></html>';
+    expect(injectCsp(body, policy)).toContain('data-nativekit-csp');
+    const commented = '<html><head><!-- <meta http-equiv="Content-Security-Policy" content="x"> --></head><body></body></html>';
+    expect(injectCsp(commented, policy)).toContain('data-nativekit-csp');
+  });
+
+  it('refreshes its own injected meta to the top of head on re-staging', () => {
+    const once = injectCsp('<html><head><script src="./nativekit.js"></script></head><body></body></html>', policy);
+    const restaged = once.replace('<head>', '<head><script src="./shell/capalias.js"></script>');
+    const twice = injectCsp(restaged, "default-src 'none'");
+    expect(twice.match(/data-nativekit-csp/g)).toHaveLength(1);
+    expect(twice).toContain("default-src 'none'");
+    expect(twice.indexOf('data-nativekit-csp')).toBeLessThan(twice.indexOf('<script'));
+  });
+
+  it('keeps a page\u2019s own real head CSP untouched', () => {
+    const own = '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head><body></body></html>';
+    const moved = injectCsp(own.replace('<head>', '<head><script src="./nativekit.js"></script>'), policy);
+    expect(moved).toContain("content=\"default-src 'none'\"");
+    expect(moved.indexOf('Content-Security-Policy')).toBeLessThan(moved.indexOf('<script'));
+    expect(moved).not.toContain('data-nativekit-csp');
+    const reordered = "<html><head><meta content=\"default-src 'none'\" http-equiv='Content-Security-Policy'></head><body></body></html>";
+    expect(injectCsp(reordered, policy)).toContain('Content-Security-Policy');
   });
 });
