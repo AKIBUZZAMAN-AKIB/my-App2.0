@@ -33,6 +33,7 @@ import {
   downloadVoicePack, getVoiceStatus, readVoiceSettings, removeVoicePack,
   selectSystemVoice, selectVoicePack,
 } from './voice-host';
+import { createDictation } from './voice-dictation';
 
 interface NativeKitBuildConfig {
   app: { name: string; id: string; versionName: string; versionCode: number; buildNumber: string };
@@ -1117,16 +1118,11 @@ const NativeKit: any = {
   // platform (or this build) cannot verify the owner, verify() rejects and the
   // caller must deny the approval instead of approving without proof.
   // Composer voice input. Android WebView's webkitSpeechRecognition always
-  // fails ("not-allowed"), so on Android dictation runs on the platform
-  // recogniser through the custom plugin; elsewhere supported() is false and
-  // the page uses the Web Speech API.
-  dictation: {
-    supported: (): boolean => isNative && platform === 'android',
-    start: (language?: string): Promise<void> => NativeKitCustom.startDictation({ language: language || 'bn-BD' }),
-    stop: (): Promise<void> => NativeKitCustom.stopDictation(),
-    on: (eventName: 'dictationPartial' | 'dictationResult' | 'dictationEnd', callback: (event: any) => void): Promise<Remove> =>
-      (NativeKitCustom as any).addListener(eventName, callback),
-  },
+  // fails ("not-allowed"), so on Android dictation runs through the custom
+  // plugin: offline TinyASR when the Selected pack is downloaded and the
+  // engine slice is in the APK, else the platform recogniser. Elsewhere
+  // supported() is false and the page uses the Web Speech API.
+  dictation: createDictation(NativeKitCustom as any, () => isNative && platform === 'android'),
   // One modular Voice Service for the chat mic and mini-apps: downloadable
   // TinyASR language packs (never bundled), verified before install, with
   // honest fallback to the phone's system recognizer. The pack marked

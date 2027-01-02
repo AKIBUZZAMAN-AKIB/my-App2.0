@@ -120,10 +120,23 @@ export async function removeVoicePack(packId: string): Promise<{ removed: boolea
 export interface VoiceStartDecision {
   /** Language tag recognition should run with. */
   language: string;
-  /** Pack the user chose in the sheet, when they chose one. */
+  /** Pack recognition will use (chosen, language-matched, or Selected). */
   packId: string | null;
+  /** Engine language code for packId (one code, e.g. "bn", "fr"). */
+  languageCode: string | null;
+  /** True only when the pack is downloaded AND the engine is in the build. */
+  offline: boolean;
   /** True when the user cancelled the sheet: do not start recognition. */
   cancelled: boolean;
+}
+
+/** Engine code for a pack + requested language (the pack's own code wins). */
+export function packLanguageCode(packId: string | null, language: string): string | null {
+  const pack = packById(packId);
+  if (!pack) return null;
+  const primary = language.trim().toLowerCase().split('-')[0];
+  if (primary && pack.languages.some((l) => l.toLowerCase().split('-')[0] === primary)) return primary;
+  return pack.languages[0].split('-')[0];
 }
 
 /**
@@ -146,13 +159,28 @@ export async function decideVoiceStart(input: {
   const selected = packById(status.selectedPackId);
   const requested = (input.language || '').trim();
   const language = requested || (selected ? packPrimaryLanguage(selected) : settings.voiceLang);
-  if (!input.showSheet) return { language, packId: status.selectedPackId, cancelled: false };
+  const installedIds = status.packs.filter((p) => p.installed).map((p) => p.id);
+  const settle = (packId: string | null, cancelled = false): VoiceStartDecision => ({
+    language,
+    packId,
+    languageCode: packLanguageCode(packId, language),
+    offline: !!packId && installedIds.includes(packId) && status.engineAvailable,
+    cancelled,
+  });
+  if (!input.showSheet) return settle(status.selectedPackId);
   const offer = packSheetOffer({
     language,
-    installedPackIds: status.packs.filter((p) => p.installed).map((p) => p.id),
+    installedPackIds: installedIds,
     declinedPackIds: settings.voicePackDeclined,
   });
-  if (!offer) return { language, packId: status.selectedPackId, cancelled: false };
+  if (!offer) {
+    // No sheet: the language's own downloaded pack wins, else the Selected.
+    const languagePack = packForLanguage(language);
+    const packId = languagePack && installedIds.includes(languagePack.id)
+      ? languagePack.id
+      : status.selectedPackId;
+    return settle(packId);
+  }
   let choice: VoiceSheetChoice;
   try {
     choice = await showVoicePackSheet({
@@ -164,12 +192,20 @@ export async function decideVoiceStart(input: {
     });
   } catch {
     // A sheet failure must never block voice: fall back to system voice.
-    return { language, packId: null, cancelled: false };
+    return settle(null);
   }
-  return sheetDecision(choice, language, offer.id);
+  const decided = sheetDecision(choice, language, offer.id);
+  return {
+    ...decided,
+    languageCode: packLanguageCode(decided.packId, decided.language),
+    offline: !!decided.packId && status.engineAvailable
+      && (installedIds.includes(decided.packId) || decided.packId === offer.id),
+  };
 }
 
-function sheetDecision(choice: VoiceSheetChoice, language: string, offeredPackId: string): VoiceStartDecision {
+function sheetDecision(
+  choice: VoiceSheetChoice, language: string, offeredPackId: string,
+): Omit<VoiceStartDecision, 'languageCode' | 'offline'> {
   if (choice.action === 'cancelled') return { language, packId: null, cancelled: true };
   if (choice.action === 'system') {
     declineVoicePack(offeredPackId);

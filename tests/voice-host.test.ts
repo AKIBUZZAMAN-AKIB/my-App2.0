@@ -69,7 +69,7 @@ describe('voice status and start decision (no native packs)', () => {
   it('mic decision follows voiceLang when nothing is selected', async () => {
     store.set(VOICE_SETTINGS_KEY, JSON.stringify({ voiceLang: 'bn-BD' }));
     await expect(decideVoiceStart({ showSheet: false })).resolves.toEqual({
-      language: 'bn-BD', packId: null, cancelled: false,
+      language: 'bn-BD', packId: null, languageCode: null, offline: false, cancelled: false,
     });
   });
 
@@ -77,14 +77,14 @@ describe('voice status and start decision (no native packs)', () => {
     // No document in this environment: the sheet cannot open, and voice
     // must still start with the requested language.
     await expect(decideVoiceStart({ language: 'fr-FR', showSheet: true })).resolves.toEqual({
-      language: 'fr-FR', packId: null, cancelled: false,
+      language: 'fr-FR', packId: null, languageCode: null, offline: false, cancelled: false,
     });
   });
 
   it('declined pack never re-offers the sheet', async () => {
     declineVoicePack('fr-de');
     await expect(decideVoiceStart({ language: 'fr-FR', showSheet: true })).resolves.toEqual({
-      language: 'fr-FR', packId: null, cancelled: false,
+      language: 'fr-FR', packId: null, languageCode: null, offline: false, cancelled: false,
     });
   });
 });

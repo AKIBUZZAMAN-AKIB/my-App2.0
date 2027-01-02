@@ -16,6 +16,7 @@
 import { boundedInt, boundedText, dropHandle, getHandle, putHandle, requireSession, webApiError, webPlatformPlugin, type WebApiFeature } from './types';
 import { onPlatformEvent } from './platform-events';
 import { chooseVoicePack, decideVoiceStart, getVoiceStatus } from '../voice-host';
+import { NativeKitCustom } from '@nativekit/custom-native';
 
 export const SPEECH_RECOGNITION_ERRORS = ['no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed', 'service-not-allowed', 'language-not-supported'] as const;
 export const SPEECH_RECOGNITION_EVENTS = ['start', 'audiostart', 'soundstart', 'speechstart', 'result', 'speechend', 'soundend', 'audioend', 'nomatch', 'error', 'end'] as const;
@@ -27,12 +28,16 @@ export function speechLang(value: unknown): string {
   return text;
 }
 
-type SpeechHandle = { id: string; stopped?: boolean };
+type SpeechHandle = { id: string; stopped?: boolean; offline?: boolean };
 
 const op = (name: 'speechRecognitionStop' | 'speechRecognitionAbort') => async (context: any, [options]: any[]) => {
   const handle = getHandle<SpeechHandle>(requireSession(context), 'speech', options?.handle);
-  handle.stopped = true;
-  await webPlatformPlugin()[name]({ id: handle.id }).catch(() => undefined);
+  if (handle.offline) {
+    const method = name === 'speechRecognitionStop' ? 'voiceSessionStop' : 'voiceSessionAbort';
+    await (NativeKitCustom as any)[method]({ id: handle.id }).catch(() => undefined);
+  } else {
+    await webPlatformPlugin()[name]({ id: handle.id }).catch(() => undefined);
+  }
   return {};
 };
 
@@ -76,7 +81,64 @@ export const speechRecognitionFeature: WebApiFeature = {
         });
         // The handle reaches the page first. Then, if the language's pack is
         // not downloaded, the host sheet asks the user (download / select /
-        // system voice / cancel) before the recognizer starts.
+        // system voice / cancel) before recognition starts. A downloaded
+        // pack + the TinyASR engine runs offline; anything else, and any
+        // engine failure before words, falls back to the system recognizer.
+        let voiceHandle: { remove: () => Promise<void> } | null = null;
+        const startSystem = (startLang: string) => {
+          state.offline = false;
+          Promise.resolve(plugin.speechRecognitionStart({
+            id, sessionId: session.id, lang: startLang,
+            continuous: options?.continuous === true,
+            interimResults: options?.interimResults === true,
+            maxAlternatives: boundedInt(options?.maxAlternatives, 1, 10, 1),
+          })).catch((error: any) => {
+            if (state.stopped) return;
+            state.stopped = true; off(); dropHandle(session, handle);
+            const code = error?.code === 'NOT_ALLOWED' ? 'not-allowed' : error?.code === 'NOT_SUPPORTED' ? 'service-not-allowed' : 'aborted';
+            emit({ type: 'error', error: code, message: String(error?.message ?? '') });
+            emit({ type: 'end' });
+          });
+        };
+        const startOffline = async (packId: string, languageCode: string, startLang: string) => {
+          state.offline = true;
+          let committed = '';
+          let heard = false;
+          voiceHandle = await (NativeKitCustom as any).addListener('voiceSession', (event: any) => {
+            if (event?.id !== id || state.stopped) return;
+            if (event.type === 'start') {
+              emit({ type: 'start' }); emit({ type: 'audiostart' }); emit({ type: 'speechstart' });
+            } else if (event.type === 'partial' && event.text) {
+              heard = true;
+              const interim = event.text.startsWith(committed)
+                ? event.text.slice(committed.length).trim() : event.text;
+              if (interim) emit({ type: 'result', final: false, alternatives: [{ transcript: interim, confidence: 0 }] });
+            } else if (event.type === 'final' && event.text) {
+              heard = true;
+              committed = committed ? `${committed} ${event.text}` : event.text;
+              emit({ type: 'result', final: true, alternatives: [{ transcript: event.text, confidence: 1 }] });
+              if (options?.continuous !== true) {
+                void (NativeKitCustom as any).voiceSessionStop({ id }).catch(() => undefined);
+              }
+            } else if (event.type === 'error') {
+              if (!heard) { startSystem(startLang); return; }
+              state.stopped = true;
+              emit({ type: 'error', error: 'aborted', message: String(event.error || 'Offline voice failed') });
+              emit({ type: 'end' });
+              dropHandle(session, handle);
+            } else if (event.type === 'end') {
+              if (!state.offline) return; // fell back to the system recognizer
+              state.stopped = true;
+              emit({ type: 'speechend' }); emit({ type: 'audioend' }); emit({ type: 'end' });
+              dropHandle(session, handle);
+            }
+          });
+          try {
+            await (NativeKitCustom as any).voiceSessionStart({ id, packId, language: languageCode });
+          } catch {
+            startSystem(startLang);
+          }
+        };
         setTimeout(async () => {
           emit({ type: 'handle', handle });
           let startLang = lang;
@@ -94,22 +156,22 @@ export const speechRecognitionFeature: WebApiFeature = {
               return;
             }
             startLang = decision.language;
+            if (decision.offline && decision.packId && decision.languageCode) {
+              await startOffline(decision.packId, decision.languageCode, startLang);
+              return;
+            }
           } catch { /* a sheet failure must never block voice: system recognizer */ }
           if (state.stopped) return;
-          Promise.resolve(plugin.speechRecognitionStart({
-            id, sessionId: session.id, lang: startLang,
-            continuous: options?.continuous === true,
-            interimResults: options?.interimResults === true,
-            maxAlternatives: boundedInt(options?.maxAlternatives, 1, 10, 1),
-          })).catch((error: any) => {
-            if (state.stopped) return;
-            state.stopped = true; off(); dropHandle(session, handle);
-            const code = error?.code === 'NOT_ALLOWED' ? 'not-allowed' : error?.code === 'NOT_SUPPORTED' ? 'service-not-allowed' : 'aborted';
-            emit({ type: 'error', error: code, message: String(error?.message ?? '') });
-            emit({ type: 'end' });
-          });
+          startSystem(startLang);
         }, 0);
-        return { remove: async () => { off(); dropHandle(session, handle); if (!state.stopped) await plugin.speechRecognitionAbort({ id }).catch(() => undefined); } };
+        return { remove: async () => {
+          off(); dropHandle(session, handle);
+          try { await voiceHandle?.remove(); } catch { /* gone */ }
+          if (!state.stopped) {
+            if (state.offline) await (NativeKitCustom as any).voiceSessionAbort({ id }).catch(() => undefined);
+            else await plugin.speechRecognitionAbort({ id }).catch(() => undefined);
+          }
+        } };
       },
     },
   }),
