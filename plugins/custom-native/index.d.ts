@@ -107,6 +107,11 @@ export interface NativeKitCustomPlugin extends Plugin {
   /** Resumable, checksum-verified pack download; progress via voicePackProgress events. */
   voicePackDownload(options: { packId: string }): Promise<{ packId: string; installed: boolean }>;
   voicePackRemove(options: { packId: string }): Promise<{ packId: string; removed: boolean }>;
+  /** Offline TinyASR session (downloaded pack + engine in the APK). Events via voiceSession. Rejects BUSY when another session runs. */
+  voiceSessionStart(options: { id: string; packId: string; language: string }): Promise<void>;
+  voiceSessionStop(options?: { id?: string }): Promise<void>;
+  voiceSessionAbort(options?: { id?: string }): Promise<void>;
+  addListener(eventName: 'voiceSession', listenerFunc: (event: { id: string; type: 'start' | 'partial' | 'final' | 'error' | 'end'; text?: string; code?: string; error?: string }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'voicePackProgress', listenerFunc: (event: { packId: string; doneBytes: number; totalBytes: number; progress: number }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'dictationPartial' | 'dictationResult', listenerFunc: (event: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'dictationEnd', listenerFunc: (event: { reason?: string; error?: string; code?: number }) => void): Promise<PluginListenerHandle>;

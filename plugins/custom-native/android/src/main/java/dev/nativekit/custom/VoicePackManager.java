@@ -25,7 +25,8 @@ import org.json.JSONObject;
  * renamed into place after exact size + SHA-256 verification against the
  * pinned catalog below (mirrors bridge/voice-packs.ts; keep in sync).
  * A pack on disk does NOT by itself mean offline recognition: that also
- * needs the TinyASR engine library, reported by engineAvailable().
+ * needs the TinyASR engine library (libtinyasr.so slices built by the
+ * tinyasr-engine workflow), reported by engineAvailable().
  */
 final class VoicePackManager {
     interface Progress { void onProgress(String packId, long doneBytes, long totalBytes); }
@@ -112,12 +113,39 @@ final class VoicePackManager {
 
     /** True only when the TinyASR native library is bundled and loadable. */
     static boolean engineAvailable() {
-        try {
-            System.loadLibrary("tinyasr");
-            return true;
-        } catch (Throwable t) {
-            return false;
+        return TinyAsrEngine.available();
+    }
+
+    /**
+     * Unpacked model + VAD paths for the engine, gunzipping the verified
+     * downloads on first use (tmp file + rename, so a killed unpack never
+     * leaves a half model). Returns {modelPath, vadPath}.
+     */
+    String[] ensureUnpacked(String packId) throws Exception {
+        Pack pack = find(packId);
+        if (pack == null) throw new IOException("Unknown voice pack: " + packId);
+        if (!isInstalled(pack)) throw new IOException("Voice pack is not downloaded: " + packId);
+        String[] out = new String[pack.files.length];
+        for (int i = 0; i < pack.files.length; i++) {
+            PackFile f = pack.files[i];
+            String plainName = f.name.endsWith(".gz") ? f.name.substring(0, f.name.length() - 3) : f.name;
+            File plain = new File(packDir(pack.id), plainName);
+            if (!plain.isFile() || plain.length() == 0) {
+                File tmp = new File(packDir(pack.id), plainName + ".tmp");
+                try (InputStream in = new java.util.zip.GZIPInputStream(
+                        new FileInputStream(new File(packDir(pack.id), f.name)));
+                     FileOutputStream fos = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) != -1) fos.write(buf, 0, n);
+                    fos.flush();
+                }
+                if (plain.exists() && !plain.delete()) throw new IOException("Cannot replace " + plainName);
+                if (!tmp.renameTo(plain)) throw new IOException("Cannot unpack " + plainName);
+            }
+            out[i] = plain.getAbsolutePath();
         }
+        return out;
     }
 
     boolean isInstalled(Pack pack) {

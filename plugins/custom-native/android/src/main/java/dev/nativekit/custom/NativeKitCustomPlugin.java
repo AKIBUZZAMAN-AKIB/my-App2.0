@@ -1058,10 +1058,11 @@ public class NativeKitCustomPlugin extends Plugin {
         if (activity != null) activity.runOnUiThread(stop); else stop.run();
     }
 
-    // ---- Voice language packs (TinyASR) ---------------------------------
-    // One Voice Service: chat mic and mini-apps share these packs. Until the
-    // TinyASR engine library ships in the APK, engineAvailable stays false
-    // and recognition honestly falls back to the system recognizer above.
+    // ---- Voice language packs + offline engine (TinyASR) -----------------
+    // One Voice Service: chat mic and mini-apps share these packs and the
+    // engine session below. engineAvailable is true only when the
+    // libtinyasr.so slice is in the APK; otherwise recognition honestly
+    // falls back to the system recognizer above.
 
     private VoicePackManager voicePacks() { return new VoicePackManager(getContext(), http); }
 
@@ -1100,10 +1101,101 @@ public class NativeKitCustomPlugin extends Plugin {
     @PluginMethod
     public void voicePackRemove(PluginCall call) {
         String packId = call.getString("packId", "");
+        VoiceEngineSession.unloadIfLoaded(packId);
         JSObject out = new JSObject();
         out.put("packId", packId);
         out.put("removed", voicePacks().remove(packId));
         call.resolve(out);
+    }
+
+    // Offline recognition session (selected downloaded pack + engine).
+    // Events: voiceSession { id, type: start|partial|final|error|end, text?, code?, error? }
+    private VoiceEngineSession voiceSession;
+    private String voiceSessionId;
+
+    @PluginMethod
+    public void voiceSessionStart(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissionForAlias("recordAudio", call, "voiceSessionAfterPermission");
+            return;
+        }
+        beginVoiceSession(call);
+    }
+
+    @PermissionCallback
+    private void voiceSessionAfterPermission(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            beginVoiceSession(call);
+        } else {
+            call.reject("Microphone permission was denied. Allow it in Settings > Apps > this app > Permissions.", "permission-denied");
+        }
+    }
+
+    private void beginVoiceSession(PluginCall call) {
+        String id = call.getString("id", "");
+        String packId = call.getString("packId", "");
+        String language = call.getString("language", "");
+        if (id.isEmpty() || packId.isEmpty() || language.isEmpty()) {
+            call.reject("id, packId and language are required");
+            return;
+        }
+        VoiceEngineSession session = new VoiceEngineSession(getContext(), voicePacks(), packId, language,
+            new VoiceEngineSession.Listener() {
+                private JSObject event(String type) {
+                    JSObject e = new JSObject();
+                    e.put("id", id);
+                    e.put("type", type);
+                    return e;
+                }
+                @Override public void onStart() { notifyListeners("voiceSession", event("start")); }
+                @Override public void onPartial(String text) {
+                    JSObject e = event("partial"); e.put("text", text); notifyListeners("voiceSession", e);
+                }
+                @Override public void onFinal(String text) {
+                    JSObject e = event("final"); e.put("text", text); notifyListeners("voiceSession", e);
+                }
+                @Override public void onError(String code, String message) {
+                    JSObject e = event("error"); e.put("code", code); e.put("error", message);
+                    notifyListeners("voiceSession", e);
+                }
+                @Override public void onEnd() {
+                    synchronized (NativeKitCustomPlugin.this) {
+                        if (voiceSessionId != null && voiceSessionId.equals(id)) {
+                            voiceSession = null;
+                            voiceSessionId = null;
+                        }
+                    }
+                    notifyListeners("voiceSession", event("end"));
+                }
+            });
+        synchronized (this) {
+            voiceSession = session;
+            voiceSessionId = id;
+        }
+        if (!session.start()) {
+            synchronized (this) {
+                if (id.equals(voiceSessionId)) { voiceSession = null; voiceSessionId = null; }
+            }
+            call.reject("Another voice session is already running", "BUSY");
+            return;
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void voiceSessionStop(PluginCall call) {
+        VoiceEngineSession session;
+        synchronized (this) { session = voiceSession; }
+        if (session != null) session.stop();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void voiceSessionAbort(PluginCall call) {
+        VoiceEngineSession session;
+        synchronized (this) { session = voiceSession; }
+        if (session != null) session.abort();
+        call.resolve();
     }
 
     @PluginMethod
