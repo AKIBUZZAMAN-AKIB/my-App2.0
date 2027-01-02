@@ -952,7 +952,7 @@ pub(super) async fn apply(
     } else if tm::jobs::active(&conn, &key).is_some() {
         // Background summaries were switched off: their queued job goes,
         // and this turn summarizes in the foreground as before.
-        super::memory_worker::cancel(&key);
+        super::memory_worker::cancel(&ctx.config.db_path, &key);
         let _ = tm::jobs::cancel_active(
             &conn,
             &key,
@@ -970,7 +970,7 @@ pub(super) async fn apply(
             if super::wall_clock_timeout_reached(ctx, started_at) {
                 break;
             }
-            let _busy = tm::mark_summarizing(&key, from, to);
+            let _busy = tm::mark_summarizing(&ctx.config.db_path, &key, from, to);
             event_bus::emit(
                 callback,
                 "memory.summarizing",

@@ -1120,7 +1120,7 @@ impl NativeAgentHandle {
             })?;
             // The rewind cancelled the chat's background job in the same
             // transaction; stop its model call too.
-            agent_loop::memory_worker::cancel(&session_key);
+            agent_loop::memory_worker::cancel(&self.config.db_path, &session_key);
             // Results of the removed turns are unreferenced now: retention
             // (Phase 6) prunes them under its normal policy. Its own
             // transaction; a failure is recorded and changes nothing.
@@ -1458,7 +1458,7 @@ impl NativeAgentHandle {
                     // The database cancelled the chat's job with the change;
                     // its worker stops its model call now.
                     Some("memory.reset" | "memory.revert") => {
-                        agent_loop::memory_worker::cancel(key)
+                        agent_loop::memory_worker::cancel(&self.config.db_path, key)
                     }
                     // New lifetimes apply to the next sweep at once.
                     Some("ctx.settings")
@@ -1477,6 +1477,7 @@ impl NativeAgentHandle {
                         if v.get("jobKey").map(|k| !k.is_null()).unwrap_or(false) =>
                     {
                         v["startedNow"] = serde_json::json!(agent_loop::memory_worker::kick_known(
+                            &self.config.db_path,
                             key,
                             self.runtime.handle()
                         ));
@@ -2969,6 +2970,7 @@ fn memory_request(
     Some(memory_action(
         &conn,
         &config.workspace_path,
+        &config.db_path,
         key,
         action,
         req,
@@ -3032,12 +3034,12 @@ fn memory_status_json(conn: &rusqlite::Connection, key: &str) -> serde_json::Val
 /// Background summary jobs of a chat for the memory screen: the active one
 /// (queued or running) and the most recent ones. Pending work is shown as
 /// pending, never as part of the memory.
-fn memory_jobs_json(conn: &rusqlite::Connection, key: &str) -> serde_json::Value {
+fn memory_jobs_json(conn: &rusqlite::Connection, db_path: &str, key: &str) -> serde_json::Value {
     let recent = turn_memory::jobs::list(conn, key, 8);
     serde_json::json!({
         "active": turn_memory::jobs::active(conn, key),
         "recent": recent,
-        "workerRunning": agent_loop::memory_worker::is_running(key),
+        "workerRunning": agent_loop::memory_worker::is_running(db_path, key),
     })
 }
 
@@ -3047,6 +3049,7 @@ const MEMORY_RESULT_PAGE_BYTES: usize = 16_000;
 pub(crate) fn memory_action(
     conn: &rusqlite::Connection,
     ws: &str,
+    db_path: &str,
     key: &str,
     action: &str,
     req: &serde_json::Value,
@@ -3427,9 +3430,9 @@ pub(crate) fn memory_action(
             // Run the chat's failed or waiting background summary now.
             let job = turn_memory::jobs::retry_now(conn, key, now_millis())
                 .map_err(|e| err(e.to_string()))?;
-            serde_json::json!({ "retried": job.is_some(), "jobKey": job, "jobs": memory_jobs_json(conn, key) })
+            serde_json::json!({ "retried": job.is_some(), "jobKey": job, "jobs": memory_jobs_json(conn, db_path, key) })
         }
-        "memory.jobs" => serde_json::json!({ "jobs": memory_jobs_json(conn, key) }),
+        "memory.jobs" => serde_json::json!({ "jobs": memory_jobs_json(conn, db_path, key) }),
         // Retention (Phase 6): a dry run that says what is referenced from
         // where, and a run now. Only unreferenced results are ever pruned.
         "memory.storage" => {
@@ -3523,7 +3526,7 @@ pub(crate) fn memory_action(
         "memory.get" => {
             let mem = turn_memory::load_memory(conn, key);
             serde_json::json!({
-                "summarizing": turn_memory::summarizing(key).map(|(f, t)| serde_json::json!({ "fromTurn": f, "toTurn": t })),
+                "summarizing": turn_memory::summarizing(db_path, key).map(|(f, t)| serde_json::json!({ "fromTurn": f, "toTurn": t })),
                 "settings": turn_memory::load_settings(ws),
                 "rawSelection": turn_memory::raw_select::load(conn, key),
                 "rawPlan": turn_memory::raw_select::plan(&mem, &turn_memory::raw_select::load(conn, key)),
@@ -3539,7 +3542,7 @@ pub(crate) fn memory_action(
                 "unreadable": mem.unreadable,
                 "fromNewerBuild": mem.from_newer_build(),
                 // Background summaries (Phase 4).
-                "jobs": memory_jobs_json(conn, key),
+                "jobs": memory_jobs_json(conn, db_path, key),
                 // Deterministic coverage against the transcript (Phase 5).
                 "coverage": turn_memory::source::coverage(conn, key, &mem),
                 // Context from before turn 1 (an older build's session summary).
@@ -5048,8 +5051,15 @@ mod session_continuity_e2e_tests {
         let conn = db::open_db(&config.db_path).unwrap();
         let ws = config.workspace_path.clone();
         let _ = std::fs::remove_file(context_policy::store::rules_path(&ws));
-        let got =
-            memory_action(&conn, &ws, "chat-p", "policy.get", &serde_json::json!({})).unwrap();
+        let got = memory_action(
+            &conn,
+            &ws,
+            &config.db_path,
+            "chat-p",
+            "policy.get",
+            &serde_json::json!({}),
+        )
+        .unwrap();
         assert_eq!(got["registry"].as_array().unwrap().len(), 7);
         assert_eq!(got["rulesOrigin"], "builtin");
         assert_eq!(got["settings"]["policy_mode"], "off");
@@ -5059,6 +5069,7 @@ mod session_continuity_e2e_tests {
         let v = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.validate",
             &serde_json::json!({"rules": bad}),
@@ -5072,6 +5083,7 @@ mod session_continuity_e2e_tests {
         let saved = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.save",
             &serde_json::json!({"rules": good}),
@@ -5082,6 +5094,7 @@ mod session_continuity_e2e_tests {
         let refused = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.save",
             &serde_json::json!({"rules": bad}),
@@ -5097,6 +5110,7 @@ mod session_continuity_e2e_tests {
         assert!(memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.pin",
             &serde_json::json!({"policy": "T9"})
@@ -5105,6 +5119,7 @@ mod session_continuity_e2e_tests {
         let pin = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.pin",
             &serde_json::json!({"policy": "T5", "params": {"recent_turns": 3}}),
@@ -5112,17 +5127,31 @@ mod session_continuity_e2e_tests {
         .unwrap();
         assert_eq!(pin["pin"]["policy"], "T5");
         assert_eq!(
-            memory_action(&conn, &ws, "chat-p", "policy.get", &serde_json::json!({})).unwrap()
-                ["pin"]["policy"],
+            memory_action(
+                &conn,
+                &ws,
+                &config.db_path,
+                "chat-p",
+                "policy.get",
+                &serde_json::json!({})
+            )
+            .unwrap()["pin"]["policy"],
             "T5"
         );
         assert_eq!(
-            memory_action(&conn, &ws, "chat-p", "policy.unpin", &serde_json::json!({})).unwrap()
-                ["unpinned"],
+            memory_action(
+                &conn,
+                &ws,
+                &config.db_path,
+                "chat-p",
+                "policy.unpin",
+                &serde_json::json!({})
+            )
+            .unwrap()["unpinned"],
             true
         );
         // Preview: the saved rule matches a torch request in auto mode.
-        let p = memory_action(&conn, &ws, "chat-p", "policy.preview", &serde_json::json!({"request": "turn the torch on", "tool": "device__torch_on", "mode": "auto"})).unwrap();
+        let p = memory_action(&conn, &ws, &config.db_path, "chat-p", "policy.preview", &serde_json::json!({"request": "turn the torch on", "tool": "device__torch_on", "mode": "auto"})).unwrap();
         assert_eq!(p["rule"], "R_DEVICE_SIMPLE", "{p}");
         assert_eq!(p["policy"], "T1");
         assert_eq!(p["source"], "rule");
@@ -5130,6 +5159,7 @@ mod session_continuity_e2e_tests {
         let off = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.preview",
             &serde_json::json!({"request": "turn the torch on", "tool": "device__torch_on"}),
@@ -5144,6 +5174,7 @@ mod session_continuity_e2e_tests {
         let list = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.proposals",
             &serde_json::json!({"status": "proposed"}),
@@ -5153,6 +5184,7 @@ mod session_continuity_e2e_tests {
         let ok = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.approve",
             &serde_json::json!({"id": id}),
@@ -5166,6 +5198,7 @@ mod session_continuity_e2e_tests {
         let no = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-p",
             "policy.approve",
             &serde_json::json!({"id": dup}),
@@ -5176,6 +5209,7 @@ mod session_continuity_e2e_tests {
             memory_action(
                 &conn,
                 &ws,
+                &config.db_path,
                 "chat-p",
                 "policy.reject",
                 &serde_json::json!({"id": dup})
@@ -6370,6 +6404,7 @@ mod session_continuity_e2e_tests {
         let fresh = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "ctx.settings",
             &serde_json::json!({}),
@@ -6382,6 +6417,7 @@ mod session_continuity_e2e_tests {
         let on = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "ctx.settings",
             &serde_json::json!({"settings": {"enabled": true, "threshold_percent": 400}}),
@@ -6417,6 +6453,7 @@ mod session_continuity_e2e_tests {
         let set = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "ctx.set",
             &serde_json::json!({"ops": [{"id": "turn/t1", "action": "exclude"}]}),
@@ -6426,13 +6463,21 @@ mod session_continuity_e2e_tests {
         let mem_set = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "ctx.set",
             &serde_json::json!({"ops": [{"id": "mem/D1", "action": "exclude"}]}),
         );
         assert!(mem_set.is_ok(), "{mem_set:?}");
-        let tree =
-            memory_action(&conn, &ws, "chat-mem", "ctx.tree", &serde_json::json!({})).unwrap();
+        let tree = memory_action(
+            &conn,
+            &ws,
+            &config.db_path,
+            "chat-mem",
+            "ctx.tree",
+            &serde_json::json!({}),
+        )
+        .unwrap();
         assert_eq!(tree["alwaysOn"], true);
         assert!(
             tree["memory"]["groups"]
@@ -6442,8 +6487,15 @@ mod session_continuity_e2e_tests {
             "{}",
             tree["memory"]
         );
-        let reset =
-            memory_action(&conn, &ws, "chat-mem", "ctx.reset", &serde_json::json!({})).unwrap();
+        let reset = memory_action(
+            &conn,
+            &ws,
+            &config.db_path,
+            "chat-mem",
+            "ctx.reset",
+            &serde_json::json!({}),
+        )
+        .unwrap();
         assert_eq!(reset["reset"], true);
         assert_eq!(reset["removed"]["notes"], 1);
         let raw: String = conn
@@ -6454,8 +6506,15 @@ mod session_continuity_e2e_tests {
             )
             .unwrap();
         assert_eq!(raw, "1", "a reset keeps the switch");
-        let got =
-            memory_action(&conn, &ws, "chat-mem", "memory.get", &serde_json::json!({})).unwrap();
+        let got = memory_action(
+            &conn,
+            &ws,
+            &config.db_path,
+            "chat-mem",
+            "memory.get",
+            &serde_json::json!({}),
+        )
+        .unwrap();
         assert_eq!(got["version"], 1);
         assert_eq!(got["status"]["status"], "ok");
         // Phase 5: deterministic coverage against the transcript.
@@ -6466,6 +6525,7 @@ mod session_continuity_e2e_tests {
         let t = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "memory.turns",
             &serde_json::json!({"fromTurn": 1, "toTurn": 100}),
@@ -6479,6 +6539,7 @@ mod session_continuity_e2e_tests {
         let rev = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "memory.revert",
             &serde_json::json!({"version": 1}),
@@ -6496,6 +6557,7 @@ mod session_continuity_e2e_tests {
         let res = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "memory.results",
             &serde_json::json!({}),
@@ -6522,6 +6584,7 @@ mod session_continuity_e2e_tests {
             let page = memory_action(
                 &conn,
                 &ws,
+                &config.db_path,
                 "chat-mem",
                 "memory.result",
                 &serde_json::json!({"resultId": "R1", "offset": off}),
@@ -6536,6 +6599,7 @@ mod session_continuity_e2e_tests {
         let gone = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "memory.result",
             &serde_json::json!({"resultId": "R99"}),
@@ -6549,6 +6613,7 @@ mod session_continuity_e2e_tests {
         assert!(memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-mem",
             "memory.nope",
             &serde_json::json!({})
@@ -6882,8 +6947,15 @@ mod session_continuity_e2e_tests {
         );
         assert!(!main2[0].contains("question 2\"") && main2[0].contains("question 8"));
         let ws = config.workspace_path.clone();
-        let got =
-            memory_action(&conn, &ws, "chat-bg", "memory.get", &serde_json::json!({})).unwrap();
+        let got = memory_action(
+            &conn,
+            &ws,
+            &config.db_path,
+            "chat-bg",
+            "memory.get",
+            &serde_json::json!({}),
+        )
+        .unwrap();
         assert!(got["jobs"]["active"].is_null());
         assert_eq!(got["jobs"]["recent"][0]["status"], "done");
         assert_eq!(
@@ -6933,6 +7005,7 @@ mod session_continuity_e2e_tests {
         let r = memory_action(
             &conn,
             &ws,
+            &config.db_path,
             "chat-bgf",
             "memory.retry",
             &serde_json::json!({}),
@@ -6952,7 +7025,10 @@ mod session_continuity_e2e_tests {
         assert!(turn_memory::jobs::list(&conn, "chat-bgf", 5)
             .iter()
             .any(|j| j.status == "cancelled"));
-        assert!(!agent_loop::memory_worker::is_running("chat-bgf"));
+        assert!(!agent_loop::memory_worker::is_running(
+            &config.db_path,
+            "chat-bgf"
+        ));
     }
 
     #[test]

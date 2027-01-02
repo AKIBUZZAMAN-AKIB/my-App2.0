@@ -50,11 +50,16 @@ struct Slot {
     wake: Arc<Notify>,
 }
 
-static WORKERS: LazyLock<Mutex<HashMap<String, Slot>>> =
+/// A chat's identity in this process: its database and its session key.
+/// Two databases may hold chats with the same session key; they never
+/// share a worker, a remembered route, or a cancellation.
+type WorkerKey = (String, String);
+
+static WORKERS: LazyLock<Mutex<HashMap<WorkerKey, Slot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The last model route each chat used, so the memory screen's "retry" can
 /// start a job before the next turn.
-static ENVS: LazyLock<Mutex<HashMap<String, Arc<WorkerEnv>>>> =
+static ENVS: LazyLock<Mutex<HashMap<WorkerKey, Arc<WorkerEnv>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 /// This process: lease owners are `"{INSTANCE}#{generation}"`.
@@ -136,20 +141,20 @@ pub(crate) fn queue_and_kick(
 }
 
 /// Start the chat's worker, or wake it when it already runs.
-fn worker_key(env: &WorkerEnv) -> String {
+fn worker_key(env: &WorkerEnv) -> WorkerKey {
     // R-47: keyed by database + session, so two handles/databases with
     // the same session key cannot share a worker slot.
-    format!("{}\u{1f}{}", env.db_path, env.session_key)
+    (env.db_path.clone(), env.session_key.clone())
 }
 
 pub(crate) fn kick(env: Arc<WorkerEnv>, handle: &tokio::runtime::Handle) {
     let key = worker_key(&env);
     if let Ok(mut e) = ENVS.lock() {
-        e.insert(env.session_key.clone(), env.clone());
+        e.insert(key.clone(), env.clone());
         // Bounded: routes for old chats are dropped (retry then waits
         // for the next turn, as documented).
         while e.len() > 64 {
-            let Some(old) = e.keys().find(|k| *k != &env.session_key).cloned() else {
+            let Some(old) = e.keys().find(|k| *k != &key).cloned() else {
                 break;
             };
             e.remove(&old);
@@ -178,8 +183,13 @@ pub(crate) fn kick(env: Arc<WorkerEnv>, handle: &tokio::runtime::Handle) {
 /// Start the worker of a chat with the route it last used ("retry" on the
 /// memory screen). False when this process has not run a turn of the chat
 /// yet: the job then runs on the next turn.
-pub(crate) fn kick_known(session_key: &str, handle: &tokio::runtime::Handle) -> bool {
-    let env = ENVS.lock().ok().and_then(|e| e.get(session_key).cloned());
+pub(crate) fn kick_known(
+    db_path: &str,
+    session_key: &str,
+    handle: &tokio::runtime::Handle,
+) -> bool {
+    let key = (db_path.to_string(), session_key.to_string());
+    let env = ENVS.lock().ok().and_then(|e| e.get(&key).cloned());
     match env {
         Some(env) => {
             kick(env, handle);
@@ -192,35 +202,25 @@ pub(crate) fn kick_known(session_key: &str, handle: &tokio::runtime::Handle) -> 
 /// Stop the chat's worker now (its model call is dropped). The caller has
 /// cancelled the job in the database, so nothing it made is saved; a later
 /// turn starts a fresh worker.
-pub(crate) fn cancel(session_key: &str) {
-    let suffix = format!("\u{1f}{session_key}");
-    let slots: Vec<Slot> = WORKERS
-        .lock()
-        .map(|mut w| {
-            let keys: Vec<String> = w
-                .keys()
-                .filter(|k| k.ends_with(&suffix))
-                .cloned()
-                .collect();
-            keys.into_iter().filter_map(|k| w.remove(&k)).collect()
-        })
-        .unwrap_or_default();
-    for slot in slots {
+pub(crate) fn cancel(db_path: &str, session_key: &str) {
+    let key = (db_path.to_string(), session_key.to_string());
+    let slot = WORKERS.lock().ok().and_then(|mut w| w.remove(&key));
+    if let Some(slot) = slot {
         slot.abort.store(true, Ordering::SeqCst);
         slot.wake.notify_one();
     }
 }
 
 /// Does this process run a worker for the chat?
-pub(crate) fn is_running(session_key: &str) -> bool {
-    let suffix = format!("\u{1f}{session_key}");
+pub(crate) fn is_running(db_path: &str, session_key: &str) -> bool {
+    let key = (db_path.to_string(), session_key.to_string());
     WORKERS
         .lock()
-        .map(|w| w.keys().any(|k| k.ends_with(&suffix)))
+        .map(|w| w.contains_key(&key))
         .unwrap_or(false)
 }
 
-fn leave(key: &str, generation: u64) {
+fn leave(key: &WorkerKey, generation: u64) {
     if let Ok(mut w) = WORKERS.lock() {
         if w.get(key).map(|s| s.generation) == Some(generation) {
             w.remove(key);
@@ -234,7 +234,7 @@ const MAX_IDLE_WAIT_MS: i64 = jobs::BACKOFF_CAP_MS + jobs::LEASE_MS;
 
 async fn run(env: Arc<WorkerEnv>, generation: u64, abort: Arc<AtomicBool>, wake: Arc<Notify>) {
     // R-47: the slot is released even if the worker panics.
-    struct LeaveGuard(String, u64);
+    struct LeaveGuard(WorkerKey, u64);
     impl Drop for LeaveGuard {
         fn drop(&mut self) {
             leave(&self.0, self.1);
@@ -379,7 +379,7 @@ async fn run_job(env: &WorkerEnv, job: &jobs::Job, owner: &str, abort: &Arc<Atom
     drop(conn);
 
     // ── Summarize, renewing the lease ──
-    let _busy = tm::mark_summarizing(key, from, to);
+    let _busy = tm::mark_summarizing(&env.db_path, key, from, to);
     event_bus::emit(
         callback,
         "memory.summarizing",
@@ -588,4 +588,90 @@ fn failed(
 /// again, runnable now. Jobs of this process are left alone.
 pub(crate) fn recover_orphans(conn: &rusqlite::Connection) -> usize {
     jobs::recover_not_owned_by(conn, &format!("{}#", *INSTANCE), now_ms()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(db_path: &str, session_key: &str) -> Arc<WorkerEnv> {
+        Arc::new(WorkerEnv {
+            db_path: db_path.to_string(),
+            workspace_path: std::env::temp_dir().to_string_lossy().into_owned(),
+            session_key: session_key.to_string(),
+            callback: None,
+            route_plan: RoutePlan {
+                candidates: Vec::new(),
+                automatic: false,
+                free_only: false,
+            },
+            runtime_config: AgentRuntimeConfig::default(),
+            webllm_pending: crate::protocol_drivers::new_webllm_pending(),
+            meter: TokenMeter::for_model("", ""),
+            context_budget: 1_000,
+            max_output: 100,
+        })
+    }
+
+    /// Two databases holding chats with the same session key: each has
+    /// its own worker and remembered route. `kick_known` starts only the
+    /// named database's worker, `cancel` stops only that one, and
+    /// `is_running` answers per database.
+    #[test]
+    fn workers_are_scoped_by_database_not_just_session() {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let session = format!("chat-scope-{id}");
+        let dir = std::env::temp_dir();
+        let db_a = dir.join(format!("mw-scope-a-{id}.db"));
+        let db_b = dir.join(format!("mw-scope-b-{id}.db"));
+        let (path_a, path_b) = (
+            db_a.to_string_lossy().into_owned(),
+            db_b.to_string_lossy().into_owned(),
+        );
+        // A queued job due in a minute keeps each worker alive (waiting)
+        // instead of exiting for lack of work.
+        for path in [&path_a, &path_b] {
+            let conn = crate::db::open_db(path).unwrap();
+            jobs::enqueue(
+                &conn,
+                &session,
+                1,
+                7,
+                0,
+                "0123456789abcdef0123",
+                now_ms() + 60_000,
+            )
+            .unwrap();
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let handle = rt.handle().clone();
+
+        kick(env(&path_a, &session), &handle);
+        kick(env(&path_b, &session), &handle);
+        assert!(is_running(&path_a, &session));
+        assert!(is_running(&path_b, &session));
+
+        // Cancelling A leaves B running.
+        cancel(&path_a, &session);
+        assert!(!is_running(&path_a, &session));
+        assert!(is_running(&path_b, &session), "cancel(A) must not stop B");
+
+        // The remembered route is per database too: an unknown database
+        // with the same session key starts nothing, A restarts its own.
+        assert!(!kick_known("/no/such/db-scope.db", &session, &handle));
+        assert!(kick_known(&path_a, &session, &handle));
+        assert!(is_running(&path_a, &session));
+        assert!(is_running(&path_b, &session));
+
+        cancel(&path_a, &session);
+        cancel(&path_b, &session);
+        assert!(!is_running(&path_a, &session));
+        assert!(!is_running(&path_b, &session));
+        rt.shutdown_timeout(Duration::from_secs(2));
+        for path in [&db_a, &db_b] {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+            }
+        }
+    }
 }

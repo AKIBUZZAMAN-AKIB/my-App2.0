@@ -880,7 +880,7 @@ impl SubagentRunner for EngineRunner {
         // `clear_session` deleted the turn memory and its queued jobs; stop a
         // background summary that is still running for it, as the main chat
         // does on memory.reset / rewind.
-        crate::agent_loop::memory_worker::cancel(session_key);
+        crate::agent_loop::memory_worker::cancel(&self.config.db_path, session_key);
     }
 
     fn forget_turns_after(&self, session_key: &str, keep_turns: u32) {
@@ -890,7 +890,7 @@ impl SubagentRunner for EngineRunner {
         let now = chrono::Utc::now().timestamp_millis();
         match crate::turn_memory::forget_after(&conn, session_key, keep_turns, now) {
             // It cancelled the chat's queued summary jobs; stop a running one too.
-            Ok(_) => crate::agent_loop::memory_worker::cancel(session_key),
+            Ok(_) => crate::agent_loop::memory_worker::cancel(&self.config.db_path, session_key),
             Err(e) => tracing::warn!(session_key, "sub-agent memory rewind failed: {}", e),
         }
     }

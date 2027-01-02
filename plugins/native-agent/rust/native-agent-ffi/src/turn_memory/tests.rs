@@ -1958,18 +1958,44 @@ fn list_results_marks_missing_ids_unavailable() {
 
 #[test]
 fn summarizing_marker_clears_when_its_guard_drops() {
-    assert_eq!(summarizing("chat-x"), None);
-    let g = mark_summarizing("chat-x", 1, 7);
-    assert_eq!(summarizing("chat-x"), Some((1, 7)));
-    let g2 = mark_summarizing("chat-x", 8, 14);
+    assert_eq!(summarizing("db-x", "chat-x"), None);
+    let g = mark_summarizing("db-x", "chat-x", 1, 7);
+    assert_eq!(summarizing("db-x", "chat-x"), Some((1, 7)));
+    let g2 = mark_summarizing("db-x", "chat-x", 8, 14);
     drop(g);
     assert_eq!(
-        summarizing("chat-x"),
+        summarizing("db-x", "chat-x"),
         Some((8, 14)),
         "an older guard leaves the newer batch"
     );
     drop(g2);
-    assert_eq!(summarizing("chat-x"), None);
+    assert_eq!(summarizing("db-x", "chat-x"), None);
+}
+
+/// Two databases may hold chats with the same session key: their
+/// summarizing markers are independent, in either drop order.
+#[test]
+fn summarizing_markers_are_scoped_by_database() {
+    let a = mark_summarizing("db-a-scope", "chat-same", 1, 7);
+    let b = mark_summarizing("db-b-scope", "chat-same", 15, 21);
+    assert_eq!(summarizing("db-a-scope", "chat-same"), Some((1, 7)));
+    assert_eq!(summarizing("db-b-scope", "chat-same"), Some((15, 21)));
+    assert_eq!(summarizing("db-c-scope", "chat-same"), None);
+    drop(a);
+    assert_eq!(summarizing("db-a-scope", "chat-same"), None);
+    assert_eq!(
+        summarizing("db-b-scope", "chat-same"),
+        Some((15, 21)),
+        "dropping database A's guard leaves database B's marker"
+    );
+    // A newer batch in A does not disturb B, and B dropping first
+    // leaves A's newer marker.
+    let a2 = mark_summarizing("db-a-scope", "chat-same", 8, 14);
+    drop(b);
+    assert_eq!(summarizing("db-b-scope", "chat-same"), None);
+    assert_eq!(summarizing("db-a-scope", "chat-same"), Some((8, 14)));
+    drop(a2);
+    assert_eq!(summarizing("db-a-scope", "chat-same"), None);
 }
 
 /// A sub-agent's turn is one incoming message and everything done for it:

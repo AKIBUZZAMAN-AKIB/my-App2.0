@@ -551,10 +551,14 @@ fn save_version_in(
 
 // ── Summaries in progress ───────────────────────────────────────────────────────
 
-fn summarizing_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, (u32, u32, u64)>>
-{
+/// Keyed by (database, session): two databases may hold chats with the
+/// same session key, and their summarizing markers must not collide.
+type SummarizingKey = (String, String);
+
+fn summarizing_map(
+) -> &'static std::sync::Mutex<std::collections::HashMap<SummarizingKey, (u32, u32, u64)>> {
     static M: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, (u32, u32, u64)>>,
+        std::sync::Mutex<std::collections::HashMap<SummarizingKey, (u32, u32, u64)>>,
     > = std::sync::OnceLock::new();
     M.get_or_init(Default::default)
 }
@@ -562,20 +566,18 @@ fn summarizing_map() -> &'static std::sync::Mutex<std::collections::HashMap<Stri
 /// Marks a chat as summarizing turns `from..=to` until dropped, so the
 /// memory screen opened mid-run (or after a reload) shows the progress too.
 pub struct SummarizingGuard {
-    key: String,
+    key: SummarizingKey,
     token: u64,
 }
 
-pub fn mark_summarizing(session_key: &str, from: u32, to: u32) -> SummarizingGuard {
+pub fn mark_summarizing(db_path: &str, session_key: &str, from: u32, to: u32) -> SummarizingGuard {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let key = (db_path.to_string(), session_key.to_string());
     if let Ok(mut m) = summarizing_map().lock() {
-        m.insert(session_key.to_string(), (from, to, token));
+        m.insert(key.clone(), (from, to, token));
     }
-    SummarizingGuard {
-        key: session_key.to_string(),
-        token,
-    }
+    SummarizingGuard { key, token }
 }
 
 impl Drop for SummarizingGuard {
@@ -590,12 +592,9 @@ impl Drop for SummarizingGuard {
 }
 
 /// The turn range a chat is summarizing right now, if any.
-pub fn summarizing(session_key: &str) -> Option<(u32, u32)> {
-    summarizing_map()
-        .lock()
-        .ok()?
-        .get(session_key)
-        .map(|e| (e.0, e.1))
+pub fn summarizing(db_path: &str, session_key: &str) -> Option<(u32, u32)> {
+    let key = (db_path.to_string(), session_key.to_string());
+    summarizing_map().lock().ok()?.get(&key).map(|e| (e.0, e.1))
 }
 
 /// Mark the memory as failed/pending ("summary failed, will retry"). The
