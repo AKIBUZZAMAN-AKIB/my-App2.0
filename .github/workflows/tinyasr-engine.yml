@@ -60,8 +60,8 @@ jobs:
           build_abi() {
             local abi="$1" target="$2" clang="$3"
             echo "=== $abi ($target) ==="
-            CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER="$BIN/${clang}${API}-clang" \
-            CC_$(echo "$target" | tr '-' '_')="$BIN/${clang}${API}-clang" \
+            env "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=$BIN/${clang}${API}-clang" \
+                "CC_$(echo "$target" | tr '-' '_')=$BIN/${clang}${API}-clang" \
               cargo build --release --features c-api \
                 --manifest-path plugins/custom-native/tinyasr/Cargo.toml \
                 --target "$target"
