@@ -175,6 +175,13 @@ final class AlarmDiag {
         log(context, "delivery-failed", id, "at=" + at + " reason=" + reason);
     }
 
+    /** Drops the occurrence state for an id (cancelled / cleaned up), so keys do not accumulate. */
+    static void forget(Context context, String id) {
+        try {
+            prefs(context).edit().remove(occKey(id)).commit();
+        } catch (Throwable ignored) { /* diagnostics only */ }
+    }
+
     // --- Ringing record, so a sticky service restart can resume the alarm ---
 
     private static final String KEY_RINGING = "ringing";

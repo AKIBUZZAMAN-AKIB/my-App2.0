@@ -83,13 +83,19 @@ final class AlarmScheduler {
         return alarm;
     }
 
-    void cancel(String id) {
-        boolean existed = get(id) != null;
+    /** Disarms the primary+backup alarms without touching the store. */
+    private void disarm(String id) {
         PendingIntent p = existing(ACTION_FIRE, SALT_FIRE, id);
         if (p != null) { alarmManager.cancel(p); p.cancel(); }
         PendingIntent b = existing(ACTION_FIRE_BACKUP, SALT_BACKUP, id);
         if (b != null) { alarmManager.cancel(b); b.cancel(); }
+    }
+
+    void cancel(String id) {
+        boolean existed = get(id) != null;
+        disarm(id);
         remove(id);
+        AlarmDiag.forget(context, id);
         Log.i(TAG, "cancelled id=" + id);
         if (existed) AlarmDiag.log(context, "cancelled", id, "");
     }
@@ -144,6 +150,9 @@ final class AlarmScheduler {
             AlarmDiag.log(context, "occurrence-missed", id, "at=" + at + " repeat advances anyway");
             onFiredOccurrence(id, at);
         } else {
+            // Both alarms already fired; disarm so armed-state reporting stays
+            // honest while the item waits for the missed path.
+            disarm(id);
             AlarmDiag.log(context, "kept-for-missed", id, "at=" + at);
         }
     }
@@ -211,7 +220,11 @@ final class AlarmScheduler {
                         if (now - at > window) {
                             AlarmDiag.log(context, "missed-too-old", id, "at=" + at + " kind=" + alarm.optString("kind", KIND_ALARM));
                             cancel(id);
-                        } else if (AlarmDiag.beginAttempt(context, id, at, "restore:" + source)) {
+                        } else if (!AlarmDiag.beginAttempt(context, id, at, "restore:" + source)) {
+                            // Attempt cap (primary+backup+restore inside a minute):
+                            // keep the item; a later restore posts the missed note.
+                            AlarmDiag.log(context, "restore-deferred", id, "at=" + at + " attempt cap, retry on next restore");
+                        } else {
                             boolean shown = reminder
                                 ? "shown".equals(ReminderNotifier.post(context, id, alarm))
                                 : AlarmReceiver.postMissedNotification(context, id, alarm, at);
