@@ -195,7 +195,7 @@ describe("native reminder plumbing (source checks)", () => {
 		expect(restore).toContain("ReminderNotifier.post(context, id, alarm)");
 		expect(restore.indexOf("claimFire")).toBeLessThan(restore.indexOf("ReminderNotifier.post"));
 		const boot = read(`${JAVA}BootReceiver.java`);
-		expect(boot).toContain("restoreAll()");
+		expect(boot).toContain('restoreAll("boot:" + action)');
 		expect(boot).toContain("ACTION_TIMEZONE_CHANGED");
 		expect(boot).toContain("ACTION_TIME_CHANGED");
 		const manifest = read("plugins/custom-native/android/src/main/AndroidManifest.xml");

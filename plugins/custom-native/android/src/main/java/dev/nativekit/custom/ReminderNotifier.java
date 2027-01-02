@@ -29,11 +29,17 @@ final class ReminderNotifier {
 
     private ReminderNotifier() {}
 
+    /** Diagnostics prefs in device-protected storage: writable from a cold/locked-boot process. */
+    private static SharedPreferences diagPrefs(Context context) {
+        return AlarmDiag.storageContext(context).getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE);
+    }
+
     /** What happened the last time a reminder fired, so the Reminder status panel can show it. */
     private static void record(Context context, String id, String result) {
         Log.i(TAG, "reminder " + id + ": " + result);
+        AlarmDiag.log(context, "reminder", id, result);
         try {
-            SharedPreferences.Editor edit = context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit();
+            SharedPreferences.Editor edit = diagPrefs(context).edit();
             edit.putString("lastResult", result).putString("lastId", id).putLong("lastAt", System.currentTimeMillis()).commit();
         } catch (Throwable ignored) { /* diagnostics only */ }
     }
@@ -41,14 +47,14 @@ final class ReminderNotifier {
     /** The receiver started (proves AlarmManager delivered the broadcast, before anything can fail). */
     static void markReceiver(Context context, String id) {
         try {
-            context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit()
+            diagPrefs(context).edit()
                 .putLong("receiverAt", System.currentTimeMillis()).putString("receiverId", id == null ? "(no id)" : id).commit();
         } catch (Throwable ignored) { /* diagnostics only */ }
     }
 
     /** True only the first time for this id + scheduled time (dedupes primary/backup/late restore). */
     static synchronized boolean claimFire(Context context, String id, long at) {
-        SharedPreferences prefs = context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE);
+        SharedPreferences prefs = diagPrefs(context);
         String key = "fired:" + id;
         if (prefs.getLong(key, Long.MIN_VALUE) == at) return false;
         prefs.edit().putLong(key, at).commit();
@@ -58,7 +64,7 @@ final class ReminderNotifier {
     /** A reminder was handed to AlarmManager (what mode, for when). */
     static void markScheduled(Context context, String id, long at, String mode) {
         try {
-            context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE).edit()
+            diagPrefs(context).edit()
                 .putString("schedId", id).putLong("schedAt", at).putString("schedMode", mode)
                 .putLong("schedMadeAt", System.currentTimeMillis()).commit();
         } catch (Throwable ignored) { /* diagnostics only */ }
@@ -67,7 +73,7 @@ final class ReminderNotifier {
     static JSONObject lastResult(Context context) {
         JSONObject out = new JSONObject();
         try {
-            SharedPreferences prefs = context.getSharedPreferences(DIAG_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences prefs = diagPrefs(context);
             out.put("result", prefs.getString("lastResult", ""));
             out.put("id", prefs.getString("lastId", ""));
             out.put("at", prefs.getLong("lastAt", 0L));

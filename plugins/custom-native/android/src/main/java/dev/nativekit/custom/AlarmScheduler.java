@@ -55,6 +55,7 @@ final class AlarmScheduler {
         // grant the alarm is still placed, inexact (Doze may delay it), and reported as such.
         boolean exactGranted = canScheduleExact();
         String kind = alarm.optString("kind", KIND_ALARM);
+        String previousMode = alarm.optString("platformMode", "");
         // Alarms and reminders use exactly the same path; only the stored "kind" differs.
         PendingIntent fire = fireIntent(id, at);
         String mode = exactGranted ? armExact(at, fire, id) : null;
@@ -70,17 +71,26 @@ final class AlarmScheduler {
         alarm.put("exactPermissionGranted", exact ? exactGranted : canScheduleExact());
         if (persist) put(alarm);
         if (KIND_REMINDER.equals(kind)) ReminderNotifier.markScheduled(context, id, at, mode);
+        // Persisted delivery log: a fresh schedule (or a mode change, e.g. exact
+        // access granted/revoked since) is evidence; restoreAll re-arming an
+        // unchanged alarm on every app start is not, and would flood the log.
+        if (!mode.equals(previousMode)) {
+            AlarmDiag.log(context, "scheduled", id, "kind=" + kind + " at=" + at + " mode=" + mode
+                + " exact=" + exact + " " + AlarmDiag.snapshot(context, this));
+        }
         Log.i(TAG, "scheduled id=" + id + " kind=" + kind + " at=" + at + " inMs=" + (at - System.currentTimeMillis()) + " mode=" + mode + " exactPermissionGranted=" + alarm.optBoolean("exactPermissionGranted"));
         return alarm;
     }
 
     void cancel(String id) {
+        boolean existed = get(id) != null;
         PendingIntent p = existing(ACTION_FIRE, SALT_FIRE, id);
         if (p != null) { alarmManager.cancel(p); p.cancel(); }
         PendingIntent b = existing(ACTION_FIRE_BACKUP, SALT_BACKUP, id);
         if (b != null) { alarmManager.cancel(b); b.cancel(); }
         remove(id);
         Log.i(TAG, "cancelled id=" + id);
+        if (existed) AlarmDiag.log(context, "cancelled", id, "");
     }
 
     /** False after a force stop / OEM "clean": Android drops the app's PendingIntents together with its alarms. */
@@ -106,8 +116,28 @@ final class AlarmScheduler {
 
     /** Re-arms every stored item. Called on boot, package replace, time change AND every app start. */
     void restoreAll() {
+        restoreAll("app-start");
+    }
+
+    void restoreAll(String source) {
         long now = System.currentTimeMillis();
-        for (JSONObject alarm : list()) {
+        java.util.List<JSONObject> stored = list();
+        // Snapshot the armed state BEFORE re-arming anything. A swipe-kill /
+        // force stop / OEM "clean" drops the PendingIntents together with the
+        // alarms; re-arming first (the old behaviour) destroyed exactly the
+        // evidence that distinguishes "AlarmManager lost it" from "the
+        // receiver ran and delivery failed". The persisted log keeps it.
+        int armed = 0;
+        StringBuilder disarmed = new StringBuilder();
+        for (JSONObject alarm : stored) {
+            String itemId = alarm.optString("id");
+            if (isArmed(itemId)) armed++;
+            else disarmed.append(disarmed.length() == 0 ? "" : ",").append(itemId);
+        }
+        AlarmDiag.log(context, "restore", "", "source=" + source + " stored=" + stored.size()
+            + " armedBefore=" + armed + " disarmedBefore=[" + disarmed + "]"
+            + " " + AlarmDiag.snapshot(context, this) + AlarmDiag.lastExit(context));
+        for (JSONObject alarm : stored) {
             try {
                 long at = alarm.getLong("scheduledAt");
                 long repeat = alarm.optLong("repeatIntervalMinutes", 0L);
