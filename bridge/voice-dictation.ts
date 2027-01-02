@@ -20,6 +20,7 @@ export type DictationEventName = 'dictationPartial' | 'dictationResult' | 'dicta
 export function createDictation(plugin: DictationPlugin, supported: () => boolean) {
   const listeners = new Map<DictationEventName, Set<(event: any) => void>>();
   let nativeHandles: Array<{ remove: () => Promise<void> }> = [];
+  let nativeListenersPromise: Promise<void> | null = null;
   let offlineId: string | null = null;
   let heardWords = false;
   let fellBack = false;
@@ -31,13 +32,19 @@ export function createDictation(plugin: DictationPlugin, supported: () => boolea
   };
 
   async function ensureNativeListeners(): Promise<void> {
-    if (nativeHandles.length) return;
+    // Single-flight: composer registers 3 handlers concurrently; without
+    // storing the promise each call added its own native listeners and
+    // every final was appended 3x — the repeated-words bug.
+    if (nativeListenersPromise) return nativeListenersPromise;
+    nativeListenersPromise = (async () => {
     nativeHandles = await Promise.all([
       plugin.addListener('dictationPartial', (e) => emit('dictationPartial', e)),
       plugin.addListener('dictationResult', (e) => emit('dictationResult', e)),
       plugin.addListener('dictationEnd', (e) => emit('dictationEnd', e)),
       plugin.addListener('voiceSession', (e) => { void onVoiceSession(e); }),
     ]);
+    })();
+    return nativeListenersPromise;
   }
 
   async function onVoiceSession(event: any): Promise<void> {

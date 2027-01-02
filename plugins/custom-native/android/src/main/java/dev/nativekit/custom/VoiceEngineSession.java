@@ -50,7 +50,11 @@ final class VoiceEngineSession {
     private final AtomicBoolean abortRequested = new AtomicBoolean(false);
     private volatile AudioRecord recorder;
     private volatile Thread worker;
-    private volatile long lastSpeechMs = System.currentTimeMillis();
+    // Audio-time (ms of audio fed to engine) of last speech-energy chunk,
+    // and total audio fed. Phantom guard uses audio time, not wall clock,
+    // so inference lag on a slow phone cannot drop real finals.
+    private volatile long fedAudioMs = 0;
+    private volatile long lastSpeechAudioMs = 0;
 
     VoiceEngineSession(Context context, VoicePackManager packs, String packId, String language, Listener listener) {
         this.context = context.getApplicationContext();
@@ -127,8 +131,9 @@ final class VoiceEngineSession {
         // audio (that spliced phonemes and hallucinated words), and words
         // spoken during first model load are kept, not clipped.
         ArrayBlockingQueue<float[]> queue = new ArrayBlockingQueue<>(40);
+        ArrayBlockingQueue<Boolean> speechChunks = new ArrayBlockingQueue<>(40);
         AtomicBoolean captureDone = new AtomicBoolean(false);
-        Thread capture = new Thread(() -> captureLoop(queue, captureDone), "tinyasr-capture");
+        Thread capture = new Thread(() -> captureLoop(queue, speechChunks, captureDone), "tinyasr-capture");
         try {
             if (!TinyAsrEngine.available()) {
                 listener.onError("ENGINE_UNAVAILABLE", "TinyASR engine is not in this build");
@@ -151,6 +156,9 @@ final class VoiceEngineSession {
                     continue;
                 }
                 if (abortRequested.get()) break;
+                Boolean speech = speechChunks.poll();
+                fedAudioMs += chunk.length * 1000L / 16000;
+                if (Boolean.TRUE.equals(speech)) lastSpeechAudioMs = fedAudioMs;
                 String events = TinyAsrEngine.nativeSessionPush(session, chunk, chunk.length);
                 applyEvents(events, false);
             }
@@ -189,7 +197,7 @@ final class VoiceEngineSession {
      * Mic capture only: 16 kHz mono PCM16 at unity gain (host tests:
      * engine accuracy is level-invariant; boosting noise hallucinates).
      */
-    private void captureLoop(ArrayBlockingQueue<float[]> queue, AtomicBoolean captureDone) {
+    private void captureLoop(ArrayBlockingQueue<float[]> queue, ArrayBlockingQueue<Boolean> speechChunks, AtomicBoolean captureDone) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
         try {
             int minBuffer = AudioRecord.getMinBufferSize(16000,
@@ -224,16 +232,17 @@ final class VoiceEngineSession {
                     sumSq += v * v;
                 }
                 double rms = Math.sqrt(sumSq / read);
-                if (rms > 0.008) lastSpeechMs = System.currentTimeMillis();
+                boolean speech = rms > 0.008;
                 // No gain: host measurement showed the engine is level-
                 // invariant, and boosting only lifts room noise into
                 // hallucinated words during pauses.
                 float[] pcm = new float[read];
                 for (int i = 0; i < read; i++) pcm[i] = pcm16[i] / 32768f;
-                if (!queue.offer(pcm)) {
-                    queue.poll(); // inference >4 s behind: drop oldest, keep newest speech
-                    queue.offer(pcm);
+                if (queue.remainingCapacity() == 0) {
+                    queue.poll(); speechChunks.poll(); // >4 s behind: drop oldest
                 }
+                queue.offer(pcm);
+                speechChunks.offer(speech);
             }
             // Drain whatever the recorder still holds so the last word
             // is not clipped when the user taps stop.
@@ -245,6 +254,7 @@ final class VoiceEngineSession {
                     float[] pcm = new float[read];
                     for (int i = 0; i < read; i++) pcm[i] = tail[i] / 32768f;
                     if (!queue.offer(pcm)) break;
+                    speechChunks.offer(Boolean.FALSE);
                 }
             }
         } catch (Exception e) {
@@ -275,8 +285,7 @@ final class VoiceEngineSession {
                     // silence/noise makes the engine commit a phantom word.
                     // A commit arriving long after the last speech energy,
                     // with no speech since, is that phantom — drop it.
-                    boolean phantom = System.currentTimeMillis() - lastSpeechMs > 2500
-                        && !finishing;
+                    boolean phantom = fedAudioMs - lastSpeechAudioMs > 2500;
                     if (!words.isEmpty() && !phantom) listener.onFinal(words);
                     partial = null;
                 } else if (type.equals("replace")) {

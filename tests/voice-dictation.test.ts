@@ -106,4 +106,26 @@ describe('mic dictation routing', () => {
     plugin.emit('voiceSession', { id: sessionId, type: 'replace', text: 'আমি। ভালো আছি।' });
     expect(seen).toEqual(['আমি', 'আমি।', 'আমি। ভালো', 'আমি। ভালো আছি।', 'আমি। ভালো আছি।']);
   });
+
+  it('concurrent handler registration adds native listeners once', async () => {
+    decision.current = offlineDecision;
+    const plugin = fakePlugin();
+    let adds = 0;
+    const origAdd = plugin.addListener.bind(plugin);
+    plugin.addListener = async (name: string, cb: any) => { adds++; return origAdd(name, cb); };
+    const dictation = createDictation(plugin as any, () => true);
+    const seen: string[] = [];
+    await Promise.all([
+      dictation.on('dictationPartial', (e) => seen.push(`p:${e.text}`)),
+      dictation.on('dictationResult', (e) => seen.push(`f:${e.text}`)),
+      dictation.on('dictationEnd', () => seen.push('end')),
+    ]);
+    expect(adds).toBe(4);
+    let sessionId = '';
+    const origStart = plugin.voiceSessionStart.bind(plugin);
+    plugin.voiceSessionStart = async (opts: any) => { sessionId = opts.id; return origStart(opts); };
+    await dictation.start('bn-BD');
+    plugin.emit('voiceSession', { id: sessionId, type: 'final', text: 'একবার।' });
+    expect(seen).toEqual(['f:একবার।']);
+  });
 });

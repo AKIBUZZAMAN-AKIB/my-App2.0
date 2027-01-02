@@ -44,7 +44,8 @@ final class VoiceEngineSession {
     private var stopRequested = false
     private var abortRequested = false
     private var committed = ""
-    private var lastSpeechAt = Date()
+    private var fedAudioMs = 0
+    private var lastSpeechAudioMs = 0
     #if canImport(TinyASR)
     private var session: OpaquePointer?
     #endif
@@ -215,12 +216,14 @@ final class VoiceEngineSession {
                 guard convError == nil, let channel = converted.floatChannelData?[0] else { return }
                 let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
                 let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
-                if rms > 0.008 { self.lastSpeechAt = Date() }
+                let speech = rms > 0.008
                 self.queue.async {
                     if self.stopRequested { return }
                     pending.append(contentsOf: samples)
                     while pending.count >= 1600 {
                         let chunk = Array(pending.prefix(1600))
+                        self.fedAudioMs += chunk.count * 1000 / 16000
+                        if speech { self.lastSpeechAudioMs = self.fedAudioMs }
                         pending.removeFirst(1600)
                         if let events = chunk.withUnsafeBufferPointer({
                             tinyasr_session_push(session, $0.baseAddress, $0.count)
@@ -257,7 +260,7 @@ final class VoiceEngineSession {
                 let words = Self.joinWords(event["words"] as? [[String: Any]])
                 // Silence hallucination guard (host-measured): a commit
                 // long after last speech energy is a phantom word.
-                let phantom = !finishing && Date().timeIntervalSince(lastSpeechAt) > 2.5
+                let phantom = fedAudioMs - lastSpeechAudioMs > 2500
                 if !words.isEmpty && !phantom {
                     committed = committed.isEmpty ? words : committed + " " + words
                     onEvent(Event(type: "final", text: words))
