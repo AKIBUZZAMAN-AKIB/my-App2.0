@@ -8,6 +8,14 @@ name: TinyASR engine — build slices (Actions only)
 # recognizer. Language packs are never bundled; they download on demand.
 
 on:
+  # Push trigger: a workflow that only exists on tinyrsa cannot be
+  # dispatched by filename until it reaches the default branch.
+  push:
+    branches: [tinyrsa]
+    paths:
+      - 'plugins/custom-native/tinyasr/**'
+      - 'plugins/custom-native/android/src/main/cpp/**'
+      - '.github/workflows/tinyasr-engine.yml'
   workflow_dispatch:
     inputs:
       commit_slices:
@@ -132,7 +140,7 @@ jobs:
   commit:
     name: Commit slices
     needs: [android, ios]
-    if: ${{ inputs.commit_slices != false }}
+    if: ${{ github.event_name == 'push' || inputs.commit_slices != false }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
