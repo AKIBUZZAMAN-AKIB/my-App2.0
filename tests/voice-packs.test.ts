@@ -21,9 +21,22 @@ describe('voice pack catalog', () => {
     }
   });
 
+  it('carries all 38 packs from the pinned TinyASR revision', () => {
+    expect(VOICE_PACK_CATALOG).toHaveLength(38);
+    expect(new Set(VOICE_PACK_CATALOG.map((p) => p.id)).size).toBe(38);
+    for (const pack of VOICE_PACK_CATALOG) {
+      expect(pack.files[0].name).toBe(`${pack.id}.tzf.gz`);
+      expect(pack.files[0].url).toContain('/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/');
+      expect(pack.label.length).toBeGreaterThan(0);
+      expect(pack.languages.length).toBeGreaterThan(0);
+    }
+  });
+
   it('matches by primary subtag and rejects unknown languages', () => {
     expect(packForLanguage('en-AU')?.id).toBe('en-es-it-pt');
-    expect(packForLanguage('fr')).toBeNull();
+    expect(packForLanguage('fr')?.id).toBe('fr-de');
+    expect(packForLanguage('bn')?.id).toBe('bn');
+    expect(packForLanguage('sw')).toBeNull();
     expect(packForLanguage('')).toBeNull();
     expect(packForLanguage(undefined)).toBeNull();
   });
