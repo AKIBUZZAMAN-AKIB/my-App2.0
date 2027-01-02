@@ -58,10 +58,11 @@ jobs:
           API=24
           mkdir -p out/jniLibs
           build_abi() {
-            local abi="$1" target="$2" clang="$3"
+            local abi="$1" target="$2" clang="$3" rustflags="${4:-}"
             echo "=== $abi ($target) ==="
             env "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=$BIN/${clang}${API}-clang" \
                 "CC_$(echo "$target" | tr '-' '_')=$BIN/${clang}${API}-clang" \
+                "RUSTFLAGS=$rustflags" \
               cargo build --release --features c-api \
                 --manifest-path plugins/custom-native/tinyasr/Cargo.toml \
                 --target "$target"
@@ -79,7 +80,9 @@ jobs:
             ls -la "out/jniLibs/$abi/libtinyasr.so"
           }
           build_abi arm64-v8a   aarch64-linux-android   aarch64-linux-android
-          build_abi armeabi-v7a armv7-linux-androideabi armv7a-linux-androideabi
+          # Upstream arm kernels are NEON asm; TinyAsrEngine.available() refuses
+          # to load on the rare armv7 device without NEON.
+          build_abi armeabi-v7a armv7-linux-androideabi armv7a-linux-androideabi "-C target-feature=+neon"
           build_abi x86_64      x86_64-linux-android    x86_64-linux-android
           build_abi x86         i686-linux-android      i686-linux-android
 

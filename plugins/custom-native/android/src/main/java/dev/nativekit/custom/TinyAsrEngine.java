@@ -12,13 +12,31 @@ final class TinyAsrEngine {
     static synchronized boolean available() {
         if (available == null) {
             try {
-                System.loadLibrary("tinyasr");
-                available = nativeVersion() > 0;
+                if (!cpuSupported()) {
+                    available = false;
+                } else {
+                    System.loadLibrary("tinyasr");
+                    available = nativeVersion() > 0;
+                }
             } catch (Throwable t) {
                 available = false;
             }
         }
         return available;
+    }
+
+    /** The armeabi-v7a slice uses NEON kernels; never load it without NEON. */
+    private static boolean cpuSupported() {
+        String abi = android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "";
+        if (!abi.equals("armeabi-v7a")) return true;
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                new java.io.FileReader("/proc/cpuinfo"))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.toLowerCase().contains("neon")) return true;
+            }
+        } catch (Exception ignored) { /* fall through */ }
+        return false;
     }
 
     static int version() {
