@@ -307,3 +307,19 @@ describe('hidden tabs pause motion and media (frames stay alive)', () => {
     expect(block.indexOf('tick() {')).toBeLessThan(block.indexOf('if (document.hidden) return;'));
   });
 });
+
+describe('README describes the shell as it is', () => {
+  const readme = read('README.md');
+  it('no longer claims pages run outside frames', () => {
+    expect(readme).not.toMatch(/Nothing is mounted inside an iframe/i);
+    expect(readme).not.toMatch(/runs as its own top-level page/i);
+    expect(readme).not.toMatch(/Navigation is therefore full-document/i);
+    expect(readme).not.toMatch(/launcher redirect/i);
+  });
+  it('documents index.html -> host.js frames -> child.js/capalias', () => {
+    expect(readme).toContain('shell/host.js');
+    expect(readme).toContain('shell/child.js');
+    expect(readme).toContain('shell/capalias.js');
+    expect(readme).toMatch(/keeps every main app alive\s+in its own `<iframe>`/);
+  });
+});

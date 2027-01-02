@@ -30,7 +30,7 @@ by GitHub Actions on every push.
 
 ### The other main apps (reachable from More)
 
-Each is its own top-level page with its own icon, colour, storage and native bridge:
+Each is its own page (loaded inside the More tab's frame, see §2) with its own icon, colour and storage:
 
 | Mini app | File | Icon |
 |---|---|---|
@@ -46,30 +46,58 @@ Each is its own top-level page with its own icon, colour, storage and native bri
 
 ## 2. How the app is wired
 
-**Every `.html` in `www/` is a main app and runs as its own top-level page.**
-Nothing is mounted inside an iframe: Capacitor injects `window.Capacitor`, the
-`NativeKit` bridge and the `--safe-area-inset-*` variables into the **top frame only**
-(`MainActivity` publishes the insets with `webView.evaluateJavascript`), so a page in a
-frame would silently fall back to the web stubs — no native agent staging, no native
-APIs. Navigation is therefore full-document:
+**`www/index.html` is the only top-level page: the persistent shell.**
+`www/shell/host.js` owns the single bottom bar and keeps every main app alive
+in its own `<iframe>` (one frame per tab: Home, Academic, Agent, Calendar,
+More). A tab switch is a class change — no navigation, no re-parse — so each
+app's state, scroll position and background work (a running agent turn, a
+half-typed message) survive switching away and back. Frames are preloaded
+when the device is idle (Calendar first; fewer on low-memory devices) and are
+never evicted.
 
 ```
-index.html ── location.replace('./home.html')      (launcher only)
-home.html ──── academic.html ──── agent.html ──── calendar.html ──── more.html
-                                                          │
-                        Bluetooth.html · my-note.html · openshelf.html
-                        reminder.html · store.html · profit.html
+index.html (shell: bar + stage, shell/host.js + host.css)
+  ├─ iframe home.html      ├─ iframe academic.html   ├─ iframe agent.html
+  ├─ iframe calendar.html  └─ iframe more.html ── browser.html · Bluetooth.html
+                                                  my-note.html · openshelf.html
+                                                  reminder.html · store.html · profit.html
 ```
 
-* **The 5-button bar is shared, not duplicated.** `www/shell/nav.js` + `nav.css` are
-  injected into **every main page at build time** by `scripts/prepare-web.mjs`, so the
-  shipped app files stay byte-identical while each page shows the same bar.
-* The bar is a floating, auto-hiding pill: it slides away while you scroll down, when a
-  field is focused and when the keyboard opens, so it never covers an app's own composer
-  or action bar. Re-tapping the active tab scrolls that app to the top.
-* Bars for the six extra apps stay lit on **More**; `more.html` is a real main page
-  listing them with their own icons, plus live device rows and About actions.
-* Each app is free to use the whole page and the whole native surface.
+How a frame app talks to the shell and the native side:
+
+* **`www/shell/capalias.js`** runs before the bridge in every page. Inside a
+  shell frame it points the page at the **top window's** `window.Capacitor`
+  (plugin answers arrive there) and marks the page `__MN_CHILD__`; standalone
+  it does nothing.
+* **`www/shell/theme-boot.js`** (injected first, blocking) registers a frame
+  with the shell — insets, visibility, page colour — and redirects a main
+  page opened on its own (old shortcut, cold deep link) into the shell at the
+  right tab. `?shell=off` disables the shell for that session only: every
+  page is then a normal top-level page with its own bar.
+* **`www/shell/child.js`** (injected, deferred; frame-only) hands taps on
+  links to another tab's page to the shell instead of navigating the frame,
+  reports the page colour so the bar and status-bar strip match, scrolls to
+  top on a re-tap of the active tab, and pauses CSS animations and playing
+  media while its tab is hidden (`mn:tabhide`/`mn:tabshow`; media is not
+  auto-resumed).
+* **Visibility is forwarded, not faked away.** The shell defines
+  `document.hidden`/`visibilityState` per frame from the active tab and
+  dispatches `visibilitychange` + `mn:tabhide`/`mn:tabshow`, so hidden apps
+  can skip work; the frame itself stays loaded.
+* **Layout contract.** Every frame ends exactly where the bar begins
+  (`bottom: --mn-bar-space`; the bar is a fixed 56px plus the bottom system
+  inset, `shell/nav.css`), so a bottom sheet inside an app rests on the bar
+  by construction. A normal app's frame starts below the status bar; an
+  edge-to-edge app (Home) starts at the top and gets the real top inset. The
+  shell forwards the insets into each frame as CSS variables, with the bottom
+  reserve zeroed (the frame already ends above the bar).
+* The shell also owns the hardware back button (an app may cancel it with a
+  `myapp:back` listener; then sub-page → previous tab → Home → exit) and
+  `myapp://` deep links, which open the matching tab.
+* Standalone (`?shell=off`, plain browser), `shell/nav.js` + `nav.css` —
+  injected into every main page at build time by `scripts/prepare-web.mjs` —
+  draw the same 5-button bar per page; inside a frame nav.js does nothing.
+  Bars for the six extra apps stay lit on **More**.
 
 ### The shared runtime (`www/shell/runtime.js` + `runtime.css`)
 
@@ -81,17 +109,17 @@ line changing in the shipped app files:
   without a cutout — the reason headers slid under the status bar. `MainActivity`
   publishes the real insets as `--safe-area-inset-*`; the runtime rewrites the pages' own
   inline styles to use those variables (with `env()` kept as the browser fallback).
-* **Keyboard.** `MainActivity` reads the IME inset, pads the WebView with it (a real
-  resize, exactly what `adjustResize` used to do before edge-to-edge was enforced) and
-  publishes `--keyboard-height` + `.nk-keyboard`. The runtime scrolls the focused field
-  into the visible area so the text being typed is never hidden.
+* **Keyboard.** `MainActivity` reads the IME inset and publishes
+  `--keyboard-height` + `.nk-keyboard`, but never resizes the WebView: the
+  keyboard covers the bottom of the page (like a phone browser), so the bar
+  and every `100dvh` layout keep their size. The runtime scrolls the focused
+  field above the keyboard so the text being typed is never hidden.
 * **Links.** Every `https:` anchor anywhere in My App opens in the in-app browser.
   `target="_blank"`/`window.open` are silently dropped by the Android WebView — that was
   the "I tapped a link and nothing happened" bug.
-* **Platform glue.** `myapp://` deep links resolve to the matching page, the hardware
-  back button returns to Home before it closes the app (apps can cancel it with a
-  `myapp:back` listener), `navigator.share` is backed by the system share sheet, and
+* **Platform glue.** `navigator.share` is backed by the system share sheet, and
   `<a download>` blob exports are written to `Documents/exports` and offered for sharing.
+  (Deep links and the hardware back button belong to the shell, above.)
 
 ### The in-app browser
 
@@ -116,7 +144,7 @@ or the page runs in a browser, the UI says so instead of faking data.
 
 ```bash
 npm ci                      # Node 22
-npm run check               # config schema + typecheck + 334 unit tests + web staging
+npm run check               # config schema + typecheck + unit tests + web staging
 npm run ci:android          # stage www, cap sync, regenerate android config
 cd android && ./gradlew assembleRelease bundleRelease
 ```
@@ -171,11 +199,15 @@ Install `MyApp-1.0.0-release.apk` on a device; upload the `.aab` to Play.
 
 ```
 www/                     the app surface
-  index.html             launcher redirect to home.html
-  home.html …            the main apps, shipped byte-identical
+  index.html             the persistent shell page (bar + kept-alive frames)
+  home.html …            the main apps, one frame per tab inside the shell
   more.html              the fifth destination: the other apps + device rows
-  shell/nav.js           the shared 5-button bar (injected at build time)
-  shell/nav.css          bar styles (system UI tokens, safe areas, auto-hide)
+  shell/host.js          the shell: frames, bar, visibility, back, deep links
+  shell/child.js         what a frame app does (tab links, colour, hidden pause)
+  shell/capalias.js      frame pages share the top window's Capacitor object
+  shell/theme-boot.js    first paint colour, shell registration/redirect
+  shell/nav.js + nav.css the 5-button bar (standalone pages; injected at build)
+  shell/runtime.js/.css  shared runtime injected into every page
   nativekit.js           generated at build time (not in git)
 bridge/, plugins/        NativeKit bridge + native plugins (agent, widget, browser…)
 android/                 Capacitor Android project (app id, icons, manifest, gradle)
@@ -188,6 +220,6 @@ app.config.json          the single source of truth for native configuration
 
 * The previous demo launcher (`www/app.js`, `styles.css`, app-browser demo pages) was
   replaced by the tab shell; the unit tests that asserted that demo UI were removed with
-  it. The plugin/bridge suites (325 tests) all still pass.
+  it. The plugin/bridge suites all still pass.
 * Icons: adaptive launcher icon (gradient + the M mark) generated for every density,
   with matching splash screens; the Play listing icon lives in `store/icon-512.png`.
