@@ -15,6 +15,7 @@
  */
 import { boundedInt, boundedText, dropHandle, getHandle, putHandle, requireSession, webApiError, webPlatformPlugin, type WebApiFeature } from './types';
 import { onPlatformEvent } from './platform-events';
+import { chooseVoicePack, decideVoiceStart, getVoiceStatus } from '../voice-host';
 
 export const SPEECH_RECOGNITION_ERRORS = ['no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed', 'service-not-allowed', 'language-not-supported'] as const;
 export const SPEECH_RECOGNITION_EVENTS = ['start', 'audiostart', 'soundstart', 'speechstart', 'result', 'speechend', 'soundend', 'audioend', 'nomatch', 'error', 'end'] as const;
@@ -30,16 +31,33 @@ type SpeechHandle = { id: string; stopped?: boolean };
 
 const op = (name: 'speechRecognitionStop' | 'speechRecognitionAbort') => async (context: any, [options]: any[]) => {
   const handle = getHandle<SpeechHandle>(requireSession(context), 'speech', options?.handle);
-  await webPlatformPlugin()[name]({ id: handle.id });
+  handle.stopped = true;
+  await webPlatformPlugin()[name]({ id: handle.id }).catch(() => undefined);
   return {};
 };
 
 export const speechRecognitionFeature: WebApiFeature = {
   id: 'speechRecognition',
-  shims: ['SpeechRecognition', 'webkitSpeechRecognition'],
+  shims: ['SpeechRecognition', 'webkitSpeechRecognition', 'NativeKit.voice'],
+  longMethods: ['voice.choosePack'],
   methods: () => ({
     'speechRecognition.stop': { capability: 'speechRecognition', run: op('speechRecognitionStop') },
     'speechRecognition.abort': { capability: 'speechRecognition', run: op('speechRecognitionAbort') },
+    // Read-only: downloaded packs, the Selected pack/language, and whether
+    // offline recognition is really available (false until the engine ships).
+    'voice.status': {
+      capability: 'speechRecognition',
+      run: async (context) => { requireSession(context); return getVoiceStatus(); },
+    },
+    // Opens the host pack sheet; the user downloads/selects there, or not.
+    'voice.choosePack': {
+      capability: 'speechRecognition',
+      run: async (context, [options]) => {
+        const session = requireSession(context);
+        const language = speechLang(options?.language);
+        return chooseVoicePack({ language: language || null, appName: session.app.manifest?.name });
+      },
+    },
   }),
   listeners: (_nativeKit, session, emit, options) => ({
     'speechRecognition.session': {
@@ -56,11 +74,30 @@ export const speechRecognitionFeature: WebApiFeature = {
           emit({ type: event.type, ...(event.data ?? {}) });
           if (event.type === 'end') { state.stopped = true; dropHandle(session, handle); off(); }
         });
-        // The handle reaches the page first, then the recognizer starts (its events follow).
-        setTimeout(() => {
+        // The handle reaches the page first. Then, if the language's pack is
+        // not downloaded, the host sheet asks the user (download / select /
+        // system voice / cancel) before the recognizer starts.
+        setTimeout(async () => {
           emit({ type: 'handle', handle });
+          let startLang = lang;
+          try {
+            const decision = await decideVoiceStart({
+              language: lang || null,
+              appName: session.app.manifest?.name,
+              showSheet: true,
+            });
+            if (state.stopped) return;
+            if (decision.cancelled) {
+              state.stopped = true; off(); dropHandle(session, handle);
+              emit({ type: 'error', error: 'aborted', message: 'Voice language choice was cancelled' });
+              emit({ type: 'end' });
+              return;
+            }
+            startLang = decision.language;
+          } catch { /* a sheet failure must never block voice: system recognizer */ }
+          if (state.stopped) return;
           Promise.resolve(plugin.speechRecognitionStart({
-            id, sessionId: session.id, lang,
+            id, sessionId: session.id, lang: startLang,
             continuous: options?.continuous === true,
             interimResults: options?.interimResults === true,
             maxAlternatives: boundedInt(options?.maxAlternatives, 1, 10, 1),
@@ -78,6 +115,15 @@ export const speechRecognitionFeature: WebApiFeature = {
   }),
   shim: String.raw`
     {
+      // Easy voice packs for mini-apps: read status, or ask the user to
+      // choose/download a pack in the host sheet. Selection is shared with
+      // Settings > Voice and the chat mic.
+      const voice = kit().voice || (kit().voice = {});
+      voice.status = () => callDom('voice.status', [], 'NotAllowedError');
+      voice.choosePack = (options) => {
+        try { requireActivation('voice.choosePack'); } catch (error) { return Promise.reject(error); }
+        return callDom('voice.choosePack', [{ language: String((options && options.language) || '') }], 'NotAllowedError');
+      };
       const androidWebView = /Android/.test(navigator.userAgent) && (/; wv\)/.test(navigator.userAgent) || /\bVersion\/[\d.]+ Chrome\//.test(navigator.userAgent));
       const realRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!realRecognition || androidWebView) {

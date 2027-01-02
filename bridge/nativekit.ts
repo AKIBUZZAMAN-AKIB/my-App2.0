@@ -28,7 +28,11 @@ import {
   DEVICE_SERVER_NAME,
 } from './device-tools';
 import { isStaleHostPwaWorker } from './web-api/web-runtime';
-import { VOICE_ATTRIBUTION, VOICE_PACK_CATALOG, packTotalBytes, routeVoice } from './voice-packs';
+import { VOICE_ATTRIBUTION, VOICE_PACK_CATALOG, packSheetOffer, packTotalBytes } from './voice-packs';
+import {
+  downloadVoicePack, getVoiceStatus, readVoiceSettings, removeVoicePack,
+  selectSystemVoice, selectVoicePack,
+} from './voice-host';
 
 interface NativeKitBuildConfig {
   app: { name: string; id: string; versionName: string; versionCode: number; buildNumber: string };
@@ -1125,45 +1129,45 @@ const NativeKit: any = {
   },
   // One modular Voice Service for the chat mic and mini-apps: downloadable
   // TinyASR language packs (never bundled), verified before install, with
-  // honest fallback to the phone's system recognizer. `offline` is only
-  // true when a pack is installed AND the on-device engine is present.
+  // honest fallback to the phone's system recognizer. The pack marked
+  // Selected (settings voicePackId, shared with the mini-app sheet) is the
+  // voice the mic uses. `offline` is only true when a pack is installed AND
+  // the on-device engine is present.
   voice: {
     attribution: VOICE_ATTRIBUTION,
     catalog: (): Array<{ id: string; label: string; languages: string[]; sizeBytes: number }> =>
       VOICE_PACK_CATALOG.map((p) => ({ id: p.id, label: p.label, languages: p.languages, sizeBytes: packTotalBytes(p) })),
-    status: async (language?: string): Promise<any> => {
-      let installedPackIds: string[] = [];
-      let engineAvailable = false;
-      if (isNative) {
-        try {
-          const list: any = await (NativeKitCustom as any).voicePacksList();
-          installedPackIds = (list?.packs ?? []).filter((p: any) => p.installed).map((p: any) => p.id);
-          engineAvailable = !!list?.engineAvailable;
-        } catch { /* older native build: no packs, system fallback */ }
-      }
-      const route = routeVoice({
-        language: language || 'bn-BD',
+    status: async (): Promise<any> => {
+      const status = await getVoiceStatus();
+      const settings = readVoiceSettings();
+      const installedPackIds = status.packs.filter((p) => p.installed).map((p) => p.id);
+      const offer = status.selectedPackId ? null : packSheetOffer({
+        language: settings.voiceLang,
         installedPackIds,
-        tinyAsrEngineAvailable: engineAvailable,
-        systemRecognizerAvailable: isNative && platform === 'android',
-        webSpeechAvailable: typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition),
+        declinedPackIds: settings.voicePackDeclined,
       });
       return {
-        engine: route.engine,
-        offline: route.offline,
+        ...status,
+        engine: status.offlineAvailable ? 'tinyasr'
+          : isNative && platform === 'android' ? 'system'
+          : typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition) ? 'web'
+          : 'none',
+        offline: status.offlineAvailable,
         installedPackIds,
-        engineAvailable,
-        offerPack: route.offerPack
-          ? { id: route.offerPack.id, label: route.offerPack.label, sizeBytes: packTotalBytes(route.offerPack) }
-          : null,
+        // Language the mic should run with: the selected pack's, else the
+        // user's voice typing language.
+        language: status.selectedLanguage || settings.voiceLang,
+        offerPack: offer ? { id: offer.id, label: offer.label, sizeBytes: packTotalBytes(offer) } : null,
       };
     },
     packs: async (): Promise<any> => {
-      if (!isNative) return { packs: [], engineAvailable: false };
-      return (NativeKitCustom as any).voicePacksList();
+      const status = await getVoiceStatus();
+      return { packs: status.packs, engineAvailable: status.engineAvailable, selectedPackId: status.selectedPackId };
     },
-    downloadPack: (packId: string): Promise<any> => (NativeKitCustom as any).voicePackDownload({ packId }),
-    removePack: (packId: string): Promise<any> => (NativeKitCustom as any).voicePackRemove({ packId }),
+    downloadPack: (packId: string): Promise<any> => downloadVoicePack(packId).then(() => ({ packId, installed: true })),
+    removePack: (packId: string): Promise<any> => removeVoicePack(packId),
+    selectPack: (packId: string): void => selectVoicePack(packId),
+    useSystemVoice: (): void => selectSystemVoice(),
     onPackProgress: (callback: (event: any) => void): Promise<Remove> =>
       (NativeKitCustom as any).addListener('voicePackProgress', callback),
   },

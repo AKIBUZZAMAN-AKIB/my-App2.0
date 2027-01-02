@@ -121,11 +121,13 @@ final class VoicePackManager {
     }
 
     boolean isInstalled(Pack pack) {
+        // Size check only, like iOS: the SHA-256 is verified at download time
+        // before the file is moved into place, the pack directory is inside
+        // the app sandbox (agent file tools cannot reach it), and hashing
+        // every downloaded pack on each status/mic call would stall voice.
         for (PackFile f : pack.files) {
             File file = new File(packDir(pack.id), f.name);
             if (!file.isFile() || file.length() != f.size) return false;
-            try { if (!sha256(file).equals(f.sha256)) return false; }
-            catch (Exception e) { return false; }
         }
         return true;
     }

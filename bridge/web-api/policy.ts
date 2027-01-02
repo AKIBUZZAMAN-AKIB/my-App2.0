@@ -86,10 +86,14 @@ export const WEB_API_POLICY_ITEMS: readonly WebApiPolicyItem[] = Object.freeze<W
     events: { 'backgroundSync.sync': { kind: 'handle' } },
   },
   {
-    capability: 'speechRecognition', label: 'Speech recognition', description: 'Turn what you say into text with the device speech recognizer (SpeechRecognition)',
+    capability: 'speechRecognition', label: 'Speech recognition', description: 'Turn what you say into text with the device speech recognizer (SpeechRecognition); see and choose downloadable voice language packs (NativeKit.voice)',
     methods: {
       'speechRecognition.stop': { kind: 'handle', tier: 'light' },
       'speechRecognition.abort': { kind: 'handle', tier: 'light' },
+      // Read-only pack/selection status; refused while the capability is blocked.
+      'voice.status': { kind: 'handle', tier: 'light' },
+      // Opens the host pack sheet (download / select / system voice is the user's tap).
+      'voice.choosePack': { kind: 'entry', tier: 'userVisible', prompt: 'Choose the voice language pack for this app' },
     },
     events: { 'speechRecognition.session': { kind: 'entry', prompt: 'Use the microphone to turn what you say into text' } },
   },

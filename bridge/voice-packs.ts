@@ -106,12 +106,45 @@ export function packForLanguage(language: string | undefined | null): VoicePack 
   return null;
 }
 
+export function packById(id: string | undefined | null): VoicePack | null {
+  if (!id) return null;
+  return VOICE_PACK_CATALOG.find((p) => p.id === id) ?? null;
+}
+
+/** The language tag recognition should use for a pack (bn -> bn-BD, fr-de -> fr). */
+export function packPrimaryLanguage(pack: VoicePack): string {
+  return pack.languages.find((l) => l.includes('-')) ?? pack.languages[0];
+}
+
+/**
+ * The one selected pack, resolved against what is actually installed.
+ * The user's persisted selection wins while it is installed; otherwise the
+ * first installed pack (catalog order) becomes the selection, so the first
+ * downloaded pack is auto-selected and deleting the selected pack falls
+ * back to another downloaded pack instead of leaving a stale selection.
+ * Null only when nothing is installed (phone recognizer, no pack).
+ */
+export function nextSelectedPackId(
+  selectedPackId: string | undefined | null,
+  installedPackIds: string[],
+): string | null {
+  if (selectedPackId && packById(selectedPackId) && installedPackIds.includes(selectedPackId)) {
+    return selectedPackId;
+  }
+  for (const pack of VOICE_PACK_CATALOG) {
+    if (installedPackIds.includes(pack.id)) return pack.id;
+  }
+  return null;
+}
+
 export type VoiceEngine = 'tinyasr' | 'system' | 'web' | 'none';
 
 export interface VoiceRouteInput {
   language?: string | null;
   /** Pack ids verified installed on this device. */
   installedPackIds: string[];
+  /** The user's persisted selected pack (settings voicePackId), if any. */
+  selectedPackId?: string | null;
   /** True only when the on-device TinyASR library is present and loadable. */
   tinyAsrEngineAvailable: boolean;
   systemRecognizerAvailable: boolean;
@@ -121,6 +154,8 @@ export interface VoiceRouteInput {
 export interface VoiceRoute {
   engine: VoiceEngine;
   pack: VoicePack | null;
+  /** Language tag recognition should actually run with. */
+  language: string | null;
   /** True when the chosen engine transcribes on-device (no audio leaves). */
   offline: boolean;
   /** Pack that would enable offline recognition, when not yet installed. */
@@ -128,24 +163,109 @@ export interface VoiceRoute {
 }
 
 /**
- * Decide which engine serves a recognition request. Offline TinyASR wins
- * only when BOTH the pack is installed AND the engine library is present;
- * an installed pack alone must never be reported as offline recognition.
+ * Decide which engine serves a recognition request. The selected installed
+ * pack wins over a language-matched pack: the pack marked Selected in
+ * Settings (or the mini-app sheet) is the voice the mic and mini-apps use,
+ * and recognition language follows it. Callers that must honour an
+ * explicitly requested language (a mini-app that set `lang`) pass no
+ * selectedPackId. Offline TinyASR wins only when BOTH the pack is installed
+ * AND the engine library is present; an installed pack alone must never be
+ * reported as offline recognition.
  */
 export function routeVoice(input: VoiceRouteInput): VoiceRoute {
-  const pack = packForLanguage(input.language);
+  const selectedId = nextSelectedPackId(input.selectedPackId, input.installedPackIds);
+  const selected = input.selectedPackId && selectedId === input.selectedPackId ? packById(selectedId) : null;
+  const languagePack = packForLanguage(input.language);
+  const pack = selected ?? languagePack;
   const packInstalled = !!pack && input.installedPackIds.includes(pack.id);
+  const language = selected
+    ? (input.language && selected.languages.some((l) => l.toLowerCase() === input.language!.trim().toLowerCase())
+        ? input.language
+        : packPrimaryLanguage(selected))
+    : (input.language || (pack ? packPrimaryLanguage(pack) : null));
   if (pack && packInstalled && input.tinyAsrEngineAvailable) {
-    return { engine: 'tinyasr', pack, offline: true, offerPack: null };
+    return { engine: 'tinyasr', pack, language, offline: true, offerPack: null };
   }
-  const offerPack = pack && !packInstalled ? pack : null;
+  const offerPack = !selected && languagePack && !input.installedPackIds.includes(languagePack.id)
+    ? languagePack
+    : null;
+  const installedPack = packInstalled ? pack : null;
   if (input.systemRecognizerAvailable) {
-    return { engine: 'system', pack: packInstalled ? pack : null, offline: false, offerPack };
+    return { engine: 'system', pack: installedPack, language, offline: false, offerPack };
   }
   if (input.webSpeechAvailable) {
-    return { engine: 'web', pack: packInstalled ? pack : null, offline: false, offerPack };
+    return { engine: 'web', pack: installedPack, language, offline: false, offerPack };
   }
-  return { engine: 'none', pack: packInstalled ? pack : null, offline: false, offerPack };
+  return { engine: 'none', pack: installedPack, language, offline: false, offerPack };
+}
+
+/**
+ * Whether starting recognition in `language` should first show the host
+ * pack sheet: only when a pack exists for the language, it is not
+ * downloaded yet, and the user has not already chosen "Use system voice"
+ * for that pack (that choice is remembered, never nagged again).
+ */
+export function packSheetOffer(input: {
+  language?: string | null;
+  installedPackIds: string[];
+  declinedPackIds?: string[];
+}): VoicePack | null {
+  const pack = packForLanguage(input.language);
+  if (!pack) return null;
+  if (input.installedPackIds.includes(pack.id)) return null;
+  if ((input.declinedPackIds ?? []).includes(pack.id)) return null;
+  return pack;
+}
+
+export interface VoiceStatusPack {
+  id: string;
+  label: string;
+  languages: string[];
+  sizeBytes: number;
+  installed: boolean;
+  selected: boolean;
+}
+
+export interface VoiceStatus {
+  /** Resolved selection (auto/fallback applied); null = phone recognizer only. */
+  selectedPackId: string | null;
+  selectedLanguage: string | null;
+  /** True only when the on-device TinyASR library is present and loadable. */
+  engineAvailable: boolean;
+  /** True only when recognition can really run offline on this device. */
+  offlineAvailable: boolean;
+  packs: VoiceStatusPack[];
+}
+
+/** Read-only voice status for Settings and mini-apps (one source of truth). */
+export function voiceStatusModel(input: {
+  installedPackIds: string[];
+  selectedPackId?: string | null;
+  engineAvailable: boolean;
+  /**
+   * False when the user explicitly chose system voice: downloaded packs
+   * stay unselected until the user picks one again.
+   */
+  autoSelect?: boolean;
+}): VoiceStatus {
+  const selectedPackId = input.autoSelect === false && !input.selectedPackId
+    ? null
+    : nextSelectedPackId(input.selectedPackId, input.installedPackIds);
+  const selected = packById(selectedPackId);
+  return {
+    selectedPackId,
+    selectedLanguage: selected ? packPrimaryLanguage(selected) : null,
+    engineAvailable: input.engineAvailable,
+    offlineAvailable: input.engineAvailable && !!selected,
+    packs: VOICE_PACK_CATALOG.map((pack) => ({
+      id: pack.id,
+      label: pack.label,
+      languages: pack.languages,
+      sizeBytes: packTotalBytes(pack),
+      installed: input.installedPackIds.includes(pack.id),
+      selected: pack.id === selectedPackId,
+    })),
+  };
 }
 
 export type PackState = 'not-installed' | 'downloading' | 'verifying' | 'installed' | 'error';

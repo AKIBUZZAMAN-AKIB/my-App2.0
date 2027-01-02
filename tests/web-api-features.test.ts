@@ -332,6 +332,26 @@ describe('6. SpeechRecognition', () => {
     expect(seen).toEqual(['error:not-allowed', 'end']);
   });
 
+  it('NativeKit.voice exposes read-only status and the host pack sheet', async () => {
+    const item = policyItem('speechRecognition');
+    expect(item.methods['voice.status']?.kind).toBe('handle');
+    expect(item.methods['voice.choosePack']?.kind).toBe('entry');
+    expect(MINI_APP_WEB_API_METHODS['voice.status']).toBe('speechRecognition');
+    expect(MINI_APP_WEB_API_METHODS['voice.choosePack']).toBe('speechRecognition');
+    const status = { selectedPackId: 'bn', selectedLanguage: 'bn-BD', engineAvailable: false, offlineAvailable: false, packs: [] };
+    const { window, calls } = page({ results: { 'voice.status': status, 'voice.choosePack': { ...status, cancelled: false } } });
+    await expect(window.NativeKit.voice.status()).resolves.toEqual(status);
+    await expect(window.NativeKit.voice.choosePack({ language: 'fr-FR' })).resolves.toMatchObject({ cancelled: false });
+    expect(calls.map((c) => c.method)).toEqual(['voice.status', 'voice.choosePack']);
+    expect(calls[1].args[0]).toEqual({ language: 'fr-FR' });
+  });
+
+  it('voice.choosePack needs user activation', async () => {
+    const { window, calls } = page({ active: false });
+    await expect(window.NativeKit.voice.choosePack()).rejects.toMatchObject({ name: 'NotAllowedError' });
+    expect(calls).toEqual([]);
+  });
+
   it('host maps lang tags strictly', async () => {
     const { speechLang } = await import('../bridge/web-api/speech-recognition');
     expect(speechLang('bn-BD')).toBe('bn-BD');

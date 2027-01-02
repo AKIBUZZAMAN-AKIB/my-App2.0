@@ -240,6 +240,8 @@ final class MiniAppMethodCapabilities {
         methods.put("storageManager.persisted", "storageManager");
         methods.put("transfer.download", "fileTransfer");
         methods.put("transfer.upload", "fileTransfer");
+        methods.put("voice.choosePack", "speechRecognition");
+        methods.put("voice.status", "speechRecognition");
         methods.put("wakeLock.release", "wakeLock");
         methods.put("wakeLock.request", "wakeLock");
         methods.put("webPush.getSubscription", "webPush");
@@ -358,6 +360,7 @@ final class MiniAppMethodCapabilities {
         handle.add("events.backgroundSync.sync");
         handle.add("speechRecognition.stop");
         handle.add("speechRecognition.abort");
+        handle.add("voice.status");
         handle.add("speechSynthesis.getVoices");
         handle.add("speechSynthesis.cancel");
         handle.add("speechSynthesis.pause");
@@ -413,6 +416,7 @@ final class MiniAppMethodCapabilities {
         prompts.put("serial.requestPort", "Connect to a USB serial device you pick");
         prompts.put("share.files", "Share files from this app through the system share sheet");
         prompts.put("storageManager.persist", "Keep this app's data on this device until you remove it");
+        prompts.put("voice.choosePack", "Choose the voice language pack for this app");
         prompts.put("wakeLock.request", "Keep your screen on while this app is open");
         prompts.put("webPush.subscribe", "Receive push messages from its server");
         PROMPTS = Collections.unmodifiableMap(prompts);
