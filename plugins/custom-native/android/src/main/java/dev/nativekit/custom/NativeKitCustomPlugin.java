@@ -309,6 +309,31 @@ public class NativeKitCustomPlugin extends Plugin {
         } catch (Throwable error) { call.reject("Reminder status could not be read: " + error); }
     }
 
+    /**
+     * The persisted alarm/reminder delivery log plus the current state it
+     * should be read against (capabilities, stored items with armed flags,
+     * previous process exit). This is what the Reminder page shows and copies
+     * out after an alarm fails, instead of the failure leaving no evidence.
+     */
+    @PluginMethod public void getAlarmDiagnostics(PluginCall call) {
+        try {
+            Context context = getContext();
+            JSObject result = new JSObject();
+            result.put("capabilities", alarmCapabilities());
+            result.put("alarms", new JSArray(new AlarmScheduler(context).listJson().toString()));
+            result.put("entries", new JSArray(AlarmDiag.entries(context).toString()));
+            result.put("lastExit", AlarmDiag.lastExit(context).trim());
+            result.put("exportedAt", System.currentTimeMillis());
+            call.resolve(result);
+        } catch (Throwable error) { call.reject("Alarm diagnostics could not be read: " + error); }
+    }
+
+    @PluginMethod public void clearAlarmDiagnostics(PluginCall call) {
+        AlarmDiag.clear(getContext());
+        AlarmDiag.log(getContext(), "diagnostics-cleared", "", "by user");
+        call.resolve();
+    }
+
     /** Android 13+: shows the system "allow notifications" prompt (the native reminder path needs it itself). */
     @PluginMethod public void requestNotificationAccess(PluginCall call) {
         if (Build.VERSION.SDK_INT < 33 || ReminderNotifier.notificationsAllowed(getContext())) { call.resolve(); return; }

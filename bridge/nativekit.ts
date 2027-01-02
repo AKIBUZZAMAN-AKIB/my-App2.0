@@ -1239,6 +1239,9 @@ const NativeKit: any = {
     cancel: (id: string) => { feature('advancedAlarms'); return NativeKitCustom.cancelAlarm({ id }); },
     /** Android: reminder state (permissions, channel, battery, scheduled native reminders, last fire result). */
     reminderStatus: async () => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return null; return NativeKitCustom.getReminderStatus(); },
+    /** Android: persisted delivery log (schedule/receiver/service/audio/restore) for view/export after a failed alarm. */
+    diagnostics: async () => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return null; return NativeKitCustom.getAlarmDiagnostics(); },
+    clearDiagnostics: async () => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return; return NativeKitCustom.clearAlarmDiagnostics(); },
     /** Android 13+: the system "allow notifications" prompt (settings page when it can no longer be shown). */
     requestNotificationAccess: async (options: { settingsFallback?: boolean } = {}) => { feature('advancedAlarms'); if (Capacitor.getPlatform() !== 'android') return; return NativeKitCustom.requestNotificationAccess({ settingsFallback: !!options.settingsFallback }); },
     /** Android: the app's notification settings (or the Event reminders channel page). */

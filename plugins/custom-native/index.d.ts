@@ -67,6 +67,9 @@ export interface NativeKitCustomPlugin extends Plugin {
   scheduleAlarm(options: Record<string, any>): Promise<ScheduledAlarmRecord>;
   cancelAlarm(options: { id: string }): Promise<void>;
   getReminderStatus(): Promise<Record<string, any>>;
+  /** Android: persisted alarm/reminder delivery log + capabilities + stored items (armed flags). */
+  getAlarmDiagnostics(): Promise<Record<string, any>>;
+  clearAlarmDiagnostics(): Promise<void>;
   requestNotificationAccess(options?: { settingsFallback?: boolean }): Promise<void>;
   openNotificationSettings(options?: { channel?: boolean }): Promise<void>;
   listAlarms(): Promise<{ alarms: ScheduledAlarmRecord[] }>;

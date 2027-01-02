@@ -522,6 +522,7 @@ table.k small { color: var(--muted-foreground); }
 .sec { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; }
 .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; min-height: 1.75rem; }
 .sec-title { font-size: 0.875rem; font-weight: 600; }
+.diag-log { margin: 0; padding: .75rem; font-size: .72rem; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 22rem; overflow: auto; }
 .sec-note { font-size: 0.8125rem; line-height: 1.5; color: var(--muted-foreground); overflow-wrap: anywhere; }
 
 
@@ -900,6 +901,7 @@ const S = {
   pending: [], delivered: [], alarms: [], apps: [], channels: [],
   caps: { display: 'unknown', platform: 'unknown', exact: false, fullScreen: false, alarmKit: false },
   batteryDismissed: false,   // per visit: the notice returns next visit while still optimised with alarms set
+  diag: null,   // persisted native delivery log (Android), loaded on demand from the Alarms page
   ringing: null,
   filter: 'all', query: '',
   audit: {}, auditOpen: {},
@@ -1110,6 +1112,8 @@ const API = {
   async cancelNotifications(ids) { if (!ids.length) return undefined; return feat('notifications').cancel(ids); },
   async removeDelivered(ids) { if (!ids.length) return undefined; return feat('notifications').removeDelivered(ids); },
   scheduleAlarm: (options) => feat('alarms').schedule(options),
+  diagnostics: () => feat('alarms').diagnostics(),
+  clearDiagnostics: () => feat('alarms').clearDiagnostics(),
   cancelAlarm: (id) => feat('alarms').cancel(id),
   stopAlarm: (id) => feat('alarms').stop(id),
   async listChannels() {
@@ -1420,6 +1424,27 @@ function deliveredCard(d) {
 /* ==========================================================================
    8. Pages
    ========================================================================== */
+/* Plain-text delivery log, shared by the on-screen view and Copy/export. */
+function diagText(d) {
+  const lines = [];
+  const c = d?.capabilities || {};
+  lines.push('Alarm delivery log - exported ' + new Date(d?.exportedAt || Date.now()).toLocaleString());
+  lines.push('platform=' + (c.platform || '?') + ' sdk=' + (c.sdk ?? '?') + ' maker=' + (c.manufacturer || '?')
+    + ' exactGranted=' + c.exactPermissionGranted + ' notifications=' + c.notificationsEnabled
+    + ' batteryOptimized=' + c.batteryOptimized + ' fullScreen=' + c.fullScreen + ' mode=' + (c.mode || '?'));
+  if (d?.lastExit) lines.push('previous process: ' + d.lastExit);
+  for (const a of d?.alarms || []) {
+    lines.push('stored: id=' + a.id + ' kind=' + (a.kind || 'alarm') + ' at=' + a.scheduledAt
+      + ' (' + new Date(a.scheduledAt).toLocaleString() + ') mode=' + (a.platformMode || '?')
+      + ' exact=' + a.exact + ' armed=' + a.armed + ' title=' + (a.title || ''));
+  }
+  for (const e of d?.entries || []) {
+    lines.push(new Date(e.ts).toLocaleString() + '  ' + e.event + (e.id ? '  id=' + e.id : '') + (e.detail ? '  ' + e.detail : ''));
+  }
+  if (!(d?.entries || []).length) lines.push('(no delivery events recorded yet)');
+  return lines.join('\n');
+}
+
 const PAGES = {};
 
 /* ---- Overview ---- */
@@ -1497,7 +1522,15 @@ PAGES.reminders = {
 
 /* ---- Alarms ---- */
 PAGES.alarms = {
-  build: () => `<div id="alCaps"></div><div class="list" id="alList"></div>`,
+  build: () => `<div id="alCaps"></div><div class="list" id="alList"></div>
+    <section class="sec"><div class="sec-head"><h2 class="sec-title">Delivery log</h2>
+      <div class="cap-act">
+        <button class="btn btn-ghost btn-sm" data-act="diag-load">Load</button>
+        <button class="btn btn-ghost btn-sm" data-act="diag-copy">Copy</button>
+        <button class="btn btn-ghost btn-sm" data-act="diag-clear">Clear</button>
+      </div></div>
+      <p class="sec-note">What the phone actually did with each alarm and reminder (scheduled, receiver ran, service rang, or why it could not), kept on the device even if the app was swiped away. Load it after a failed alarm and copy it out.</p>
+      <div id="alDiag"></div></section>`,
   update() {
     const c = S.caps, warn = [];
     if (S.loaded && (exactLateRisk(c) || exactPermissionMissing(c))) warn.push({
@@ -1518,6 +1551,12 @@ PAGES.alarms = {
       ? S.alarms.slice().sort((a, b) => (nextOccurrence(a) ?? Infinity) - (nextOccurrence(b) ?? Infinity)).map(alarmCard).join('')
       : (S.loaded ? emptyCta('alarm-clock', 'No alarms yet.', 'New alarm', 'new-alarm') : emptyBox('alarm-clock', 'Loading...'));
     hydrateIcons($('alList'));
+    const diagEl = $('alDiag');
+    if (diagEl) {
+      diagEl.innerHTML = S.diag
+        ? `<div class="box"><pre class="diag-log">${esc(diagText(S.diag))}</pre></div>`
+        : '<p class="sec-note">Not loaded yet.</p>';
+    }
   },
 };
 
@@ -2442,6 +2481,39 @@ async function onAct(t) {
         await refreshAll(true);
         if (ed) syncEditor();
       }
+      break;
+    }
+    case 'diag-load': {
+      if (!needNative()) break;
+      if (S.caps.platform !== 'android') { toast('The delivery log is Android-only.', 'err'); break; }
+      const r = await run('Delivery log', () => API.diagnostics());
+      if (r.ok) { S.diag = r.v; PAGES.alarms.update(); logLine('Delivery log loaded - ' + plural((r.v?.entries || []).length, 'event', 'events')); }
+      break;
+    }
+    case 'diag-copy': {
+      if (!needNative()) break;
+      if (!S.diag) {
+        const r = await run('Delivery log', () => API.diagnostics());
+        if (!r.ok) break;
+        S.diag = r.v; PAGES.alarms.update();
+      }
+      const text = diagText(S.diag);
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('Delivery log copied', 'ok');
+      } catch {
+        // Clipboard can be unavailable in a WebView: select the text so it can be copied by hand.
+        const pre = document.querySelector('.diag-log');
+        if (pre) { const range = document.createRange(); range.selectNodeContents(pre); const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+        toast('Copy blocked here - the log text is selected, copy it manually.', 'err', { ms: 6000 });
+      }
+      break;
+    }
+    case 'diag-clear': {
+      if (!needNative()) break;
+      if (!(await sure({ title: 'Clear the delivery log?', desc: 'Past delivery events are removed from this device. Alarms and reminders are not changed.', ok: 'Clear log' }))) break;
+      const r = await run('Clear delivery log', () => API.clearDiagnostics());
+      if (r.ok) { S.diag = null; toast('Delivery log cleared', 'ok'); PAGES.alarms.update(); }
       break;
     }
     case 'battery-dismiss': {

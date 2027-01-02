@@ -119,3 +119,35 @@ describe("cold / locked-boot storage", () => {
     expect(manifest).toContain('android:foregroundServiceType="mediaPlayback"');
   });
 });
+
+describe("diagnostics view/export wiring", () => {
+  const plugin = read(JAVA + "NativeKitCustomPlugin.java");
+  const bridge = read("bridge/nativekit.ts");
+  const page = read("www/reminder.html");
+  const dts = read("plugins/custom-native/index.d.ts");
+
+  it("native exposes the log, bridge and types carry it", () => {
+    expect(plugin).toContain("public void getAlarmDiagnostics(PluginCall call)");
+    expect(plugin).toContain("AlarmDiag.entries(context)");
+    expect(plugin).toContain("public void clearAlarmDiagnostics(PluginCall call)");
+    expect(bridge).toContain("diagnostics: async () =>");
+    expect(bridge).toContain("NativeKitCustom.getAlarmDiagnostics()");
+    expect(dts).toContain("getAlarmDiagnostics()");
+  });
+
+  it("Reminder page can load, copy/export and clear the log", () => {
+    expect(page).toContain('data-act="diag-load"');
+    expect(page).toContain('data-act="diag-copy"');
+    expect(page).toContain('data-act="diag-clear"');
+    expect(page).toContain("function diagText(d)");
+    expect(page).toContain("navigator.clipboard.writeText(text)");
+    expect(page).toContain("armed=");
+  });
+
+  it("Clock-app integration is untouched by the delivery work", () => {
+    expect(plugin).toContain("AlarmClock.ACTION_SET_ALARM");
+    expect(bridge).toContain("setSystemAlarm");
+    expect(receiver).not.toContain("ACTION_SET_ALARM");
+    expect(scheduler).not.toContain("ACTION_SET_ALARM");
+  });
+});
