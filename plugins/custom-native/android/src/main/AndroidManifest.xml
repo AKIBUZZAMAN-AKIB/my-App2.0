@@ -21,6 +21,7 @@
     <application>
         <activity
             android:name="dev.nativekit.custom.AlarmActivity"
+            android:directBootAware="true"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
@@ -29,6 +30,7 @@
 
         <service
             android:name="dev.nativekit.custom.AlarmService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"
             android:stopWithTask="false" />
@@ -39,17 +41,18 @@
             android:foregroundServiceType="location"
             android:stopWithTask="false" />
 
-        <receiver android:name="dev.nativekit.custom.AlarmReceiver" android:exported="false" />
-        <receiver android:name="dev.nativekit.custom.AlarmActionReceiver" android:exported="false" />
+        <receiver android:name="dev.nativekit.custom.AlarmReceiver" android:directBootAware="true" android:exported="false" />
+        <receiver android:name="dev.nativekit.custom.AlarmActionReceiver" android:directBootAware="true" android:exported="false" />
         <receiver android:name="dev.nativekit.custom.LocationActionReceiver" android:exported="false" />
 
         <receiver
             android:name="dev.nativekit.custom.BootReceiver"
-            android:directBootAware="false"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />

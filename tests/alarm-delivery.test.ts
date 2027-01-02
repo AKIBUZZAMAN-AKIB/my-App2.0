@@ -97,3 +97,25 @@ describe("two-phase delivery: backup retries undelivered occurrences", () => {
     expect(diag).toContain("static void setRinging(");
   });
 });
+
+describe("cold / locked-boot storage", () => {
+  it("alarm store is device-protected with legacy migration and mirror, never deletion", () => {
+    expect(scheduler).toContain("AlarmDiag.storageContext(context).getSharedPreferences(PREFS");
+    expect(scheduler).toContain('"store-migrated"');
+    expect(scheduler).not.toContain(".remove(KEY)");
+    // Mirror write to the credential-encrypted copy keeps rollback safe.
+    expect(scheduler).toContain("context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, root.toString()).commit()");
+  });
+
+  it("alarm components are directBootAware and boot re-arms before first unlock", () => {
+    for (const name of ["AlarmActivity", "AlarmService", "AlarmReceiver", "AlarmActionReceiver", "BootReceiver"]) {
+      const at = manifest.indexOf(name);
+      expect(at, name).toBeGreaterThan(-1);
+      expect(manifest.slice(at, at + 320), name).toContain('android:directBootAware="true"');
+    }
+    expect(manifest).toContain("android.intent.action.LOCKED_BOOT_COMPLETED");
+    expect(boot).toContain("ACTION_LOCKED_BOOT_COMPLETED");
+    expect(manifest).toContain('android:stopWithTask="false"');
+    expect(manifest).toContain('android:foregroundServiceType="mediaPlayback"');
+  });
+});

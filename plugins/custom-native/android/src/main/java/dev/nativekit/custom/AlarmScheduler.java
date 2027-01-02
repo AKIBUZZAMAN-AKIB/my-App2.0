@@ -4,6 +4,7 @@ import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Log;
 import org.json.JSONArray;
@@ -270,13 +271,41 @@ final class AlarmScheduler {
         writeRoot(root);
     }
 
+    /**
+     * The alarm store lives in device-protected storage so a cold process --
+     * and, after a reboot, a not-yet-unlocked phone -- can read it. The old
+     * credential-encrypted copy is migrated on first read and mirrored on
+     * every write (never deleted), so no stored alarm is lost by the move
+     * and rolling back to an older build still finds its store.
+     */
+    private SharedPreferences storePrefs() {
+        return AlarmDiag.storageContext(context).getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
     private JSONObject readRoot() {
-        String raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "{}");
-        try { return new JSONObject(raw); } catch (Exception ignored) { return new JSONObject(); }
+        try {
+            String raw = storePrefs().getString(KEY, null);
+            if (raw != null) return new JSONObject(raw);
+        } catch (Exception ignored) { /* fall through to the legacy copy */ }
+        try {
+            String legacy = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null);
+            if (legacy != null) {
+                JSONObject root = new JSONObject(legacy);
+                storePrefs().edit().putString(KEY, legacy).commit();
+                AlarmDiag.log(context, "store-migrated", "", "alarms=" + root.length()
+                    + " credential-encrypted -> device-protected (legacy copy kept)");
+                return root;
+            }
+        } catch (Exception ignored) { /* locked phone: legacy copy unreadable, device-protected is authoritative */ }
+        return new JSONObject();
     }
 
     private void writeRoot(JSONObject root) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, root.toString()).commit(); // commit: the process may be killed right after an alarm fires
+        // commit: the process may be killed right after an alarm fires
+        storePrefs().edit().putString(KEY, root.toString()).commit();
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, root.toString()).commit();
+        } catch (Exception ignored) { /* locked phone: mirror catches up on the next unlocked write */ }
     }
 
     /**
